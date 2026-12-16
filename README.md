@@ -5,13 +5,13 @@
 <h1 align="center">🏛️<br>typurs (WIP)</h1>
 
 <p align="center">
-  <strong>Building the fastest and most stable TypeScript compiler.</strong>
+  Building the <strong>fastest</strong> and <strong>most stable</strong> TypeScript compiler.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/purescript/purescript">PureScript</a> for maintainability.</strong><br>
-  Rust or Go? Let the benchmarks decide.<br>
-  <strong>The freedom to change your mind without rewriting your compiler.</strong>
+  <a href="https://github.com/purescript/purescript">PureScript</a> for <strong>maintainability</strong>.<br>
+  Rust or Go? Let the <strong>benchmarks</strong> decide.<br>
+  The freedom to change your mind <strong>without rewriting your compiler</strong>.
 </p>
 
 ---
