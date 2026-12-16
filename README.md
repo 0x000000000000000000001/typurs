@@ -2,7 +2,7 @@
   <img src="assets/typurs-logo-badge.svg" alt="typurs" width="111" height="80" />
 </p>
 
-<h1 align="center">typurs</h1>
+<h1 align="center">🏛️<br>typurs</h1>
 
 <p align="center">
   <strong>Building the fastest TypeScript compiler.</strong>
