@@ -18,6 +18,10 @@
 
 **typurs** is an experimental rewrite of the TypeScript 7 compiler, written in PureScript. It checks your TypeScript files and generates JavaScript.
 
+Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?**
+
+Learning a language's idioms and debugging tools takes time. Keeping the compiler core in PureScript lets us change targets without asking every contributor to start over.
+
 ## Which programming language will be the fastest in ten years?
 
 **We can afford to find out in ten years.**
