@@ -9,20 +9,23 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/purescript/purescript">PureScript</a> for <strong>maintainability</strong>.<br>
-  Rust or Go? Let the <strong>benchmarks</strong> decide.<br>
+  <a href="https://github.com/purescript/purescript">Written in PureScript</a> for <strong>maintainability</strong>.<br>
+  Compiled into Rust or Go? Let the <strong>benchmarks</strong> decide.<br>
   The freedom to change your mind <strong>without rewriting your compiler</strong>.
 </p>
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler. Its scanner, parser, type checker and JavaScript emitter share one PureScript codebase.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler. You give it TypeScript files. It checks your types and generates JavaScript.
 
-Today, [purust](https://github.com/0x000000000000000000001/purust) compiles typurs to Rust and builds a standalone native executable. **Go is already a target for PureScript** via [gopurs](https://github.com/0x000000000000000000001/gopurs). Bringing typurs to Go still requires porting our four native modules.
+**Where do Rust and Go come in?** That's a choice we make when building typurs itself.
 
-**What if Foo is the next big thing?** Once Foo has a PureScript backend and the libraries we need, a few `.foo` files could be enough to connect typurs to its runtime. The compiler core stays in PureScript. Fix a type-checking bug once and every target inherits the fix.
+- **Rust** is how we build typurs today. [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript code into Rust, and the Rust compiler turns it into a standalone executable.
+- **Go** is another option for PureScript through [gopurs](https://github.com/0x000000000000000000001/gopurs). To build typurs that way, we still need Go versions of four native modules.
 
-We'd switch targets if the new build compiles the same projects **faster**, with **identical diagnostics and JavaScript**.
+**Imagine a new programming language called Foo.** Suppose someone builds a tool like `purust` that translates PureScript into Foo. With the right libraries, we might need just a few `.foo` files for tasks like reading files and running work in parallel. Our parser, type checker and JavaScript emitter would stay in PureScript.
+
+We'd switch if the new build compiled the same projects **faster**, with **identical diagnostics and JavaScript**.
 
 ## Why PureScript?
 
