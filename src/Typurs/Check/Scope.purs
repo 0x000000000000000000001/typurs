@@ -25,6 +25,7 @@ type Binding =
   , level :: Int
   , fn :: Int
   , explicit :: Boolean
+  , freshLiteral :: Boolean
   , assigned :: Boolean
   , declared :: Type
   , repeated :: Array Int
@@ -67,14 +68,14 @@ put env name binding =
   in env { values = Map.insert name binding env.values, defs = defs }
 
 bind :: Context -> Int -> String -> String -> Type -> Boolean -> Context
-bind = declareBinding true
+bind = declareBinding true false
 
-declareBinding :: Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Context
-declareBinding explicit env at storage name ty assigned =
+declareBinding :: Boolean -> Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Context
+declareBinding explicit freshLiteral env at storage name ty assigned =
   let closed = case ty of
         TFunction _ _ _ | not (Set.isEmpty env.queries) -> captureQueries (const Nothing) ty
         _ -> ty
-  in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, assigned, level: env.level, fn: env.fn }
+  in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, freshLiteral, assigned, level: env.level, fn: env.fn }
 
 -- Heritage is a value expression. A dotted name walks the actual static
 -- properties of its root, including constructors from namespace imports.
@@ -294,10 +295,10 @@ carryVars outer inner definite = foldVars carry outer
     _, _ -> ctx
 
 variable :: Context -> Int -> String -> String -> Type -> Boolean -> Scope
-variable = declareVariable true
+variable = declareVariable true false
 
-declareVariable :: Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Scope
-declareVariable explicit env at storage name ty assigned
+declareVariable :: Boolean -> Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Scope
+declareVariable explicit freshLiteral env at storage name ty assigned
   | storage == "var" || storage == "ambient-var" = case Map.lookup name env.values of
       Just b | b.fn == env.fn && functionScoped b.storage ->
         let first = b.at == at
@@ -311,7 +312,7 @@ declareVariable explicit env at storage name ty assigned
       Just b | b.fn == env.fn && b.level > env.fnLevel && (b.storage == "let" || b.storage == "const") ->
         { env, errors: [diagnostic at 2481 ("Cannot initialize outer scoped variable '" <> name <> "' in the same scope as block scoped declaration '" <> name <> "'.")] }
       _ -> { env, errors: [] }
-  | otherwise = { env: declareBinding explicit env at storage name ty assigned, errors: [] }
+  | otherwise = { env: declareBinding explicit freshLiteral env at storage name ty assigned, errors: [] }
 
 readValue :: Context -> Int -> String -> Typed
 readValue env at name = case Map.lookup name env.values of
@@ -333,8 +334,11 @@ readValue env at name = case Map.lookup name env.values of
   Just binding | binding.storage == "super" && inferred binding.ty ->
     invalid (diagnostic at 2335 "'super' can only be referenced in a derived class.")
   Just binding ->
-    { ty: if inferred binding.ty then TAny else binding.ty
-    , errors: accessErrors env at name binding true }
+    let errors = accessErrors env at name binding true
+        -- A use before assignment is checked against the declared type.
+        -- An invalid guard cannot establish a more specific value.
+        value = if A.any (\d -> d.code == 2454) errors then binding.declared else binding.ty
+    in { ty: if inferred value then TAny else value, errors }
 
 -- Reads, writes and refinements all use the identifier's source position.
 -- A nested function can capture the binding before its initializer runs.

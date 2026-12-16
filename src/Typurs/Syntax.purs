@@ -53,6 +53,11 @@ type Mapped =
   { at :: Int, name :: String, keys :: Type, rename :: Type, renameAt :: Int, value :: Type
   , readonly :: String, optional :: String }
 
+-- Keep the source delimiters so a non-literal substitution can still
+-- produce a template literal type at checking time.
+type TemplateExpression =
+  { head :: String, tails :: Array String, values :: Array Expr, literal :: Maybe String }
+
 type TemplatePart = { ty :: Type, tail :: String }
 
 type TypeArg = { at :: Int, ty :: Type }
@@ -78,7 +83,7 @@ data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | Rea
   | AbstractClass ConstructorAccess (Array String)
 type Field = { at :: Int, numeric :: Boolean, kind :: FieldKind, name :: String, ty :: Type, optional :: Boolean }
 type Param = { at :: Int, name :: String, ty :: Type, optional :: Boolean, rest :: Boolean, pattern :: Maybe Expr }
-type Property = { at :: Int, numeric :: Boolean, name :: String, value :: Expr }
+type Property = { at :: Int, numeric :: Boolean, name :: String, computed :: Type, method :: Boolean, value :: Expr }
 
 -- A zero position denotes an inferred return type. Concise arrows have
 -- an implicit return whose expression is also the diagnostic location.
@@ -88,7 +93,7 @@ type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean, dynamicThis
 data Expr
   = Literal Int String Type
   | Identifier Int String
-  | Template Int { values :: Array Expr, literal :: Maybe String }
+  | Template Int TemplateExpression
   | ObjectLit Int (Array Property)
   | Spread Int Expr
   | ArrayLit Int (Array Expr)

@@ -105,6 +105,51 @@ const host: boolean = env.platform;`);
   for (const files of [['base.d.ts','extra.d.ts','env.mts'],['env.mts','extra.d.ts','base.d.ts']])
     verify(files, [2322,2322], ['--skipLibCheck']);
 
+  // Declaration merging extends the standard APIs. A reference local to
+  // an augmentation must resolve to the final, merged interface too.
+  put('custom.d.ts', `export {};
+interface Base {year: number}
+declare global {
+  function request(): Promise<Response>;
+  interface Response extends Base { custom: string }
+  const reply: Response;
+  interface Array<T> { nextItem(): T; }
+  interface Detail { x: number }
+}`);
+  put('detail.d.ts', 'interface Detail { y: boolean }');
+  put('merged.mts', `declare const direct: Response, items: Array<string>, detail: Detail;
+const response = await request();
+const custom: boolean = response.custom;
+const status: string = response.status;
+const code: string = direct.status;
+const message: string = reply.status;
+const date: string = response.year;
+const values = items.map(s => s.length);
+const element: string = items.nextItem();
+const invalid: number = items.nextItem();
+const yes: boolean = detail.y;
+const x: number = detail.x;`);
+  for (const files of [['detail.d.ts','custom.d.ts','merged.mts'], ['merged.mts','custom.d.ts','detail.d.ts']])
+    verify(files, Array(6).fill(2322), ['--skipLibCheck']);
+  // The host chooses the web branch of this conditional. RequestInit
+  // should include both the built-in fields and the module augmentation.
+  put('condition.d.ts', `export {};
+interface Local { agent: string }
+type Init = typeof globalThis extends { onmessage: any } ? {} : Local;
+declare global {
+  function request(settings?: RequestInit): Promise<Response>;
+  interface RequestInit extends Init { counter?: number }
+}`);
+  put('global.mts', `const yes: typeof globalThis extends {onmessage: unknown} ? true : false = true;
+const res = await request({ method: "POST", redirect: "follow", counter: 1 });
+const fail = await request({ redirect: "bad" });
+const key: number = globalThis.Math.PI;
+const prefix: string = globalThis.parseInt("10", 10);`);
+  verify(['global.mts','condition.d.ts'], [2322,2322], ['--skipLibCheck']);
+
+  put('bad.d.ts', 'declare module "./missing" { function run(): void }');
+  verify(['bad.d.ts'], [2436]);
+
   const parts = Array.from({length: 12}, (_, i) => {
     const file = 'part' + i + '.d.ts';
     put(file, 'interface Hidden { tag: ' + i + ' }\nexport {};\ndeclare global { interface Slot' + i + ' { item: Hidden } }');

@@ -64,8 +64,28 @@ duplicates key conflict items
       Just old -> state { errors = state.errors <> conflict old item }
 
 propertyErrors :: Array Property -> Array Diagnostic
-propertyErrors = duplicates _.name (\_ p ->
-  [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."])
+propertyErrors props
+  | A.length props < 2 = []
+  | otherwise = duplicates key conflict (A.filter fixed props)
+  where
+  fixed p = case p.computed of
+    TInfer -> true
+    TUnique _ _ -> true
+    TLiteral _ _ -> true
+    _ -> false
+  key p = memberKey p.name p.computed
+  label p = case p.computed of
+    TUnique _ _ -> "[" <> p.name <> "]"
+    _ -> p.name
+  conflict old p
+    | not old.method && not p.method = [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."]
+    | otherwise =
+        let mixed = old.method /= p.method
+            issue = if mixed then [diagnostic p.at 1119 "An object literal cannot have property and accessor with the same name."] else []
+            prior = case p.computed of
+              TUnique _ _ | not mixed -> []
+              _ -> [duplicate old.at (label old)]
+        in prior <> issue <> [duplicate p.at (label p)]
 
 -- A dynamic key can denote a different property on every evaluation. Only
 -- literal names and unique symbols participate in declaration conflicts.

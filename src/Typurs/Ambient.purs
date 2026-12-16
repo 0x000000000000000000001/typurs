@@ -38,7 +38,7 @@ install id merge defs parts bindings = foldl add { defs, parts } bindings
     | otherwise =
         let fragment = case Map.lookup b.name state.parts of
               Nothing -> Map.singleton id b
-              Just table -> Map.insert id b table
+              Just entries -> Map.insert id b entries
             declarations = Map.values fragment
             longest acc item = if A.length item.params > A.length acc then item.params else acc
             params = foldl longest [] declarations

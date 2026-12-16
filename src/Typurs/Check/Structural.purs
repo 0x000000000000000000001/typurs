@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (assignableWith, intersectWith) where
+module Typurs.Check.Structural (assignableWith, assignableMemberWith, intersectWith) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -11,7 +11,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypeModel
 import Typurs.Check.Template as Template
-import Typurs.Syntax (FieldKind(..), Param, TypeParam, Type(..))
+import Typurs.Syntax (Field, FieldKind(..), Param, TypeParam, Type(..))
 
 -- Pass alias resolution explicitly so conditional types can use the same
 -- structural relation as assignments while preserving their expansion path.
@@ -32,7 +32,7 @@ intersectWith resolve defs ts =
     | otherwise =
         let collect t = case resolve defs t of
               TObject fs -> Just fs
-              TIntersection nested | TNamed _ _ _ <- t -> fields (depth + 1) nested
+              TIntersection nested -> fields (depth + 1) nested
               TUnknown -> Just []
               -- An unresolved base declaration contributes no inherited
               -- fields. Its diagnostic belongs to the base reference.
@@ -75,7 +75,27 @@ inferSignature names ps result qs expected =
     _, _ -> table
 
 assignableWith :: Resolver -> Definitions -> Type -> Type -> Boolean
-assignableWith resolve initial = compareTypes initial 0 []
+assignableWith resolve initial = assignAs resolve initial Strict
+
+assignableMemberWith :: Resolver -> Definitions -> Type -> Field -> Boolean
+assignableMemberWith resolve defs actual expected =
+  assignAs resolve defs (methodTarget expected.kind) actual expected.ty
+
+data SignatureMode = Strict | Method | Callback
+
+derive instance eqSignatureMode :: Eq SignatureMode
+
+methodTarget :: FieldKind -> SignatureMode
+methodTarget = case _ of
+  MethodKey -> Method
+  ComputedMethod _ -> Method
+  ClassProperty _ _ info | info.method -> Method
+  _ -> Strict
+
+-- Under strictFunctionTypes the exception for a method belongs to the
+-- target signature. It does not propagate into nested function types.
+assignAs :: Resolver -> Definitions -> SignatureMode -> Type -> Type -> Boolean
+assignAs resolve initial = compareAs initial 0 []
   where
   primitiveMatch a b = case a, b of
     TNumber, TNumber -> true
@@ -97,7 +117,28 @@ assignableWith resolve initial = compareTypes initial 0 []
     _, TUnion ts -> A.any (retained part) ts
     _, _ -> primitiveMatch part target
 
-  compareTypes defs depth path src dst
+  -- An indexed lookup such as Handler<T>["onChange"] retains the
+  -- declaration of its signature, even through a transparent alias.
+  projectedMethod defs depth t
+    | depth >= 64 = false
+    | otherwise = case t of
+        TNamed _ name args | Just (AliasBody ps body _ _ _) <- Map.lookup name defs ->
+          projectedMethod defs (depth + 1) (substitute (instantiate ps (map _.ty args)) body)
+        TIndexed _ owner key
+          | TObject fs <- resolve defs owner, TLiteral raw _ <- resolve defs key
+          , Just f <- readField (unquote raw) fs -> methodTarget f.kind == Method
+        _ -> false
+
+  resolved defs depth path mode src dst =
+    let target = resolve defs dst
+        viaMethod = case target of
+          TFunction _ _ _ | mode == Strict && projectedMethod defs depth dst -> Method
+          _ -> mode
+    in relate defs depth path viaMethod (resolve defs src) target
+
+  compareTypes defs depth path = compareAs defs depth path Strict
+
+  compareAs defs depth path mode src dst
     | depth > 64 = false
     | otherwise = case src, dst of
         _, TInfer -> true
@@ -124,10 +165,10 @@ assignableWith resolve initial = compareTypes initial 0 []
         TIntersection parts, _ | A.any (\part -> retained part dst) parts -> true
         -- Preserve the alias identities on either side while distributing a
         -- union. Expanding one first can hide a recursive comparison.
-        TUnion ts, _ -> A.all (\t -> compareTypes defs (depth + 1) path t dst) ts
+        TUnion ts, _ -> A.all (\t -> compareAs defs (depth + 1) path mode t dst) ts
         _, TUnion ts -> case resolve defs src of
-          TUnion parts -> compareTypes defs (depth + 1) path (TUnion parts) dst
-          _ -> A.any (compareTypes defs (depth + 1) path src) ts
+          TUnion parts -> compareAs defs (depth + 1) path mode (TUnion parts) dst
+          _ -> A.any (compareAs defs (depth + 1) path mode src) ts
         -- A self-referential static signature can mention its own constructor.
         -- Compare identical queries before expanding their members recursively.
         TQuery _ x px, TQuery _ y py | x == y && px == py -> true
@@ -151,12 +192,13 @@ assignableWith resolve initial = compareTypes initial 0 []
                   in A.all respects ps
                 _ -> true
           in pair.src == pair.dst || A.elem pair path ||
-            variance && relate defs (depth + 1) seen (resolve defs src) (resolve defs dst)
-        _, _ -> relate defs (depth + 1) path (resolve defs src) (resolve defs dst)
+            variance && resolved defs (depth + 1) seen mode src dst
+        _, _ -> resolved defs (depth + 1) path mode src dst
 
-  relate defs depth path src dst =
+  relate defs depth path mode src dst =
     let check = compareTypes defs depth path
-        property actual expected = case expected.kind of
+        signature = compareAs defs depth path mode
+        property actual i expected = case expected.kind of
           IndexKey _ key ->
             let compatible f = case f.kind of
                   IndexKey _ base | indexAccepts (resolve defs key) (resolve defs base) -> check f.ty expected.ty
@@ -170,8 +212,21 @@ assignableWith resolve initial = compareTypes initial 0 []
                   ClassProperty owner "protected" _, ClassProperty other "protected" _ -> owner == other
                   _, _ -> isPublic expected && isPublic f
                 compatible f = sameField expected f && visibility f && (not f.optional || expected.optional)
-                  && check (optional f.optional f.ty) (optional expected.optional expected.ty)
-            in A.any compatible actual || expected.optional && not (A.any (sameField expected) actual)
+                  && compareAs defs depth path (methodTarget expected.kind) (optional f.optional f.ty) (optional expected.optional expected.ty)
+                -- Try the corresponding overload before exploring other
+                -- signatures. Recursive static methods often carry their
+                -- own constructor as a parameter. Match it in the same
+                -- order without assuming that either order is required.
+                sameSlot = case A.index actual i of
+                  Just f -> compatible f
+                  _ -> false
+                other j = case A.index actual j of
+                  Nothing -> false
+                  Just f -> (i /= j && compatible f) || other (j + 1)
+            in sameSlot || other 0 || expected.optional && not (A.any (sameField expected) actual)
+        properties actual expected i = case A.index expected i of
+          Nothing -> true
+          Just f -> property actual i f && properties actual expected (i + 1)
         -- Array-like interfaces combine a numeric index signature and
         -- named members such as length. Check both kinds of requirement.
         array receiver element fields =
@@ -201,12 +256,12 @@ assignableWith resolve initial = compareTypes initial 0 []
       _, TAny -> true
       _, TUnknown -> true
       TNever, _ -> true
-      TUnion ts, _ -> A.all (\t -> check t dst) ts
-      _, TUnion ts -> A.any (check src) ts
-      _, TIntersection ts -> A.all (check src) ts
+      TUnion ts, _ -> A.all (\t -> signature t dst) ts
+      _, TUnion ts -> A.any (signature src) ts
+      _, TIntersection ts -> A.all (signature src) ts
       TIntersection ts, _ -> case intersectWith resolve defs ts of
         TObject fields -> check (TObject fields) dst
-        _ -> A.any (\t -> check t dst) ts
+        _ -> A.any (\t -> signature t dst) ts
       _, TNever -> false
       TInfer, _ -> true
       TAny, _ -> true
@@ -276,7 +331,7 @@ assignableWith resolve initial = compareTypes initial 0 []
       TArray x, TReadonlyArray y -> check x y
       TReadonlyArray x, TReadonlyArray y -> check x y
       TArray x, TArray y -> check x y
-      TObject xs, TObject ys -> A.all (property xs) ys
+      TObject xs, TObject ys -> properties xs ys 0
       TFunction _ _ _, TObject ys -> A.all (\f -> if isCall f then check src f.ty else f.optional) ys
       TObject xs, TFunction _ _ _ -> A.any (\f -> isCall f && check f.ty dst) xs
       TArray x, TObject ys -> array src x ys
@@ -305,7 +360,7 @@ assignableWith resolve initial = compareTypes initial 0 []
               Nothing -> true
               Just t -> inferred p.constraint || compareTypes scoped depth path t (substitute table p.constraint)
             source = substitute table (TFunction [] ps result)
-        in A.all allowed names && compareTypes scoped depth path source (TFunction [] args returns)
+        in A.all allowed names && compareAs scoped depth path mode source (TFunction [] args returns)
       TFunction _ raw result, TFunction _ other expected ->
         let ps = runtimeParameters raw
             qs = runtimeParameters other
@@ -313,15 +368,31 @@ assignableWith resolve initial = compareTypes initial 0 []
             argument p = case Library.restType p of
               Just element -> element
               Nothing -> optional p.optional p.ty
+            -- A callback receives values produced by the method, so the
+            -- callback's inputs vary covariantly with the enclosing type.
+            -- Only its return may still be compared in either direction.
+            callback d ty
+              | d >= 64 = false
+              | otherwise = case ty of
+                  TFunction _ _ (TPredicate _ _ _ _ _) -> false
+                  TFunction _ _ _ -> true
+                  TNamed _ n _ | Just (AliasBody _ body _ _ _) <- Map.lookup n defs -> callback (d + 1) body
+                  TUnion [one, TUndefined] -> callback (d + 1) one
+                  TUnion [TUndefined, one] -> callback (d + 1) one
+                  _ -> false
+            parameter q p
+              | mode /= Method = check q p
+              | callback depth q && callback depth p = compareAs defs depth path Callback q p
+              | otherwise = check p q || check q p
             accepts i q = case A.index ps i of
-              Just p -> check (argument q) (argument p)
+              Just p -> parameter (argument q) (argument p)
               Nothing -> case rest of
-                Just item -> check (argument q) item
+                Just item -> parameter (argument q) item
                 Nothing -> true
             -- A variadic target continues past its last written parameter.
             -- Compare each remaining source slot with that element type.
             tail = case A.last qs >>= Library.restType of
-              Just item -> A.all (\p -> check item (argument p)) (A.drop (A.length qs) ps)
+              Just item -> A.all (\p -> parameter item (argument p)) (A.drop (A.length qs) ps)
               Nothing -> required ps <= A.length qs
         in tail && A.all identity (A.mapWithIndex accepts qs)
           && (case result, expected of
@@ -330,5 +401,5 @@ assignableWith resolve initial = compareTypes initial 0 []
                   a == b && (n == "this") == (m == "this") && i == j &&
                     (inferred y || not (inferred x) && check x y)
                 _, TPredicate _ _ _ assertion _ -> assertion
-                _, _ -> check (returnValue result) expected)
+                _, _ -> check (returnValue result) expected || mode == Callback && check expected (returnValue result))
       _, _ -> false

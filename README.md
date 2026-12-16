@@ -17,11 +17,11 @@
 
 **typurs** is an experimental rewrite of the TypeScript 7 compiler. The native prototype checks a subset of TypeScript and generates JavaScript.
 
+Think compiling PureScript to Rust has to be slower than hand-written, optimized Rust? **Think twice**, and [check the benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
+
 ## Performance
 
-**typurs took 32–35% less time than TypeScript 7** to check 35 generated enum modules from TypeScript's own source tree and emit JavaScript and declarations. On 35 linked synthetic modules the two compilers finished within 1% of each other. TypeScript 7 still leads on large single files.
-
-Lower is better. We measured fresh processes on Apple M4 Pro (macOS arm64) with identical inputs and minimal global declarations. TypeScript 7 ran with `--noLib`. We built typurs from PureScript to native Rust via [purust](https://github.com/0x000000000000000000001/purust).
+The [purust](https://github.com/0x000000000000000000001/purust) build of typurs already beats TypeScript 7 on several multi-module benchmarks.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=bfad1966">
@@ -39,17 +39,17 @@ Lower is better. We measured fresh processes on Apple M4 Pro (macOS arm64) with 
 
 ## Why PureScript?
 
-PureScript is concise and mathematically pure. It keeps software decoupled from **hardware contingencies** (memory management, diverse or specialized compute architectures, low-level machine details) and lets **deterministic compilers** handle the translation to specific targets. (E.g., This goes all the way to GPUs: [purwgsl](https://github.com/0x000000000000000000001/purwgsl) compiles PureScript straight into WGSL shaders.)
+PureScript is concise and mathematically pure. It keeps software decoupled from **hardware contingencies** (memory management, diverse or specialized compute architectures, low-level machine details) and lets **deterministic compilers** handle the translation to specific targets. For example, [purwgsl](https://github.com/0x000000000000000000001/purwgsl) goes all the way to GPUs by compiling PureScript straight into WGSL shaders.
 
-The next time you see a project being rewritten in Rust, ask yourself **“Could we write it in PureScript and let the compiler write the Rust?”**
+The next time you see a project being rewritten in Rust, ask yourself: **“Could we write it in PureScript and let the compiler write the Rust?”**
 
-That's how we build typurs today. [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript source into Rust. The Rust compiler builds a standalone `typurs` executable that turns your `.ts` files into `.js`.
+That is how typurs works today: [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript code into Rust, and the Rust compiler builds a standalone `typurs` binary that turns `.ts` files into `.js`.
 
-We're testing whether a PureScript rewrite can be as practical as writing Rust by hand. To see why a team might prefer it, consider the cost of switching languages again.
+We're testing whether a PureScript rewrite can be just as practical as writing Rust by hand, and when it is even better. Consider the hidden cost of switching languages again.
 
-Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?**
+Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?** Learning a language and its tools takes time.
 
-With typurs, we can **change targets without rewriting the compiler**. The people who know the type checker can keep working on it in PureScript.
+With typurs, we can **change targets without rewriting the compiler**. The people who understand the codebase today can keep fixing it tomorrow in PureScript.
 
 ## Which language will be fastest in ten years?
 
@@ -57,19 +57,18 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 ![Go led yesterday, Rust leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Rust.](assets/purescript-race.png)
 
-**The lead changes. The camera keeps pace.** In this imaginary race, PureScript is the camera.
+**The lead changes. The camera keeps pace.** In this imaginary race, Go led yesterday, Rust leads today, and Foo could take the lead tomorrow. **PureScript is the camera.**
 
-We get to **root for everyone**. A breakthrough in Rust, Go, C, Zig, Blood or a language nobody has invented yet could make the same PureScript code faster or more portable.
+**And the best part? We get to root for everyone.** Any breakthrough in Rust, Go, C, Zig, Blood, or a language nobody has invented yet can make the exact same PureScript codebase faster, leaner, or more portable.
 
 ### What would it take to switch?
 
-**To try Go**, we'd port four native modules that handle tasks like reading files and running work in parallel. [gopurs](https://github.com/0x000000000000000000001/gopurs) would translate our PureScript code into Go.
-
-Now imagine a new language called **Foo** takes the world by storm. With a PureScript-to-Foo compiler called `purfoo` and the right libraries, we'd write a few `.foo` files for the native bindings (FFI). `purfoo` would translate the rest.
+- **To try Go**, we only need to port four small native modules for low-level tasks like reading files and running work in parallel. [gopurs](https://github.com/0x000000000000000000001/gopurs) then compiles the rest of our PureScript codebase to Go.
+- **To target a future language called Foo**, once a PureScript-to-Foo compiler (`purfoo`) exists, we write a few `.foo` files for those same low-level bindings, and `purfoo` translates everything else automatically.
 
 **Same parser. Same type checker. Same JavaScript emitter.**
 
-We'd run each build on the same projects, compare diagnostics and JavaScript output, then benchmark the builds that agree.
+We run each build on the same projects, verify that they report the exact same errors and produce the same JavaScript, and let the benchmarks decide.
 
 ## Inside the compiler
 

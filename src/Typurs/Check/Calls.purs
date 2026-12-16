@@ -7,6 +7,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.Async as Async
 import Typurs.Check.Library as Library
+import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Relation (Use(..), assignable, intersect, mismatch)
 import Typurs.Check.Scope (Typed)
 import Typurs.Check.Validation (argumentErrors, typeErrors)
@@ -189,6 +190,9 @@ inferArguments defs evaluate names params args =
         ObjectLit _ _ -> true
         _ -> false
       defer i arg = case arg, A.index params i of
+        Template _ _, Just p | TNamed _ n [] <- p.ty, Just v <- A.find (\item -> item.name == n) names
+          , v.modifier == "const" || Interpolation.stringConstraint defs v.constraint ->
+              Just (evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" [])))
         _, Just p | literal arg && constParam p ->
           let candidate = evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" []))
               bound = case p.ty of
@@ -339,6 +343,7 @@ overload defs evaluate at signatures explicit source args =
       cache table arg = case arg of
         ObjectLit _ _ -> table
         ArrayLit _ _ -> table
+        Template _ _ -> table
         Arrow _ _ _ _ _ _ -> table
         Spread _ _ -> table
         _ -> Map.insert (first arg) (evaluate TInfer arg) table
@@ -732,7 +737,10 @@ applyCall defs evaluate at fn explicit source args =
             in case A.index inferTypes i of
               Nothing -> (evaluate target arg).errors
               Just r -> case arg of
-                ObjectLit _ _ | not (assignable defs r.ty target) -> (evaluate target arg).errors
+                -- Generic inference uses the unconstrained literal. Check
+                -- it as a fresh literal against the instantiated parameter
+                -- so excess keys and context-dependent fields are visible.
+                ObjectLit _ _ -> (evaluate target arg).errors
                 _ -> r.errors <> mismatch defs Argument (first arg) r.ty target
           -- TypeScript selects the first incompatible argument, but other
           -- arguments can still contain independent errors such as TS2304.

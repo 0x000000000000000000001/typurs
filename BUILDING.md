@@ -88,6 +88,9 @@ and [measurements](bench/RESULTS.md).
   JSONC configurations with `files`, `include`, `exclude` and relative
   `extends` chains. Project mode recognizes a subset of compiler options,
   including `noUncheckedIndexedAccess` for array and dictionary reads.
+  The CLI and project files accept `types` and `typeRoots`. Leading
+  [triple-slash directives](src/Typurs/Directives.purs) can reference files
+  by path or request packages by name. Library directives remain unsupported.
 - The [resolver](src/Typurs/ModuleResolution.purs) looks up relative ESM
   imports, package declarations in `node_modules`, `types`, `typings`,
   `main`, some conditional and wildcard `exports`, and scoped `@types`.
@@ -105,7 +108,10 @@ and [measurements](bench/RESULTS.md).
   indexed access types and a subset of utility types. The parser and checker
   also cover async functions, promises, optional chains, destructuring,
   spreads, labelled and variadic tuples, const assertions, abstract classes,
-  index signatures, accessors and ECMAScript private names.
+  index signatures, accessors and ECMAScript private names. Computed keys
+  in object literals accept literals, identifiers and qualified names.
+  The checker distinguishes method parameters from parameters of
+  function-valued properties when checking assignments and overrides.
 - [Conditional types](src/Typurs/Check/Conditional.purs) support union
   distribution and `infer` in common array, tuple, template and function
   patterns. [Mapped types](src/Typurs/Check/Mapped.purs) cover key remapping
@@ -114,9 +120,10 @@ and [measurements](bench/RESULTS.md).
   `const` type parameters and basic variance annotations. Inference for
   recursive and overloaded signatures is incomplete. Large template products
   remain symbolic beyond 4,096 combinations.
-- [Ambient namespaces](src/Typurs/Namespaces.purs) include dotted and
-  reopened declarations, qualified aliases in declaration files and some
-  global augmentations. Under `skipLibCheck` the compiler parses declaration
+- [Ambient modules](src/Typurs/Ambient.purs) support quoted names and
+  wildcard imports. [Namespaces](src/Typurs/Namespaces.purs) can reopen
+  across files. The checker merges global interface declarations with
+  selected built-in interfaces. Under `skipLibCheck` it parses declaration
   files and binds their exported signatures, literal values and classes
   without validating every type. A syntax error in a declaration file still
   fails the build. Cross-file merging and declaration cycle resolution

@@ -9,7 +9,7 @@ import Data.Maybe (Maybe(..), isJust)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
 import Typurs.Check.ClassShape (abstractNames)
-import Typurs.Check.Relation (assignable, intersect)
+import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Scope (Context, Typed, invalid, ok)
 import Typurs.Check.Types
 import Typurs.Syntax (FieldKind(..), Expr(..), Type(..))
@@ -285,8 +285,8 @@ member env strict at obj root name =
             Nothing -> ok (union (map _.ty results))
             Just d | privateId && A.length errors == A.length results && A.all (\e -> e.message == d.message) errors -> invalid d
             _ -> error
-        TIntersection ts -> case intersect defs ts of
-          TObject fs -> access (depth + 1) (TObject fs)
+        TIntersection ts -> case fieldsOf defs ty of
+          Just fs -> access (depth + 1) (TObject fs)
           _ | not privateId, Just t <- project (resolve defs) (TIntersection ts) (TLiteral (show name) TString) -> ok t
           _ -> error
         receiver -> case Library.member receiver name of

@@ -5,6 +5,8 @@ import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Typurs.Check.Bindings (propertyErrors)
+import Typurs.Check.ObjectKeys as ObjectKeys
+import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Relation (fieldsOf)
 import Typurs.Check.Scope (Context, Typed, ok)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
@@ -39,17 +41,20 @@ constant env infer at expr =
   where
   visit :: Expr -> Typed
   visit = case _ of
-    ObjectLit _ props ->
-      let property p =
+    Template _ template -> Interpolation.evaluate env infer true template
+    ObjectLit _ raw ->
+      let keys = ObjectKeys.prepare env.defs raw
+          props = keys.props
+          property p =
             let value = visit p.value
-            in { field: { at: p.at, numeric: p.numeric, kind: ReadonlyKey, name: p.name, optional: false, ty: value.ty }
+            in { field: { at: p.at, numeric: p.numeric, kind: ObjectKeys.kind p, name: p.name, optional: false, ty: value.ty }
                , errors: value.errors }
           result = objectLiteral env.defs visit property props
           readonly = copyReadonly true
           ty = case result.ty of
             TObject fs -> TObject (map readonly fs)
             _ -> result.ty
-      in { ty, errors: propertyErrors (A.filter (not <<< isSpread <<< _.value) props) <> result.errors }
+      in { ty, errors: keys.errors <> propertyErrors (A.filter (not <<< isSpread <<< _.value) props) <> result.errors }
     ArrayLit _ xs ->
       let part = case _ of
             Spread _ value ->

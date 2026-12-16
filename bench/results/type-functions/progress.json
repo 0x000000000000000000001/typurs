@@ -1,0 +1,44 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6eecb02d1221c8bf372c708d425232499f47ab5d72f9739ac9fa655dbd7ef2cc"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "703d3d192d9c62feb73728718fd0207df1c1404356e19ac5b8279203675f3a61"
+  },
+  "gained": 377,
+  "lost": 0,
+  "transitions": {
+    "differentDiagnostics -> agreement": 201,
+    "falseReject -> agreement": 175,
+    "differentDiagnostics -> falseAccept": 21,
+    "falseAccept -> agreement": 1
+  },
+  "regressions": [],
+  "newFalseAccepts": [
+    "compiler/checkInheritedProperty.ts",
+    "compiler/checkInheritedProperty_promoted.ts",
+    "compiler/circularReferenceInReturnType2.ts",
+    "compiler/conditionalDoesntLeakUninstantiatedTypeParameter.ts",
+    "compiler/excessivelyLargeTupleSpread.ts",
+    "compiler/infiniteRecursionDestructuringLoop.ts",
+    "compiler/mappedTypeAsStringTemplate.ts",
+    "compiler/recursiveBaseCheck.ts",
+    "compiler/relationComplexityError.ts",
+    "compiler/reverseMappedTypeContextualTypeNotCircular.ts",
+    "compiler/templateLiteralTypeTooComplex.ts",
+    "compiler/typePredicateInLoop.ts",
+    "compiler/unparenthesizedConstructorTypeInUnionOrIntersection.ts",
+    "conformance/classes/members/privateNames/privateNameCircularReference.ts",
+    "conformance/classes/propertyMemberDeclarations/propertyNamedConstructor.ts",
+    "conformance/es2019/globalThisGlobalExportAsGlobal.ts",
+    "conformance/es6/Symbols/symbolProperty32.ts",
+    "conformance/es6/Symbols/symbolType11.ts",
+    "conformance/es6/for-ofStatements/for-of22.ts",
+    "conformance/es6/for-ofStatements/for-of30.ts",
+    "conformance/types/spread/objectSpreadIndexSignature.ts"
+  ]
+}

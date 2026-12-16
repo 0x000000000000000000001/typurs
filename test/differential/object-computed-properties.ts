@@ -1,0 +1,10 @@
+const key = Symbol();
+const tag = "x";
+const obj = { [key]: 1, [tag]: "ok" } as const;
+const a: string = obj[key];
+const b: number = obj.x;
+const dup = { [key]: 1, [key]: 2 };
+const dupString = { [tag]: "x", x: 1 };
+const invalid = { [true]: 1, [missing]: 2 };
+const wrong: { [key]: string } = { [key]: 1 };
+const ctx: { [key](n: number): string } = { [key](n) { return "ok"; } };

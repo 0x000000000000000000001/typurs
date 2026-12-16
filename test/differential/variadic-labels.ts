@@ -1,0 +1,15 @@
+declare const nums: number[];
+declare const texts: string[];
+declare const data: readonly [id:number, label:string];
+declare const input: readonly [number, boolean];
+const impossible: [number, ...number[]] = [...nums, 1];
+const possible: [number, ...number[]] = [1, ...nums];
+const more: [number, ...string[]] = [2, "wrong", 3];
+const nope: [number, ...string[]] = [true, ...texts];
+const wrongTail: [number, string] = [...input];
+const ok: [number, string] = [...data];
+const bad: [number, ...number[]] = [...data];
+const x: [number, ...number[]] = [...texts, 1];
+declare const mixed: [...number[], string];
+const y: [number, ...string[]] = mixed;
+const z: [...number[], string] = [1, ...nums, "end"];

@@ -42,5 +42,6 @@ for (const [name, compiler] of Object.entries(pair)) {
 const matches = isDeepStrictEqual(results.typurs, results.tsc);
 console.log(JSON.stringify({ revision, binaries: sources, manifest,
   command: '--noEmit --project tsconfig.json', matches,
+  diagnostics: { tsc: results.tsc.diagnostics, typurs: results.typurs.diagnostics },
   tsc: summarize(results.tsc), typurs: summarize(results.typurs) }, null, 2));
 if (!matches) process.exitCode = 1;

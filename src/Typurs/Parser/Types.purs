@@ -537,7 +537,7 @@ bindingPattern expression storage c = case unit of
                      else defaulted false target
                 else if keyword (token cur) || kind cur == "string" || kind cur == "number" then missing cur
                 else defaulted false cur
-    in done { at: index cur, numeric: kind cur == "number", name: propertyName cur, value: value.node } value.rest
+    in done { at: index cur, numeric: kind cur == "number", name: propertyName cur, computed: TInfer, method: false, value: value.node } value.rest
   defaulted spread cur =
     let lhs = bindingPattern expression storage cur
         eq = lhs.rest

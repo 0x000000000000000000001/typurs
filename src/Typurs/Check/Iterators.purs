@@ -1,5 +1,5 @@
 module Typurs.Check.Iterators
-  ( names, generic, parameters, application, symbolConstructor, key, method, resultElement ) where
+  ( names, generic, parameters, application, symbolConstructor, symbol, key, method, resultElement ) where
 
 import Prelude
 import Data.Array as A

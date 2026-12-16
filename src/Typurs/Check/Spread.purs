@@ -1,11 +1,12 @@
-module Typurs.Check.Spread (isSpread, iterable, iterableType, objectLiteral, objectFields, withoutUndefined) where
+module Typurs.Check.Spread (isSpread, tupleLiteral, iterable, iterableType, objectLiteral, objectFields, withoutUndefined) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
+import Data.Map as Map
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
-import Typurs.Check.Relation (fieldsOf)
+import Typurs.Check.Relation (Use(..), fieldsOf, mismatch)
 import Typurs.Check.Scope (Context, Typed, invalid, ok)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type(..))
@@ -13,6 +14,56 @@ import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type
 isSpread :: Expr -> Boolean
 isSpread (Spread _ _) = true
 isSpread _ = false
+
+-- Preserve fixed positions when expanding a spread in tuple context.
+-- A spread with unknown length introduces a rest slot, leaving any suffix
+-- after it available to the structural tuple relation.
+tupleLiteral :: Context -> (Expr -> Typed) -> (Type -> Expr -> Typed) -> Boolean -> Array Type -> Array Expr -> Typed
+tupleLiteral env infer check readonly expected values =
+  let prefix = A.takeWhile (not <<< restSlot) expected
+      step state value =
+        let position = A.length state.slots
+            target = if state.variable then Nothing else A.index prefix position
+            append slots variable errors =
+              { slots: state.slots <> slots, variable: state.variable || variable, errors: state.errors <> errors }
+        in case value of
+          Spread at operand ->
+            let raw = infer operand
+                element = iterable env (first operand) raw.ty
+                slots = case apparent env.defs raw.ty of
+                  TTuple _ items -> items
+                  _ -> [TSlot at "" false true (TArray element.ty)]
+                errors = raw.errors <> element.errors
+                firstError = case target, A.head slots of
+                  Just t, Just x | not (restSlot x && A.length values == 1) && A.null errors && not (A.null (mismatch env.defs Assignment at (slotType x) (slotType t))) ->
+                    mismatch env.defs Assignment at element.ty (slotType t)
+                  _, _ -> []
+            in append slots (A.any restSlot slots) (errors <> firstError)
+          _ ->
+            let checked = case target of
+                  Nothing -> infer value
+                  Just t -> check (slotType t) value
+            in append [checked.ty] false checked.errors
+      result = foldl step { slots: [], variable: false, errors: [] } values
+      -- Once a dynamic spread occurs, a fixed position in the target can
+      -- be filled by any element from the remaining source expressions.
+      uncertain = case A.findIndex restSlot result.slots of
+        Just start | start < A.length prefix && A.length values > 1 && A.null result.errors ->
+          let suffix = union (map (widen <<< slotType) (A.drop start result.slots))
+              checkPosition i t = case A.index values (start + i) of
+                Just e -> mismatch env.defs Assignment (first e) suffix (slotType t)
+                Nothing -> []
+          in A.concat (A.mapWithIndex checkPosition (A.drop start prefix))
+        _ -> []
+      normalized = case A.findIndex restSlot result.slots, A.findLastIndex restSlot result.slots of
+        Just left, Just right | left /= right ->
+          let middle = union (map (widen <<< slotType) (A.slice left (right + 1) result.slots))
+          in A.take left result.slots <> [TSlot (-1) "" false true (TArray middle)] <> A.drop (right + 1) result.slots
+        _, _ -> result.slots
+      ty = case normalized of
+        [TSlot _ _ _ true array] -> array
+        slots -> TTuple readonly slots
+  in { ty, errors: result.errors <> uncertain }
 
 iterable :: Context -> Int -> Type -> Typed
 iterable env = iterableType env.defs
@@ -22,6 +73,7 @@ iterableType defs at ty = case widen (apparent defs ty) of
   TTuple _ ts -> ok (tupleElement ts)
   TReadonlyArray t -> ok t
   TArray t -> ok t
+  TIntersection ts | Just member <- A.find isArray ts -> iterableType defs at member
   TString -> ok TString
   TAny -> ok TAny
   TNever -> ok TNever
@@ -30,6 +82,12 @@ iterableType defs at ty = case widen (apparent defs ty) of
     let values = map (iterableType defs at) ts
     in { ty: union (map _.ty values), errors: A.concatMap _.errors values }
   _ -> invalid (diagnostic at 2488 ("Type '" <> describeType ty <> "' must have a '[Symbol.iterator]()' method that returns an iterator."))
+
+  where
+  isArray (TArray _) = true
+  isArray (TReadonlyArray _) = true
+  isArray (TTuple _ _) = true
+  isArray _ = false
 
 iteratorElement :: Definitions -> Array Field -> Maybe Type
 iteratorElement defs fs = do
@@ -89,6 +147,7 @@ objectFields defs ty = case apparent defs ty of
   t -> map (A.filter copyable) (fieldsOf defs t)
   where
   copyable f = case f.kind of
+    ComputedKey _ _ -> true
     IndexKey _ _ -> true
     MethodKey -> false
     _ -> isNamed f && isPublic f
@@ -133,7 +192,12 @@ objectLiteral defs infer property props =
       step state p = case p.value of
         Spread at operand ->
           let value = infer operand
-              next = state { errors = state.errors <> value.errors }
+              -- Spreading a type parameter retains the caller's additional
+              -- properties, even if its constraint lists none of them.
+              bases = case value.ty of
+                TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> A.snoc state.bases value.ty
+                _ -> state.bases
+              next = state { errors = state.errors <> value.errors, bases = bases }
           in if isAny (resolve defs value.ty) then next { dynamic = true }
              else case objectFields defs value.ty of
                Just fields -> mergeSpread next value.ty fields
@@ -143,6 +207,9 @@ objectLiteral defs infer property props =
               updated = add false (state { errors = state.errors <> part.errors, explicit = A.snoc state.explicit p.at }) part.field
               update fs = (add false (state { fields = fs }) part.field).fields
           in updated { cases = map update state.cases }
-      result = foldl step { fields: [], cases: [], errors: [], explicit: [], dynamic: false } props
-      ty = if result.dynamic then TAny else if A.null result.cases then TObject result.fields else union (map TObject result.cases)
+      result = foldl step { fields: [], cases: [], errors: [], explicit: [], dynamic: false, bases: [] } props
+      shape = if A.null result.cases then TObject result.fields else union (map TObject result.cases)
+      ty | result.dynamic = TAny
+         | A.null result.bases = shape
+         | otherwise = TIntersection (A.snoc result.bases shape)
   in { ty, errors: result.errors }

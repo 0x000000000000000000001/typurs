@@ -6,7 +6,7 @@ import Data.Foldable (foldl)
 import Data.List (List(..))
 import Data.List as List
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), Replacement(..), replaceAll)
+import Data.String (Pattern(..), Replacement(..), joinWith, replaceAll)
 import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
 import Typurs.Parser.EnumConstant (EnumValue(..), decimal, literal, parseNumber)
@@ -188,7 +188,7 @@ atom c = case unit of
   literal ty = done (Literal (index c) (token c) ty) (next c)
 
 template :: Cursor -> Parsed Expr
-template start = loop [] (Just (chunk start 2)) (next start)
+template start = loop [] [] (Just (chunk start 2)) (next start)
   where
   -- Preserve the source for emission. If every substitution is itself a
   -- string or numeric literal, comparisons can use the exact cooked value.
@@ -202,17 +202,19 @@ template start = loop [] (Just (chunk start 2)) (next start)
     Literal _ value TNumber -> map decimal (parseNumber value)
     Unary _ "-" (Literal _ value TNumber) -> map (decimal <<< negate) (parseNumber value)
     _ -> Nothing
-  loop acc cooked c =
+  loop acc tails cooked c =
     let expr = expression c
         more = A.snoc acc expr.node
+        nextTails = A.snoc tails (token expr.rest)
         append trim = do
           prefixText <- cooked
           value <- substitution expr.node
           pure (prefixText <> value <> chunk expr.rest trim)
-        templateValue cookedText = Template (index start) { values: more, literal: map (literal <<< Text) cookedText }
+        templateValue cookedText = Template (index start)
+          { head: token start, tails: nextTails, values: more, literal: map (literal <<< Text) cookedText }
     in case kind expr.rest of
       "templateTail" -> done (templateValue (append 1)) (next expr.rest)
-      "templateMiddle" | not (failed expr.rest) -> loop more (append 2) (next expr.rest)
+      "templateMiddle" | not (failed expr.rest) -> loop more nextTails (append 2) (next expr.rest)
       _ -> done (templateValue Nothing) (problem 1005 "'}' expected." expr.rest)
 
 functionExpression :: Boolean -> Int -> Cursor -> Parsed Expr
@@ -235,17 +237,28 @@ argument c = expression c
 property :: Cursor -> Parsed Property
 property c | token c == "..." =
   let value = argument c
-  in done { at: index c, numeric: false, name: "", value: value.node } value.rest
+  in done { at: index c, numeric: false, name: "", computed: TInfer, method: false, value: value.node } value.rest
 property start =
   let async = token start == "async" && not (lineBreak (next start)) &&
-        A.elem (kind (next start)) ["identifier", "number", "string"] && A.elem (peek (next start)) ["(", "<"]
+        (peek start == "[" || A.elem (kind (next start)) ["identifier", "number", "string"] && A.elem (peek (next start)) ["(", "<"])
       c = publicKey (if async then next start else start)
-      key = propertyName c
-      a = if kind c == "number" || kind c == "string" then next c else name c
+      computed = if token c == "[" then computedKey (next c) else done TInfer c
+      key = case computed.node of
+        TQuery _ root path -> joinWith "." (A.cons root path)
+        TLiteral _ _ -> propertyName (next c)
+        _ -> propertyName c
+      query = case computed.node of
+        TQuery _ _ _ -> computed.node
+        _ -> TInfer
+      numeric = case computed.node of
+        TLiteral _ TNumber -> true
+        _ -> kind c == "number"
+      a = if token c == "[" then computed.rest else if kind c == "number" || kind c == "string" then next c else name c
+      method = token a == "(" || token a == "<"
       value = if token a == ":" then expression (next a)
-              else if token a == "(" || token a == "<" then functionExpression async (index c) a
+              else if method then functionExpression async (index c) a
               else done (Identifier (index c) key) (if kind c == "identifier" then Names.reference c else expect ":" a)
-  in done { at: (index c), name: key, numeric: kind c == "number", value: value.node } value.rest
+  in done { at: index c, name: key, numeric, computed: query, method, value: value.node } value.rest
 
 postfix :: Int -> Parsed Expr -> Parsed Expr
 postfix start = continue false
@@ -326,7 +339,8 @@ statementList nested inFunction clause start = loop Nil false start
   more reported acc storage exported comma =
     let id = next comma
         p = declarator storage id
-        after = if exported then exportNames p.node (token id) p.rest else p.rest
+        rest = if A.elem storage ["ambient", "ambient-let", "ambient-var"] then erase comma p.rest else p.rest
+        after = if exported then exportNames p.node (token id) rest else rest
         nodes = Cons p.node acc
     in if token after == "," && not (failed after) then more reported nodes storage exported after
        else loop nodes reported after
@@ -391,7 +405,7 @@ declaration inFunction start c = case token c of
   "abstract" | peek c == "class" && not (lineBreak (next c)) ->
     classDecl (statements true true) expression (history c).declarationFile start c
   "class" -> classDecl (statements true true) expression false start c
-  "declare" ->
+  "declare" | not (lineBreak (next c)) ->
     let scope flag (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = flag })
         result = ambient start (scope true (next c))
     in done result.node (scope (history c).declarationFile result.rest)

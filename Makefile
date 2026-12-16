@@ -40,6 +40,7 @@ test: typecheck build
 	node test/predicates.mjs
 	node test/type-functions.mjs
 	node test/namespaces.mjs
+	node test/ambient.mjs
 	node test/abstract.mjs
 	node test/control-flow.mjs
 	$(PURUST) --spago-test --output output/test --dev --main ScannerTest -o bin/scanner-test.new
@@ -71,6 +72,7 @@ compare: build reference
 	node test/predicates.mjs tools/.cache/tsc
 	node test/type-functions.mjs tools/.cache/tsc
 	node test/namespaces.mjs tools/.cache/tsc
+	node test/ambient.mjs tools/.cache/tsc
 	node test/abstract.mjs tools/.cache/tsc
 	node test/control-flow.mjs tools/.cache/tsc
 	node test/regexp.mjs tools/.cache/tsc

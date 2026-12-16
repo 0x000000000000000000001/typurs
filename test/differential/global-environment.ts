@@ -1,0 +1,9 @@
+type Browser = typeof globalThis extends { onmessage: unknown, fetch: unknown } ? true : false;
+const browser: Browser = true;
+const pi: number = globalThis.Math.PI;
+const prefix: string = globalThis.parseInt("10", 10);
+const matches = "abc".match(/([a-z]+)/);
+const [, part] = matches ?? [];
+const wrong: number = part;
+const position: number = "hello".search(/h/);
+const invalid = "abc".match(123);

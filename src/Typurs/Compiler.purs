@@ -26,7 +26,7 @@ import Typurs.Parser.Modules (resolutionMode)
 import Typurs.Options (Options)
 import Typurs.Parallel (Batch, Output, parallelism, traceWorkers, tryParallel)
 import Typurs.Parser (parse)
-import Typurs.Parser.Cursor (Cursor, Dependency, History, Namespace, history)
+import Typurs.Parser.Cursor (Cursor, Dependency, History, Namespace(..), history)
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
 import Typurs.Syntax (Diagnostic)
@@ -180,7 +180,8 @@ load opts external stack cache file = do
             privateModule = A.null names && List.null (history p.rest).clauses
         refs <- foldM (reference opts external (A.cons key stack) file key) { cache: reserved, errors: [] } (references s)
         imported <- foldM (dependency opts external (A.cons key stack) file s mode) { cache: refs.cache, errors: [], bindings: [], edges: [] } deps
-        imports <- foldM (publishAmbient opts external (A.cons key stack) file key s mode p.rest allDeps) imported spaces.external
+        let script = declarationFile && privateModule && List.null deps && CU.takeRight 5 key == ".d.ts"
+        imports <- foldM (publishAmbient opts external script (A.cons key stack) file key s mode p.rest allDeps) imported spaces.external
         -- Declaration files are always parsed. Under skipLibCheck bind
         -- their exports without validating every type in the library.
         let skipLib = declarationFile && opts.skipLibCheck
@@ -191,7 +192,6 @@ load opts external stack cache file = do
             skipCheck = opts.noCheck && not (opts.declaration && not opts.noEmit)
             pass = if skipLib then Declarations else Check
             queries = (history p.rest).queries
-            script = declarationFile && privateModule && List.null deps && CU.takeRight 5 key == ".d.ts"
             known = imports.cache.ambient
             earlier = if Map.isEmpty known then [] else A.concat (A.fromFoldable (Map.values (Map.delete key known)))
             extra = Namespaces.augmentations pass key imports.cache.shared queries opts.noUncheckedIndexedAccess
@@ -251,28 +251,45 @@ load opts external stack cache file = do
             deferred = if changed && not (List.null spaces.external) then Set.insert key prior else prior
         pure (imports.cache { shared = installed.defs, fragments = installed.parts, ambient = ambient, deferred = deferred, graph = Map.insert key { output, info } imports.cache.graph })
 
-publishAmbient :: Options -> Boolean -> Array String -> String -> String -> S.Stream -> Mode -> Cursor ->
+publishAmbient :: Options -> Boolean -> Boolean -> Array String -> String -> String -> S.Stream -> Mode -> Cursor ->
   List.List Dependency -> Imports -> Namespace -> Effect Imports
-publishAmbient opts external stack file key s mode cursor allDeps state item = do
-  let deps = List.filter (Ambient.inside item) allDeps
-      skip = opts.skipLibCheck && isDeclaration file
-      pass = if skip then Declarations else Check
-  imported <- foldM (dependency opts external stack file s mode)
-    { cache: state.cache, errors: [], bindings: [], edges: [] } deps
-  let cache = imported.cache
-      outer = A.concat (A.fromFoldable (Map.values cache.ambient)) <> state.bindings
-      result = Ambient.bind pass (not skip && not opts.noCheck) opts.noUncheckedIndexedAccess key
-        cache.shared cursor item outer imported.bindings imported.edges
-      registry = Ambient.register result.name result.id result.surface cache.registry
-      retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
-      split = A.partition _.typeOnly result.globals
-      base = A.foldl retain cache.shared result.surface.definitions
-      installed = Ambient.install result.id result.merge base cache.fragments split.yes
-      ambient = if A.null result.globals then cache.ambient else Map.insert result.id split.no cache.ambient
-      deferred = if Map.member result.name cache.registry || not (Map.isEmpty cache.seed) then cache.deferred
-                 else Set.union cache.deferred (Map.keys cache.graph)
-      updated = cache { shared = installed.defs, fragments = installed.parts, registry = registry, ambient = ambient, deferred = deferred }
-  pure (state { cache = updated, errors = state.errors <> imported.errors <> result.errors })
+publishAmbient opts external script stack file key s mode cursor allDeps state item@(Namespace n) = do
+  let name = CU.drop 8 n.name
+      prior (Namespace other) = other.name == n.name && other.at < n.at
+      repeated = any prior (history cursor).namespaces
+      relative = A.any (\prefix -> CU.take (CU.length prefix) name == prefix) ["./", "../", ".\\", "..\\", "/"]
+      invalid code message =
+        if repeated || opts.noCheck || (opts.skipLibCheck && isDeclaration file) then pure state else
+          pure (state { errors = A.snoc state.errors { at: n.at, code, message } })
+  -- In an external module this is an augmentation, which cannot create
+  -- a new top-level module. In a script the name must be non-relative.
+  target <- if script || Map.member name state.cache.registry then pure (Just name)
+            else resolveFile opts mode file name
+  case target of
+    Nothing -> invalid 2664 ("Invalid module name in augmentation, module '" <> name <> "' cannot be found.")
+    _ | script && relative -> invalid 2436 "Ambient module declaration cannot specify relative module name."
+    _ -> publish
+  where
+  publish = do
+    let deps = List.filter (Ambient.inside item) allDeps
+        skip = opts.skipLibCheck && isDeclaration file
+        pass = if skip then Declarations else Check
+    imported <- foldM (dependency opts external stack file s mode)
+      { cache: state.cache, errors: [], bindings: [], edges: [] } deps
+    let cache = imported.cache
+        outer = A.concat (A.fromFoldable (Map.values cache.ambient)) <> state.bindings
+        result = Ambient.bind pass (not skip && not opts.noCheck) opts.noUncheckedIndexedAccess key
+          cache.shared cursor item outer imported.bindings imported.edges
+        registry = Ambient.register result.name result.id result.surface cache.registry
+        retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
+        split = A.partition _.typeOnly result.globals
+        base = A.foldl retain cache.shared result.surface.definitions
+        installed = Ambient.install result.id result.merge base cache.fragments split.yes
+        ambient = if A.null result.globals then cache.ambient else Map.insert result.id split.no cache.ambient
+        deferred = if Map.member result.name cache.registry || not (Map.isEmpty cache.seed) then cache.deferred
+                   else Set.union cache.deferred (Map.keys cache.graph)
+        updated = cache { shared = installed.defs, fragments = installed.parts, registry = registry, ambient = ambient, deferred = deferred }
+    pure (state { cache = updated, errors = state.errors <> imported.errors <> result.errors })
 
 type Referenced = { cache :: Cache, errors :: Array Diagnostic }
 

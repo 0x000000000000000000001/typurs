@@ -1,0 +1,11 @@
+declare const nums: number[];
+declare const texts: string[];
+declare const flags: boolean[];
+const one: [string, ...string[]] = [...nums];
+const two: [string, ...number[]] = [...texts, 1, 2];
+const three: [number, ...number[]] = [...texts, 1, 2];
+const four: [number, ...string[]] = [1, ...nums, ...texts];
+const five: [number, string] = [...nums, "x"];
+const six: [string, string, ...string[]] = ["h", ...nums, "bad"];
+const seven: [boolean, string] = [...flags, "hi"];
+const eight: [string, ...string[]] = [...texts,"hi"];

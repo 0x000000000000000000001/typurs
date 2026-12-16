@@ -121,7 +121,11 @@ expr locals used e =
   in case e of
     Identifier _ name -> reference locals used name
     Template _ template -> foldl walk used template.values
-    ObjectLit _ fields -> foldl (\acc p -> walk acc p.value) used fields
+    ObjectLit _ fields ->
+      let property acc p = case p.computed of
+            TQuery _ root _ -> walk (reference locals acc root) p.value
+            _ -> walk acc p.value
+      in foldl property used fields
     Spread _ value -> walk used value
     ArrayLit _ values -> foldl walk used values
     New _ fn _ args -> call fn args

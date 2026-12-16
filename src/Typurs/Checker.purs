@@ -16,14 +16,16 @@ import Typurs.Check.Conditions as Conditions
 import Typurs.Check.Library as Library
 import Typurs.Check.Classes (checkClass, construct)
 import Typurs.Check.Destructure (destructure)
+import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Heritage (classCycles, interfaceErrors)
 import Typurs.Check.Operators as Ops
+import Typurs.Check.ObjectKeys as ObjectKeys
 import Typurs.Check.Optional as Optional
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, mismatch)
 import Typurs.Check.Scope as Scope
 import Typurs.Check.Scope (Context, Typed, accessErrors, beforeDeclaration, bind, carryVars, empty, fixedBinding, hoist, invalid, ok, put, readValue, variable)
 import Typurs.Check.Validation (varianceErrors, aliasCycles, parameterErrors, returnErrors, typeErrors)
-import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
+import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
 import Typurs.References (sameReference)
@@ -224,7 +226,9 @@ statement flow stmt =
                  _ -> widen checked.ty
           issues = typeErrors env.defs annotation <> checked.errors
           decl = if fixedBinding env storage annotation value then { env, errors: [] }
-                 else Scope.declareVariable (not (inferred annotation)) env at storage name ty (present || storage == "ambient-var")
+                 else
+                   let fresh = storage == "const" && inferred annotation && Interpolation.fresh env value ty
+                   in Scope.declareVariable (not (inferred annotation)) fresh env at storage name ty (present || storage == "ambient-var")
       in flow { errors = append (issues <> decl.errors), env = decl.env }
     Function at name names ps result returnAt body ->
       let fn = signature env at (returnAt { dynamicThis = true }) names ps result body TInfer
@@ -820,12 +824,26 @@ check env use at target expr =
   let finish result =
         if inferred target || tupleHint target || arrayHint target || not (A.null result.errors) then result
         else result { errors = mismatch env.defs use at result.ty target }
+      contextual value = case value of
+        ObjectLit _ _ -> true
+        ArrayLit _ _ -> true
+        Arrow _ _ _ _ _ _ -> true
+        Conditional _ _ yes no -> contextual yes || contextual no
+        _ -> false
   in case expr of
-    ObjectLit _ props ->
-      let context = objectContext env.defs target props
+    Conditional start condition yes no | not (inferred target) && contextual expr ->
+      let test = guardValue env start condition [Expression yes] false
+          branch positive = check (narrowResult test env condition positive) use at target
+          a = branch true yes
+          b = branch false no
+      in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
+    ObjectLit _ raw ->
+      let keys = ObjectKeys.prepare env.defs raw
+          props = keys.props
+          context = objectContext env.defs target props
           fields = fromMaybe [] (fieldsOf env.defs context)
           property p =
-            let match = propertyField env.defs p.name fields
+            let match = ObjectKeys.expected env.defs p fields
                 expected = case match of
                   Just f -> optional f.optional f.ty
                   Nothing -> case context of
@@ -837,19 +855,19 @@ check env use at target expr =
                   Satisfaction -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
                   _ | inferred expected && Assertion.asserted p.value -> checked.ty
                   _ -> if inferred expected then widen checked.ty else expected
-            in { field: {at: p.at, numeric: p.numeric, kind: NamedKey, name: p.name, optional: false, ty}, errors: checked.errors }
+            in { field: {at: p.at, numeric: p.numeric, kind: ObjectKeys.kind p, name: p.name, optional: false, ty}, errors: ObjectKeys.valueErrors p checked.ty expected checked.errors }
           spread = A.any (isSpread <<< _.value) props
           own = if spread then A.filter (not <<< isSpread <<< _.value) props else props
           result = if spread then objectLiteral env.defs (infer env) property props else
             let parts = map property props
             in { ty: TObject (map _.field parts), errors: A.concatMap _.errors parts }
-          errors = propertyErrors own <> result.errors
+          errors = keys.errors <> propertyErrors own <> result.errors
           extra = if A.null fields || not (A.null errors) then [] else
-            case A.find (\p -> case propertyField env.defs p.name fields of
+            case A.find (\p -> case ObjectKeys.expected env.defs p fields of
                     Just _ -> false
                     Nothing -> true) own of
               Nothing -> []
-              Just p -> [diagnostic p.at 2353 ("Object literal may only specify known properties, and '" <> p.name <> "' does not exist in type '" <> describeType context <> "'.")]
+              Just p -> [diagnostic p.at 2353 ("Object literal may only specify known properties, and '" <> ObjectKeys.label p <> "' does not exist in type '" <> describeType context <> "'.")]
       in finish (result { errors = errors <> extra })
     Cast pos value@(ArrayLit _ _) (TNamed _ "const" []) ->
       let result = Assertion.constant env (infer env) pos value
@@ -858,7 +876,9 @@ check env use at target expr =
             TTuple false _, TTuple _ ts -> TTuple false ts
             _, _ -> result.ty
       in finish (result { ty = ty })
-    ArrayLit _ values | TTuple ro ts <- resolve env.defs target, not (A.any isSpread values) ->
+    ArrayLit _ values | TTuple ro ts <- resolve env.defs target, A.any isSpread values ->
+      finish (tupleLiteral env (infer env) (\t e -> check env Assignment (first e) t e) ro ts values)
+    ArrayLit _ values | TTuple ro ts <- resolve env.defs target ->
       let fixed = A.takeWhile (not <<< restSlot) ts
           item i e = check env Assignment (first e) (fromMaybe TInfer (map slotType (A.index fixed i))) e
           parts = A.mapWithIndex item values
@@ -1022,9 +1042,7 @@ expression env context expr =
       let value = eval operand
       in with value.errors (iterable env (first operand) value.ty)
     Missing _ -> ok TUndefined
-    Template _ template -> case template.literal of
-      Just text -> ok (TLiteral text TString)
-      Nothing -> { ty: TString, errors: A.concatMap (\value -> (eval value).errors) template.values }
+    Template _ template -> Interpolation.evaluate env eval (Interpolation.contextual env.defs context) template
     Literal at "undefined" TUndefined | Map.member "undefined" env.values -> readValue env at "undefined"
     Literal _ value ty -> case ty of
       TString -> ok (TLiteral value ty)

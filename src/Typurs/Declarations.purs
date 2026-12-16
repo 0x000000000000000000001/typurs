@@ -101,6 +101,10 @@ typeText bound ty =
         ComputedKey ro (TQuery _ root path), _ -> combine ""
           [plain (if ro then "readonly [" else "["), reference bound root (joinWith "." (A.cons root path)),
            plain ("]" <> optional f.optional <> ": "), render f.ty, plain ";"]
+        ComputedKey ro (TUnique _ _), _ ->
+          let root = fromMaybe f.name (A.head (split (Pattern ".") f.name))
+          in combine "" [plain (if ro then "readonly [" else "["), reference bound root f.name,
+                         plain ("]" <> optional f.optional <> ": "), render f.ty, plain ";"]
         CallKey, TFunction names ps result -> member (plain "") names ps result
         ConstructKey, TFunction names ps result -> member (plain "new ") names ps result
         MethodKey, TFunction names ps result -> member (wrap "" (optional f.optional) (keyName f)) names ps result

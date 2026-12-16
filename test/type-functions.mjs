@@ -17,7 +17,7 @@ function run(bin, args, expected = 0) {
   const text = proc.stdout + proc.stderr;
   assert.equal(proc.status, expected, text);
   if (bin === cli) assert.doesNotMatch(text, /#(?:\/|[A-Za-z]:[\\/])[^\n]*#/, 'internal module name in diagnostics');
-  const diagnostics = [...text.matchAll(/([\w.]+)\((\d+),(\d+)\): error TS(\d+):/g)];
+  const diagnostics = [...text.matchAll(/([\w.-]+)\((\d+),(\d+)\): error TS(\d+):/g)];
   assert.equal(diagnostics.length, (text.match(/error TS/g) || []).length, text);
   return diagnostics.map(m => [m[1], ...m.slice(2).map(Number)]);
 }
@@ -73,6 +73,38 @@ const id: boolean = row[token];
         [2, 7, 2322], [3, 7, 2322], [4, 7, 2322], [5, 7, 2741], [6, 26, 2322],
         [7, 8, 2540], [9, 5, 2540], [10, 7, 2322],
       ].map(d => ['negative.mts', ...d]), producer + ' -> ' + consumer);
+    }
+  }
+  // Check method and property syntax against both declaration writers.
+  // Importing the JS also checks erasure of the ambient declaration list.
+  put('protocol.mts', `declare const unused: number, message: string, ready: boolean;
+export const tag = Symbol("tag");
+export const tagged = { [tag]: "alpha" } as const;
+export const searcher = { [Symbol.search](text: string) { return text.indexOf("a"); } };
+export const position = "cat".search(searcher);
+`);
+  put('keys.mts', `import { tag, tagged, searcher } from "./out/protocol.mjs";
+const name: "alpha" = tagged[tag];
+const offset: number = "tape".search(searcher);
+const direct: number = searcher[Symbol.search]("beta");
+`);
+  put('bad-keys.mts', `import { tag, tagged, searcher } from "./out/protocol.mjs";
+const name: number = tagged[tag];
+const offset: boolean = "tape".search(searcher);
+`);
+  for (const producer of compilers) {
+    rmSync(join(cwd, 'out'), { recursive: true, force: true });
+    run(producer, ['--declaration', '--outDir', 'out', 'protocol.mts']);
+    const url = pathToFileURL(join(cwd, 'out/protocol.mjs'));
+    url.searchParams.set('producer', producer);
+    const mod = await import(url);
+    assert.equal(mod.tagged[mod.tag], 'alpha');
+    assert.equal(mod.position, 1);
+    for (const consumer of compilers) {
+      run(consumer, ['--noEmit', 'keys.mts']);
+      assert.deepEqual(run(consumer, ['--noEmit', 'bad-keys.mts'], 2), [
+        ['bad-keys.mts', 2, 7, 2322], ['bad-keys.mts', 3, 7, 2322],
+      ]);
     }
   }
   // Check the public example using only emitted declarations and JS.

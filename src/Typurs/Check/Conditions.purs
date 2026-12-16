@@ -50,9 +50,10 @@ comparison env at op a b
       let result = if op == "===" || op == "==" then "false" else "true"
       in [diagnostic at 2845 ("This condition will always return '" <> result <> "'.")]
   | otherwise = []
-  where
-  nan (Identifier _ "NaN") = true
-  nan _ = false
+
+nan :: Expr -> Boolean
+nan (Identifier _ "NaN") = true
+nan _ = false
 
 -- A named callable or a promise is often used as an intentional guard.
 -- Report only when its guarded arm does not refer back to the same value.

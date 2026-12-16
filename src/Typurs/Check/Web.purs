@@ -1,6 +1,7 @@
-module Typurs.Check.Web (names, global, definition) where
+module Typurs.Check.Web (names, events, global, definition) where
 
 import Prelude
+import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Async (promise)
 import Typurs.Syntax (FieldKind(..), Field, Type(..))
@@ -11,7 +12,7 @@ ref :: String -> Type
 ref name = TNamed (-2) name []
 
 names :: Array String
-names = [ "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
+names = [ "Event", "MessageEvent", "Window", "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
         , "ResponseInit", "RequestRedirect", "RequestCredentials", "RequestMode"
         , "RequestInfo", "HeadersInit", "BodyInit", "JSON" ]
 
@@ -42,8 +43,15 @@ dictionary = TObject [field (IndexKey false TString) "key" TString]
 choices :: Array String -> Type
 choices values = TUnion (map (\s -> TLiteral (show s) TString) values)
 
+events :: Array String
+events = [ "onmessage", "onmessageerror", "ononline", "onoffline", "onload", "onunload", "onfocus", "onblur"
+         , "onresize", "onchange", "oninput", "onabort", "onscroll", "onbeforeprint", "onafterprint" ]
+
 global :: String -> Maybe Type
 global = case _ of
+  name | A.elem name events ->
+    let event = if name == "onmessage" || name == "onmessageerror" then ref "MessageEvent" else ref "Event"
+    in Just (TUnion [fn [event] [] TAny, TNull])
   "fetch" -> Just (fn [ref "RequestInfo"] [ref "RequestInit"] (promise (ref "Response")))
   "URL" -> Just (constructor "URL" [TUnion [TString, ref "URL"]] [TUnion [TString, ref "URL"]])
   "URLSearchParams" -> Just (constructor "URLSearchParams" []
@@ -61,7 +69,12 @@ definition name =
              , prop "headers" (ref "Headers"), prop "url" TString ]
       strings = [ method "append" [TString, TString] [] TVoid, method "set" [TString, TString] [] TVoid
                 , method "get" [TString] [] (TUnion [TString, TNull]) ]
+      event = [prop "bubbles" TBoolean, prop "cancelable" TBoolean, prop "defaultPrevented" TBoolean
+              , prop "timeStamp" TNumber, prop "type" TString, method "preventDefault" [] [] TVoid
+              , method "stopPropagation" [] [] TVoid, method "stopImmediatePropagation" [] [] TVoid]
   in case name of
+    "Event" -> TObject event
+    "MessageEvent" -> TObject (event <> [prop "data" TAny, prop "lastEventId" TString, prop "origin" TString])
     "RequestInfo" -> TUnion [TString, ref "URL", ref "Request"]
     "RequestRedirect" -> choices ["error", "follow", "manual"]
     "RequestCredentials" -> choices ["include", "omit", "same-origin"]

@@ -13,7 +13,7 @@ import Typurs.Check.Calls (call)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Collection as Collection
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
-import Typurs.Check.Relation (Use(..), assignable, fieldsOf)
+import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
 import Typurs.Check.Scope (Context, Scope, Typed, bind, defineClass, parentValue)
 import Typurs.Check.Validation (KeyContext(..), computedKeyErrors, typeErrors, indexSignatureErrors)
 import Typurs.Check.Types
@@ -250,7 +250,7 @@ staticContract defs cls base = case base of
     [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'null'.")]
   TObject fs ->
     let incompatible m = m.isStatic && inferred m.indexKey && m.access /= "private-id" && case fieldNamed m.name fs of
-          Just f -> inaccessible true m f || not (assignable defs (propertyType m) f.ty)
+          Just f -> inaccessible true m f || not (assignableMember defs (propertyType m) f)
           _ -> false
     in if A.any incompatible cls.members then
         [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> describeType cls.parent <> "'.")]
@@ -315,13 +315,13 @@ contract env cls atBase target =
           Just member
             | atBase && not (inferred member.indexKey) && not (assignable defs member.ty expected.ty) ->
                 acc { inaccessible = true }
-            | not (assignable defs (propertyType member) expected.ty) || (member.optional && not expected.optional) ->
+            | not (assignableMember defs (propertyType member) expected) || (member.optional && not expected.optional) ->
                 let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> describeType target <> "'.")
                 in acc { errors = A.snoc acc.errors issue }
             | inaccessible atBase member expected -> acc { inaccessible = true }
           Nothing | not expected.optional ->
              case A.find (sameField expected) inherited of
-               Just f | assignable defs f.ty expected.ty -> acc
+               Just f | assignableMember defs f.ty expected -> acc
                _ -> acc { missing = true }
           _ -> acc
       callable = case resolve defs target of

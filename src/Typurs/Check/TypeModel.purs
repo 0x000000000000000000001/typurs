@@ -279,8 +279,12 @@ tupleFits compatible xs ys =
         in case A.index ys target of
           Just y -> compatible (slotType x) (slotType y)
           Nothing -> false
-      lengths = tupleMinimum xs >= tupleMinimum ys &&
-        (isJust rest || (not (A.any restSlot xs) && n <= m))
+      -- A source rest cannot guarantee a required position before or
+      -- after the target rest, even if the total minimum length suffices.
+      lengths = tupleMinimum xs >= tupleMinimum ys && case A.findIndex restSlot xs, rest of
+        Just start, Just pos -> start >= pos && n - start >= m - pos
+        Just _, Nothing -> false
+        Nothing, _ -> isJust rest || n <= m
   in lengths && A.all identity (A.mapWithIndex check xs)
 
 tuplePosition :: Type -> Maybe Int

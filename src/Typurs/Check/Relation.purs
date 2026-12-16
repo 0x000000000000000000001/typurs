@@ -1,7 +1,9 @@
-module Typurs.Check.Relation (Use(..), assignable, mismatch, fieldsOf, intersect) where
+module Typurs.Check.Relation (Use(..), assignable, assignableMember, mismatch, fieldsOf, intersect) where
 
 import Prelude
 import Data.Array as A
+import Data.Map as Map
+import Data.Traversable (traverse)
 import Data.Maybe (Maybe(..), isNothing)
 import Data.String.Common (joinWith)
 import Typurs.Check.Library as Library
@@ -14,16 +16,46 @@ data Use = Assignment | Argument | Satisfaction
 fieldsOf :: Definitions -> Type -> Maybe (Array Field)
 fieldsOf defs ty = case apparent defs ty of
   TObject fs -> Just fs
+  TIntersection ts | TNamed _ name _ <- ty, Just (AliasBody _ _ _ level true) <- Map.lookup name defs, level >= 0 ->
+    interfaceFields defs ts
   TIntersection ts -> case intersect defs ts of
     TObject fs -> Just fs
     _ -> Nothing
   _ -> Nothing
+
+-- The parser stores each extends list together with the declared fields.
+-- An interface gives priority to its own declarations, then to the first
+-- base providing each name. Heritage checking reports conflicts separately.
+-- An explicit intersection type still combines all property constraints.
+interfaceFields :: Definitions -> Array Type -> Maybe (Array Field)
+interfaceFields defs members =
+  let flatten (TIntersection parts) = A.concatMap flatten parts
+      flatten t = [t]
+      own (TObject _) = true
+      own _ = false
+      groups = A.partition own (A.concatMap flatten members)
+      inherited t = case resolve defs t of
+        TObject fs -> Just fs
+        TIntersection parts -> case intersect defs parts of
+          TObject fs -> Just fs
+          _ -> Nothing
+        _ -> Nothing
+      add fields fs =
+        let visible f = not (isNamed f) || not (A.any (sameField f) fields)
+        in fields <> A.filter visible fs
+  in do
+    direct <- traverse inherited groups.yes
+    parents <- traverse inherited groups.no
+    pure (A.foldl add (A.concat direct) parents)
 
 intersect :: Definitions -> Array Type -> Type
 intersect = Structural.intersectWith resolve
 
 assignable :: Definitions -> Type -> Type -> Boolean
 assignable = Structural.assignableWith resolve
+
+assignableMember :: Definitions -> Type -> Field -> Boolean
+assignableMember = Structural.assignableMemberWith resolve
 
 mismatch :: Definitions -> Use -> Int -> Type -> Type -> Array Diagnostic
 mismatch defs use at source target

@@ -34,7 +34,7 @@ conversions :: Array String
 conversions = ["String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
 
 owner :: String -> Boolean
-owner name = A.elem name conversions || A.elem name ["Object", "SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
+owner name = A.elem name conversions || A.elem name ["Object", "SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "RegExpMatchArray", "ErrorOptions"] ||
   errorClass name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
@@ -48,6 +48,10 @@ field kind name ty optional = { at: -1, numeric: false, kind, name, ty, optional
 -- its public name. Structural checks expand the instance members on demand.
 definition :: String -> Type
 definition name
+  | name == "Window" = globalObject
+  | name == "RegExpMatchArray" = TIntersection [TArray TString, TObject
+      [field NamedKey "index" TNumber true, field NamedKey "input" TString true
+      ,field NamedKey "groups" (TObject [field (IndexKey false TString) "" TString false]) true]]
   | Just _ <- wrapper name = reference name
   | A.elem name conversions = conversion (CU.dropRight 11 name)
   | name == "SymbolConstructor" = Iterators.symbolConstructor
@@ -129,8 +133,22 @@ objectConstructor =
 isEnumeration :: Param -> Boolean
 isEnumeration p = p.at == -1 && p.name == "o"
 
+-- Reuse the existing value signatures for property access and for
+-- structural checks such as typeof globalThis in declaration libraries.
+-- References to the object itself remain lazy through the library marker.
+globalObject :: Type
+globalObject =
+  let names = [ "globalThis", "window", "self", "Object", "Symbol", "Promise", "Math", "console"
+              , "String", "Boolean", "Number", "parseInt", "parseFloat", "isFinite", "isNaN"
+              , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
+              , "fetch" ] <> Web.events <> Web.names <> Standard.names <> TypedArrays.names
+      memberOf key = map (\ty -> field NamedKey key ty false) (global key)
+  in TObject ([ field NamedKey "undefined" TUndefined false, field NamedKey "NaN" TNumber false
+               , field NamedKey "Infinity" TNumber false ] <> A.mapMaybe memberOf names)
+
 global :: String -> Maybe Type
 global = case _ of
+  name | A.elem name ["globalThis", "window", "self"] -> Just (reference "Window")
   "Symbol" -> Just (reference "SymbolConstructor")
   "Object" -> Just (reference "ObjectConstructor")
   "Promise" -> Just (reference "PromiseConstructor")
@@ -254,6 +272,14 @@ consoleMember name
   | name == "assert" = Just (TFunction [] [(param "condition" TBoolean) { optional = true }, restParam "items" TAny] TVoid)
   | otherwise = Nothing
 
+-- ES2015 adds a second overload for objects implementing the well-known
+-- symbol protocol. Its method receives the string being searched.
+patternMethod :: String -> Type -> Type
+patternMethod name result =
+  let key = Iterators.symbol name
+      method = field (ComputedKey false key) ("Symbol." <> name) (fn [TString] [] result) false
+  in TIntersection [fn [TUnion [TString, reference "RegExp"]] [] result, fn [TObject [method]] [] result]
+
 stringMember :: String -> Maybe Type
 stringMember name = case name of
   "length" -> Just TNumber
@@ -264,6 +290,8 @@ stringMember name = case name of
   "concat" -> Just (variadic TString TString)
   "repeat" -> Just (fn [TNumber] [] TString)
   "slice" -> Just (fn [] [TNumber, TNumber] TString)
+  "match" -> Just (patternMethod name (TUnion [reference "RegExpMatchArray", TNull]))
+  "search" -> Just (patternMethod name TNumber)
   "split" -> Just (TFunction []
     [param "separator" (TUnion [TString, reference "RegExp"]), (param "limit" TNumber) { optional = true }]
     (TArray TString))

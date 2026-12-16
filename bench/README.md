@@ -56,8 +56,11 @@ eight invalid uses, with library checking enabled. The harness also runs
 the generated JavaScript for the API and the [parcel tracking example](../examples/events/main.mts).
 Each compiler checks three [incorrect uses](../examples/events/wrong.mts)
 of the parcel API against the declarations produced by each compiler.
-[Namespace tests](../test/namespaces.mjs)
-exercise global augmentations with both root orders, and
+Both compilers execute a custom `Symbol.search` method and check computed
+keys against each set of declarations. [Ambient module tests](../test/ambient.mjs)
+cover triple-slash directives, type roots and declaration merging.
+[Namespace tests](../test/namespaces.mjs) exercise global augmentations
+with both root orders, and
 [Node tests](../test/node.mjs) compare declaration checking with
 `skipLibCheck` enabled and disabled.
 
@@ -70,7 +73,9 @@ compares locally generated QR images and checks five requests with a mocked
 `fetch`. It writes to a temporary directory. This is a compatibility check
 for those two modules. Run `node tools/credo-project.mjs` separately to
 compare the full project using its original configuration. This command
-records the revision, input hashes, executable hashes and diagnostic counts.
+records the revision, input hashes, executable hashes and diagnostic
+codes and locations. Use those locations to distinguish resolved errors
+from new ones when comparing builds.
 A mismatch sets exit status 1.
 
 The upstream enum command reads 35 generated TypeScript API modules directly

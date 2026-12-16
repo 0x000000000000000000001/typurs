@@ -10,7 +10,7 @@ import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.ClassShape (constructSignature)
 import Typurs.Check.Library as Library
-import Typurs.Check.Relation (assignable, fieldsOf)
+import Typurs.Check.Relation (assignableMember, fieldsOf)
 import Typurs.Check.Scope (Context, parentReference)
 import Typurs.Check.Validation (KeyContext(..), typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
@@ -80,7 +80,7 @@ interfaceErrors env at name body
         conflict first base key = diagnostic at 2320 ("Interface '" <> name <> "' cannot simultaneously extend types '" <>
           describeType first <> "' and '" <> describeType base <> "'.\n  Named property '" <> key <> "' of types '" <>
           describeType first <> "' and '" <> describeType base <> "' are not identical.")
-        incompatible actual expected = (actual.optional && not expected.optional) || not (assignable defs actual.ty expected.ty)
+        incompatible actual expected = (actual.optional && not expected.optional) || not (assignableMember defs actual.ty expected)
         add state base =
           let fields = fromMaybe [] (fieldsOf defs base)
               compareField acc field = case A.find (sameField field) own of
