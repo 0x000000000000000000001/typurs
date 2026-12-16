@@ -5,18 +5,20 @@
 <h1 align="center">🏛️<br>typurs (WIP)</h1>
 
 <p align="center">
-  <strong>Building the fastest TypeScript compiler.</strong>
+  <strong>Building the fastest and most stable TypeScript compiler.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/purescript/purescript"><strong>PureScript</strong></a> for maintainability.
-  <strong>Rust</strong> for speed.
-  Compiled by <a href="https://github.com/0x000000000000000000001/purust"><strong>purust</strong></a>.
+  <strong><a href="https://github.com/purescript/purescript">PureScript</a> for maintainability.</strong><br>
+  Rust or Go? Let the benchmarks decide.<br>
+  <strong>The freedom to change your mind without rewriting your compiler.</strong>
 </p>
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler. We write the scanner, parser, type checker and JavaScript emitter in PureScript. [purust](https://github.com/0x000000000000000000001/purust) turns that code into Rust and builds a standalone native executable.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler. We write the scanner, parser, type checker and JavaScript emitter in PureScript. Today, [purust](https://github.com/0x000000000000000000001/purust) compiles that code to Rust and builds a standalone native executable. A Go build via [gopurs](https://github.com/0x000000000000000000001/gopurs) is a future possibility.
+
+**What stays stable as toolchains evolve?** We want to fix a type-checking bug once in PureScript and carry that fix across every target. Before comparing speed, we'd check that each build produces the same diagnostics and JavaScript for the same projects.
 
 ## Why PureScript?
 
