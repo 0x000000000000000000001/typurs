@@ -16,37 +16,41 @@
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler, written in PureScript. It checks your TypeScript files and generates JavaScript.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler in PureScript. It checks your TypeScript files and generates JavaScript.
+
+The next time you see a project being rewritten in Rust, ask yourself **“Could we write it in PureScript and let the compiler write the Rust?”**
+
+With typurs, we're testing whether a PureScript rewrite can be just as practical as writing Rust by hand, and when it might even be preferable.
 
 Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?**
 
-Learning a language's idioms and debugging tools takes time. Keeping the compiler core in PureScript lets us change targets without asking every contributor to start over.
+Learning a language's idioms and debugging tools takes time. We'd like the people who understand the type checker today to be able to fix it tomorrow, even if we change the language we compile it to.
 
 ## Which programming language will be the fastest in ten years?
 
 **We can afford to find out in ten years.**
 
-Today, we compile typurs into Rust using [purust](https://github.com/0x000000000000000000001/purust). We could also target Go using [gopurs](https://github.com/0x000000000000000000001/gopurs) by porting a handful of native bindings.
+Today, [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript source into Rust. The Rust compiler builds a standalone `typurs` executable. **That's what turns your `.ts` files into `.js` files.**
+
+To try a Go build with [gopurs](https://github.com/0x000000000000000000001/gopurs), we'd first port four native modules that handle tasks like reading files and running work in parallel.
 
 Now imagine a revolutionary programming language called **Foo** takes the world by storm.
 
-With a PureScript-to-Foo compiler called `purfoo` and the necessary libraries, we'd simply write a few `.foo` files for the native bindings (FFI) and let `purfoo` translate our existing PureScript code into highly optimized Foo code.
+Given a PureScript-to-Foo compiler called `purfoo` and the necessary libraries, we'd write a few `.foo` files for the native bindings (FFI). Then `purfoo` would translate our existing parser, type checker and JavaScript emitter into Foo.
 
-The result? A new native executable that could compile your `.ts` files into `.js` files even faster.
+Would that executable compile your projects faster? We'd compare diagnostics and JavaScript output first, then benchmark the builds that agree.
 
 **Same compiler. Same type checker. Same codebase.**
 
 ## The lead changes. The camera keeps pace.
 
-Picture a camera running alongside a 100-meter sprint. It follows whoever takes the lead, regardless of how many times the leader changes.
+![An imaginary race. Rust led yesterday, Go leads today and Foo could lead tomorrow. The PureScript camera travels alongside Go.](assets/purescript-race.png)
 
-That's the position we want PureScript to occupy in the programming language race.
-
-Rust, Go, C, Zig, Blood, or a language that hasn't been invented yet.
+In this imaginary race, Rust led yesterday, Go leads today and Foo could take the lead tomorrow. **PureScript is the camera.** It keeps pace with whoever is out in front.
 
 **And the best part? We get to root for everyone.**
 
-Every language has its strengths. Every breakthrough in performance, memory efficiency or portability is an opportunity for the entire PureScript ecosystem.
+An advance in Rust, Go, C, Zig, Blood or a language nobody has invented yet could give the same PureScript code a faster, leaner or more portable way to run.
 
 ---
 
