@@ -16,24 +16,13 @@
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler. It checks your TypeScript files and generates JavaScript.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler in PureScript. Today we build it with [purust](https://github.com/0x000000000000000000001/purust), which translates PureScript into Rust. [gopurs](https://github.com/0x000000000000000000001/gopurs) gives us a way to target Go, too.
 
-## If we switched from Rust to Go, what would we have to rewrite?
+Imagine a new programming language called **Foo** takes the world by storm. It's incredibly fast, and someone builds `purfoo`, a PureScript-to-Foo compiler.
 
-We'd keep the **compiler core in PureScript** and port the **four Rust files we wrote by hand**. The rest of the Rust code for typurs is generated when we build it.
+We'd write a few `.foo` files to connect typurs to Foo's native libraries (FFI). Then we'd let `purfoo` translate our existing `.purs` files into optimized `.foo` code and build a native `typurs` executable.
 
-Take a TypeScript file containing `const price: number = "free"`. To report that `"free"` isn't a number, typurs has two jobs.
-
-| Job | Rust build today | Proposed Go build |
-| --- | --- | --- |
-| Read your file | We wrote `System.rs` in Rust. | We'd write its Go equivalent, `System.go`. |
-| Check the types | [purust](https://github.com/0x000000000000000000001/purust) translates `Checker.purs` into Rust. | [gopurs](https://github.com/0x000000000000000000001/gopurs) would translate **the same `Checker.purs`** into Go. |
-
-Now imagine a new programming language called **Foo**. If a tool could translate PureScript into Foo and the libraries we need were available, we could write `System.foo` and a few other `.foo` files. We'd still use the same `Checker.purs`.
-
-That means **one place to fix a type-checking bug**, however many languages we use to build typurs.
-
-How would we choose? Run each build on the same projects, check that the **errors and JavaScript match**, then pick the **fastest**.
+If Foo lives up to the hype, **typurs compiles your `.ts` files into `.js` files faster**, and we keep the same PureScript compiler core.
 
 ## Why PureScript?
 
