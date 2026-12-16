@@ -1,12 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="304" height="256" viewBox="0 0 304 256" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="444" height="320" viewBox="0 0 444 320" role="img" aria-labelledby="title">
   <title id="title">typurs</title>
-  <rect width="304" height="256" rx="32" fill="#0d1117"/>
-  <g fill="#fff">
+  <rect x="2" y="2" width="440" height="316" rx="66" fill="#1e242e"/>
+  <rect x="7" y="7" width="430" height="306" rx="61" fill="#0b0e14"/>
+  <g transform="translate(70 32)" fill="#fff">
     <path d="M64 65l12 12-29 29 29 29-12 12-35-35q-6-6 0-12z"/>
     <path d="M194 27l35 35q6 6 0 12l-35 35-12-12 29-29-29-29z"/>
     <path d="M78 45h84l20 20H98z"/>
     <path d="M98 77h84l-20 20H78z"/>
     <path d="M78 109h84l20 20H148v98H122v-98H98z"/>
+    <path fill="#52a7ff" d="M272 114v25c-8-6-20-10-30-10-12 0-19 4-19 11 0 8 7 11 23 18 21 9 31 18 31 35 0 23-17 36-46 36-14 0-27-3-37-8v-26c12 9 24 13 36 13 13 0 20-5 20-12 0-8-7-11-25-19-20-8-29-18-29-34 0-22 18-36 45-36 12 0 24 2 31 7z"/>
   </g>
-  <path fill="#52a7ff" d="M272 114v25c-8-6-20-10-30-10-12 0-19 4-19 11 0 8 7 11 23 18 21 9 31 18 31 35 0 23-17 36-46 36-14 0-27-3-37-8v-26c12 9 24 13 36 13 13 0 20-5 20-12 0-8-7-11-25-19-20-8-29-18-29-34 0-22 18-36 45-36 12 0 24 2 31 7z"/>
 </svg>
