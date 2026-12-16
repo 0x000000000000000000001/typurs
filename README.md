@@ -10,55 +10,58 @@
 
 <p align="center">
   Written in <a href="https://github.com/purescript/purescript">PureScript</a> for <strong>maintainability</strong>.<br>
-  Compiled into Rust or Go? Let the <strong>benchmarks</strong> decide.<br>
-  The freedom to change your mind <strong>without rewriting your compiler</strong>.
+  Rust or Go? Let the <strong>benchmarks</strong> decide.
+</p>
+
+<p align="center">
+  <a href="BUILDING.md">Build guide</a> ·
+  <a href="bench/RESULTS.md">Benchmarks</a> ·
+  <a href="#inside-the-compiler">Code walkthrough</a>
 </p>
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler in PureScript. It checks your TypeScript files and generates JavaScript.
-
-The next time you see a project being rewritten in Rust, ask yourself **“Could we write it in PureScript and let the compiler write the Rust?”**
-
-With typurs, we're testing whether a PureScript rewrite can be just as practical as writing Rust by hand, and when it might even be preferable.
-
-Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?**
-
-Learning a language's idioms and debugging tools takes time. We'd like the people who understand the type checker today to be able to fix it tomorrow, even if we change the language we compile it to.
-
-## Which programming language will be the fastest in ten years?
-
-**We can afford to find out in ten years.**
-
-Today, [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript source into Rust. The Rust compiler builds a standalone `typurs` executable. **That's what turns your `.ts` files into `.js` files.**
-
-To try a Go build with [gopurs](https://github.com/0x000000000000000000001/gopurs), we'd first port four native modules that handle tasks like reading files and running work in parallel.
-
-Now imagine a revolutionary programming language called **Foo** takes the world by storm.
-
-Given a PureScript-to-Foo compiler called `purfoo` and the necessary libraries, we'd write a few `.foo` files for the native bindings (FFI). Then `purfoo` would translate our existing parser, type checker and JavaScript emitter into Foo.
-
-Would that executable compile your projects faster? We'd compare diagnostics and JavaScript output first, then benchmark the builds that agree.
-
-**Same compiler. Same type checker. Same codebase.**
-
-## The lead changes. The camera keeps pace.
-
-![An imaginary race. Rust led yesterday, Go leads today and Foo could lead tomorrow. The PureScript camera travels alongside Go.](assets/purescript-race.png)
-
-In this imaginary race, Rust led yesterday, Go leads today and Foo could take the lead tomorrow. **PureScript is the camera.** It keeps pace with whoever is out in front.
-
-**And the best part? We get to root for everyone.**
-
-An advance in Rust, Go, C, Zig, Blood or a language nobody has invented yet could give the same PureScript code a faster, leaner or more portable way to run.
-
----
+**typurs** is an experimental rewrite of the TypeScript 7 compiler. The native prototype checks a subset of TypeScript and generates JavaScript.
 
 ## Why PureScript?
 
-### Which `tax` does the function return?
+The next time you see a project being rewritten in Rust, ask yourself **“Could we write it in PureScript and let the compiler write the Rust?”**
 
-Suppose `rates.js` defines `tax = 20`. We import it, then give a function parameter the same name.
+That's how we build typurs today. [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript source into Rust. The Rust compiler builds a standalone `typurs` executable that turns your `.ts` files into `.js`.
+
+We're testing whether a PureScript rewrite can be as practical as writing Rust by hand. To see why a team might prefer it, consider the cost of switching languages again.
+
+Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?**
+
+With typurs, we can **change targets without rewriting the compiler**. The people who know the type checker can keep working on it in PureScript.
+
+## Which language will be fastest in ten years?
+
+**We can afford to find out in ten years.**
+
+![Rust led yesterday, Go leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Go.](assets/purescript-race.png)
+
+**The lead changes. The camera keeps pace.** In this imaginary race, PureScript is the camera.
+
+We get to **root for everyone**. A breakthrough in Rust, Go, C, Zig, Blood or a language nobody has invented yet could make the same PureScript code faster or more portable.
+
+### What would it take to switch?
+
+**To try Go**, we'd port four native modules that handle tasks like reading files and running work in parallel. [gopurs](https://github.com/0x000000000000000000001/gopurs) would translate our PureScript code into Go.
+
+Now imagine a new language called **Foo** takes the world by storm. With a PureScript-to-Foo compiler called `purfoo` and the right libraries, we'd write a few `.foo` files for the native bindings (FFI). `purfoo` would translate the rest.
+
+**Same parser. Same type checker. Same JavaScript emitter.**
+
+We'd run each build on the same projects, compare diagnostics and JavaScript output, then benchmark the builds that agree.
+
+## Inside the compiler
+
+One rule stays the same across all those targets. When typurs generates JavaScript, it needs to know which imports the program actually uses.
+
+### Can we drop this import?
+
+Suppose `rates.js` exports `tax = 20`. We import it, then give a function parameter the same name.
 
 ```ts
 import { tax } from "./rates.js";
@@ -68,62 +71,68 @@ export function getTax(tax?: number) {
 }
 ```
 
-The `?` means you can leave the argument out. Inside the function, the parameter **hides** the imported `tax`, even when you pass nothing.
+The `?` makes the argument optional. What happens when we leave it out?
 
-| Call | Result | Why |
-| --- | --- | --- |
-| `getTax(5)` | `5` | The parameter holds the value you passed. |
-| `getTax()` | `undefined` | The parameter still hides the imported `20`. |
+- `getTax(5)` returns `5`.
+- `getTax()` returns **`undefined`**. The parameter still hides the imported `20`.
 
-Both typurs and TypeScript 7 drop the unused import. **Omitting an argument is different from removing a parameter.** Delete `tax?: number` from the declaration and `return tax` now reads the import. Both compilers keep it and `getTax()` returns `20`.
+Both typurs and TypeScript 7 drop the unused import. Remove the parameter from the function declaration and `getTax()` returns `20`. Now both compilers keep the import.
 
-### How PureScript protects that rule
+### A safeguard in the type signature
 
-For each parameter, typurs stores its name, type, position and whether it's optional. **Only the name matters for this decision.** Here's the helper from `Typurs.References`.
+For each parameter, typurs knows its name, type, position and whether it's optional. **Only the name matters here.**
+
+Here's the helper from [`Typurs.References`](src/Typurs/References.purs).
+
+```purescript
+withoutParameters
+  :: forall r
+   . Names
+  -> Array { name :: String | r }
+  -> Names
+withoutParameters = foldl (\acc p ->
+  Set.delete p.name acc)
+```
+
+`Set.delete` removes each parameter's name from the set of imports visible inside the function.
+
+The signature limits what the helper can read. In `{ name :: String | r }`, the `name` field is guaranteed. The `r` stands for any other fields the caller supplies.
+
+If a contributor tries to skip optional parameters by reading `p.optional`, **PureScript rejects the change**. The `forall r` means the helper must work even for records that have only a name. This is called **row polymorphism**.
+
+### What about the next function?
+
+Another function in the same file might need the imported `tax`. It must see the original set of names.
+
+The helper is **pure**. It leaves its input untouched and always returns the same result for the same inputs. Its entire calculation is a set difference, where `∖` means “remove these names.”
+
+```text
+{ tax, fee } ∖ { tax } = { fee }
+```
+
+That gives us a test. Removing `tax` twice should give the same result as removing it once.
+
+PureScript also makes side effects visible in the types. Reading a file requires an `Effect`. This helper returns plain `Names`, so the compiler would reject a file read through the ordinary file API.
+
+In the source file, this rule fits on **two lines of PureScript**, including the signature. We've wrapped it above for smaller screens.
+
+<details>
+<summary><strong>Compare PureScript, Rust and Go</strong></summary>
+
+All three versions preserve their input. The counts apply to this helper alone.
+
+| Language | Lines | Relative to PureScript |
+| --- | ---: | ---: |
+| PureScript | 2 | 1× |
+| Rust | 3 | 1.5× |
+| Go | 7 | 3.5× |
+
+**PureScript** uses a `Set String` for `Names`.
 
 ```purescript
 withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
 withoutParameters = foldl (\acc p -> Set.delete p.name acc)
 ```
-
-The second line removes each parameter's name from the set of visible imports. Here we start with `{ "tax" }`, remove `"tax"` and end up with an empty set.
-
-The first line is the safeguard. In `{ name :: String | r }`, `name` is a required string field and `r` stands for the remaining fields. The words `forall r` mean the helper must work with **any combination of extra fields**, including none at all.
-
-Imagine someone tries to skip optional parameters. That would wrongly keep the import in our example. **PureScript rejects the attempt to read `p.optional`** because only `p.name` is guaranteed to exist. Depending on another field requires a visible change to the signature.
-
-Rust can enforce the same restriction with a trait or by passing just the names. PureScript's **row polymorphism** lets callers pass the full records while the signature controls which fields the helper can read.
-
-### A pure function, a simple equation
-
-What if the next function in the file needs the imported `tax`? Hiding it inside `getTax` must leave it available to its neighbor.
-
-The helper computes a **set difference**. The symbol `∖` means “remove these names.”
-
-```text
-visible names = imported names ∖ parameter names
-              = { tax, fee } ∖ { tax }
-              = { fee }
-```
-
-The helper is **pure**. It always gives the same result for the same inputs and has no observable side effects. Both functions can start from the same set of imports, in either order.
-
-PureScript makes that distinction visible in the types. Reading a file returns an `Effect`. Our helper returns plain `Names`. A developer can't slip a file read into this calculation using the ordinary file API.
-
-The equation also gives us a test for free. Removing `tax` twice should give the same result as removing it once.
-
-### How much code does it take?
-
-The PureScript helper above takes **two lines**, including its type signature. We wrote Go and Rust versions that also leave the input set untouched.
-
-| Implementation | Lines of code | Relative to PureScript |
-| --- | ---: | ---: |
-| PureScript · typurs | 2 | 1× |
-| Rust | 3 | 1.5× |
-| Go | 7 | 3.5× |
-
-<details>
-<summary>See the Go and Rust code and how we tested all three versions</summary>
 
 **Rust** uses a `BTreeSet<String>` for `Names`.
 
@@ -145,14 +154,16 @@ func withoutParameters(names Names, params []Param) Names {
 }
 ```
 
-We tested all 8 subsets of `{ tax, fee, net }` against all 13 parameter lists of length 0, 1 or 2, including repeats. All three implementations returned the expected set, preserved the input and gave the same result on a second application.
+Rust can also restrict the helper to names by using a trait or passing just the names. The PureScript signature lets callers pass full records while limiting which fields the helper can read.
 
-We counted nonblank lines from signature to end of function after formatting with `purs-tidy`, `rustfmt` and `gofmt`. Imports, type definitions and tests are excluded. The ratios describe this helper alone. Formatting matters here. Rust and PureScript have almost the same number of non-whitespace characters (112 and 113 respectively).
+**Tests.** We tried all 8 subsets of `{ tax, fee, net }` against all 13 parameter lists of length 0, 1 or 2, including repeats. All three versions returned the expected set, preserved the input and gave the same result on a second application.
+
+**Counting lines.** We counted nonblank lines from signature to end of function after formatting with `purs-tidy`, `rustfmt` and `gofmt`. We excluded imports, type definitions and tests. Formatting matters. Rust and PureScript have almost the same number of non-whitespace characters (112 and 113 respectively).
 
 </details>
 
-## Where we are
+## Try the prototype
 
-The prototype checks a subset of TypeScript and emits modern JavaScript. We're testing it against TypeScript 7 one case at a time. The goal is to beat it on real projects while keeping the rules this easy to read.
+The [build guide](BUILDING.md) walks you through compiling a [two-module TypeScript project](examples/invoice) and running the resulting JavaScript. The expected output is `42 EUR`.
 
-[Build and run the demo](BUILDING.md) · [Compatibility and benchmark results](bench/RESULTS.md)
+We're testing typurs against TypeScript 7 one case at a time. See the [compatibility checks and benchmarks](bench/RESULTS.md) for what works, where typurs is faster and where it still falls behind.
