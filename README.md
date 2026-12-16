@@ -58,6 +58,63 @@ Imagine someone tries to skip optional parameters. That would wrongly keep the i
 
 Rust can enforce the same restriction with a trait or by passing just the names. PureScript's **row polymorphism** lets callers pass the full records while the signature controls which fields the helper can read.
 
+### A pure function, a simple equation
+
+What if the next function in the file needs the imported `tax`? Hiding it inside `getTax` must leave it available to its neighbor.
+
+The helper computes a **set difference**. The symbol `∖` means “remove these names.”
+
+```text
+visible names = imported names ∖ parameter names
+              = { tax, fee } ∖ { tax }
+              = { fee }
+```
+
+The helper is **pure**. It always gives the same result for the same inputs and has no observable side effects. Both functions can start from the same set of imports, in either order.
+
+PureScript makes that distinction visible in the types. Reading a file returns an `Effect`. Our helper returns plain `Names`. A developer can't slip a file read into this calculation using the ordinary file API.
+
+The equation also gives us a test for free. Removing `tax` twice should give the same result as removing it once.
+
+### How much code does it take?
+
+The PureScript helper above takes **two lines**, including its type signature. We wrote Go and Rust versions that also leave the input set untouched.
+
+| Implementation | Lines of code | Relative to PureScript |
+| --- | ---: | ---: |
+| PureScript · typurs | 2 | 1× |
+| Rust | 3 | 1.5× |
+| Go | 7 | 3.5× |
+
+<details>
+<summary>See the Go and Rust code and how we tested all three versions</summary>
+
+**Rust** uses a `BTreeSet<String>` for `Names`.
+
+```rust
+fn without_parameters(names: &Names, params: &[Param]) -> Names {
+    names - &params.iter().map(|p| p.name.clone()).collect()
+}
+```
+
+**Go** uses a `map[string]struct{}` for `Names`.
+
+```go
+func withoutParameters(names Names, params []Param) Names {
+	visible := maps.Clone(names)
+	for _, p := range params {
+		delete(visible, p.Name)
+	}
+	return visible
+}
+```
+
+We tested all 8 subsets of `{ tax, fee, net }` against all 13 parameter lists of length 0, 1 or 2, including repeats. All three implementations returned the expected set, preserved the input and gave the same result on a second application.
+
+We counted nonblank lines from signature to end of function after formatting with `purs-tidy`, `rustfmt` and `gofmt`. Imports, type definitions and tests are excluded. The ratios describe this helper alone. Formatting matters here. Rust and PureScript have almost the same number of non-whitespace characters (112 and 113 respectively).
+
+</details>
+
 ## Where we are
 
 The prototype checks a subset of TypeScript and emits modern JavaScript. We're testing it against TypeScript 7 one case at a time. The goal is to beat it on real projects while keeping the rules this easy to read.
