@@ -20,27 +20,25 @@
 
 ## Why PureScript?
 
-What does it take to reject `"blue"` here?
+Should this import survive in the JavaScript output?
 
 ```ts
-type Theme = "light" | "dark";
-const theme: Theme = "blue";
+import { tax } from "./rates.js";
+export const getTax = (tax?: number) => tax;
 ```
 
-These two branches come straight from the typurs type checker.
+No. Even when you call `getTax()` without an argument, `tax` refers to the parameter. Both typurs and TypeScript 7 drop the import. Remove the parameter and both keep it.
+
+In `Typurs.References`, ordinary functions and arrow functions use the same helper to remove shadowed names from the set of visible imports.
 
 ```purescript
-TUnion ts, _ -> A.all (\t -> check t dst) ts
-_, TUnion ts -> A.any (check src) ts
+withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
+withoutParameters = foldl (\acc p -> Set.delete p.name acc)
 ```
 
-If the source is a union, **every** member has to fit. If the target is a union, **one** match is enough. Here the second branch tries both options and finds no match.
+**Try to read `p.optional` here and the code won't compile.** Every parameter in typurs has that field. But `{ name :: String | r }` with `forall r` means the helper must work with *any* record that has a string `name`. That's **row polymorphism**.
 
-Both typurs and TypeScript 7 report the same error.
-
-```text
-union.ts(2,7): error TS2322: Type '"blue"' is not assignable to type 'Theme'.
-```
+A Rust helper taking `&[Param]` can read every public field. You can restrict it with a trait or pass just the names via `params.iter().map(|p| p.name.as_str())`. In PureScript, callers pass the original records directly, and any new field the helper needs must show up in its signature.
 
 ## Where we are
 
