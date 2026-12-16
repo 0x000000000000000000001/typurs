@@ -1,0 +1,261 @@
+module Typurs.Check.Bindings
+  ( variableTypeErrors, ambientErrors, valueConflict, forInErrors, functionScoped
+  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, mergeParameters ) where
+
+import Prelude
+import Data.Array as A
+import Data.Foldable (foldl)
+import Data.Map as Map
+import Data.Maybe (Maybe(..))
+import Typurs.Check.Types
+import Typurs.Syntax (ClassDecl, Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
+
+functionScoped :: String -> Boolean
+functionScoped kind = kind == "var" || kind == "ambient-var" || kind == "parameter"
+
+valueConflict :: Int -> String -> Int -> String -> String -> Array Diagnostic
+valueConflict prev prior at kind name = case unit of
+  _
+    | functionScoped prior && functionScoped kind -> []
+    | prior == "ambient-fn" && kind == "ambient-fn" -> []
+    | prior == "function" && kind == "function" ->
+        both (\pos -> diagnostic pos 2393 "Duplicate function implementation.")
+    | prior == "function" && kind == "ambient-fn" -> [mixed at]
+    | prior == "ambient-fn" && kind == "function" -> [mixed prev]
+    | prior == "class" && callable kind -> overload prev at
+    | kind == "class" && callable prior -> overload at prev
+    | prior == "ambient-class" && callable kind || kind == "ambient-class" && callable prior -> []
+    | prior == "let" || prior == "const" || prior == "ambient" ->
+        both (\pos -> diagnostic pos 2451 ("Cannot redeclare block-scoped variable '" <> name <> "'."))
+    | otherwise -> both (\pos -> duplicate pos name)
+  where
+  both problem = [problem prev, problem at]
+  callable storage = storage == "function" || storage == "ambient-fn"
+  mixed pos = diagnostic pos 2384 "Overload signatures must all be ambient or non-ambient."
+  overload cls fn =
+    [ diagnostic cls 2813 ("Class declaration cannot implement overload list for '" <> name <> "'.")
+    , diagnostic fn 2814 "Function with bodies can only merge with classes that are ambient."
+    ]
+
+ambientErrors :: Int -> String -> Type -> Array Diagnostic
+ambientErrors at name (TFunction _ ps result) =
+  let implicit = if inferred result then
+          [diagnostic at 7010 ("'" <> name <> "', which lacks return-type annotation, implicitly has an 'any' return type.")]
+        else []
+      parameter p
+        | not (inferred p.ty) = []
+        | p.rest = [diagnostic p.at 7019 ("Rest parameter '" <> p.name <> "' implicitly has an 'any[]' type.")]
+        | otherwise = [diagnostic p.at 7006 ("Parameter '" <> p.name <> "' implicitly has an 'any' type.")]
+  in implicit <> A.concatMap parameter ps
+ambientErrors _ _ _ = []
+
+-- Compare each declaration with the first in its own namespace. A third
+-- occurrence can still agree with the first after a conflicting second.
+duplicates :: forall a. (a -> String) -> (a -> a -> Array Diagnostic) -> Array a -> Array Diagnostic
+duplicates key conflict items
+  | A.length items < 2 = []
+  | otherwise = (foldl add { seen: Map.empty, errors: [] } items).errors
+  where
+  add state item =
+    let k = key item
+    in case Map.lookup k state.seen of
+      Nothing -> state { seen = Map.insert k item state.seen }
+      Just old -> state { errors = state.errors <> conflict old item }
+
+propertyErrors :: Array Property -> Array Diagnostic
+propertyErrors = duplicates _.name (\_ p ->
+  [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."])
+
+classMemberErrors :: Definitions -> ClassDecl -> Array Diagnostic
+classMemberErrors defs cls = duplicates key conflict cls.members <> merged
+  where
+  -- Type inference has now filled in unannotated class properties. Compare
+  -- them with the interface contribution retained during prebinding.
+  merged = case Map.lookup cls.name defs of
+    Just (AliasBody _ old _ _ true) ->
+      let field m = { at: m.at, numeric: m.numeric, name: m.name, optional: m.optional, ty: m.ty
+                    , kind: if m.method then MethodKey else NamedKey }
+          instanceMembers = A.filter (\m -> not m.isStatic && m.name /= "constructor") cls.members
+      in mergedFieldErrors defs old (TObject (map field instanceMembers))
+    _ -> []
+  key m = (if m.isStatic then "static:" else "instance:") <> m.name
+  conflict old member
+    | old.method && member.method =
+        let problem pos = if member.name == "constructor" && not member.isStatic
+              then diagnostic pos 2392 "Multiple constructor implementations are not allowed."
+              else diagnostic pos 2393 "Duplicate function implementation."
+        in if cls.ambient then [] else [problem old.at, problem member.at]
+    | old.method || member.method = [duplicate old.at old.name, duplicate member.at member.name]
+    | otherwise = memberConflict defs false old member
+
+namedFieldErrors :: Definitions -> Array Field -> Array Diagnostic
+namedFieldErrors defs fields = duplicates _.name (fieldConflict defs false) (A.filter isNamed fields)
+
+-- Separate interface declarations may repeat a property if its type and
+-- modifiers agree. A method and a property cannot share the same name.
+mergedFieldErrors :: Definitions -> Type -> Type -> Array Diagnostic
+mergedFieldErrors defs previous current =
+  let named ty = case ty of
+        TObject fs -> A.filter isNamed fs
+        TIntersection parts -> A.concatMap named parts
+        _ -> []
+      before = named previous
+      check field = case fieldNamed field.name before of
+        Just old | old.at < field.at -> fieldConflict defs true old field
+        Just old | field.at < old.at -> fieldConflict defs true field old
+        _ -> []
+  in A.concatMap check (named current)
+
+fieldConflict :: Definitions -> Boolean -> Field -> Field -> Array Diagnostic
+fieldConflict defs merged old field = case old.kind, field.kind of
+  MethodKey, MethodKey ->
+    if old.optional == field.optional then []
+    else [diagnostic field.at 2386 "Overload signatures must all be optional or required."]
+  NamedKey, NamedKey -> memberConflict defs merged old field
+  _, _ -> [duplicate old.at old.name, duplicate field.at field.name]
+
+memberConflict :: forall r. Definitions -> Boolean ->
+  { at :: Int, name :: String, ty :: Type, optional :: Boolean | r } ->
+  { at :: Int, name :: String, ty :: Type, optional :: Boolean | r } -> Array Diagnostic
+memberConflict defs merged old field =
+  let duplicateName = if merged then [] else [duplicate old.at old.name, duplicate field.at field.name]
+      modifier pos = diagnostic pos 2687 ("All declarations of '" <> old.name <> "' must have identical modifiers.")
+      modifiers = if old.optional == field.optional then [] else [modifier old.at, modifier field.at]
+      before = optional old.optional old.ty
+      after = optional field.optional field.ty
+      changed = if sameDeclarationType defs before after then []
+                else [diagnostic field.at 2717 ("Subsequent property declarations must have the same type.  Property '" <>
+                  field.name <> "' must be of type '" <> render before <> "', but here has type '" <> render after <> "'.")]
+  in duplicateName <> modifiers <> changed
+
+sameDeclarationType :: Definitions -> Type -> Type -> Boolean
+sameDeclarationType defs old ty = inferred old || inferred ty || identical defs 0 [] old ty
+
+-- Reopened interfaces can add defaults or new defaulted parameters.
+-- Names are part of declaration identity (unlike signature identity).
+mergeParameters :: Definitions -> Array TypeParam -> Array TypeParam -> { params :: Array TypeParam, valid :: Boolean }
+mergeParameters defs left right =
+  let inner = parameters defs left
+      compatible t u = inferred t || inferred u || identical inner 0 [] t u
+      pair p q = p.name == q.name && compatible p.constraint q.constraint && compatible p.defaultType q.defaultType
+      merge p q =
+        let constrained = if inferred p.constraint then
+              p { constraint = q.constraint, constraintAt = q.constraintAt } else p
+        in if inferred p.defaultType then
+             constrained { defaultType = q.defaultType, defaultAt = q.defaultAt } else constrained
+      common = A.zipWith merge left right
+      extra = A.drop (A.length common) (if A.length left > A.length right then left else right)
+      valid = A.all identity (A.zipWith pair left right) && A.all (not <<< inferred <<< _.defaultType) extra
+  in { params: common <> extra, valid }
+
+variableTypeErrors :: Definitions -> Int -> String -> Type -> Type -> Array Diagnostic
+variableTypeErrors defs at name old ty
+  | sameDeclarationType defs old ty = []
+  | otherwise =
+      [ diagnostic at 2403 ("Subsequent variable declarations must have the same type.  Variable '" <>
+          name <> "' must be of type '" <> render old <> "', but here has type '" <> render ty <> "'.") ]
+
+-- Identity is stricter than mutual assignability. For example, 'any' can
+-- be assigned to a number in either direction but cannot redeclare one.
+-- Remember pairs of aliases before expanding recursive object members.
+type Pair =
+  { left :: Int, right :: Int, lhs :: String, rhs :: String
+  , arguments :: Array Boolean }
+
+identical :: Definitions -> Int -> Array Pair -> Type -> Type -> Boolean
+identical defs depth seen left right
+  | depth > 64 = false
+  | otherwise = case left, right of
+      TNamed x lhs xs, TNamed y rhs ys ->
+        -- A recursive edge can keep growing both arguments (e.g.
+        -- Node<T[]>). Track which slots agree at each pair of source
+        -- references. A permutation can reveal a later mismatch, while
+        -- differing unused parameters do not change structural identity.
+        let sameArg a b = identical defs (depth + 1) seen a.ty b.ty
+            arguments = A.zipWith sameArg xs ys
+            pair = { left: x, right: y, lhs, rhs, arguments }
+            same = lhs == rhs && A.length xs == A.length ys && A.all identity arguments
+        in same || A.elem pair seen || compareParts (A.cons pair seen)
+      _, _ -> compareParts seen
+  where
+  compareParts path =
+    let same = identical defs (depth + 1) path
+        subset xs ys = A.all (\x -> A.any (same x) ys) xs
+        members xs ys = subset xs ys && subset ys xs
+        -- Member order is insignificant except within an overload list.
+        field xs ys i f =
+          let prior = A.length (A.filter (sameField f) (A.take i xs))
+          in case A.index (A.filter (sameField f) ys) prior of
+            Just g -> f.optional == g.optional && same (optional f.optional f.ty) (optional g.optional g.ty)
+            _ -> false
+    in case normalized defs left, normalized defs right of
+      TArray x, TArray y -> same x y
+      TKeyOf x, TKeyOf y -> same x y
+      TIndexed _ x k, TIndexed _ y l -> same x y && same k l
+      TUnion xs, TUnion ys -> members xs ys
+      TIntersection xs, TIntersection ys -> members xs ys
+      TObject xs, TObject ys -> A.length xs == A.length ys && A.all identity (A.mapWithIndex (field xs ys) xs)
+      TFunction xs ps a, TFunction ys qs b ->
+        -- Instantiate both sets of bound parameters with the same fresh
+        -- names, so renaming keeps identity and swapping arguments breaks it.
+        let fresh = A.zipWith (\x y -> typeParam (-1) ("#type" <> show x.at <> "." <> show y.at)) xs ys
+            args = map (\arg -> TNamed (-1) arg.name []) fresh
+            lhs = substitute (instantiate xs args)
+            rhs = substitute (instantiate ys args)
+            inner = identical (parameters defs fresh) (depth + 1) path
+            slot p q = inferred p == inferred q && inner (lhs p) (rhs q)
+            bounds x y = slot x.constraint y.constraint && slot x.defaultType y.defaultType
+            param p q = p.optional == q.optional && p.rest == q.rest &&
+              inner (lhs (optional p.optional p.ty)) (rhs (optional q.optional q.ty))
+        in A.length xs == A.length ys && A.length ps == A.length qs &&
+           A.all identity (A.zipWith bounds xs ys) && A.all identity (A.zipWith param ps qs) && inner (lhs a) (rhs b)
+      x, y -> render x == render y
+
+normalized :: Definitions -> Type -> Type
+normalized defs ty = case ty of
+  TNamed _ "ReadonlyArray" [_] | not (Map.member "ReadonlyArray" defs) -> ty
+  _ -> case resolve defs ty of
+    TObject [{ kind: CallKey, ty: fn }] -> fn
+    TIntersection ts -> case A.head ts of
+      Just head | A.all (\t -> render t == render head) ts -> head
+      _ -> TIntersection ts
+    TUnion ts ->
+      let parts = map (resolve defs) ts
+          contains text = A.any (\t -> render t == text) parts
+          primitive t = case t of
+            TLiteral _ base -> not (contains (render base))
+            _ -> true
+          bools = if contains "true" && contains "false"
+                  then A.cons TBoolean (A.filter (\t -> case t of
+                    TLiteral _ TBoolean -> false
+                    _ -> true) parts)
+                  else parts
+      in if contains "any" then TAny
+         else if contains "unknown" then TUnknown
+         else union (A.filter primitive bools)
+    t -> t
+
+forInErrors :: Definitions -> Int -> Type -> Array Diagnostic
+forInErrors defs at ty =
+  let parts = case resolve defs ty of
+        TUnion ts -> ts
+        t -> [t]
+      add ts t = case resolve defs t of
+        TNull -> ts
+        TUndefined -> ts
+        TNever -> ts
+        _ -> A.snoc ts t
+      values = foldl add [] parts
+      valid t = case resolve defs t of
+        TAny -> true
+        TInfer -> true
+        TNonPrimitive -> true
+        TIndexed _ _ _ -> true
+        TObject _ -> true
+        TArray _ -> true
+        TFunction _ _ _ -> true
+        TIntersection _ -> true
+        TNamed _ _ _ -> true
+        _ -> false
+  in if not (A.null values) && A.all valid values then []
+     else [diagnostic at 2407 ("The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type '" <> render (union values) <> "'.")]

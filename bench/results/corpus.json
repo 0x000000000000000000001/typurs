@@ -1,0 +1,20 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext module, normalized target, single-file sources",
+  "eligible": 4923,
+  "tested": 4923,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "0d7c8435fee258b7795a2ac9d4a4153837677dc964973bde4cd21c89226dbc09"
+  },
+  "stats": {
+    "validMatch": 522,
+    "errorMatch": 429,
+    "falseAccept": 119,
+    "falseReject": 1329,
+    "differentDiagnostics": 2524,
+    "failedRun": 0,
+    "failedReference": 0
+  }
+}

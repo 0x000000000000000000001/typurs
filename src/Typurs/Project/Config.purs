@@ -1,0 +1,179 @@
+module Typurs.Project.Config (Config, parse, defaults, overlay, decode) where
+
+import Prelude
+import Data.Array as A
+import Data.Char (fromCharCode, toCharCode)
+import Data.List (List(..))
+import Data.List as L
+import Data.Maybe (Maybe(..), fromMaybe)
+import Data.String (toLower)
+import Data.String.CodeUnits as U
+import Typurs.Scanner as S
+
+type Config =
+  { files :: Array String, include :: Array String, exclude :: Array String
+  , bases :: Array String, specified :: Array String
+  , hasFiles :: Boolean, hasInclude :: Boolean
+  , outDir :: String, rootDir :: String
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
+  , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
+  , error :: String
+  }
+
+defaults :: Config
+defaults =
+  { files: [], include: [], exclude: []
+  , hasFiles: false, hasInclude: false, bases: [], specified: []
+  , outDir: "", rootDir: ""
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
+  , sourceMap: false, error: ""
+  }
+
+-- JSONC permits comments and trailing commas. The scanner already consumes
+-- trivia. Require JSON string escapes and double quotes for keys and paths.
+decode :: String -> Maybe String
+decode raw
+  | U.take 1 raw /= "\"" || U.takeRight 1 raw /= "\"" = Nothing
+  | otherwise = loop 1 Nil
+  where
+  units = U.toCharArray raw
+  at i = fromMaybe '\x0' (A.index units i)
+  loop i acc
+    | i == A.length units - 1 = Just (U.fromCharArray (A.fromFoldable (L.reverse acc)))
+    | i >= A.length units || at i < ' ' = Nothing
+    | at i /= '\\' = loop (i + 1) (Cons (at i) acc)
+    | otherwise =
+        case at (i + 1) of
+          '\\' -> loop (i + 2) (Cons '\\' acc)
+          '/' -> loop (i + 2) (Cons '/' acc)
+          '"' -> loop (i + 2) (Cons '"' acc)
+          'n' -> loop (i + 2) (Cons '\n' acc)
+          'r' -> loop (i + 2) (Cons '\r' acc)
+          't' -> loop (i + 2) (Cons '\t' acc)
+          'b' -> loop (i + 2) (Cons '\x08' acc)
+          'f' -> loop (i + 2) (Cons '\x0C' acc)
+          'u' ->
+            let a = hex (at (i + 2))
+                b = hex (at (i + 3))
+                c = hex (at (i + 4))
+                d = hex (at (i + 5))
+            in if a < 0 || b < 0 || c < 0 || d < 0 then Nothing
+               else case fromCharCode (a * 4096 + b * 256 + c * 16 + d) of
+                 Nothing -> Nothing
+                 Just ch -> loop (i + 6) (Cons ch acc)
+          _ -> Nothing
+  hex c
+    | c >= '0' && c <= '9' = toCharCode c - 48
+    | c >= 'A' && c <= 'F' = toCharCode c - 55
+    | c >= 'a' && c <= 'f' = toCharCode c - 87
+    | otherwise = -1
+
+type Paths = { values :: Array String, next :: Int, error :: String }
+
+paths :: S.Stream -> Int -> Array String -> Paths
+paths s i values
+  | S.lexeme s i == "]" = { values, next: i + 1, error: "" }
+  | otherwise =
+      case decode (S.lexeme s i) of
+        Nothing -> { values, next: i, error: "Expected a path in double quotes." }
+        Just path ->
+          let after = S.lexeme s (i + 1)
+          in if after == "," || after == "]" then
+               paths s (i + if after == "," then 2 else 1) (A.snoc values path)
+             else { values, next: i + 1, error: "Expected ',' or ']'." }
+
+option :: Config -> String -> String -> Config
+option cfg key raw =
+  let value = fromMaybe "" (decode raw)
+      flag = raw == "true"
+      bool = flag || raw == "false"
+      unsupported = cfg { error = "Unsupported compiler option or value '" <> key <> "' = " <> raw <> "." }
+  in case key of
+    "outDir" | value /= "" -> cfg { outDir = value }
+    "rootDir" | value /= "" -> cfg { rootDir = value }
+    "declaration" | bool -> cfg { declaration = flag }
+    "emitDeclarationOnly" | bool -> cfg { emitDeclarationOnly = flag }
+    "sourceMap" | bool -> cfg { sourceMap = flag }
+    "noEmit" | bool -> cfg { noEmit = flag }
+    "noEmitOnError" | bool -> cfg { noEmitOnError = flag }
+    "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
+    "noCheck" | bool -> cfg { noCheck = flag }
+    "strict" | flag -> cfg
+    "skipLibCheck" | bool -> cfg
+    "pretty" | raw == "false" -> cfg
+    "module" | toLower value == "esnext" -> cfg
+    "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg
+    _ | raw == "false" && A.elem key ["declarationMap", "allowJs", "checkJs", "composite", "incremental"] -> cfg
+    _ -> unsupported
+
+parse :: String -> String -> Config
+parse file text =
+  let s = S.scan text
+  in if S.issueCode s /= 0 then defaults { error = file <> "(" <> S.position s (S.issueAt s) <> "): " <> S.issue s }
+     else if S.lexeme s 0 /= "{" then defaults { error = file <> " must contain a JSON object." }
+     else fields file s 1 false defaults
+
+-- Only compilerOptions can open a nested object in the supported grammar.
+-- The two states avoid building an intermediate JSON tree.
+fields :: String -> S.Stream -> Int -> Boolean -> Config -> Config
+fields file s i compiler cfg = case token of
+  "}" | not compiler ->
+      if i + 1 == S.count s then cfg else failAt (i + 1) "Unexpected tokens after the project configuration."
+  "}" -> resume (i + 1) false cfg
+  _ | S.lexeme s (i + 1) /= ":" -> failAt i "Expected a property and ':'."
+  _ -> case decode token of
+      Nothing -> failAt i "Expected a property in double quotes."
+      Just key
+        | compiler -> resume (i + 3) true (option (mark key) key value)
+        | key == "compilerOptions" && value == "{" -> fields file s (i + 3) true cfg
+        | key == "$schema" && S.kind s (i + 2) == "string" -> resume (i + 3) false cfg
+        | key == "compileOnSave" && value == "false" -> resume (i + 3) false cfg
+        | key == "extends" && value /= "[" -> case decode value of
+            Just path -> resume (i + 3) false (cfg { bases = [path] })
+            Nothing -> failAt (i + 2) "Expected a path for 'extends'."
+        | key == "files" || key == "include" || key == "exclude" || key == "extends" ->
+            if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
+            else
+              let items = paths s (i + 3) []
+                  changed = case key of
+                    "files" -> cfg { files = items.values, hasFiles = true }
+                    "include" -> cfg { include = items.values, hasInclude = true }
+                    "extends" -> cfg { bases = items.values }
+                    _ -> (mark key) { exclude = items.values }
+              in if items.error /= "" then failAt items.next items.error
+                 else resume items.next false changed
+        | otherwise -> failAt i ("Unsupported project property '" <> key <> "'.")
+  where
+  mark key = cfg { specified = A.snoc cfg.specified key }
+  token = S.lexeme s i
+  value = S.lexeme s (i + 2)
+  failAt index message = cfg { error = file <> "(" <> S.position s index <> "): " <> message }
+  resume next inOptions changed
+    | changed.error /= "" = failAt i changed.error
+    | S.lexeme s next == "," = fields file s (next + 1) inOptions changed
+    | S.lexeme s next == "}" = fields file s next inOptions changed
+    | otherwise = failAt next "Expected ',' or '}'."
+
+-- An absent flag inherits. An explicit false overrides a true in a base.
+-- Paths are made absolute at their declaring file before merging.
+overlay :: Config -> Config -> Config
+overlay parent child =
+  let pick :: forall a. String -> a -> a -> a
+      pick flag value fallback = if A.elem flag child.specified then value else fallback
+  in { files: if child.hasFiles then child.files else parent.files
+     , include: if child.hasInclude then child.include else parent.include
+     , exclude: pick "exclude" child.exclude parent.exclude
+     , hasFiles: child.hasFiles || parent.hasFiles
+     , hasInclude: child.hasInclude || parent.hasInclude
+     , outDir: pick "outDir" child.outDir parent.outDir
+     , rootDir: pick "rootDir" child.rootDir parent.rootDir
+     , noEmit: pick "noEmit" child.noEmit parent.noEmit
+     , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
+     , noCheck: pick "noCheck" child.noCheck parent.noCheck
+     , noEmitOnError: pick "noEmitOnError" child.noEmitOnError parent.noEmitOnError
+     , sourceMap: pick "sourceMap" child.sourceMap parent.sourceMap
+     , declaration: pick "declaration" child.declaration parent.declaration
+     , emitDeclarationOnly: pick "emitDeclarationOnly" child.emitDeclarationOnly parent.emitDeclarationOnly
+     , specified: A.nub (parent.specified <> child.specified), bases: []
+     , error: if parent.error == "" then child.error else parent.error
+     }

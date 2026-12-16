@@ -1,0 +1,48 @@
+package:
+  name: typurs
+  dependencies:
+    - arrays
+    - effect
+    - foldable-traversable
+    - integers
+    - lists
+    - maybe
+    - numbers
+    - ordered-collections
+    - prelude
+    - strings
+    - tuples
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    prelude:
+      path: ../purust/purust-prelude
+    effect:
+      path: ../purust/purust-effect
+    arrays:
+      path: ../purust/purust-arrays
+    foldable-traversable:
+      path: ../purust/purust-foldable-traversable
+    functions:
+      path: ../purust/purust-functions
+    ordered-collections:
+      path: ../purust/purust-ordered-collections
+    partial:
+      path: ../purust/purust-partial
+    st:
+      path: ../purust/purust-st
+    unfoldable:
+      path: ../purust/purust-unfoldable
+    unsafe-coerce:
+      path: ../purust/purust-unsafe-coerce
+    strings:
+      path: ../purust/purust-strings
+    enums:
+      path: ../purust/purust-enums
+    integers:
+      path: ../purust/purust-integers
+    numbers:
+      path: ../purust/purust-numbers
+    refs:
+      path: ../purust/purust-refs

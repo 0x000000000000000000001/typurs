@@ -146,3 +146,5 @@ We counted nonblank lines from signature to end of function after formatting wit
 ## Where we are
 
 The prototype checks a subset of TypeScript and emits modern JavaScript. We're testing it against TypeScript 7 one case at a time. The goal is to beat it on real projects while keeping the rules this easy to read.
+
+[Build and run the demo](BUILDING.md) · [Compatibility and benchmark results](bench/RESULTS.md)

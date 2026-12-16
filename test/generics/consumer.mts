@@ -1,0 +1,12 @@
+import { type Container, Holder, identify, type List } from "./lib/core.mjs";
+const nested: Container = { value: { label: "ok" } };
+const label: string = identify(nested.value).label;
+const holder = new Holder({ label: "other" });
+const list: List = [nested];
+const plain: string = holder.get(nested.value).label;
+import { type Builder, type Transform, type Cache, read } from "./lib/core.mjs";
+declare const build: Builder;
+declare const transform: Transform;
+const things: Cache<string> = { package: "typurs" };
+const item = new build(things.package);
+const value: string = transform(read(item, "label"));

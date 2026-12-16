@@ -1,0 +1,64 @@
+module Typurs.Parser.Names (binding, reference, typeName, declaration) where
+
+import Prelude
+import Typurs.Parser.Cursor (Cursor, issue, name, token)
+
+-- IdentifierName includes keywords in property position. Check only identifiers
+-- that introduce a binding or refer to one, never `obj.default` or `{ let: 1 }`.
+reserved :: String -> Boolean
+reserved word = case word of
+  "implements" -> true
+  "interface" -> true
+  "let" -> true
+  "package" -> true
+  "private" -> true
+  "protected" -> true
+  "public" -> true
+  "static" -> true
+  "yield" -> true
+  _ -> false
+
+predefined :: String -> Boolean
+predefined word = case word of
+  "any" -> true
+  "unknown" -> true
+  "never" -> true
+  "number" -> true
+  "string" -> true
+  "boolean" -> true
+  "bigint" -> true
+  "symbol" -> true
+  "object" -> true
+  "undefined" -> true
+  _ -> false
+
+strict :: Boolean -> Boolean -> Cursor -> Cursor
+strict inClass writes c =
+  let word = token c
+      reason = if inClass then "Class definitions are automatically in strict mode."
+               else "Modules are automatically in strict mode."
+  in if reserved word then issue (if inClass then 1213 else 1214)
+       ("Identifier expected. '" <> word <> "' is a reserved word in strict mode. " <> reason) c
+     else if writes && (word == "eval" || word == "arguments") then
+       issue (if inClass then 1210 else 1215) ("Invalid use of '" <> word <> "'. " <> reason) c
+     else c
+
+reference :: Cursor -> Cursor
+reference = name <<< strict false false
+
+binding :: Cursor -> Cursor
+binding = name <<< strict false true
+
+declaration :: String -> Cursor -> Cursor
+declaration storage c =
+  let checked = strict false true c
+  in if token c == "let" && (storage == "let" || storage == "const") then
+       name (issue 2480 "'let' is not allowed to be used as a name in 'let' or 'const' declarations." checked)
+     else name checked
+
+typeName :: Int -> String -> Cursor -> Cursor
+typeName code label c =
+  let checked = strict (code == 2414) (code == 2414 || code == 2431) c
+  in if predefined (token c) then
+       issue code (label <> " name cannot be '" <> token c <> "'.") checked
+     else checked

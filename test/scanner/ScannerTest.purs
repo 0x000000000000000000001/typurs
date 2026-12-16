@@ -1,0 +1,71 @@
+module ScannerTest where
+
+import Prelude
+import Effect (Effect)
+import Typurs.Scanner as S
+
+foreign import check :: String -> Boolean -> Effect Unit
+foreign import repeated :: Int -> String
+
+invalid :: String -> Int -> String -> Effect Unit
+invalid text expected pos =
+  let s = S.scan text
+  in check text (S.issueCode s == expected && S.issue s /= "" && S.position s (S.issueAt s) == pos)
+
+main :: Effect Unit
+main = do
+  let empty = S.scan ""
+  check "empty source" (S.count empty == 0 && S.kind empty 0 == "eof" && S.position empty 0 == "1,1")
+
+  let unicode = S.scan "\xFEFF let 𐐀 = '🦀'; /*a\r\nb*/\tπ\x2028β\x2029γ\rδ\n"
+  check "UTF-16 offsets" (S.start unicode 1 == 6 && S.end unicode 1 == 8 && S.lexeme unicode 1 == "𐐀")
+  check "UTF-16 slices" (S.slice unicode 11 15 == "'🦀'" && S.position unicode 4 == "1,16")
+  check "comment and CRLF" (S.position unicode 5 == "2,5" && S.hasLineBreak unicode 5)
+  check "Unicode line separators" (S.position unicode 7 == "4,1" && S.position unicode 8 == "5,1")
+  check "EOF" (S.hasLineBreak unicode 9 && S.position unicode 9 == "6,1" && S.kind unicode (-1) == "eof" && S.lexeme unicode 42 == "")
+
+  let numbers = S.scan "0xFe_CA 0o72 0b10_11 12_345n .5 1. 3.14e-2"
+  check "numeric bases and suffixes" (S.count numbers == 7 && S.lexeme numbers 3 == "12_345n" && S.kind numbers 6 == "number")
+
+  let tokens = S.scan "#!/bin/ts\nclass C<T<U>> { #x = a?.b ??= 3 ** 4; }"
+  check "hashbang and nested types" (S.lexeme tokens 0 == "class" && S.lexeme tokens 6 == ">" && S.lexeme tokens 7 == ">")
+  check "private names and operators" (S.kind tokens 9 == "identifier" && S.lexeme tokens 9 == "#x" && S.lexeme tokens 12 == "?." && S.lexeme tokens 14 == "??=" && S.lexeme tokens 16 == "**")
+  let escaped = S.scan "\\u0061 \\u{10400} x\\u200c"
+  check "escaped identifiers" (S.count escaped == 3 && S.lexeme escaped 1 == "\\u{10400}" && S.issueCode escaped == 0)
+
+  let literals = S.scan "const rx = /[\\/]/gi; a / b; '\\''; `raw ${{ a: '}' }.a + `${b}`}!`"
+  check "regex vs division" (S.kind literals 3 == "regex" && S.lexeme literals 6 == "/")
+  check "escaped strings" (S.lexeme literals 9 == "'\\''")
+  check "nested templates" (S.kind literals 11 == "template" && S.count literals == 12 && S.issue literals == "")
+
+  invalid "'dangling\n" 1002 "1,10"
+  invalid "/* no end" 1005 "1,10"
+  invalid "/nothing" 1161 "1,1"
+  invalid "`bad" 1160 "1,5"
+  invalid "1e+" 1124 "1,4"
+  invalid "0x" 1125 "1,3"
+  invalid "0b_" 6188 "1,3"
+  invalid "1__2" 6189 "1,3"
+  invalid "1abc" 1351 "1,2"
+  invalid "🦀" 1127 "1,1"
+
+  let long = S.scan ("`" <> repeated 4000000 <> "`")
+  check "long template" (S.count long == 1 && S.end long 0 == 4000002)
+  let shared = S.scan (repeated 256 <> " + " <> repeated 1024)
+      held = S.lexeme shared 2
+      other = S.slice shared 0 256
+  check "stable source aliases" (held == repeated 1024 && other == repeated 256 && S.lexeme shared 2 == held)
+  check "clamped slices" (S.slice shared (-1) 1 == "x" && S.slice shared 3 2 == "" && S.slice shared 1282 5000 == "x")
+  check "surrogate boundary" (S.slice unicode 12 13 <> S.slice unicode 13 14 == "🦀")
+
+  let template = S.scanProgram "`a ${x} b ${y + 1} c`"
+  check "head with delimiters" (S.kind template 0 == "templateHead" && S.lexeme template 0 == "`a ${")
+  check "middle and expression" (S.kind template 2 == "templateMiddle" && S.lexeme template 2 == "} b ${" && S.lexeme template 4 == "+")
+  check "tail" (S.kind template 6 == "templateTail" && S.lexeme template 6 == "} c`")
+  let nested = S.scanProgram "`${{ key: `inner ${x}` }.key}!`"
+  check "nested substitutions" (S.kind nested 4 == "templateHead" && S.kind nested 6 == "templateTail" && S.lexeme nested 7 == "}" && S.kind nested 10 == "templateTail")
+  let plain = S.scanProgram "`literal \\${x} and \\``"
+  check "escaped interpolation and backtick" (S.count plain == 1 && S.kind plain 0 == "template" && S.issueCode plain == 0)
+  let rx = S.scanProgram "`${/}/.test('}')} ${a /*}*/ / 2}`"
+  check "regex, strings, comments and division" (S.kind rx 1 == "regex" && S.kind rx 7 == "templateMiddle" && S.lexeme rx 9 == "/" && S.kind rx 11 == "templateTail")
+  check "unterminated raw chunk" (S.issueCode (S.scanProgram "`x${y}z") == 1160)

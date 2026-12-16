@@ -1,0 +1,6 @@
+/bin/
+/output/
+/.spago/
+/.purmeta/
+.DS_Store
+/.psc-ide-port

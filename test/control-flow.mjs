@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const cli = resolve(process.env.TYPURS || fileURLToPath(new URL('../bin/typurs', import.meta.url)));
+const reference = process.argv[2] && resolve(process.argv[2]);
+const cwd = mkdtempSync(join(tmpdir(), 'typurs-flow-'));
+const put = (name, source) => writeFileSync(join(cwd, name), source);
+
+function run(bin, args, expected) {
+  const options = ['--strict', '--ignoreConfig', '--target', 'esnext', '--module', 'esnext', '--pretty', 'false', '--skipLibCheck'];
+  const proc = spawnSync(bin, [...options, ...args], { cwd, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(proc.error);
+  const text = proc.stdout + proc.stderr;
+  assert.equal(proc.status, expected, text);
+  return [...text.matchAll(/\((\d+),(\d+)\): error TS(\d+):/g)].map(m => m.slice(1).map(Number));
+}
+
+function check(source, codes) {
+  put('case.mts', source);
+  const args = ['--noEmit', 'case.mts'];
+  const status = codes.length ? 2 : 0;
+  const found = run(cli, args, status);
+  assert.deepEqual(found.map(d => d[2]), codes, source);
+  if (reference) assert.deepEqual(found, run(reference, args, status), source);
+}
+
+async function execute(bin, dir) {
+  run(bin, ['--outDir', dir, 'main.mts'], 0);
+  const output = join(cwd, dir, 'main.mjs');
+  const js = readFileSync(output, 'utf8');
+  assert.doesNotMatch(js, /catch\s*\([^)]*:/);
+  assert.doesNotMatch(js, /import[^;]*shadow/);
+  const ns = await import(pathToFileURL(output));
+  assert.deepEqual([ns.run(4), ns.run('abc'), ns.run(null)], [11, 12, 1]);
+  assert.deepEqual([ns.route(1), ns.route(2), ns.route(3)], ['small', 'small', 'large']);
+  assert.deepEqual([ns.describe({ kind: 'text', text: 'abcd' }), ns.describe({ kind: 'count', count: 8 })], [4, 8]);
+}
+
+try {
+  put('step.mts', 'export const step = 1; export const shadow = 999; export const first = 1;');
+  put('main.mts', `
+    import { step, shadow, first } from "./step.mjs";
+    export function run(input: number | string | null): number {
+      let total = 0;
+      outer: for (let i = 0; i < 3; i++) {
+        try {
+          switch (typeof input) {
+            case "number": if (i === 0) continue outer; total += input; break;
+            case "string": throw input;
+            default: break outer;
+          }
+        } catch (shadow: unknown) {
+          if (typeof shadow === "string") total += shadow.length;
+        } finally { total += step; }
+      }
+      return total;
+    }
+    export function route(n: 1 | 2 | 3): string {
+      switch (n) {
+        case first: case 2: { const small: 1 | 2 = n; return "small"; }
+        default: { const large: 3 = n; return "large"; }
+      }
+    }
+    type Item = { kind: "text", text: string } | { kind: "count", count: number };
+    export function describe(item: Item): number {
+      switch (item.kind) {
+        case "text": return item.text.length;
+        case "count": return item.count;
+      }
+    }
+  `);
+  await execute(cli, 'native');
+  if (reference) await execute(reference, 'reference');
+
+  check(`
+    function set(x: boolean): number {
+      let n: number;
+      try { if (x) { n = 1; } else { n = 2; } } catch { n = 3; }
+      return n;
+    }
+    function assign(x: 1 | 2): 2 { switch (x) { case 1: x = 2; break; } return x; }
+    function skip(x: 1 | 2): 1 { switch (x) { case 1: break; case 2: throw 0; } return x; }
+    function forever(x: number): never { while (true) { switch (x) { case 1: break; default: continue; } } }
+    function nested(): number { try { try { throw 1; } finally {} } catch (e: any) { return e; } }
+    function always(): number { try {} finally { return 1; } }
+    function bool(b: boolean): boolean { switch (b) { case true: return b; case false: return b; } }
+    let count = 0;
+    a: b: while (count < 2) { count++; continue a; }
+    done: { if (count) break done; }
+  `, []);
+  check(`
+    try { throw 1; } catch (e) { e.message; }
+    try {} catch (e: number) {}
+    try {} catch (e: unknown) { const n: number = e; }
+    try {} catch (e = 1) {}
+    try {} catch (e) { let e = 2; }
+    e;
+    try {} catch (e: any) {} finally { e; }
+  `, [18046, 1196, 2322, 1197, 2492, 2304, 2304]);
+  check(`
+    function f(x: "x" | "y"): number { switch (x) { case "x": return 1; } }
+    function g(x: 1 | 2): number { switch (x) { case 1: break; case 2: return 1; } }
+    function h(x: number): number { try { return 1; } catch {} }
+    function u(x: 1 | 2) { switch (x) { case 1: case 2: const n: 1 = x; } }
+    function v(x: string) { switch (x) { case 1: break; case true: break; } }
+    function w(x: number) { switch (x) { case 1: let n = 2; break; default: n; } }
+    switch (0) { default: break; default: break; default: break; }
+  `, [2366, 2366, 2366, 2322, 2678, 2678, 2454, 1113]);
+  check(`
+    switch (0) { case 0: continue; }
+    break;
+    continue;
+    break nowhere;
+    here: { continue here; }
+    again: while (true) { again: while (false) {} break; }
+    outer: while (true) { const f = () => { break outer; continue; }; break; }
+  `, [1104, 1105, 1104, 1116, 1115, 1114, 1107, 1107]);
+  check(`
+    class ParseFailure extends Error {}
+    const opts: ErrorOptions = { cause: 1 };
+    const ctor: ErrorConstructor = Error;
+    const err: Error = new ParseFailure("failed", opts);
+    const msg: string = TypeError("invalid").message;
+    const detail: string = new ctor("oops").toString();
+    function local(Error: (x: number) => string) { return Error(1); }
+    function unwrap(value: unknown): string {
+      try { throw value; }
+      catch (reason) {
+        if (reason instanceof Error) return reason.message;
+        if (Error.isError(reason)) return reason.name;
+        return "";
+      }
+    }
+  `, []);
+  check(`
+    try {} catch (reason: Error) { reason.message; }
+    const e = new Error("failed");
+    const bad: string = e.cause;
+    const stack: string = e.stack;
+    Error(1);
+    new TypeError(false, {});
+    new Error(false, {});
+    Error("text", { bad: 2 });
+  `, [1196, 2322, 2322, 2769, 2769, 2345, 2353]);
+  check('try {}', [1472]);
+  check('switch (1) { case : break; }', [1109]);
+  check('switch (1) { case 1 break; }', [1005]);
+  console.log('Switch narrowing, labelled jumps, catch scopes, finally and emitted execution passed');
+} finally {
+  rmSync(cwd, { force: true, recursive: true });
+}

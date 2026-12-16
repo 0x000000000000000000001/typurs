@@ -1,0 +1,110 @@
+# Build and run typurs
+
+Typurs is an experimental native TypeScript compiler. Its source language is
+PureScript. The release executable can read, check and emit a small TypeScript
+project on its own. Only the development tools invoke Microsoft's compiler.
+
+## Try it locally
+
+This checkout uses the local purust workspace. It expects these directories
+next to one another.
+
+```text
+htdocs/
+  typurs/
+  purust/
+    purust/bin/purust
+    purust-arrays/
+    purust-ordered-collections/
+    purust-prelude/
+    … other library ports listed in spago.yaml
+  TypeScript/                  # only for reference tests
+```
+
+The development machine uses purust 1.0.0, Rust 1.96, Spago 1.0.3 and
+PureScript 0.15.15. The library paths are listed in [spago.yaml](spago.yaml).
+The tested purust workspace contains local changes. Reproduction from a
+clean checkout of purust is still unverified. Set `PURUST` to override the
+executable path. Spago still needs the library directories.
+
+Run these commands from the typurs root.
+
+```sh
+make build
+./bin/typurs --version
+./bin/typurs --project examples/invoice --declaration --sourceMap
+node -e 'import("./output/invoice/main.mjs").then(({receipt}) => console.log(receipt))'
+```
+
+The program prints **42 EUR**. The output directory also contains declarations
+and source maps for both modules. Run `make demo` for the JavaScript example
+alone. To inspect a diagnostic, run the following command and expect exit
+status 2.
+
+```sh
+./bin/typurs --noEmit examples/error.ts
+```
+
+```text
+examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type 'number'.
+```
+
+## Validation
+
+| Command | What it exercises |
+| --- | --- |
+| `make dev` | Fast native build at `bin/typurs-dev` |
+| `make typecheck` | Independent `purs` type check of compiler sources with CoreFn output |
+| `make test` | Type check, release binary, CLI and checker regressions, project discovery, parallel output, modules, declarations, maps, native scanner tests |
+| `make compare` | Build pinned TypeScript 7, compare diagnostics and runtime results, and consume the generated declarations in TypeScript |
+| `node tools/corpus.mjs 4923 4 > tools/.cache/corpus.json` | Check all eligible upstream probes with four test workers after `make compare`. Any difference sets exit status 1. |
+| `make showcase` | Run the invoice, reference tests and live comparisons on TypeScript's enum modules and two synthetic workloads |
+| `make bench` | Run the reference checks, then time the default generated input |
+
+Tests use Node 22 or newer. Comparison requires Go 1.27 and Microsoft's
+TypeScript source at revision `4ba2fafe7b605c38d963d3697128e34b9e9c7618`.
+Set `TS_SOURCE` to point at that checkout. See the [method](bench/README.md)
+and [measurements](bench/RESULTS.md).
+
+## Scope
+
+- The CLI accepts `.ts`, `.mts` and declaration modules. It reads
+  JSONC configurations with `files`, `include`, `exclude` and relative
+  `extends` chains. Project mode recognizes a subset of compiler options,
+  including `noUncheckedIndexedAccess` for array and dictionary reads.
+- The [resolver](src/Typurs/ModuleResolution.purs) looks up relative ESM
+  imports, package declarations in `node_modules`, `types`, `typings`,
+  `main`, some conditional and wildcard `exports`, and scoped `@types`.
+  Resolution is incomplete for NodeNext, `typesVersions`, package `imports`,
+  custom conditions and CommonJS.
+- The parser handles typed declarations, objects, arrays, functions,
+  templates, branches, labelled loops, switches, try/catch/finally, classes,
+  interfaces and enums. The checker supports structural types, unions, some
+  intersections, generic inference, constraints, dependent defaults, narrowing,
+  index and call signatures, basic `keyof` and indexed access types.
+- The [enum evaluator](src/Typurs/Parser/EnumConstant.purs) folds earlier
+  members of the same enum, arithmetic, shifts, bit masks, strings and
+  templates. Folded string concatenations have a limit of 1,048,576 UTF-16
+  code units. Dynamic initializers, external references and `const enum`
+  remain unsupported.
+- The emitter retains modern JavaScript syntax, erases type spans, prunes
+  type-only imports and emits enum initializers. It can write declaration
+  files and external source maps. Generated enum scaffolding maps to the
+  beginning of the declaration.
+- The standard library and regular-expression checks are partial. Cyclic
+  module graphs, project references, incremental builds, JSX, decorators, namespaces,
+  full ambient declaration merging and older JavaScript targets are outside
+  the current implementation. Some valid programs are rejected and some
+  invalid programs pass. Keep checking production code with TypeScript.
+
+## Source guide
+
+The [scanner](src/Typurs/Scanner.purs) tracks UTF-16 offsets. The
+[parser](src/Typurs/Parser.purs) produces a [typed syntax tree](src/Typurs/Syntax.purs)
+and source edits. [Compiler](src/Typurs/Compiler.purs) resolves module
+dependencies, supplies imported bindings to the [checker](src/Typurs/Checker.purs)
+and collects outputs before writing files. [Emit](src/Typurs/Emit.purs)
+and [Declarations](src/Typurs/Declarations.purs) handle JavaScript and
+public type signatures. Native Rust FFI handles source storage, filesystem
+access, process operations and worker threads. The Go compiler is a test
+dependency.

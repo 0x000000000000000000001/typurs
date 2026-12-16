@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+
+[workspace.dependencies]
+unicode-id-start = "=1.2.0"
