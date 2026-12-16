@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "6eecb02d1221c8bf372c708d425232499f47ab5d72f9739ac9fa655dbd7ef2cc"
+    "typurs": "703d3d192d9c62feb73728718fd0207df1c1404356e19ac5b8279203675f3a61"
   },
   "manifest": {
     "head": "483b74a3984f5258cccc904a91c0d8bb1a1f58f8",
@@ -34,20 +34,15 @@
   },
   "typurs": {
     "status": 2,
-    "total": 306,
-    "dependencies": 280,
-    "project": 26,
+    "total": 24,
+    "dependencies": 0,
+    "project": 24,
     "codes": {
-      "TS1110": 35,
-      "TS90001": 98,
-      "TS1005": 134,
-      "TS1003": 13,
-      "TS2305": 8,
+      "TS2322": 10,
+      "TS2339": 1,
+      "TS7006": 11,
       "TS2307": 1,
-      "TS2339": 3,
-      "TS2304": 9,
-      "TS7006": 3,
-      "TS7031": 2
+      "TS2304": 1
     }
   }
 }

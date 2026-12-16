@@ -217,6 +217,7 @@ ownMember receiver name = case receiver of
   TArray t -> arrayMember t name
   TString -> stringMember name
   TTemplate _ _ -> stringMember name
+  TNamed (-3) _ _ -> stringMember name
   TNumber | A.elem name ["toString", "toFixed", "toExponential", "toPrecision"] -> Just (fn [] [TNumber] TString)
   TNamed _ "Math" [] -> mathMember name
   TNamed _ "Console" [] -> consoleMember name

@@ -49,7 +49,10 @@ The declaration tests in `make compare` include
 produce declarations for a generic API using mapped, conditional, tuple,
 template and unique symbol types. Both consumers check each set, including
 eight invalid uses, with library checking enabled. The harness also runs
-the generated JavaScript. [Namespace tests](../test/namespaces.mjs)
+the generated JavaScript for the API and the [parcel tracking example](../examples/events/main.mts).
+Each compiler checks three [incorrect uses](../examples/events/wrong.mts)
+of the parcel API against the declarations produced by each compiler.
+[Namespace tests](../test/namespaces.mjs)
 exercise global augmentations with both root orders, and
 [Node tests](../test/node.mjs) compare declaration checking with
 `skipLibCheck` enabled and disabled.

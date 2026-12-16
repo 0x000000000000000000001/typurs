@@ -1,4 +1,4 @@
-module Typurs.Check.Template (reduce, intrinsic, matches, splitLiteral) where
+module Typurs.Check.Template (reduce, intrinsic, matches, mappedLiteral, splitLiteral) where
 
 import Prelude
 import Data.Array as A
@@ -15,19 +15,22 @@ import Typurs.Syntax (TemplatePart, Type(..))
 chunk :: Int -> String -> String
 chunk trim raw = unquote ("`" <> CU.drop 1 (CU.dropRight trim raw) <> "`")
 
+transform :: String -> String -> String
+transform name text = case name of
+  "Uppercase" -> toUpper text
+  "Lowercase" -> toLower text
+  "Capitalize" -> toUpper (CU.take 1 text) <> CU.drop 1 text
+  "Uncapitalize" -> toLower (CU.take 1 text) <> CU.drop 1 text
+  _ -> text
+
 intrinsic :: (Array Type -> Type) -> String -> Type -> Type
 intrinsic union name = go
   where
-  transform text = case name of
-    "Uppercase" -> toUpper text
-    "Lowercase" -> toLower text
-    "Capitalize" -> toUpper (CU.take 1 text) <> CU.drop 1 text
-    _ -> toLower (CU.take 1 text) <> CU.drop 1 text
   go = case _ of
-    TLiteral raw TString -> TLiteral (show (transform (unquote raw))) TString
+    TLiteral raw TString -> TLiteral (show (transform name (unquote raw))) TString
     TUnion ts -> union (map go ts)
     TNever -> TNever
-    _ -> TString
+    t -> TNamed (-3) name [{ at: -1, ty: t }]
 
 -- Finite literal substitutions form a Cartesian product. Leave broader
 -- patterns symbolic so string assignments can be checked without expansion.
@@ -64,15 +67,19 @@ reduce expand head parts =
       _ -> TTemplate head slots
 
 splitLiteral :: String -> Array TemplatePart -> String -> Maybe (Array String)
-splitLiteral head parts text =
-  let prefix = chunk 2 head
+splitLiteral head parts text = splitMapped "" head parts text
+
+splitMapped :: String -> String -> Array TemplatePart -> String -> Maybe (Array String)
+splitMapped mode head parts text =
+  let prefix = transform mode (chunk 2 head)
+      inner = if mode == "Uppercase" || mode == "Lowercase" then mode else ""
       -- A following literal fixes the end of a capture. Adjacent
       -- placeholders each capture one character except for the final one.
       loop i rest acc = case A.index parts i of
         Nothing -> if rest == "" then Just acc else Nothing
         Just slot ->
           let last = i + 1 == A.length parts
-              delimiter = chunk (if last then 1 else 2) slot.tail
+              delimiter = transform inner (chunk (if last then 1 else 2) slot.tail)
               n = CU.length delimiter
               stop
                 | last && CU.takeRight n rest == delimiter = Just (CU.length rest - n)
@@ -85,19 +92,31 @@ splitLiteral head parts text =
   in if CU.take (CU.length prefix) text == prefix then loop 0 (CU.drop (CU.length prefix) text) [] else Nothing
 
 matches :: String -> Array TemplatePart -> String -> Boolean
-matches head parts text = case splitLiteral head parts text of
+matches head parts text = matchesMapped "" head parts text
+
+matchesMapped :: String -> String -> Array TemplatePart -> String -> Boolean
+matchesMapped mode head parts text = case splitMapped mode head parts text of
   Nothing -> false
-  Just captures -> A.all identity (A.zipWith (\p -> accepts p.ty) parts captures)
-  where
-  accepts t v = case t of
-    TString -> true
-    TAny -> true
-    TNumber -> v /= "" && isJust (parseNumber v)
-    TBoolean -> v == "true" || v == "false"
-    TNull -> v == "null"
-    TUndefined -> v == "undefined"
-    TLiteral raw _ -> v == unquote raw
-    TEnumMember _ _ raw _ -> v == unquote raw
-    TUnion ts -> A.any (flip accepts v) ts
-    TTemplate h ps -> matches h ps v
-    _ -> false
+  Just captures -> A.all identity (A.zipWith (\p -> accepts mode p.ty) parts captures)
+
+-- A literal assigned to Uppercase<string> must be unchanged by uppercase.
+-- Nested transforms apply to the same input character set. Numeric slots
+-- and other non-string restrictions still constrain each interpolation.
+mappedLiteral :: String -> Type -> String -> Boolean
+mappedLiteral name inner text = transform name text == text && accepts name inner text
+
+accepts :: String -> Type -> String -> Boolean
+accepts mode t v = case t of
+  TString -> true
+  TAny -> true
+  TNumber -> v /= "" && isJust (parseNumber v)
+  TBoolean -> v == transform mode "true" || v == transform mode "false"
+  TNull -> v == transform mode "null"
+  TUndefined -> v == transform mode "undefined"
+  TLiteral raw _ -> v == transform mode (unquote raw)
+  TEnumMember _ _ raw _ -> v == transform mode (unquote raw)
+  TUnion ts -> A.any (flip (accepts mode) v) ts
+  TTemplate h ps -> matchesMapped mode h ps v
+  TNamed (-3) name [inner] | mode == "" -> mappedLiteral name inner.ty v
+  TNamed (-3) _ [inner] -> accepts mode inner.ty v
+  _ -> false

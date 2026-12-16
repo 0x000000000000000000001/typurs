@@ -1,5 +1,5 @@
 module Typurs.Check.Types
-  ( module Model, resolve, apparent, propertyField, isKeyOf ) where
+  ( module Model, resolve, resolveField, apparent, propertyField, isKeyOf ) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -28,6 +28,26 @@ isKeyOf defs owner key = case apparent defs key of
   TKeyOf t -> render t == render (resolve defs owner)
   _ -> false
 
+-- Keep the syntactic method/property distinction for declaration checks.
+-- Once the key is resolved, lookups only need its type and writability.
+resolveField :: (Type -> Type) -> Field -> Field
+resolveField expand f = case f.kind of
+  ComputedMethod q -> computed MethodKey false q
+  ComputedKey ro q -> computed (if ro then ReadonlyKey else NamedKey) ro q
+  _ -> f
+  where
+  computed tag ro q =
+    let prop raw base = f { kind = tag, name = unquote raw
+                          , numeric = case base of
+                              TNumber -> true
+                              _ -> false }
+    in case expand q of
+      TEnumMember _ _ raw base -> prop raw base
+      TLiteral raw TString -> prop raw TString
+      TLiteral raw TNumber -> prop raw TNumber
+      key@(TUnique _ _) -> f { kind = ComputedKey ro key }
+      _ -> f { kind = ComputedKey ro q }
+
 -- Only expand the outermost alias. Deferring member types preserves legal
 -- recursive declarations such as type Node = { next?: Node }.
 resolve :: Definitions -> Type -> Type
@@ -40,6 +60,7 @@ resolveAt initial active defs = go initial Map.empty active
     (Structural.assignableWith (resolveAt (depth + 1) path) defs) ty
   computed f = case f.kind of
     ComputedKey _ _ -> true
+    ComputedMethod _ -> true
     _ -> false
   members env ts = if Map.isEmpty env then ts else map (materialize env) ts
   go depth env path ty = case ty of
@@ -96,19 +117,7 @@ resolveAt initial active defs = go initial Map.empty active
     TTemplate head ps | depth < 64 ->
       Template.reduce (go (depth + 1) env path) head ps
     TObject fs | depth < 64 && A.any computed fs ->
-      let field f = case (mapField (materialize env) f) of
-            g@{kind: ComputedKey ro q} ->
-              let prop raw base = g { kind = if ro then ReadonlyKey else NamedKey, name = unquote raw
-                                    , numeric = case base of
-                                        TNumber -> true
-                                        _ -> false }
-                  key = go (depth + 1) Map.empty path q
-              in case key of
-                TEnumMember _ _ raw base -> prop raw base
-                TLiteral raw base -> prop raw base
-                TUnique _ _ -> g { kind = ComputedKey ro key }
-                _ -> g
-            g -> g
+      let field f = resolveField (go (depth + 1) Map.empty path) (mapField (materialize env) f)
       in TObject (map field fs)
     TTuple ro xs | depth < 64 && A.any restSlot xs ->
       let flatten slot = case materialize env slot of

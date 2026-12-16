@@ -211,6 +211,9 @@ assignableWith resolve initial = compareTypes initial 0 []
       _, TEnumMember _ _ _ _ -> false
       TUnique x owner, TUnique y other -> owner == other && x == y
       TUnique _ _, TSymbol -> true
+      TNamed (-3) _ _, TString -> true
+      TLiteral raw TString, TNamed (-3) name [t] -> Template.mappedLiteral name t.ty (unquote raw)
+      TNamed (-3) x [a], TNamed (-3) y [b] -> x == y && check a.ty b.ty
       TLiteral raw TString, TTemplate h ps -> Template.matches h ps (unquote raw)
       TTemplate _ _, TString -> true
       TTemplate _ _, TNamed pos "String" [] | pos == -2 -> true

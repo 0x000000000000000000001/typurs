@@ -24,15 +24,15 @@
 Lower is better. Early prototype measurements on Apple M4 Pro (macOS arm64, identical inputs with `--noLib`), built from PureScript to native Rust via [purust](https://github.com/0x000000000000000000001/purust).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=0b441cda">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=21caf2a8">
-  <img alt="Multi-module workloads total elapsed time: typurs (Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=21caf2a8">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=957c70c2">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=b14e628c">
+  <img alt="Multi-module workloads total elapsed time: typurs (Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=b14e628c">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=badb9978">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=e6cb0863">
-  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=e6cb0863">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=a2857507">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=a60de9b2">
+  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=a60de9b2">
 </picture>
 
 <sub>Full tables, repeat series, and upstream compatibility progress in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>

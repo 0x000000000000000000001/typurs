@@ -1,0 +1,18 @@
+type Slug = Lowercase<string>;
+type Tag = Uppercase<Lowercase<string>>;
+type Code = Uppercase<`id-${number}`>;
+const a: Slug = "ok";
+const b: Slug = "Ok";
+const c: Tag = "ABC";
+const d: Tag = "Ab";
+const n: Code = "ID-25";
+const m: Code = "ID-No";
+const g: Code = "id-26";
+declare let x: Capitalize<string>;
+x = "Test";
+x = "lower";
+const anyText: string = x;
+const back: Capitalize<string> = anyText;
+const length: number = x.length;
+const line: `bind:${Lowercase<string>}` = "bind:HELLO";
+export {};

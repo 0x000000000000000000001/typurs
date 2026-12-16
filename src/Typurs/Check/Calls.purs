@@ -529,7 +529,7 @@ enumerationCall defs evaluate variable param result explicit arg =
       table = Map.singleton variable.name element
       expected = substitute table param.ty
       mismatchArg = diagnostic (first arg) 2345
-        ("Argument of type '" <> render value.ty <> "' is not assignable to parameter of type '" <> render expected <> "'.")
+        ("Argument of type '" <> describeType value.ty <> "' is not assignable to parameter of type '" <> describeType expected <> "'.")
       issues = case explicit, inferredType of
         _, _ | not (A.null value.errors) -> value.errors
         _, Nothing -> [mismatchArg]
@@ -571,7 +571,7 @@ fromEntries defs evaluate variable param result explicit arg =
       fallback = A.all (flip (assignable defs) (TReadonlyArray TAny)) items
       table = Map.singleton variable.name value
       invalid expected = diagnostic (first arg) 2345
-        ("Argument of type '" <> render input.ty <> "' is not assignable to parameter of type '" <> render expected <> "'.")
+        ("Argument of type '" <> describeType input.ty <> "' is not assignable to parameter of type '" <> describeType expected <> "'.")
       issues = case explicit of
         _ | not (A.null input.errors) -> input.errors
         _ | A.null iter.errors && inferredPair -> []
@@ -661,7 +661,7 @@ applyCall defs evaluate at fn explicit source args =
           predicate = case A.head params, A.head args of
             Just p, Just arg | Library.isPredicate p -> Just (evaluate p.ty arg)
             _, _ -> Nothing
-          checkArg i arg | i == 0, Just callback <- predicate = callback.errors
+          checkArg i _ | i == 0, Just callback <- predicate = callback.errors
           checkArg i arg =
             let target = case arg of
                   Arrow _ _ _ _ _ _ -> expectedAt substitution params i
@@ -704,8 +704,8 @@ applyCall defs evaluate at fn explicit source args =
         [one] -> applyCall defs evaluate at one explicit source args
         _ -> applyCall defs evaluate at (TIntersection signatures) explicit source args
     TObject fields -> case A.find isConstruct fields of
-      Just _ -> noSignature [diagnostic at 2348 ("Value of type '" <> render fn <> "' is not callable. Did you mean to include 'new'?")]
-      Nothing -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> render fn <> "' has no call signatures.")]
+      Just _ -> noSignature [diagnostic at 2348 ("Value of type '" <> describeType fn <> "' is not callable. Did you mean to include 'new'?")]
+      Nothing -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> describeType fn <> "' has no call signatures.")]
     TAny | not (A.null explicit) -> noSignature [diagnostic at 2347 "Untyped function calls may not accept type arguments."]
     ty | isAny ty -> noSignature []
-    ty -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> render (widen ty) <> "' has no call signatures.")]
+    ty -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> describeType (widen ty) <> "' has no call signatures.")]

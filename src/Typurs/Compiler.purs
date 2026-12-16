@@ -194,7 +194,9 @@ load opts external stack cache file = do
                         else expose (history p.rest).queries key names resolved.aliases imports.bindings check.bindings imports.edges check.members
             types = if wantTypes then declarationsFor moduleFile s resolved.cursor p.node check.bindings
                     else { text: "", error: "" }
-            syntax = if opts.noCheck then [] else A.fromFoldable (List.reverse (history p.rest).issues)
+            -- Recoverable grammar checks follow skipLibCheck. A hard
+            -- syntax error already stopped the parse above.
+            syntax = if opts.noCheck || skipLib then [] else A.fromFoldable (List.reverse (history p.rest).issues)
             assignments = assignmentErrors mode (history resolved.cursor) check.bindings
             diagnostics = if opts.noCheck || skipLib then [] else
               (if canEmit then check.diagnostics else []) <> resolved.errors <> published.errors <> assignments

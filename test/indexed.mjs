@@ -103,6 +103,37 @@ try {
   const issues = run(cli, symbols);
   assert.deepEqual(issues.map(d => d[2]), [2542, 2540]);
   if (reference) assert.deepEqual(issues, run(reference, symbols));
+  // Static belongs to classes only. Invalid modifiers still leave an
+  // index signature for ordinary indexed access and readonly checking.
+  writeFileSync(join(cwd, 'modifiers.mts'), `
+    class Valid<T> { readonly [name: string]: T; }
+    class Registry { static readonly [name: string]: number; }
+    class Static { static [name: number]: string; }
+    interface Legal { readonly [id: number]: string; }
+    type Shape = { readonly [s: symbol]: number };
+    interface Names { private: string; static: number; readonly(): boolean; }
+    class Private<T> { private [name: string]: T; }
+    class Public { public [i: number]: string; }
+    class Protected { protected readonly [id: number]: number; }
+    abstract class Abstract { abstract [id: number]: string; }
+    class Order { readonly static [id: string]: number; }
+    class Export { export [id: string]: number; }
+    class Override { override [name: string]: number; }
+    class Child extends Valid<number> { override [name: string]: number; }
+    interface Bad { static readonly [id: string]: number; }
+    type BadType = { public [id: number]: string };
+    type Duplicate = { readonly readonly [id: number]: string };
+    interface Incomplete { [n: number]; }
+    declare let bad: Bad;
+    bad["x"] = 1;
+    const value: number = Registry["x"];
+    Static[0] = "allowed";
+  `);
+  const modifiers = [...flags.slice(0, -1), 'modifiers.mts'];
+  const grammar = run(cli, modifiers);
+  assert.deepEqual(grammar.map(d => d[2]),
+    [1071, 1071, 1071, 1071, 1029, 1071, 1071, 4112, 1071, 1071, 1071, 1030, 1021, 2542]);
+  if (reference) assert.deepEqual(grammar, run(reference, modifiers));
   console.log('Checked indexed reads, writes, type queries and project option precedence');
 } finally {
   rmSync(cwd, { force: true, recursive: true });

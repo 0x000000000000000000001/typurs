@@ -1,0 +1,11 @@
+type Flag = "u" | "a" | "b" | "c";
+type Key = `k-${Flag}${Flag}${Flag}${Flag}`;
+type Fields = { trace: string } | { tag: number };
+declare const code: Key & Fields;
+const exact: Key = code;
+const nullable: Key | null = code;
+const valid: Key = "k-bcua";
+const wrong: Key = "outside";
+type Similar = `${"a" | "ab"}${"bc" | "c"}`;
+const repeated: Similar = "abc";
+const invalid: Similar = "ad";

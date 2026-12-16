@@ -25,10 +25,10 @@
   <text x="198" y="124" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#8b949e">5 multi-module workloads</text>
   <text x="202" y="46.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">typurs (Rust)</text>
   <rect x="216" y="30.0" width="616" height="24" rx="6" fill="#161b22"/>
-  <rect x="216" y="30.0" width="317.7" height="24" rx="6" fill="url(#grad-green)"/>
-  <text x="543.7" y="46.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#f0f6fc">128.95 ms</text>
+  <rect x="216" y="30.0" width="317.4" height="24" rx="6" fill="url(#grad-green)"/>
+  <text x="543.4" y="46.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="600" fill="#f0f6fc">128.82 ms</text>
   <text x="202" y="86.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">TypeScript 7 (Go)</text>
   <rect x="216" y="70.0" width="616" height="24" rx="6" fill="#161b22"/>
-  <rect x="216" y="70.0" width="429.2" height="24" rx="6" fill="url(#grad-lime)"/>
-  <text x="655.2" y="86.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">174.20 ms</text>
+  <rect x="216" y="70.0" width="450.0" height="24" rx="6" fill="url(#grad-lime)"/>
+  <text x="676.0" y="86.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">182.65 ms</text>
 </svg>

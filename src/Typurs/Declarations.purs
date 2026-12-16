@@ -96,6 +96,8 @@ typeText bound ty =
         | CU.take 1 f.name == "-" = plain ("[" <> f.name <> "]")
         | otherwise = plain f.name
       field f = case f.kind, f.ty of
+        ComputedMethod (TQuery _ root path), TFunction names ps result ->
+          member (wrap "[" ("]" <> optional f.optional) (reference bound root (joinWith "." (A.cons root path)))) names ps result
         ComputedKey ro (TQuery _ root path), _ -> combine ""
           [plain (if ro then "readonly [" else "["), reference bound root (joinWith "." (A.cons root path)),
            plain ("]" <> optional f.optional <> ": "), render f.ty, plain ";"]

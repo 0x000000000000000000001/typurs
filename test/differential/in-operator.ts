@@ -1,0 +1,21 @@
+declare const v: unknown;
+declare const f: (x: number) => void;
+declare const s: string | {name: string};
+declare const key: symbol;
+const a = "x" in v;
+const b = "x" in s;
+const c = "x" in "hello";
+const d = "x" in f;
+const e = key in {};
+const g = "x" in null;
+const h = "x" in undefined;
+const i = true in {};
+const j = {} in {};
+const l = "x" in key;
+const m = "x" in 33;
+class Q {}
+const test1 = 33 instanceof Q;
+const test2 = s instanceof Q;
+const test3 = key instanceof Q;
+const test4 = v instanceof Q;
+const test5 = 3 instanceof "oops";

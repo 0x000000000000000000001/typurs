@@ -1,14 +1,15 @@
-module Typurs.Parser.Class (classDecl, construct) where
+module Typurs.Parser.Class (classDecl, construct, ambientInitializer) where
 
 import Prelude
 import Data.Array as A
 import Data.String (joinWith)
 import Data.String.CodeUnits as CU
 import Data.List (List(..))
+import Data.Maybe (Maybe(..))
 import Data.List as List
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, parseType, computedKey, propertyName, typeArguments, typeParameters, declarationParameters)
+import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, computedKey, indexSignature, propertyName, typeArguments, typeParameters, declarationParameters)
 import Typurs.Scanner as S
 import Typurs.Syntax (ClassMember, Expr(..), Stmt(..), Type(..))
 
@@ -57,12 +58,34 @@ members block expression ambient abstractClass = loop Nil
   loop acc c
     | failed c || eof c || token c == "}" = done (A.fromFoldable (List.reverse acc)) (expect "}" c)
     | token c == ";" = loop acc (next c)
+    | Just sig <- indexSignature true c =
+        let f = sig.node
+            item =
+              { at: if f.override then index c else f.at, name: f.name, numeric: false
+              , isStatic: f.isStatic, optional: false, definite: false, method: false
+              , abstract: false, override: f.override, indexKey: f.key, computed: TInfer
+              , access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
+              }
+        in loop (Cons item acc) (erase c (semi sig.rest))
     | otherwise =
-        let visibility = modifier c "public" || modifier c "private" || modifier c "protected"
-            place = if visibility then erase c (next c) else c
+        let -- A field modifier inside an ambient class is legal, unlike
+            -- a redundant declaration modifier in a namespace body.
+            skipDeclare p = if ambient && modifier p "declare" then next p else p
+            start = skipDeclare c
+            visibility = modifier start "public" || modifier start "private" || modifier start "protected"
+            afterVisibility = if visibility then erase start (next start) else start
+            place = skipDeclare afterVisibility
             isStatic = modifier place "static"
-            afterStatic = if isStatic then next place else place
-            beforeAbstract = if modifier afterStatic "readonly" then erase afterStatic (next afterStatic) else afterStatic
+            beforeReadonly = if isStatic then next place else place
+            afterStatic = skipDeclare beforeReadonly
+            afterReadonly = if modifier afterStatic "readonly" then erase afterStatic (next afterStatic) else afterStatic
+            beforeAbstract = skipDeclare afterReadonly
+            declareAt
+              | index start /= index c = index c
+              | index place /= index afterVisibility = index afterVisibility
+              | index afterStatic /= index beforeReadonly = index beforeReadonly
+              | index beforeAbstract /= index afterReadonly = index afterReadonly
+              | otherwise = -1
             abstract = modifier beforeAbstract "abstract"
             afterAbstract = if abstract then erase beforeAbstract (next beforeAbstract) else beforeAbstract
             incompatible = abstract && (modifier afterAbstract "private" || modifier afterAbstract "static")
@@ -78,20 +101,16 @@ members block expression ambient abstractClass = loop Nil
                      then issue 1089 "'async' modifier cannot appear on a constructor declaration." modifierAt else modifierAt)
                   else modifierAt
             privateId = CU.take 1 (token key) == "#"
-            access = if privateId then "private-id" else if visibility then token c else "public"
-            indexed = token key == "[" && token (next (next key)) == ":"
-            arg = if indexed then next key else key
-            keyType = if indexed then parseType (next (next arg)) else done TInfer key
-            computed = if token key == "[" && not indexed then computedKey (next key) else done TInfer key
+            access = if privateId then "private-id" else if visibility then token start else "public"
+            computed = if token key == "[" then computedKey (next key) else done TInfer key
             keyName = case computed.node of
               TQuery _ root parts -> "[" <> joinWith "." (A.cons root parts) <> "]"
               TLiteral _ _ -> propertyName (next key)
-              _ -> propertyName arg
+              _ -> propertyName key
             numberKey = case computed.node of
               TLiteral _ TNumber -> true
               _ -> kind key == "number"
-            after = if indexed then expect "]" keyType.rest
-                    else if token key == "[" then computed.rest
+            after = if token key == "[" then computed.rest
                     else if kind key == "string" || kind key == "number" then next key else name key
             optional = token after == "?"
             definite = token after == "!"
@@ -99,8 +118,8 @@ members block expression ambient abstractClass = loop Nil
             method = token a == "(" || token a == "<"
             result = if method then methodBody block expression ambient abstract async key a else field expression ambient readonly a
             item =
-              { at: index arg, name: keyName, numeric: numberKey, isStatic, optional, definite, method
-              , abstract, override, indexKey: keyType.node, computed: computed.node
+              { at: index key, name: keyName, numeric: numberKey, isStatic, optional, definite, method
+              , abstract, override: override && declareAt < 0, indexKey: TInfer, computed: computed.node
               , access, readonly, accessor, ty: result.node.ty, value: result.node.value
               }
             implemented = case result.node.value of
@@ -108,6 +127,8 @@ members block expression ambient abstractClass = loop Nil
               _ -> true
             forbidden word at = issueAt at 1243 ("'" <> word <> "' modifier cannot be used with 'abstract' modifier.") result.rest
             checked
+              | declareAt >= 0 && method = issueAt declareAt 1031 "'declare' modifier cannot appear on class elements of this kind." result.rest
+              | declareAt >= 0 && override = issueAt (index beforeOverride) 1243 "'override' modifier cannot be used with 'declare' modifier." result.rest
               | incompatible = forbidden (token afterAbstract) (index afterAbstract)
               | abstract && isStatic = forbidden "static" (index beforeAbstract)
               | abstract && access == "private" = forbidden access (index beforeAbstract)
@@ -122,12 +143,12 @@ members block expression ambient abstractClass = loop Nil
               | token key == "#constructor" = issueAt (index key) 18012 "'#constructor' is a reserved word." result.rest
               | method && readonly = issueAt (index afterStatic) 1024 "'readonly' modifier can only appear on a property declaration or index signature." result.rest
               | otherwise = result.rest
-            rest = if abstract || indexed then erase c checked else checked
+            rest = if abstract then erase c checked else checked
         in if modifier key "declare" then
              done [] (unsupported ("the '" <> token key <> "' class modifier") key)
            else loop (Cons item acc) rest
 
-  modifier c word = token c == word && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[")
+  modifier c word = token c == word && (word == "static" || not (lineBreak (next c))) && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[")
 
 type Content = { ty :: Type, value :: Expr }
 
@@ -149,21 +170,24 @@ field expression ambient readonly c =
   let t = annotation c
       present = token t.rest == "="
       init = if present then expression (next t.rest) else done (Missing (index t.rest)) t.rest
-      allowed = case init.node of
+      checked = if ambient && present then ambientInitializer (readonly && index c == index t.rest) t.rest init else init.rest
+  in done { ty: t.node, value: init.node } (semi checked)
+
+-- Ambient constants and readonly fields may supply a literal in place of
+-- a type annotation. Keep the initializer available for type inference.
+ambientInitializer :: Boolean -> Cursor -> Parsed Expr -> Cursor
+ambientInitializer literalOnly eq init =
+  let allowed = case init.node of
         Literal _ _ TString -> true
         Literal _ _ TNumber -> true
         Literal _ _ TBoolean -> true
         Unary _ "-" (Literal _ _ TNumber) -> true
         Member _ _ _ -> true
         _ -> false
-      checked
-        | not ambient || not present = init.rest
-        | not readonly || index c /= index t.rest =
-            issueAt (index t.rest + 1) 1039 "Initializers are not allowed in ambient contexts." init.rest
-        | not allowed = issueAt (index t.rest + 1) 1254
-            "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference." init.rest
-        | otherwise = init.rest
-  in done { ty: t.node, value: init.node } (semi checked)
+  in if not literalOnly then issueAt (index eq + 1) 1039 "Initializers are not allowed in ambient contexts." init.rest
+     else if not allowed then issueAt (index eq + 1) 1254
+       "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference." init.rest
+     else init.rest
 
 construct :: ExpressionParser -> Cursor -> Parsed Expr
 construct expression c = go (Identifier (index id) (token id)) (name id)

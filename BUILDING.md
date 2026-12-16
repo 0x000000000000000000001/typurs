@@ -37,9 +37,23 @@ node -e 'import("./output/invoice/main.mjs").then(({receipt}) => console.log(rec
 ```
 
 The program prints **42 EUR**. The output directory also contains declarations
-and source maps for both modules. Run `make demo` for the JavaScript example
-alone. To inspect a diagnostic, run the following command and expect exit
-status 2.
+and source maps for both modules. `make demo` also builds and runs a
+[parcel tracker](examples/events/main.mts). The [event types](examples/events/handlers.mts)
+derive handler names and payloads from one schema using `keyof`, a mapped
+type and template literal types. Try the following commands to compare the
+working tracker with three invalid uses. The last command exits with status 2.
+
+```sh
+./bin/typurs -p examples/events
+node -e 'import("./output/events/main.mjs").then(({timeline}) => console.log(timeline))'
+./bin/typurs --noEmit examples/events/wrong.mts
+```
+
+The checker rejects a malformed tracking code, an unexpected delivery
+field and a handler absent from the schema. Both compilers check these
+cases against both sets of generated declarations in `make compare`.
+
+A separate one-file example produces a type mismatch and exits with status 2.
 
 ```sh
 ./bin/typurs --noEmit examples/error.ts

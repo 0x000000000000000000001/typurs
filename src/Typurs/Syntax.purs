@@ -70,7 +70,7 @@ type ConstructorAccess = { owner :: String, access :: String, protectedOwners ::
 
 -- Keep structural signatures separate from ordinary properties. Even a
 -- quoted property can have an arbitrary spelling, including the empty string.
-data FieldKind = ComputedKey Boolean Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ClassKey
+data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ClassKey
   | ClassProperty String String Boolean
   | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining

@@ -3,37 +3,44 @@
 Measured on 16 December 2026 on an Apple M4 Pro, Darwin arm64, with 14 logical
 CPUs available. The [TypeScript revision](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618)
 reports 7.1.0-dev. Each linked JSON report includes both executable hashes.
-The [initial measurements](INITIAL.md) and [previous build](STRUCTURAL.md)
+The [initial measurements](INITIAL.md) and [previous build](NODENEXT.md)
 use the same reference compiler.
 
 ## Compatibility
 
-Build `6eecb02d` passes `make test compare demo`, including 182 checker
-cases, 101 targeted diagnostic comparisons and five runtime comparisons.
+Build `703d3d19` passes `make test compare demo`, including 182 checker
+cases, 142 targeted diagnostic comparisons and five runtime comparisons.
 The suite checks package lookup, declarations, project mode, source maps
-and execution of the two-module invoice example.
+and execution of the invoice and [parcel tracking](../examples/events/main.mts)
+examples. Both compilers also detect three intentional mistakes in a
+[parcel consumer](../examples/events/wrong.mts) against either set of
+declarations. Both compilers consumed
+both sets of declarations for an API using conditional, template, mapped,
+tuple and unique symbol types, including eight invalid uses. Separate
+probes cover abstract classes, iterator protocols and global augmentations.
 
 The [upstream probe](results/current/corpus.json) runs all 4,923 eligible
 standalone files from the pinned compiler and conformance directories in
 a single strict ESNext configuration. Exit status, diagnostic codes and
-UTF-16 positions match on **1,647 inputs (33.5%)**, up from 1,340 (27.2%).
+UTF-16 positions match on **2,024 inputs (41.1%)**, up from 1,647 (33.5%).
 This excludes diagnostic wording, projects with dependencies and many
 test-specific options. It measures agreement on this selected corpus.
 
-| Outcome | [Initial](results/corpus.json) | [Previous](results/structural/corpus.json) | Current |
+| Outcome | [Initial](results/corpus.json) | [Previous](results/nodenext/corpus.json) | Current |
 | --- | ---: | ---: | ---: |
-| Both accepted | 522 | 651 | 779 |
-| Both rejected with the same codes and positions | 429 | 689 | 868 |
-| typurs accepted an input that TypeScript rejected | 119 | 54 | 49 |
-| typurs rejected an input that TypeScript accepted | 1,329 | 1,200 | 1,072 |
-| Both rejected with different diagnostics | 2,524 | 2,329 | 2,155 |
+| Both accepted | 522 | 779 | 954 |
+| Both rejected with the same codes and positions | 429 | 868 | 1,070 |
+| Typurs accepted an input that TypeScript rejected | 119 | 49 | 69 |
+| Typurs rejected an input that TypeScript accepted | 1,329 | 1,072 | 897 |
+| Both rejected with different diagnostics | 2,524 | 2,155 | 1,933 |
 | Failed runs or timeouts | 0 | 0 | 0 |
 
-The [file-by-file comparison](results/progress.json) found 307 new agreements.
-All 1,340 previous agreements held. typurs now reports the expected errors
-on 13 files it previously accepted. It also accepts eight invalid files that
-it previously rejected with different diagnostics. They are included in the
-49 false acceptances above.
+The [file-by-file comparison](results/progress.json) found 377 new agreements
+and 0 lost agreements. Typurs now accepts 21 invalid files that it
+previously rejected. These are included in the 69 false acceptances above.
+The comparison lists their paths. A newly accepted invalid input can
+previously have failed with different diagnostics, so the two regression
+counts measure different things.
 
 ### Project checks
 
@@ -44,43 +51,52 @@ either set of declarations. The outputs produced identical QR images and
 passed five HTTP scenarios using a local mock.
 
 The [full ten-file project](results/credo.json) passes TypeScript 7.
-typurs reads its NodeNext configuration but reports 306 diagnostics,
-including 280 in dependencies and 26 in project sources. Unsupported
-declaration syntax accounts for many failures. The local TypeScript API
+Typurs reports **24 diagnostics**, down from
+[306](results/nodenext/credo.json) on the same checkout. There are
+0 in dependencies and 24 in project sources. The project enables
+`skipLibCheck`. Typurs parses declarations and binds their symbols but
+skips semantic checks inside these files. Remaining differences include
+Node globals and built-in modules, contextual typing of callbacks and
+generic protocol types. This project has no timing comparison.
+
+The local TypeScript API
 package requests `isolatedDeclarations` and Fable's TypeScript library
-targets ES2020. typurs still stops at those options. The reference compiler
-also failed on both local checkouts. The TypeScript package lacks Node types
-and Fable requests the removed Node10 resolution mode. These projects have
-no timings. The [build guide](../BUILDING.md) lists more limits.
+targets ES2020. Typurs still stops at those options. Neither local checkout
+passed the reference configuration check either. The TypeScript package
+lacks Node types and Fable requests removed Node10 resolution. These
+projects have no timings. The [build guide](../BUILDING.md) lists more limits.
 
 ## Repeated measurements
 
-Across two series, typurs took **33.2–33.8% less time** to check and
+Across two series, Typurs took **32.4–35.2% less time** to check and
 emit 35 generated enum modules from TypeScript. On synthetic inputs it took
-**21.5–24.2% less time** to check and emit 500 reports,
-**7.7–8.7% less time** to check 35 linked modules and
-**57.7–60.0% more time** to check one file with 20,000 points.
+**25.6–28.5% less time** to check and emit 500 reports,
+**0.3–0.9% more time** to check 35 linked modules and
+**43.8–45.5% more time** to check one file with 20,000 points.
 Project-wide performance on general TypeScript code remains unproven.
+The [previous build](NODENEXT.md) recorded 187.09 and 188.74 ms on the
+20,000-point file. This build avoids retaining an old symbol table during
+insertion and cuts repeated type expansion for primitive comparisons.
 
 Values are milliseconds, measured as the median of ten fresh processes
 per compiler after one warm-up per compiler. The order alternates.
 The operating system caches files between runs. The workstation was shared
 with other development tasks. These small workloads include startup costs.
 
-| Input and operation | typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
+| Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 11.47 | 17.18 | −33.2% |
-| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 11.41 | 17.24 | −33.8% |
-| [100 reports × 20 rows, check](results/current/modules-100.json) | 9.46 | 16.34 | −42.1% |
-| [500 reports × 20 rows, check](results/current/modules-500.json) | 26.80 | 39.64 | −32.4% |
-| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 67.98 | 86.55 | −21.5% |
-| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 66.58 | 87.84 | −24.2% |
-| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 13.24 | 14.49 | −8.7% |
-| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 12.77 | 13.83 | −7.7% |
-| [One file, 1,000 points, check](results/current/single-1000.json) | 12.60 | 13.45 | −6.3% |
-| [One file, 5,000 points, check](results/current/single-5000.json) | 48.38 | 34.17 | +41.6% |
-| [One file, 20,000 points, check](results/current/single-20000.json) | 187.09 | 118.61 | +57.7% |
-| [20,000 points, repeat](results/current/single-20000-repeat.json) | 188.74 | 117.99 | +60.0% |
+| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 11.58 | 17.89 | −35.2% |
+| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 11.63 | 17.20 | −32.4% |
+| [100 reports × 20 rows, check](results/current/modules-100.json) | 9.87 | 16.20 | −39.1% |
+| [500 reports × 20 rows, check](results/current/modules-500.json) | 27.70 | 43.17 | −35.8% |
+| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 64.85 | 90.70 | −28.5% |
+| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 64.57 | 86.77 | −25.6% |
+| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 14.81 | 14.69 | +0.9% |
+| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 14.70 | 14.65 | +0.3% |
+| [One file, 1,000 points, check](results/current/single-1000.json) | 12.46 | 14.22 | −12.4% |
+| [One file, 5,000 points, check](results/current/single-5000.json) | 45.35 | 35.63 | +27.3% |
+| [One file, 20,000 points, check](results/current/single-20000.json) | 170.98 | 117.50 | +45.5% |
+| [20,000 points, repeat](results/current/single-20000-repeat.json) | 172.12 | 119.69 | +43.8% |
 
 ### What each comparison checks
 

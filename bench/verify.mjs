@@ -11,7 +11,7 @@ import { revision } from '../tools/reference.mjs';
 const read = file => readFileSync(new URL(file, import.meta.url));
 const json = file => JSON.parse(read('./results/' + file + '.json'));
 const corpus = json('current/corpus');
-const previous = json('structural/corpus');
+const previous = json('nodenext/corpus');
 const progress = json('progress');
 const credo = json('credo');
 const agreements = r => r.stats.validMatch + r.stats.errorMatch;

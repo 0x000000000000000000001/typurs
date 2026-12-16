@@ -3,29 +3,42 @@
   "tested": 4923,
   "previous": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "fe22a1bd55b033a48c3bab1d77729743ac628662d49c97f854ccafabe09ebee9"
+    "typurs": "6eecb02d1221c8bf372c708d425232499f47ab5d72f9739ac9fa655dbd7ef2cc"
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "6eecb02d1221c8bf372c708d425232499f47ab5d72f9739ac9fa655dbd7ef2cc"
+    "typurs": "703d3d192d9c62feb73728718fd0207df1c1404356e19ac5b8279203675f3a61"
   },
-  "gained": 307,
+  "gained": 377,
   "lost": 0,
   "transitions": {
-    "falseReject -> agreement": 128,
-    "differentDiagnostics -> agreement": 166,
-    "falseAccept -> agreement": 13,
-    "differentDiagnostics -> falseAccept": 8
+    "differentDiagnostics -> agreement": 201,
+    "falseReject -> agreement": 175,
+    "differentDiagnostics -> falseAccept": 21,
+    "falseAccept -> agreement": 1
   },
   "regressions": [],
   "newFalseAccepts": [
-    "compiler/circularlyReferentialInterfaceAccessNoCrash.ts",
-    "compiler/controlFlowForFunctionLike1.ts",
-    "compiler/emptyObjectNotSubtypeOfIndexSignatureContainingObject1.ts",
-    "compiler/emptyObjectNotSubtypeOfIndexSignatureContainingObject2.ts",
-    "compiler/indexedAccessRelation.ts",
-    "compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts",
-    "compiler/noTypeToStringRecursion.ts",
-    "compiler/noTypeToStringStackOverflow.ts"
+    "compiler/checkInheritedProperty.ts",
+    "compiler/checkInheritedProperty_promoted.ts",
+    "compiler/circularReferenceInReturnType2.ts",
+    "compiler/conditionalDoesntLeakUninstantiatedTypeParameter.ts",
+    "compiler/excessivelyLargeTupleSpread.ts",
+    "compiler/infiniteRecursionDestructuringLoop.ts",
+    "compiler/mappedTypeAsStringTemplate.ts",
+    "compiler/recursiveBaseCheck.ts",
+    "compiler/relationComplexityError.ts",
+    "compiler/reverseMappedTypeContextualTypeNotCircular.ts",
+    "compiler/templateLiteralTypeTooComplex.ts",
+    "compiler/typePredicateInLoop.ts",
+    "compiler/unparenthesizedConstructorTypeInUnionOrIntersection.ts",
+    "conformance/classes/members/privateNames/privateNameCircularReference.ts",
+    "conformance/classes/propertyMemberDeclarations/propertyNamedConstructor.ts",
+    "conformance/es2019/globalThisGlobalExportAsGlobal.ts",
+    "conformance/es6/Symbols/symbolProperty32.ts",
+    "conformance/es6/Symbols/symbolType11.ts",
+    "conformance/es6/for-ofStatements/for-of22.ts",
+    "conformance/es6/for-ofStatements/for-of30.ts",
+    "conformance/types/spread/objectSpreadIndexSignature.ts"
   ]
 }

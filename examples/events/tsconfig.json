@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "esnext",
+    "module": "esnext",
+    "declaration": true,
+    "sourceMap": true,
+    "noEmitOnError": true,
+    "outDir": "../../output/events"
+  },
+  "files": ["main.mts"]
+}

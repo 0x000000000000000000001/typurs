@@ -1,4 +1,4 @@
-module Typurs.Check.Validation (varianceErrors, typeErrors, returnErrors, objectMemberErrors, indexSignatureErrors, parameterErrors, argumentErrors, aliasCycles) where
+module Typurs.Check.Validation (varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, parameterErrors, argumentErrors, aliasCycles) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -7,7 +7,7 @@ import Data.String (Pattern(..), split)
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Typurs.Check.Bindings (namedFieldErrors)
+import Typurs.Check.Bindings (namedFieldErrors, fieldLabel)
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable)
@@ -19,7 +19,7 @@ import Typurs.Syntax (FieldKind(..), Field, Param, Diagnostic, Type(..), TypePar
 
 constraintError :: Int -> Type -> Type -> Diagnostic
 constraintError at actual bound =
-  diagnostic at 2344 ("Type '" <> render actual <> "' does not satisfy the constraint '" <> render bound <> "'.")
+  diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
 
 argumentErrors :: Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
 argumentErrors defs params args =
@@ -38,7 +38,7 @@ forwardRefs :: Array String -> Type -> Array Diagnostic
 forwardRefs names t =
   let visit = forwardRefs names
   in case t of
-    TNamed at name args | A.elem name names ->
+    TNamed at name _ | A.elem name names ->
       [diagnostic at 2744 "Type parameter defaults can only reference previously declared type parameters."]
     TNamed _ _ args -> A.concatMap (visit <<< _.ty) args
     TConditional _ probe bound yes no ->
@@ -187,14 +187,14 @@ indexedErrors defs at base key
     TUnion ts -> A.concatMap check ts
     _ | isAny k -> []
     _ | isAny (resolve defs base) && not (validKey k) && not (generic k) ->
-      [diagnostic at 2538 ("Type '" <> render k <> "' cannot be used as an index type.")]
+      [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
     _ | Just _ <- project (resolve defs) (apparent defs base) (apparent defs k) -> []
     _ | generic base || generic k ->
-      [diagnostic start 2536 ("Type '" <> render k <> "' cannot be used to index type '" <> render base <> "'.")]
-    _ | not (validKey k) -> [diagnostic at 2538 ("Type '" <> render k <> "' cannot be used as an index type.")]
+      [diagnostic start 2536 ("Type '" <> describeType k <> "' cannot be used to index type '" <> describeType base <> "'.")]
+    _ | not (validKey k) -> [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
     TLiteral literal _ ->
-      [diagnostic at 2339 ("Property '" <> unquote literal <> "' does not exist on type '" <> render base <> "'.")]
-    _ -> [diagnostic at 2537 ("Type '" <> render base <> "' has no matching index signature for type '" <> render k <> "'.")]
+      [diagnostic at 2339 ("Property '" <> unquote literal <> "' does not exist on type '" <> describeType base <> "'.")]
+    _ -> [diagnostic at 2537 ("Type '" <> describeType base <> "' has no matching index signature for type '" <> describeType k <> "'.")]
 
 -- A conflict belongs to the local property or index signature. When
 -- different bases contribute both sides it belongs to the derived type.
@@ -202,6 +202,9 @@ indexSignatureErrors :: Definitions -> Int -> Array Field -> Array { owner :: In
 indexSignatureErrors defs at own inherited = A.concatMap inspect fields
   where
   fields = map (\field -> { owner: -1, field }) own <> inherited
+  accepts k prop = case prop.kind of
+    ComputedKey _ key@(TUnique _ _) -> indexAccepts k key
+    _ -> isNamed prop && indexAccepts k (TLiteral (show prop.name) TString)
   location f = case f.kind of
     IndexKey _ _ -> f.at - 1
     _ -> f.at
@@ -221,19 +224,20 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
     IndexKey _ key ->
       let k = resolve defs key
           errors = typeErrors defs key
-          detail = " index type '" <> render f.ty <> "'."
+          detail = " index type '" <> describeType f.ty <> "'."
           conflict { owner: source, field: prop }
             | owner >= 0 && owner == source = []
-            | otherwise = compareField (if source < 0 then location prop else if owner < 0 then location f else at) prop
+            | otherwise = compareField (if source < 0 then location prop else if owner < 0 then location f else at)
+                (resolveField (resolve defs) prop)
           compareField pos prop = case prop.kind of
             IndexKey _ other | prop.at /= f.at && render (resolve defs other) == render k ->
-              [diagnostic (f.at - 1) 2374 ("Duplicate index signature for type '" <> render k <> "'.")]
+              [diagnostic (f.at - 1) 2374 ("Duplicate index signature for type '" <> describeType k <> "'.")]
             IndexKey _ other | indexAccepts k (resolve defs other) && not (assignable defs prop.ty f.ty) ->
-              [diagnostic pos 2413 ("'" <> render other <> "' index type '" <> render prop.ty <> "' is not assignable to '" <> render k <> "'" <> detail)]
-            _ | isNamed prop && indexAccepts k (TLiteral (show prop.name) TString) ->
+              [diagnostic pos 2413 ("'" <> describeType other <> "' index type '" <> describeType prop.ty <> "' is not assignable to '" <> describeType k <> "'" <> detail)]
+            _ | accepts k prop ->
               let actual = optional prop.optional prop.ty
               in if assignable defs actual f.ty then []
-                 else [diagnostic pos 2411 ("Property '" <> prop.name <> "' of type '" <> render actual <> "' is not assignable to '" <> render k <> "'" <> detail)]
+                 else [diagnostic pos 2411 ("Property '" <> fieldLabel prop <> "' of type '" <> describeType actual <> "' is not assignable to '" <> describeType k <> "'" <> detail)]
             _ -> []
       in if owner >= 0 then A.concatMap conflict fields
          else if not (A.null errors) then errors
@@ -242,9 +246,40 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
          else A.concatMap conflict fields
     _ -> []
 
-objectMemberErrors :: Definitions -> Array Field -> Array Diagnostic
-objectMemberErrors defs fs = namedFieldErrors defs fs
-  <> A.concatMap (\f -> annotationCycle defs f <> typeErrors defs f.ty) fs
+data KeyContext = InterfaceKey | TypeLiteralKey | ClassField | Method | AmbientMethod | MethodOverload
+
+-- A computed name is an expression in the value namespace. Report an
+-- unresolved reference at its use and an invalid key type on the brackets.
+computedKeyErrors :: Definitions -> KeyContext -> Type -> Array Diagnostic
+computedKeyErrors defs context (TQuery at root path) =
+  let invalid = [diagnostic (at - 1) 2464 "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."]
+      target = queryTarget defs (resolve defs) at root path
+      -- Literal keywords cannot name a declaration. A computed method
+      -- implementation only needs the ordinary property-key type check.
+      literal code where_ = [diagnostic (at - 1) code ("A computed property name in " <> where_ <>
+        " must refer to an expression whose type is a literal type or a 'unique symbol' type.")]
+      syntax = case context of
+        InterfaceKey -> literal 1169 "an interface"
+        TypeLiteralKey -> literal 1170 "a type literal"
+        ClassField -> [diagnostic (at - 1) 1166 "A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type."]
+        MethodOverload -> literal 1168 "a method overload"
+        AmbientMethod -> literal 1165 "an ambient context"
+        Method -> []
+  in if A.null path && A.elem root ["null", "true", "false"] then syntax <> invalid
+     else if not (A.null target.errors) then target.errors
+     else if assignable defs (apparent defs target.ty) (TUnion [TString, TNumber, TSymbol]) then []
+     else invalid
+computedKeyErrors _ _ _ = []
+
+objectMemberErrors :: Definitions -> KeyContext -> Array Field -> Array Diagnostic
+objectMemberErrors defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
+  where
+  check f =
+    let keyErrors = case f.kind of
+          ComputedMethod key -> computedKeyErrors defs context key
+          ComputedKey _ key -> computedKeyErrors defs context key
+          _ -> []
+    in keyErrors <> annotationCycle defs f <> typeErrors defs f.ty
 
 -- A guard is a promise about one input, so it may only refine the
 -- declared parameter type. "this" instead denotes the call receiver.
@@ -263,7 +298,7 @@ returnErrors defs ps result = case result of
             let param = optional p.optional p.ty
             in if inferred target || not (A.null errors) || assignable defs target param then []
                else [diagnostic (at + 2) 2677 ("A type predicate's type must be assignable to its parameter's type.\n  Type '" <>
-                      render target <> "' is not assignable to type '" <> render param <> "'.")]
+                      render target <> "' is not assignable to type '" <> describeType param <> "'.")]
           Nothing | A.any nested ps -> [diagnostic at 1230 ("A type predicate cannot reference element '" <> name <> "' in a binding pattern.")]
           Nothing -> [diagnostic at 1225 ("Cannot find parameter '" <> name <> "'.")]
     in subject <> errors
@@ -298,7 +333,7 @@ typeErrors defs ty = case ty of
             | name == "ReturnType" -> case args of
                 [arg] -> case functionResult (apparent defs) arg.ty of
                   Just _ -> []
-                  Nothing -> [diagnostic arg.at 2344 ("Type '" <> render arg.ty <> "' does not satisfy the constraint '(...args: any) => any'.")]
+                  Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint '(...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
             | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
                 arity [(typeParam (-1) "S") { constraint = TString }]
@@ -327,7 +362,7 @@ typeErrors defs ty = case ty of
         signatures = (specialize value args).candidates
         checks = map (\ps -> argumentErrors defs ps args) signatures
         issues = case A.head args, A.head checks of
-          Just a, Nothing | not (isAny value) -> [diagnostic a.at 2635 ("Type '" <> render value <> "' has no signatures for which the type argument list is applicable.")]
+          Just a, Nothing | not (isAny value) -> [diagnostic a.at 2635 ("Type '" <> describeType value <> "' has no signatures for which the type argument list is applicable.")]
           _, Just es | not (A.any A.null checks) -> es
           _, _ -> []
     in inspect target <> A.concatMap (inspect <<< _.ty) args <> issues
@@ -356,7 +391,7 @@ typeErrors defs ty = case ty of
           TEnumMember _ _ _ _ -> true
           t1 -> validKey t1
         errors = if check key then [] else
-          [diagnostic at 2322 ("Type '" <> render key <> "' is not assignable to type 'string | number | symbol'.")]
+          [diagnostic at 2322 ("Type '" <> describeType key <> "' is not assignable to type 'string | number | symbol'.")]
     in inspect m.keys <> errors <> typeErrors inner m.rename <> typeErrors inner m.value
   TKeyOf t -> inspect t
   TIndexed at base key -> inspect base <> inspect key <> indexedErrors defs at base key
@@ -386,7 +421,7 @@ typeErrors defs ty = case ty of
   TArray t -> inspect t
   TUnion ts -> A.concatMap inspect ts
   TIntersection ts -> A.concatMap inspect ts
-  TObject fs -> objectMemberErrors defs fs <> indexSignatureErrors defs 0 fs []
+  TObject fs -> objectMemberErrors defs TypeLiteralKey fs <> indexSignatureErrors defs 0 fs []
   TFunction names ps result ->
     let add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
         local = foldl add (parameters defs names) ps

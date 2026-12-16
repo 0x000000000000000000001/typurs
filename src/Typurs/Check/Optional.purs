@@ -114,8 +114,16 @@ binary env op a left b right =
       needsValue = (guarded a || guarded b) && case op of
         "+" -> not (assignable env.defs left.ty TString || assignable env.defs right.ty TString)
         _ -> A.elem op ["-", "*", "**", "/", "%", "&", "|", "^", "<", ">", "<=", ">="]
-      x = if needsValue then receiver env false a left else left
-      y = if needsValue then receiver env false b right else right
+      operand expr value
+        | op == "in" = case expr of
+            Literal _ _ TNull -> value
+            Literal _ _ TUndefined -> value
+            Identifier _ "undefined" -> value
+            _ -> requiredValue env false expr value
+        | needsValue = receiver env false expr value
+        | otherwise = value
+      x = operand a left
+      y = operand b right
       source = if op == "||" && guarded a then (split env.defs x.ty).ty else x.ty
       result = Ops.binary env.defs op a source b y.ty
   in result { errors = x.errors <> y.errors <> result.errors }

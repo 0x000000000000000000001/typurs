@@ -1,6 +1,6 @@
 module Typurs.Check.Bindings
   ( variableTypeErrors, ambientErrors, valueConflict, forInErrors, functionScoped
-  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, mergeParameters, sameDeclarationType ) where
+  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, fixedField, fieldLabel, mergeParameters, sameDeclarationType ) where
 
 import Prelude
 import Data.Array as A
@@ -66,20 +66,49 @@ propertyErrors :: Array Property -> Array Diagnostic
 propertyErrors = duplicates _.name (\_ p ->
   [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."])
 
+-- A dynamic key can denote a different property on every evaluation. Only
+-- literal names and unique symbols participate in declaration conflicts.
+fixedField :: Field -> Boolean
+fixedField f = case f.kind of
+  ComputedKey _ (TUnique _ _) -> true
+  _ -> isNamed f
+
+fieldLabel :: Field -> String
+fieldLabel f = case f.kind of
+  ComputedKey _ _ -> "[" <> f.name <> "]"
+  _ -> f.name
+
+-- Symbols and strings have disjoint namespaces even for identical spellings.
+memberKey :: String -> Type -> String
+memberKey _ (TUnique at owner) = "symbol:" <> show at <> ":" <> owner
+memberKey name _ = "name:" <> name
+
 classMemberErrors :: Definitions -> ClassDecl -> Array Diagnostic
-classMemberErrors defs cls = duplicates key conflict (A.filter (inferred <<< _.indexKey) cls.members) <> merged
+classMemberErrors defs cls = duplicates key conflict (A.mapMaybe fixed cls.members) <> merged
   where
+  fixed m
+    | not (inferred m.indexKey) = Nothing
+    | TQuery _ _ _ <- m.computed = case resolve defs m.computed of
+        q@(TUnique _ _) -> Just (m { computed = q })
+        TEnumMember _ _ raw _ -> Just (m { name = unquote raw })
+        TLiteral raw TString -> Just (m { name = unquote raw })
+        TLiteral raw TNumber -> Just (m { name = unquote raw })
+        _ -> Nothing
+    | otherwise = Just m
   -- Type inference has now filled in unannotated class properties. Compare
   -- them with the interface contribution retained during prebinding.
   merged = case Map.lookup cls.name defs of
     Just (AliasBody _ old _ _ true) ->
       let field m = { at: m.at, numeric: m.numeric, name: m.name, optional: m.optional, ty: m.ty
-                    , kind: if m.access /= "public" then ClassProperty cls.name m.access m.readonly
-                            else if m.method then MethodKey else NamedKey }
+                    , kind: case m.computed of
+                        q@(TQuery _ _ _) -> if m.method then ComputedMethod q else ComputedKey m.readonly q
+                        _ | m.access /= "public" -> ClassProperty cls.name m.access m.readonly
+                          | m.method -> MethodKey
+                          | otherwise -> NamedKey }
           instanceMembers = A.filter (\m -> not m.isStatic && inferred m.indexKey && m.name /= "constructor") cls.members
       in mergedFieldErrors defs old (TObject (map field instanceMembers))
     _ -> []
-  key m = (if m.access == "private-id" then "private-id:" else if m.isStatic then "static:" else "instance:") <> m.name
+  key m = (if m.access == "private-id" then "private-id:" else if m.isStatic then "static:" else "instance:") <> memberKey m.name m.computed
   conflict old member
     | old.isStatic /= member.isStatic =
         let problem at = diagnostic at 2804 ("Duplicate identifier '" <> member.name <> "'. Static and instance elements cannot share the same private name.")
@@ -98,21 +127,37 @@ classMemberErrors defs cls = duplicates key conflict (A.filter (inferred <<< _.i
     | old.method || member.method = [duplicate old.at old.name, duplicate member.at member.name]
     | otherwise = memberConflict defs false old member
 
+declarations :: Definitions -> Array Field -> Array { key :: String, field :: Field }
+declarations defs = A.mapMaybe declare
+  where
+  declare raw =
+    let f = resolveField (resolve defs) raw
+    in case f.kind of
+      ComputedKey ro q@(TUnique _ _) ->
+        let kind = case raw.kind of
+              ComputedMethod _ -> MethodKey
+              _ -> if ro then ReadonlyKey else NamedKey
+        in Just { key: memberKey f.name q, field: f { kind = kind, name = fieldLabel f } }
+      _ | isNamed f -> Just { key: memberKey f.name TInfer, field: f }
+      _ -> Nothing
+
 namedFieldErrors :: Definitions -> Array Field -> Array Diagnostic
-namedFieldErrors defs fields = duplicates _.name (fieldConflict defs false) (A.filter isNamed fields)
+namedFieldErrors defs fields
+  | A.length fields < 2 = []
+  | otherwise = duplicates _.key (\a b -> fieldConflict defs false a.field b.field) (declarations defs fields)
 
 -- Separate interface declarations may repeat a property if its type and
 -- modifiers agree. A method and a property cannot share the same name.
 mergedFieldErrors :: Definitions -> Type -> Type -> Array Diagnostic
 mergedFieldErrors defs previous current =
   let named ty = case ty of
-        TObject fs -> A.filter isNamed fs
+        TObject fs -> declarations defs fs
         TIntersection parts -> A.concatMap named parts
         _ -> []
       before = named previous
-      check field = case fieldNamed field.name before of
-        Just old | old.at < field.at -> fieldConflict defs true old field
-        Just old | field.at < old.at -> fieldConflict defs true field old
+      check { key, field } = case A.find (\item -> key == item.key) before of
+        Just { field: old } | old.at < field.at -> fieldConflict defs true old field
+        Just { field: old } | field.at < old.at -> fieldConflict defs true field old
         _ -> []
   in A.concatMap check (named current)
 
@@ -139,7 +184,7 @@ memberConflict defs merged old field =
       after = optional field.optional field.ty
       changed = if sameDeclarationType defs before after then []
                 else [diagnostic field.at 2717 ("Subsequent property declarations must have the same type.  Property '" <>
-                  field.name <> "' must be of type '" <> render before <> "', but here has type '" <> render after <> "'.")]
+                  field.name <> "' must be of type '" <> describeType before <> "', but here has type '" <> describeType after <> "'.")]
   in duplicateName <> modifiers <> changed
 
 sameDeclarationType :: Definitions -> Type -> Type -> Boolean
@@ -167,7 +212,7 @@ variableTypeErrors defs at name old ty
   | sameDeclarationType defs old ty = []
   | otherwise =
       [ diagnostic at 2403 ("Subsequent variable declarations must have the same type.  Variable '" <>
-          name <> "' must be of type '" <> render old <> "', but here has type '" <> render ty <> "'.") ]
+          name <> "' must be of type '" <> describeType old <> "', but here has type '" <> describeType ty <> "'.") ]
 
 -- Identity is stricter than mutual assignability. For example, 'any' can
 -- be assigned to a number in either direction but cannot redeclare one.
@@ -299,4 +344,4 @@ forInErrors defs at ty =
         TNamed _ _ _ -> true
         _ -> false
   in if not (A.null values) && A.all valid values then []
-     else [diagnostic at 2407 ("The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type '" <> render (union values) <> "'.")]
+     else [diagnostic at 2407 ("The right-hand side of a 'for...in' statement must be of type 'any', an object type or a type parameter, but here has type '" <> describeType (union values) <> "'.")]

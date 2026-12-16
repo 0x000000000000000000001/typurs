@@ -49,6 +49,8 @@ test: typecheck build
 demo: build
 	./bin/typurs --project examples/invoice
 	node -e "import('./output/invoice/main.mjs').then(({ receipt }) => console.log(receipt))"
+	./bin/typurs --project examples/events
+	node -e "import('./output/events/main.mjs').then(({ timeline }) => console.log(timeline.join('\\n')))"
 
 reference:
 	node tools/reference.mjs

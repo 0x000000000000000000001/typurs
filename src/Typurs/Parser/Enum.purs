@@ -13,7 +13,7 @@ import Typurs.Parser.EnumConstant (EnumValue(..), initializer, literal)
 import Typurs.Parser.EnumConstant (decimal, parseNumber) as Numbers
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-  ( Cursor(..), Parsed, addExport, done, eat, eof, expect, failed, index
+  ( Cursor(..), Parsed, addExport, done, eat, eof, expect, failed, history, index
   , kind, name, next, problem, replaceSpan, token, unsupported
   )
 import Typurs.Syntax (FieldKind(..), Expr(..), Stmt(..), Type(..))
@@ -30,7 +30,7 @@ enumDecl start id =
       exported = token start == "export"
       first = expect "{" (ownerName (Names.typeName 2431 "Enum" id))
       parsed = members owner first (Just 0.0) Map.empty Nil
-      after = eat ";" parsed.rest
+      after = if (history start).declarationFile then parsed.rest else eat ";" parsed.rest
       field m =
         let ty = TEnumMember owner m.key m.literal (if m.numeric then TNumber else TString)
         in { at, numeric: false, kind: NamedKey, name: m.key, ty, optional: false }

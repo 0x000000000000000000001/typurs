@@ -1,9 +1,9 @@
 module Typurs.Parser.Types
-  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, computedKey, publicKey ) where
+  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, computedKey, publicKey, indexSignature ) where
 
 import Prelude
 import Data.Array as A
-import Data.String (Pattern(..), split)
+import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Literal (unquote)
@@ -299,6 +299,43 @@ computedKey root =
       let ref = qualifiedName (token root) (addQuery (token root) (name root))
       in done (TQuery (index root) (token root) (A.drop 1 (split (Pattern ".") ref.node))) (expect "]" ref.rest)
 
+-- Class and type members share the index signature grammar. Speculate
+-- through contextual modifiers, committing only after "[name:" so a
+-- normal property called "private" or a computed name stays untouched.
+type IndexSignature =
+  { at :: Int, name :: String, key :: Type, ty :: Type
+  , readonly :: Boolean, isStatic :: Boolean, override :: Boolean }
+
+indexSignature :: Boolean -> Cursor -> Maybe (Parsed IndexSignature)
+indexSignature inClass start = scan false false false false start
+  where
+  scan readonly isStatic override reported c
+    | token c == "[" && token (next (next c)) == ":" =
+        let arg = next c
+            key = parseType (expect ":" (name arg))
+            after = expect "]" key.rest
+            value = if token after == ":" then parseType (next after)
+                    else done TInfer (if reported then after else issueAt (index start) 1021 "An index signature must have a type annotation." after)
+        in Just (done { at: index arg, name: token arg, key: key.node, ty: value.node, readonly, isStatic, override } value.rest)
+    | kind c == "identifier" && (peek c == "[" || kind (next c) == "identifier")
+      && A.elem (token c)
+        ["readonly", "static", "public", "private", "protected", "abstract", "override",
+         "declare", "export", "async", "accessor", "const", "in", "out"]
+      && (token c == "static" || not (lineBreak (next c))) =
+        let word = token c
+            duplicate = (word == "readonly" && readonly) || (word == "static" && isStatic)
+            invalid = word /= "readonly" && (not inClass || word /= "static")
+            misplaced = word == "static" && readonly
+            checked
+              | reported = c
+              | invalid = issue 1071 ("'" <> word <> "' modifier cannot appear on an index signature.") c
+              | duplicate = issue 1030 ("'" <> word <> "' modifier already seen.") c
+              | misplaced = issue 1029 "'static' modifier must precede 'readonly' modifier." c
+              | otherwise = c
+        in scan (readonly || word == "readonly") (isStatic || word == "static") (override || word == "override")
+             (reported || invalid || duplicate || misplaced) (next checked)
+    | otherwise = Nothing
+
 -- A quoted "#key" is an ordinary property. Only the unquoted token
 -- declares a private identifier, and only a class may declare one.
 publicKey :: Cursor -> Cursor
@@ -362,32 +399,42 @@ fields = loop []
               Nothing -> A.snoc acc item
         in loop result (if token checked == "," then next checked else semi checked)
     | token c == ";" = loop acc (next c)
+    | Just sig <- indexSignature false c =
+        let f = sig.node
+            item = { at: f.at, numeric: false, kind: IndexKey f.readonly f.key, name: f.name, ty: f.ty, optional: false }
+            after = if token sig.rest == "," then next sig.rest else semi sig.rest
+        in loop (A.snoc acc item) after
     | otherwise =
-        let p = if token c == "readonly" && peek c /= ":" && peek c /= "?" then next c else c
+        let p = if token c == "readonly" && not (lineBreak (next c)) && peek c /= ":" && peek c /= "?" then next c else c
             parsed = member (publicKey p)
             item = case parsed.node.kind of
-              IndexKey _ key | index c /= index p -> parsed.node { kind = IndexKey true key }
               ComputedKey _ key | index c /= index p -> parsed.node { kind = ComputedKey true key }
               NamedKey | index c /= index p -> parsed.node { kind = ReadonlyKey }
               _ -> parsed.node
             after = if token parsed.rest == "," then next parsed.rest else semi parsed.rest
-        in loop (A.snoc acc item) after
+            readonlyMethod = case parsed.node.kind of
+              ComputedMethod _ -> true
+              MethodKey -> true
+              _ -> false
+            checked = if index c /= index p && readonlyMethod
+              then issueAt (index c) 1024 "'readonly' modifier can only appear on a property declaration or index signature." after
+              else after
+        in loop (A.snoc acc item) checked
   member p
-    | token p == "[" && token (next (next p)) /= ":" =
+    | token p == "[" =
         let key = next p
             parsed = computedKey key
             after = parsed.rest
             args = eat "?" after
-            t = if token args == "(" || token args == "<" then method args else parseType (expect ":" args)
+            fn = token args == "(" || token args == "<"
+            t = if fn then method args else parseType (expect ":" args)
             tag = case parsed.node of
-              TQuery _ _ _ -> ComputedKey false parsed.node
-              _ -> NamedKey
-        in done { at: index key, numeric: kind key == "number" || token key == "-", kind: tag, name: propertyName key, ty: t.node, optional: token after == "?" } t.rest
-    | token p == "[" =
-        let arg = next p
-            key = parseType (expect ":" (name arg))
-            value = parseType (expect ":" (expect "]" key.rest))
-        in done { at: index arg, numeric: false, kind: IndexKey false key.node, name: token arg, ty: value.node, optional: false } value.rest
+              TQuery _ _ _ -> if fn then ComputedMethod parsed.node else ComputedKey false parsed.node
+              _ -> if fn then MethodKey else NamedKey
+            label = case parsed.node of
+              TQuery _ root path -> joinWith "." (A.cons root path)
+              _ -> propertyName key
+        in done { at: index p, numeric: kind key == "number" || token key == "-", kind: tag, name: label, ty: t.node, optional: token after == "?" } t.rest
     | token p == "(" || token p == "<" = signature CallKey p p
     | token p == "new" && (peek p == "(" || peek p == "<") = signature ConstructKey p (next p)
     | otherwise =

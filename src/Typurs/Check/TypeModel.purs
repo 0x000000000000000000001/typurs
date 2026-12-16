@@ -53,8 +53,17 @@ first = case _ of
 unquote :: String -> String
 unquote = Literal.unquote
 
+-- Keep module-qualified names for type comparisons. Only the diagnostic
+-- printer removes a private module prefix. Literal text and field names
+-- are never interpreted as identifiers.
 render :: Type -> String
-render = case _ of
+render ty = formatType false ty
+
+describeType :: Type -> String
+describeType ty = formatType true ty
+
+formatType :: Boolean -> Type -> String
+formatType pretty input = case input of
   TInfer -> "any"
   TAny -> "any"
   TUnknown -> "unknown"
@@ -64,49 +73,55 @@ render = case _ of
   TNonPrimitive -> "object"
   TSymbol -> "symbol"
   TUnique _ _ -> "unique symbol"
-  TTemplate head ps -> head <> joinWith "" (map (\p -> render p.ty <> p.tail) ps)
+  TTemplate head ps -> head <> joinWith "" (map (\p -> recur p.ty <> p.tail) ps)
   TNumber -> "number"
   TBoolean -> "boolean"
   TNull -> "null"
   TUndefined -> "undefined"
   TLiteral value TString -> "\"" <> unquote value <> "\""
   TLiteral value _ -> value
-  TEnumMember name key _ _ -> name <> "." <> key
-  TNamed _ name args -> name <> renderParams (map (render <<< _.ty) args)
-  TInstantiation t args -> render t <> "<" <> joinWith ", " (map (render <<< _.ty) args) <> ">"
-  TQuery _ root path -> "typeof " <> joinWith "." (A.cons root path)
-  TConditional _ t bound yes no -> "(" <> render t <> " extends " <> render bound <> " ? " <> render yes <> " : " <> render no <> ")"
-  TInference _ n bound -> "infer " <> n <> (if inferred bound then "" else " extends " <> render bound)
-  TMapped m -> "{ " <> (if m.readonly == "" then "" else m.readonly <> " ") <> "[" <> m.name <> " in " <> render m.keys <>
-    (if inferred m.rename then "" else " as " <> render m.rename) <> "]" <> m.optional <> ": " <> render m.value <> " }"
+  TEnumMember name key _ _ -> label name <> "." <> key
+  TNamed _ name args -> label name <> renderParams (map (recur <<< _.ty) args)
+  TInstantiation t args -> recur t <> "<" <> joinWith ", " (map (recur <<< _.ty) args) <> ">"
+  TQuery _ root path -> "typeof " <> joinWith "." (A.cons (label root) path)
+  TConditional _ t bound yes no -> "(" <> recur t <> " extends " <> recur bound <> " ? " <> recur yes <> " : " <> recur no <> ")"
+  TInference _ n bound -> "infer " <> n <> (if inferred bound then "" else " extends " <> recur bound)
+  TMapped m -> "{ " <> (if m.readonly == "" then "" else m.readonly <> " ") <> "[" <> m.name <> " in " <> recur m.keys <>
+    (if inferred m.rename then "" else " as " <> recur m.rename) <> "]" <> m.optional <> ": " <> recur m.value <> " }"
   TPredicate _ name _ assertion target ->
-    (if assertion then "asserts " else "") <> name <> (if inferred target then "" else " is " <> render target)
-  TKeyOf t -> "keyof " <> render t
-  TIndexed _ t key -> render t <> "[" <> render key <> "]"
+    (if assertion then "asserts " else "") <> name <> (if inferred target then "" else " is " <> recur target)
+  TKeyOf t -> "keyof " <> recur t
+  TIndexed _ t key -> recur t <> "[" <> recur key <> "]"
   TSlot _ name opt spread ty ->
     (if spread then "..." else "") <> (if name == "" then "" else name <> (if opt then "?: " else ": ")) <>
-      render ty <> (if opt && name == "" then "?" else "")
-  TTuple ro ts -> (if ro then "readonly " else "") <> "[" <> joinWith ", " (map render ts) <> "]"
-  TReadonlyArray t -> "readonly " <> render (TArray t)
+      recur ty <> (if opt && name == "" then "?" else "")
+  TTuple ro ts -> (if ro then "readonly " else "") <> "[" <> joinWith ", " (map recur ts) <> "]"
+  TReadonlyArray t -> "readonly " <> recur (TArray t)
   TArray t -> case t of
-    TUnion _ -> "(" <> render t <> ")[]"
-    TIntersection _ -> "(" <> render t <> ")[]"
-    _ -> render t <> "[]"
-  TUnion ts -> joinWith " | " (map render ts)
-  TIntersection ts -> joinWith " & " (map render ts)
-  TObject fs | Just {ty: TFunction _ _ (TNamed _ name _)} <- A.find isClassKey fs -> "typeof " <> name
+    TUnion _ -> "(" <> recur t <> ")[]"
+    TIntersection _ -> "(" <> recur t <> ")[]"
+    _ -> recur t <> "[]"
+  TUnion ts -> joinWith " | " (map recur ts)
+  TIntersection ts -> joinWith " & " (map recur ts)
+  TObject fs | Just {ty: TFunction _ _ (TNamed _ name _)} <- A.find isClassKey fs -> "typeof " <> label name
   TObject fs ->
     let field f = case f.kind of
-          CallKey -> render f.ty <> "; "
-          ConstructKey -> "new " <> render f.ty <> "; "
-          IndexKey ro key -> (if ro then "readonly [" else "[") <> f.name <> ": " <> render key <> "]: " <> render f.ty <> "; "
-          _ -> (if isReadonly f then "readonly " else "") <> f.name <> (if f.optional then "?" else "") <> ": " <> render f.ty <> "; "
+          CallKey -> recur f.ty <> "; "
+          ConstructKey -> "new " <> recur f.ty <> "; "
+          IndexKey ro key -> (if ro then "readonly [" else "[") <> f.name <> ": " <> recur key <> "]: " <> recur f.ty <> "; "
+          _ -> (if isReadonly f then "readonly " else "") <> f.name <> (if f.optional then "?" else "") <> ": " <> recur f.ty <> "; "
     in case enumName fs of
-      Just name -> "typeof " <> name
+      Just name -> "typeof " <> label name
       Nothing -> if A.null fs then "{}" else "{ " <> joinWith "" (map field fs) <> "}"
   TFunction names ps result ->
-    let param p = (if p.rest then "..." else "") <> p.name <> (if p.optional then "?" else "") <> ": " <> render p.ty
-    in renderParams (map _.name names) <> "(" <> joinWith ", " (map param ps) <> ") => " <> render result
+    let param p = (if p.rest then "..." else "") <> p.name <> (if p.optional then "?" else "") <> ": " <> recur p.ty
+    in renderParams (map _.name names) <> "(" <> joinWith ", " (map param ps) <> ") => " <> recur result
+  where
+  recur t = formatType pretty t
+  label n
+    | pretty && CU.take 1 n == "#" && CU.contains (Pattern "#") (CU.drop 1 n) =
+        fromMaybe n (A.last (split (Pattern "#") n))
+    | otherwise = n
 
 -- Calls expose the ordinary runtime value. The predicate itself belongs
 -- to the signature and survives substitution until an overload is chosen.
@@ -339,6 +354,7 @@ mapField :: (Type -> Type) -> Field -> Field
 mapField f field =
   let kind = case field.kind of
         ComputedKey ro key -> ComputedKey ro (f key)
+        ComputedMethod key -> ComputedMethod (f key)
         IndexKey ro key -> IndexKey ro (f key)
         other -> other
   in field { kind = kind, ty = f field.ty }
@@ -359,6 +375,7 @@ indexAccepts signature key = case signature, key of
   TSymbol, TSymbol -> true
   TSymbol, TUnique _ _ -> true
   TUnique x owner, TUnique y other -> x == y && owner == other
+  TNamed (-3) name [t], TLiteral raw TString -> Template.mappedLiteral name t.ty (unquote raw)
   TTemplate h ps, TLiteral raw TString -> Template.matches h ps (unquote raw)
   TTemplate _ _, TTemplate _ _ -> render signature == render key
   TNumber, TLiteral value TString -> numericName (unquote value)
@@ -469,6 +486,7 @@ validKey = case _ of
   TSymbol -> true
   TUnique _ _ -> true
   TTemplate _ _ -> true
+  TNamed (-3) _ _ -> true
   TNever -> true
   TLiteral _ t -> validKey t
   TUnion ts -> A.all validKey ts
@@ -633,10 +651,12 @@ queryTarget defs expand at root path =
           let owner = expand ty
           in case project expand owner (TLiteral (show head) TString) of
             Just child -> read (pos + 2) child tail
-            Nothing -> { ty: TAny, errors: [diagnostic pos 2339 ("Property '" <> head <> "' does not exist on type '" <> render owner <> "'.")] }
+            Nothing -> { ty: TAny, errors: [diagnostic pos 2339 ("Property '" <> head <> "' does not exist on type '" <> describeType owner <> "'.")] }
       value = case Map.lookup (queryKey root) defs of
         Just (AliasBody _ ty _ _ _) -> Just ty
-        _ -> Library.global root
+        _ | root == "undefined" -> Just TUndefined
+          | root == "Infinity" || root == "NaN" -> Just TNumber
+          | otherwise -> Library.global root
   in case value of
     Just t -> read (at + 2) t path
     Nothing | Map.member root defs ->

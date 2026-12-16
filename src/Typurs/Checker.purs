@@ -487,7 +487,7 @@ checkLabel env subject clause =
                 TNumber -> widen value.ty
                 _ -> value.ty
           in value.errors <> [diagnostic (first clause.test) 2678
-                ("Type '" <> render actual <> "' is not comparable to type '" <> render subject <> "'.")]
+                ("Type '" <> describeType actual <> "' is not comparable to type '" <> describeType subject <> "'.")]
   in { test: clause.test, body: clause.body, errors, ty: value.ty }
 
 -- Only singleton case values prove coverage. A string variable may match
@@ -619,7 +619,7 @@ signature env origin spec names raw result body target =
       annotation = if not spec.async || inferred result then [] else case resolve defs result of
         TNamed _ "Promise" [_] -> []
         _ | TNamed _ "Promise" _ <- result -> []
-        _ -> [diagnostic at 1064 ("The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<" <> render expected <> ">'?")]
+        _ -> [diagnostic at 1064 ("The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<" <> describeType expected <> ">'?")]
       inner = env { level = env.level + 1, fn = env.fn + 1, fnLevel = env.level + 1, defs = defs
                   , result = expected, async = spec.async }
       receiver = case A.head signatureParams of
@@ -799,7 +799,7 @@ check env use at target expr =
                     Just _ -> false
                     Nothing -> true) own of
               Nothing -> []
-              Just p -> [diagnostic p.at 2353 ("Object literal may only specify known properties, and '" <> p.name <> "' does not exist in type '" <> render context <> "'.")]
+              Just p -> [diagnostic p.at 2353 ("Object literal may only specify known properties, and '" <> p.name <> "' does not exist in type '" <> describeType context <> "'.")]
       in finish (result { errors = errors <> extra })
     Cast pos value@(ArrayLit _ _) (TNamed _ "const" []) ->
       let result = Assertion.constant env (infer env) pos value
@@ -984,7 +984,7 @@ expression env context expr =
     Cast _ value ty ->
       let result = eval value
           unrelated = if assignable env.defs (widen result.ty) ty || assignable env.defs ty (widen result.ty) then []
-                      else [diagnostic (first value) 2352 ("Conversion of type '" <> render (widen result.ty) <> "' to type '" <> render ty <> "' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.")]
+                      else [diagnostic (first value) 2352 ("Conversion of type '" <> describeType (widen result.ty) <> "' to type '" <> describeType ty <> "' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.")]
       in { ty, errors: result.errors <> typeErrors env.defs ty <> unrelated }
     Satisfies at value ty -> with (typeErrors env.defs ty) (check env Satisfaction at ty value)
     ObjectLit _ _ -> eval expr

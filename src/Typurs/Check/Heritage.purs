@@ -4,13 +4,13 @@ import Prelude
 import Data.Array as A
 import Data.Map as Map
 import Data.Foldable (foldl)
-import Typurs.Check.Bindings (sameDeclarationType)
+import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.ClassShape (constructSignature)
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Scope (Context, parentReference)
-import Typurs.Check.Validation (typeErrors, objectMemberErrors, indexSignatureErrors)
+import Typurs.Check.Validation (KeyContext(..), typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.Syntax (ClassDecl, Diagnostic, Type(..), FieldKind(..))
 
@@ -53,7 +53,7 @@ interfaceErrors env at name body
   where
   defs = env.defs
   local = case _ of
-    TObject fs -> objectMemberErrors defs fs
+    TObject fs -> objectMemberErrors defs InterfaceKey fs
     TIntersection ts -> A.concatMap local ts
     base@(TNamed pos key _)
       | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
@@ -69,24 +69,24 @@ interfaceErrors env at name body
   checkMerged merged =
     let all = parts merged
         own = A.concatMap (case _ of
-          TObject fs -> fs
+          TObject fs -> map (resolveField (resolve defs)) fs
           _ -> []) all
         bases = A.filter (case _ of
           TNamed _ _ _ -> true
           _ -> false) all
-        invalid base = diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> render base <> "'.")
+        invalid base = diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> describeType base <> "'.")
         conflict first base key = diagnostic at 2320 ("Interface '" <> name <> "' cannot simultaneously extend types '" <>
-          render first <> "' and '" <> render base <> "'.\n  Named property '" <> key <> "' of types '" <>
-          render first <> "' and '" <> render base <> "' are not identical.")
+          describeType first <> "' and '" <> describeType base <> "'.\n  Named property '" <> key <> "' of types '" <>
+          describeType first <> "' and '" <> describeType base <> "' are not identical.")
         incompatible actual expected = (actual.optional && not expected.optional) || not (assignable defs actual.ty expected.ty)
         add state base =
           let fields = fromMaybe [] (fieldsOf defs base)
               compareField acc field = case A.find (sameField field) own of
                 Just actual -> acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
                 Nothing -> case A.find (sameField field <<< _.field) state.inherited of
-                  Just other | isNamed field ->
+                  Just other | fixedField field ->
                     if other.field.optional == field.optional && sameDeclarationType defs other.field.ty field.ty then acc
-                    else acc { errors = A.snoc acc.errors (conflict other.base base field.name) }
+                    else acc { errors = A.snoc acc.errors (conflict other.base base (fieldLabel field)) }
                   Just other -> case field.kind of
                     IndexKey _ _ -> acc { bad = acc.bad || incompatible other.field field }
                     _ -> acc
@@ -113,7 +113,7 @@ extendsErrors env cls = case cls.parent of
     | otherwise -> case parentReference env at name of
         Just binding ->
           let issues = binding.errors
-              notConstructor = [ diagnostic at 2507 ("Type '" <> render binding.ty <> "' is not a constructor function type.") ]
+              notConstructor = [ diagnostic at 2507 ("Type '" <> describeType binding.ty <> "' is not a constructor function type.") ]
               defs = parameters env.defs cls.params
           in issues <> case constructSignature binding.ty of
             Just (TFunction names _ _) ->

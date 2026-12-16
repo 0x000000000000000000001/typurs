@@ -29,7 +29,7 @@ iterableType defs at ty = case widen (apparent defs ty) of
   TUnion ts ->
     let values = map (iterableType defs at) ts
     in { ty: union (map _.ty values), errors: A.concatMap _.errors values }
-  _ -> invalid (diagnostic at 2488 ("Type '" <> render ty <> "' must have a '[Symbol.iterator]()' method that returns an iterator."))
+  _ -> invalid (diagnostic at 2488 ("Type '" <> describeType ty <> "' must have a '[Symbol.iterator]()' method that returns an iterator."))
 
 iteratorElement :: Definitions -> Array Field -> Maybe Type
 iteratorElement defs fs = do

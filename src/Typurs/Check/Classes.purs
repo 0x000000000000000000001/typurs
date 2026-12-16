@@ -13,7 +13,7 @@ import Typurs.Check.Collection as Collection
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf)
 import Typurs.Check.Scope (Context, Scope, Typed, bind, defineClass, parentValue)
-import Typurs.Check.Validation (typeErrors, indexSignatureErrors)
+import Typurs.Check.Validation (KeyContext(..), computedKeyErrors, typeErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.Syntax (Field, FieldKind(..), TypeArg, ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
 
@@ -45,7 +45,7 @@ construct env arg at value types args =
           issues = case value of
             _ | isAny actual -> []
             TFunction _ _ _ -> [diagnostic at 7009 "'new' expression, whose target lacks a construct signature, implicitly has an 'any' type."]
-            _ -> [diagnostic (at + 1) 2351 ("This expression is not constructable.\n  Type '" <> render value <> "' has no construct signatures.")]
+            _ -> [diagnostic (at + 1) 2351 ("This expression is not constructable.\n  Type '" <> describeType value <> "' has no construct signatures.")]
       in fallback { errors = issues <> fallback.errors }
 
 -- Field initializers precede method inference. A method can therefore use
@@ -73,7 +73,12 @@ checkClass check env cls =
         Just {value: Arrow _ _ _ _ _ stmts} -> stmts
         _ -> []
       field m =
-        let keyErrors = typeErrors defs m.computed
+        let keyContext
+              | not m.method = ClassField
+              | cls.ambient = AmbientMethod
+              | m.abstract = MethodOverload
+              | otherwise = Method
+            keyErrors = computedKeyErrors defs keyContext m.computed
             annotation = keyErrors <> typeErrors (memberDefs env m.isStatic) m.ty
             implicit = inferred m.ty
             uninitialized = case m.value of
@@ -86,7 +91,7 @@ checkClass check env cls =
         in if m.method then { item: m, errors: if cls.ambient || m.abstract then annotation <> signatures else keyErrors }
            else if uninitialized then
              let ty = if implicit then inferProperty ctor m.name body else m.ty
-                 missing = if inferred ty && not (cls.ambient && (m.access == "private" || m.access == "private-id")) then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
+                 missing = if inferred ty && inferred m.indexKey && not (cls.ambient && (m.access == "private" || m.access == "private-id")) then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
              in { item: m { ty = ty }, errors: annotation <> issues <> missing }
            else
              let checked = check (context env cls m) Assignment m.at m.ty m.value
@@ -160,6 +165,7 @@ inheritedErrors defs cls base =
       checkOverride m
         | not m.override = Nothing
         | inferred cls.parent = Just (diagnostic m.at 4112 ("This member cannot have an 'override' modifier because its containing class '" <> cls.name <> "' does not extend another class."))
+        | not (inferred m.indexKey) = Nothing
         | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), Nothing <- fieldNamed m.name fields =
             Just (diagnostic m.at 4113 ("This member cannot have an 'override' modifier because it is not declared in the base class '" <> source <> "'."))
         | otherwise = Nothing
@@ -226,7 +232,7 @@ staticContract defs cls base = case base of
           Just f -> inaccessible true m f || not (assignable defs (propertyType m) f.ty)
           _ -> false
     in if A.any incompatible cls.members then
-        [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> render cls.parent <> "'.")]
+        [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> describeType cls.parent <> "'.")]
        else []
   _ -> []
 
@@ -246,7 +252,7 @@ contract env cls target =
                _ -> inferred m.indexKey && isNamed expected && m.name == expected.name)) cls.members of
           Just member
             | not (assignable defs (propertyType member) expected.ty) || (member.optional && not expected.optional) ->
-                let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> render target <> "'.")
+                let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> describeType target <> "'.")
                 in acc { errors = A.snoc acc.errors issue }
             | inaccessible atBase member expected -> acc { inaccessible = true }
           Nothing | not expected.optional ->
@@ -259,9 +265,9 @@ contract env cls target =
         _ -> false
       issues = foldl verify { missing: callable, inaccessible: false, errors: [] } requiredFields
       missing = if issues.inaccessible && atBase && A.null issues.errors then
-          [diagnostic cls.at 2415 ("Class '" <> cls.name <> "' incorrectly extends base class '" <> render target <> "'.")]
+          [diagnostic cls.at 2415 ("Class '" <> cls.name <> "' incorrectly extends base class '" <> describeType target <> "'.")]
         else if (issues.missing || issues.inaccessible) && not atBase then
-          [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> render target <> "'.")]
+          [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> describeType target <> "'.")]
         else []
       invalid = if atBase then [] else implementsErrors env target
   in if A.null invalid then missing <> issues.errors else invalid

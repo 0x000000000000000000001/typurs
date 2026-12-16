@@ -121,7 +121,7 @@ writable env member obj start at owner key result =
           Just {kind: IndexKey true _} -> true
           _ -> false
       readonlyIndex = result { errors = A.cons
-        (diagnostic start 2542 ("Index signature in type '" <> render owner <> "' only permits reading.")) result.errors }
+        (diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")) result.errors }
   in case apparent defs owner, key of
     t, TLiteral raw TString | isReadonlyArray t && unquote raw == "length" -> denied "length"
     TTuple true ts, _ | Just i <- tuplePosition key, isJust (A.index ts i) -> denied (show i)
@@ -131,7 +131,7 @@ writable env member obj start at owner key result =
                       ComputedKey true _ <- field.kind -> denied ("[" <> field.name <> "]")
     _, _ | Just fs <- fieldsOf defs owner, restricted fs (resolve defs key) -> readonlyIndex
     _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
-      Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> render owner <> "'.")] }
+      Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }
       _, TNamed _ k [] | Just (Parameter _) <- Map.lookup k defs -> result { ty = TIndexed at owner key }
-      _, _ -> { ty: TAny, errors: [diagnostic start 2862 ("Type '" <> render owner <> "' is generic and can only be indexed for reading.")] }
+      _, _ -> { ty: TAny, errors: [diagnostic start 2862 ("Type '" <> describeType owner <> "' is generic and can only be indexed for reading.")] }
     _, _ -> result

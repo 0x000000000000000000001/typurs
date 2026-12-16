@@ -198,6 +198,42 @@ export = consume;
 const input:consume.Input = {value:1};
 const key:string = consume(input).key;
 const bad:number = consume.parse("x").key;`, [2322]);
+  sample(`
+    declare namespace Outer {
+      declare class C {}
+      export declare enum E { A }
+      declare namespace Inner { declare type T = number; }
+      export interface Legal { x: string; };
+      interface Next {};
+      namespace Other { ; ; }
+      export var callback = () => true;
+    }
+  `, [1038, 1038, 1038, 1038, 1036, 1036, 1039]);
+  sample(`
+    declare namespace Scope {
+      export interface Item { name: string; }
+      export type Id = string;
+      export const version: number;
+      namespace Child { function get(): Item; }
+      class Ambient { declare name: string; static declare counter: number; }
+    }
+    declare abstract class Root { declare readonly id: number; }
+    declare const count = 1;
+    declare const label = "label";
+    export const actual = 2;
+  `, []);
+  run(cli, ['--outDir', 'erased', 'use.mts']);
+  const emitted = readFileSync(join(cwd, 'erased/use.mjs'), 'utf8');
+  assert.doesNotMatch(emitted, /declare|namespace|count|label/);
+  assert.match(emitted, /actual/);
+  put('grammar.d.mts', `
+    export declare class X { protected [id: string]: number; }
+    export namespace N { declare interface C {}; }
+  `);
+  check('grammar.d.mts', [1071, 1038, 1036]);
+  for (const bin of [cli, reference].filter(Boolean)) {
+    run(bin, ['--noEmit', '--skipLibCheck', 'grammar.d.mts']);
+  }
   console.log('Ambient namespaces, merged exports, export assignments and Node ESM imports passed');
 } finally {
   rmSync(cwd, {force:true, recursive:true});

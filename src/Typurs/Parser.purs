@@ -10,7 +10,7 @@ import Data.String (Pattern(..), Replacement(..), replaceAll)
 import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
 import Typurs.Parser.EnumConstant (EnumValue(..), decimal, literal, parseNumber)
-import Typurs.Parser.Class (classDecl, construct)
+import Typurs.Parser.Class (classDecl, construct, ambientInitializer)
 import Typurs.Parser.Enum (enumDecl)
 import Typurs.Parser.Cursor
 import Typurs.Parser.Names as Names
@@ -284,38 +284,50 @@ statements :: Boolean -> Boolean -> Cursor -> Parsed (Array Stmt)
 statements nested inFunction = statementList nested inFunction false
 
 statementList :: Boolean -> Boolean -> Boolean -> Cursor -> Parsed (Array Stmt)
-statementList nested inFunction clause = loop Nil
+statementList nested inFunction clause start = loop Nil false start
   where
-  loop acc c
+  -- Ambient bodies allow declarations only. Report the first statement
+  -- in each body, including a standalone semicolon after a declaration.
+  ambientBody = topLevel start && (history start).declarationFile
+  declarationStart c = A.elem (token c)
+    ["declare", "export", "import", "interface", "type", "class", "abstract",
+     "enum", "namespace", "module", "function", "const", "var", "let"]
+  checked c
+    | ambientBody && (history c).namespaceDepth > 0 && token (eat "export" c) == "declare" =
+        issueAt (index (eat "export" c)) 1038 "A 'declare' modifier cannot be used in an already ambient context." c
+    | otherwise = c
+  loop acc reported c
     | failed c = finish acc c
     | clause && (token c == "case" || token c == "default" || token c == "}") = finish acc c
     | nested && token c == "}" = finish acc (next c)
     | eof c = finish acc (if nested then expect "}" c else c)
-    | token c == ";" = loop acc (next c)
+    | ambientBody && not reported && not (declarationStart c) =
+        loop acc true (issue 1036 "Statements are not allowed in ambient contexts." c)
+    | token c == ";" = loop acc reported (next c)
     | topLevel c && (token (eat "export" c) == "declare" || (history c).declarationFile)
       && token (eat "const" (eat "declare" (eat "export" c))) == "enum" =
-        let result = enumDecl c (next (eat "const" (eat "declare" (eat "export" c))))
-        in loop (foldl (flip Cons) acc result.node) (erase c result.rest)
+        let result = enumDecl c (next (eat "const" (eat "declare" (eat "export" (checked c)))))
+        in loop (foldl (flip Cons) acc result.node) reported (erase c result.rest)
     | token c == "enum" || (token c == "export" && peek c == "enum" && topLevel c) =
         let result = enumDecl c (next (eat "export" c))
-        in loop (foldl (flip Cons) acc result.node) result.rest
+        in loop (foldl (flip Cons) acc result.node) reported result.rest
     | otherwise =
-        let p = statement inFunction c
+        let p = statement inFunction (checked c)
             rest = if (index p.rest) <= (index c) then problem 1128 "Declaration or statement expected." p.rest else p.rest
         in if token rest == "," && not (failed rest) then
              case p.node of
-               Destructure storage _ _ _ -> more (Cons p.node acc) storage (token c == "export") rest
-               Var _ storage _ _ _ -> more (Cons p.node acc) storage (token c == "export") rest
-               _ -> loop (Cons p.node acc) rest
-           else loop (Cons p.node acc) rest
+               Destructure storage _ _ _ -> more reported (Cons p.node acc) storage (token c == "export") rest
+               Var _ storage _ _ _ -> more reported (Cons p.node acc) storage (token c == "export") rest
+               _ -> loop (Cons p.node acc) reported rest
+           else loop (Cons p.node acc) reported rest
 
-  more acc storage exported comma =
+  more reported acc storage exported comma =
     let id = next comma
         p = declarator storage id
         after = if exported then exportNames p.node (token id) p.rest else p.rest
         nodes = Cons p.node acc
-    in if token after == "," && not (failed after) then more nodes storage exported after
-       else loop nodes after
+    in if token after == "," && not (failed after) then more reported nodes storage exported after
+       else loop nodes reported after
 
   finish acc c = done (A.fromFoldable (List.reverse acc)) c
 
@@ -537,10 +549,12 @@ ambient start c = case token c of
     in binding (TFunction generics.node ps.node ret.node) ret.rest
   "interface" -> alias true start id
   "type" -> alias false start id
-  "const" | (history c).declarationFile && peek id == "=" -> variable c
   storage | storage == "const" || storage == "let" || storage == "var" ->
     let ann = annotation (name id)
-    in binding ann.node ann.rest
+    in if token ann.rest /= "=" then binding ann.node ann.rest else
+         let value = expression (next ann.rest)
+             after = ambientInitializer (storage == "const" && peek id == "=") ann.rest value
+         in done (Var (index id) storage (token id) ann.node value.node) (erase start (semi after))
   _ -> done (Block []) (unsupported "this ambient declaration" c)
   where
   id = next c

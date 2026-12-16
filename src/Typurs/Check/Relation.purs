@@ -30,11 +30,11 @@ mismatch defs use at source target
   | assignable defs source target = []
   | otherwise =
       let actual = case resolve defs target of
-            TLiteral _ _ -> render source
-            TEnumMember _ _ _ _ -> render source
-            TUnion _ -> render source
-            _ -> render (widen source)
-          expected = render target
+            TLiteral _ _ -> describeType source
+            TEnumMember _ _ _ _ -> describeType source
+            TUnion _ -> describeType source
+            _ -> describeType (widen source)
+          expected = describeType target
           missing = case fieldsOf defs source, fieldsOf defs target of
             Just fs, Just gs ->
               let absent g = if privateField g then not (A.any (\f -> privateField f && f.name == g.name) fs)

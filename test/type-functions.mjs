@@ -16,6 +16,7 @@ function run(bin, args, expected = 0) {
   assert.ifError(proc.error);
   const text = proc.stdout + proc.stderr;
   assert.equal(proc.status, expected, text);
+  if (bin === cli) assert.doesNotMatch(text, /#(?:\/|[A-Za-z]:[\\/])[^\n]*#/, 'internal module name in diagnostics');
   const diagnostics = [...text.matchAll(/([\w.]+)\((\d+),(\d+)\): error TS(\d+):/g)];
   assert.equal(diagnostics.length, (text.match(/error TS/g) || []).length, text);
   return diagnostics.map(m => [m[1], ...m.slice(2).map(Number)]);
@@ -72,6 +73,23 @@ const id: boolean = row[token];
         [2, 7, 2322], [3, 7, 2322], [4, 7, 2322], [5, 7, 2741], [6, 26, 2322],
         [7, 8, 2540], [9, 5, 2540], [10, 7, 2322],
       ].map(d => ['negative.mts', ...d]), producer + ' -> ' + consumer);
+    }
+  }
+  // Check the public example using only emitted declarations and JS.
+  const example = name => readFileSync(new URL('../examples/events/' + name, import.meta.url), 'utf8');
+  for (const file of ['main.mts', 'handlers.mts']) put(file, example(file));
+  for (const producer of compilers) {
+    rmSync(join(cwd, 'parcels'), { recursive: true, force: true });
+    run(producer, ['-d', '--outDir', 'parcels', 'main.mts']);
+    const url = pathToFileURL(join(cwd, 'parcels/main.mjs'));
+    url.searchParams.set('producer', producer);
+    const { timeline } = await import(url);
+    assert.deepEqual(timeline, ['PKG-42 → Lyon', 'PKG-42 signed by Camille']);
+    put('parcels/wrong.mts', example('wrong.mts'));
+    for (const consumer of compilers) {
+      assert.deepEqual(run(consumer, ['--noEmit', 'parcels/wrong.mts'], 2), [
+        ['wrong.mts', 3, 7, 2322], ['wrong.mts', 4, 39, 2353], ['wrong.mts', 5, 10, 2339],
+      ]);
     }
   }
   console.log('Conditional, mapped, tuple, template and symbol types passed declaration and runtime checks');

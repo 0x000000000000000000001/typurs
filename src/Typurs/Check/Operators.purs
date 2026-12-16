@@ -54,7 +54,7 @@ binary :: Definitions -> String -> Expr -> Type -> Expr -> Type -> Typed
 binary defs op a x b y =
   let left = widen (apparent defs x)
       right = widen (apparent defs y)
-      label = "'" <> render left <> "' and '" <> render right <> "'"
+      label = "'" <> describeType left <> "' and '" <> describeType right <> "'"
       arithmetic side at code = diagnostic at code ("The " <> side <> "-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.")
       unsupported = invalid (diagnostic (first a) 2365 ("Operator '" <> op <> "' cannot be applied to types " <> label <> "."))
       numeric t = assignable defs t TNumber
@@ -89,7 +89,7 @@ binary defs op a x b y =
               TUnion _, _ -> true
               _, TUnion _ -> true
               _, _ -> false
-            describe t = render (if narrowPair then t else widen t)
+            describe t = describeType (if narrowPair then t else widen t)
             pair = "'" <> describe x <> "' and '" <> describe y <> "'"
         in if nullish x || nullish y || comparable defs x y
            then ok TBoolean
@@ -104,7 +104,41 @@ binary defs op a x b y =
             compatible = if n || m then n && m else comparable defs (base left) (base right)
         in if isAny left || isAny right || compatible then ok TBoolean
            else { ty: TBoolean, errors: unsupported.errors }
-    _ | op == "in" || op == "instanceof" -> ok TBoolean
+    "in" ->
+      let check expr t target =
+            let at = first expr
+                subject = case expr of
+                  Identifier _ name -> "'" <> name <> "'"
+                  _ -> "Object"
+                unusable = [diagnostic at 18050 ("The value '" <> describeType t <> "' cannot be used here.")]
+            in case t of
+              TNull -> unusable
+              TUndefined -> unusable
+              TUnknown -> [diagnostic at 18046 (subject <> " is of type 'unknown'.")]
+              _ | assignable defs t target -> []
+              _ -> [diagnostic at 2322 ("Type '" <> describeType t <> "' is not assignable to type '" <> describeType target <> "'.")]
+      in { ty: TBoolean, errors: check a left (TUnion [TString, TNumber, TSymbol]) <> check b right TNonPrimitive }
+    "instanceof" ->
+      let -- One possible object constituent suffices on the left. The
+          -- right operand must be callable in every union alternative.
+          object t = case resolve defs t of
+            TUnion choices -> A.any object choices
+            TUnknown -> true
+            TNamed _ n _ | Just (Parameter _) <- Map.lookup n defs -> true
+            _ -> assignable defs t TNonPrimitive
+          callable t = case apparent defs t of
+            TUnion choices -> A.all callable choices
+            TIntersection members -> A.any callable members
+            TFunction _ _ _ -> true
+            TObject fs -> A.any (\f -> isClassKey f || isConstruct f || isCall f || case f.kind of
+              ComputedKey _ key -> case resolve defs key of
+                TUnique (-2) "Symbol.hasInstance" -> true
+                _ -> false
+              _ -> false) fs
+            _ -> isAny t
+          lhs = if object x then [] else [diagnostic (first a) 2358 "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter."]
+          rhs = if callable right then [] else [diagnostic (first b) 2359 "The right-hand side of an 'instanceof' expression must be a function, class or object with a 'Symbol.hasInstance' method."]
+      in { ty: TBoolean, errors: lhs <> rhs }
     _ ->
       let lhs = if numeric left then [] else [arithmetic "left" (first a) 2362]
           rhs = if numeric right then [] else [arithmetic "right" (first b) 2363]
@@ -166,7 +200,7 @@ member env strict at obj root name =
       Nothing -> case A.find matches fs of
         Just { kind: ClassProperty owner _ _ }
           | A.any (\m -> m.name == name && m.owner == owner) env.privateNames ->
-              invalid (diagnostic at 18014 ("The property '" <> name <> "' cannot be accessed on type '" <> render root <> "' within this class because it is shadowed by another private identifier with the same spelling."))
+              invalid (diagnostic at 18014 ("The property '" <> name <> "' cannot be accessed on type '" <> describeType root <> "' within this class because it is shadowed by another private identifier with the same spelling."))
           | otherwise -> invalid (diagnostic at 18013 ("Property '" <> name <> "' is not accessible outside class '" <> owner <> "' because it has a private identifier."))
         _ -> error
   inherited owner = case Map.lookup "this" env.values of
@@ -176,7 +210,7 @@ member env strict at obj root name =
         _ -> false) fs
       _ -> false
     _ -> false
-  error = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> render root <> "'."))
+  error = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType root <> "'."))
   access depth ty
     | depth > 64 = error
     | otherwise = case widen (apparent defs ty) of
@@ -224,7 +258,7 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
     { ty: TUndefined, errors: [diagnostic (first key) 2514 "A tuple type cannot be indexed with a negative value."] }
   TTuple _ ts | Just i <- tuplePosition (apparent defs ty) -> case tupleAt strict ts i of
     Just t -> ok t
-    Nothing -> { ty: TUndefined, errors: [diagnostic (first key) 2493 ("Tuple type '" <> render obj <> "' of length '" <>
+    Nothing -> { ty: TUndefined, errors: [diagnostic (first key) 2493 ("Tuple type '" <> describeType obj <> "' of length '" <>
       show (A.length ts) <> "' has no element at index '" <> show i <> "'.")] }
   TTuple _ ts | iterator -> ok (Iterators.method "ArrayIterator" (tupleElement ts))
   TTuple _ ts | numericKey -> ok (optional strict (tupleElement ts))
@@ -236,10 +270,10 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
   _ | isKeyOf defs obj ty -> ok (TIndexed (first key) obj ty)
   base | Just t <- project (resolve defs) base (apparent defs ty) -> ok (optional (strict && unchecked base (apparent defs ty)) t)
   _ | ObjectLit _ _ <- receiver, TLiteral raw _ <- ty ->
-    invalid (diagnostic at 2339 ("Property '" <> unquote raw <> "' does not exist on type '" <> render obj <> "'."))
+    invalid (diagnostic at 2339 ("Property '" <> unquote raw <> "' does not exist on type '" <> describeType obj <> "'."))
   _ | not (validKey (apparent defs ty)) ->
-    invalid (diagnostic (first key) 2538 ("Type '" <> render ty <> "' cannot be used as an index type."))
-  _ -> invalid (diagnostic at 7053 ("Element implicitly has an 'any' type because expression of type '" <> render (widen ty) <> "' can't be used to index type '" <> render obj <> "'."))
+    invalid (diagnostic (first key) 2538 ("Type '" <> describeType ty <> "' cannot be used as an index type."))
+  _ -> invalid (diagnostic at 7053 ("Element implicitly has an 'any' type because expression of type '" <> describeType (widen ty) <> "' can't be used to index type '" <> describeType obj <> "'."))
   where
   nullish t = case resolve defs t of
     TNull -> true
