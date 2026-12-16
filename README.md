@@ -20,25 +20,43 @@
 
 ## Why PureScript?
 
-Should this import survive in the JavaScript output?
+### Which `tax` does the function return?
+
+Suppose `rates.js` defines `tax = 20`. We import it, then give a function parameter the same name.
 
 ```ts
 import { tax } from "./rates.js";
-export const getTax = (tax?: number) => tax;
+
+export function getTax(tax?: number) {
+  return tax;
+}
 ```
 
-No. Even when you call `getTax()` without an argument, `tax` refers to the parameter. Both typurs and TypeScript 7 drop the import. Remove the parameter and both keep it.
+The `?` means you can leave the argument out. Inside the function, the parameter **hides** the imported `tax`, even when you pass nothing.
 
-In `Typurs.References`, ordinary functions and arrow functions use the same helper to remove shadowed names from the set of visible imports.
+| Call | Result | Why |
+| --- | --- | --- |
+| `getTax(5)` | `5` | The parameter holds the value you passed. |
+| `getTax()` | `undefined` | The parameter still hides the imported `20`. |
+
+Both typurs and TypeScript 7 drop the unused import. **Omitting an argument is different from removing a parameter.** Delete `tax?: number` from the declaration and `return tax` now reads the import. Both compilers keep it and `getTax()` returns `20`.
+
+### How PureScript protects that rule
+
+For each parameter, typurs stores its name, type, position and whether it's optional. **Only the name matters for this decision.** Here's the helper from `Typurs.References`.
 
 ```purescript
 withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
 withoutParameters = foldl (\acc p -> Set.delete p.name acc)
 ```
 
-**Try to read `p.optional` here and the code won't compile.** Every parameter in typurs has that field. But `{ name :: String | r }` with `forall r` means the helper must work with *any* record that has a string `name`. That's **row polymorphism**.
+The second line removes each parameter's name from the set of visible imports. Here we start with `{ "tax" }`, remove `"tax"` and end up with an empty set.
 
-A Rust helper taking `&[Param]` can read every public field. You can restrict it with a trait or pass just the names via `params.iter().map(|p| p.name.as_str())`. In PureScript, callers pass the original records directly, and any new field the helper needs must show up in its signature.
+The first line is the safeguard. In `{ name :: String | r }`, `name` is a required string field and `r` stands for the remaining fields. The words `forall r` mean the helper must work with **any combination of extra fields**, including none at all.
+
+Imagine someone tries to skip optional parameters. That would wrongly keep the import in our example. **PureScript rejects the attempt to read `p.optional`** because only `p.name` is guaranteed to exist. Depending on another field requires a visible change to the signature.
+
+Rust can enforce the same restriction with a trait or by passing just the names. PureScript's **row polymorphism** lets callers pass the full records while the signature controls which fields the helper can read.
 
 ## Where we are
 
