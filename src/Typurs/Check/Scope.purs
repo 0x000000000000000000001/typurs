@@ -11,7 +11,7 @@ import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (functionScoped, mergedFieldErrors, mergeParameters, valueConflict, variableTypeErrors)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Library as Library
-import Typurs.Check.Relation (assignable)
+import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
 import Typurs.Parser.Enum (parseNumber)
@@ -42,6 +42,7 @@ type Context =
   , switchDepth :: Int
   , labels :: Map.Map String { fn :: Int, iteration :: Boolean }
   , noUncheckedIndexedAccess :: Boolean
+  , superCall :: Type
   , className :: String, protectedOwners :: Array String, constructorFn :: Int, privateNames :: Array Shape.PrivateName
   , async :: Boolean
   , result :: Type
@@ -56,7 +57,7 @@ invalid :: Diagnostic -> Typed
 invalid problem = { ty: TAny, errors: [problem] }
 
 empty :: Context
-empty = { className: "", protectedOwners: [], privateNames: [], constructorFn: -1, async: false, noUncheckedIndexedAccess: false, queries: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
+empty = { superCall: TInfer, className: "", protectedOwners: [], privateNames: [], constructorFn: -1, async: false, noUncheckedIndexedAccess: false, queries: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
 
 put :: Context -> String -> Binding -> Context
 put env name binding =
@@ -103,7 +104,7 @@ defineClass env cls assigned =
       entry = case Map.lookup cls.name env.defs of
         Just (AliasBody names old _ level true) | level == env.level ->
           let merged = mergeParameters env.defs names cls.params
-              members = if assigned && not cls.ambient then mergeMembers ty old else mergeMembers old ty
+              members = if assigned && not cls.ambient then mergeClassMembers ty old else mergeClassMembers old ty
           in AliasBody merged.params members cls.at env.level true
         _ -> AliasBody cls.params ty cls.at env.level false
       defs = Map.insert cls.name entry env.defs
@@ -119,6 +120,20 @@ mergeMembers (TObject own) (TObject other) =
         _ -> not (A.any (sameField field) own)
   in TObject (own <> A.filter extra other)
 mergeMembers left right = TIntersection [left, right]
+
+mergeClassMembers :: Type -> Type -> Type
+mergeClassMembers a@(TObject _) b@(TObject _) = mergeMembers a b
+mergeClassMembers left right =
+  -- A class can merge with an interface that extends other interfaces.
+  -- Keep the named bases visible to the intersection resolver and replace
+  -- provisional class members when their inferred types become available.
+  let parts (TIntersection ts) = A.concatMap parts ts
+      parts t = [t]
+      objects = A.partition (case _ of
+        TObject _ -> true
+        _ -> false) (parts left <> parts right)
+      fields = foldl mergeMembers (TObject []) objects.yes
+  in if A.null objects.no then fields else TIntersection (A.cons fields objects.no)
 
 type Scope = { env :: Context, errors :: Array Diagnostic }
 
@@ -307,12 +322,16 @@ readValue env at name = case Map.lookup name env.values of
   Nothing | Map.member (queryKey name) env.defs ->
     invalid (diagnostic at 1361 ("'" <> name <> "' cannot be used as a value because it was imported using 'import type'."))
   Nothing -> case name of
+    "this" | env.fn > 0 -> invalid (diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation.")
+    "super" -> invalid (diagnostic at 2660 "'super' can only be referenced in members of derived classes or object literal expressions.")
     "undefined" -> ok TUndefined
     "NaN" -> ok TNumber
     "Infinity" -> ok TNumber
     _ -> case Library.global name of
       Just ty -> ok ty
       Nothing -> invalid (unknownName at name)
+  Just binding | binding.storage == "super" && inferred binding.ty ->
+    invalid (diagnostic at 2335 "'super' can only be referenced in a derived class.")
   Just binding ->
     { ty: if inferred binding.ty then TAny else binding.ty
     , errors: accessErrors env at name binding true }
@@ -436,8 +455,8 @@ narrowBy env expr positive predicate = case expr of
   distribute f t = case resolve env.defs t of
     TUnion types -> union (map f types)
     _ -> f t
-  refineField narrowOne name t = case resolve env.defs t of
-    TObject fs -> case fieldNamed name fs of
+  refineField narrowOne name t = case fieldsOf env.defs t of
+    Just fs -> case fieldNamed name fs of
       Just field ->
         let constrained = distribute narrowOne (optional field.optional field.ty)
         in case constrained of

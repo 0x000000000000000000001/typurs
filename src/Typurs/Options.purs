@@ -3,7 +3,7 @@ module Typurs.Options (Options, options, help, version, moduleErrors, nodeMode, 
 import Prelude
 import Data.Array as A
 import Data.Maybe (fromMaybe)
-import Data.String (joinWith, toLower)
+import Data.String (Pattern(..), joinWith, split, toLower, trim)
 import Data.String.CodeUnits as String
 
 version :: String
@@ -30,6 +30,8 @@ help = joinWith "\n"
   , "  --target esnext    Keep modern JavaScript syntax"
   , "  --module MODE      esnext, node16 or nodenext (ESM JavaScript emit only)"
   , "  --moduleResolution MODE   bundler, node16 or nodenext"
+  , "  --types            Comma-separated list of type packages to include"
+  , "  --typeRoots        Comma-separated directories of type packages"
   , "  --skipLibCheck     Skip type errors inside declaration files"
   , "  --version, -v      Show the version"
   ]
@@ -41,6 +43,8 @@ type Options =
   , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean
   , moduleKind :: String, moduleResolution :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
+  , typePackages :: Array String, typeRoots :: Array String, configFile :: String
+  , typesSpecified :: Boolean, rootsSpecified :: Boolean
   , action :: String, error :: String, ignoreConfig :: Boolean
   }
 
@@ -49,6 +53,7 @@ options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
   , moduleKind: "", moduleResolution: "", skipLibCheck: false, skipLibSpecified: false
+  , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
   , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
@@ -59,6 +64,7 @@ options args = loop 0
     | otherwise =
         let arg = fromMaybe "" (A.index args i)
             value = fromMaybe "" (A.index args (i + 1))
+            list = A.filter (_ /= "") (map trim (split (Pattern ",") value))
             again = loop (i + 1)
             consume o = if value == "" || startsDash value
                         then opts { error = "TS6044: Compiler option '" <> arg <> "' expects an argument." }
@@ -83,6 +89,8 @@ options args = loop 0
           "--noemitonerror" -> again (opts { noEmitOnError = true })
           "--nocheck" -> again (opts { noCheck = true })
           "--strict" -> again opts
+          "--types" -> consume (opts { typePackages = list, typesSpecified = true })
+          "--typeroots" -> consume (opts { typeRoots = list, rootsSpecified = true })
           "--rootdir" -> consume (opts { rootDir = value })
           "--outdir" -> consume (opts { outDir = value })
           "-p" -> consume (opts { project = value })

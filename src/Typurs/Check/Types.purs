@@ -99,9 +99,10 @@ resolveAt initial active defs = go initial Map.empty active
               Template.intrinsic union name (go (depth + 1) env path t.ty)
             "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
             "Record", [k, t] -> recordType (go (depth + 1) Map.empty path) (materialize env k.ty) (materialize env t.ty)
-            "ReturnType", [fn] ->
+            _, [fn] | name == "ReturnType" || name == "InstanceType" ->
               let expand = go (depth + 1) Map.empty path
-              in case functionResult expand (materialize env fn.ty) of
+                  extract = if name == "InstanceType" then instanceResult else functionResult
+              in case extract expand (materialize env fn.ty) of
                 Just result -> expand result
                 Nothing -> TAny
             _, [t] | name == "Partial" || name == "Required" ->
@@ -131,7 +132,14 @@ resolveAt initial active defs = go initial Map.empty active
       TMapped m -> Mapped.reduce (go (depth + 1) Map.empty path) m
       other -> other
     TConditional _ _ _ _ _ | depth >= 64 -> TAny
-    TConditional _ _ _ _ _ -> conditional depth path (materialize env ty)
+    TConditional _ probe _ _ _
+      | TNamed _ n [] <- probe, Map.member n env
+      , TConditional binder _ pat yes no <- materialize env ty ->
+          -- A nested application such as Strip<Strip<S>> belongs to
+          -- the argument's original alias path, not the outer body.
+          let tested = go (depth + 1) env path probe
+          in conditional depth path (TConditional binder tested pat yes no)
+      | otherwise -> conditional depth path (materialize env ty)
     TInstantiation _ _ | depth >= 64 -> TAny
     TInstantiation target args ->
       let value = go (depth + 1) env path target

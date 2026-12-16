@@ -7,6 +7,7 @@ import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Types
 import Typurs.Syntax (ClassDecl, Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
 
@@ -102,7 +103,7 @@ classMemberErrors defs cls = duplicates key conflict (A.mapMaybe fixed cls.membe
       let field m = { at: m.at, numeric: m.numeric, name: m.name, optional: m.optional, ty: m.ty
                     , kind: case m.computed of
                         q@(TQuery _ _ _) -> if m.method then ComputedMethod q else ComputedKey m.readonly q
-                        _ | m.access /= "public" -> ClassProperty cls.name m.access m.readonly
+                        _ | m.access /= "public" -> Shape.instanceMember cls.name m.readonly m
                           | m.method -> MethodKey
                           | otherwise -> NamedKey }
           instanceMembers = A.filter (\m -> not m.isStatic && inferred m.indexKey && m.name /= "constructor") cls.members

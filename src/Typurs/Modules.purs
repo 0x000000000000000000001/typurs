@@ -142,12 +142,12 @@ publishStars surface edges =
        in { surface: surface { public = public, origins = origins }, errors: invalidStars <> result.errors }
 
 expose :: Set.Set String -> String -> Array String -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-expose = exposeScope []
+expose = exposeScope Set.empty []
 
 -- An ambient namespace resolves aliases against the enclosing declarations.
 -- Only names declared in its own scope are captured and renamed here.
-exposeScope :: Array Binding -> Set.Set String -> String -> Array String -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeScope enclosing queries file exports specs imports locals edges spaces =
+exposeScope :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array String -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+exposeScope globalInterfaces enclosing queries file exports specs imports locals edges spaces =
   let byType = A.partition (\b -> CU.take 8 b.name == "@typeof#") imports
       aliases = A.filter _.typeOnly (byType.no <> locals)
       localNames = Set.fromFoldable (map _.name aliases)
@@ -164,7 +164,13 @@ exposeScope enclosing queries file exports specs imports locals edges spaces =
         TQuery at n path | Set.member n queryNames -> TQuery at (private n) path
         TNamed at n args ->
           let local = not (A.elem n bound) && Set.member n localNames
-          in TNamed at (if local then private n else n) (map (\arg -> arg { ty = qualify bound arg.ty }) args)
+              -- A reference inside a global augmentation must resolve to
+              -- the merged interface, including later fragments.
+              target
+                | not local = n
+                | Set.member n globalInterfaces = "#global#" <> n
+                | otherwise = private n
+          in TNamed at target (map (\arg -> arg { ty = qualify bound arg.ty }) args)
         TArray el -> TArray (qualify bound el)
         TReadonlyArray el -> TReadonlyArray (qualify bound el)
         TUnique at "" -> TUnique at file

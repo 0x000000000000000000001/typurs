@@ -21,6 +21,19 @@ constraintError :: Int -> Type -> Type -> Diagnostic
 constraintError at actual bound =
   diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
 
+-- Reading an indexed type parameter uses its constraint, but does not
+-- replace the symbolic indexed type in the declaration itself.
+constraintSource :: Definitions -> Type -> Type
+constraintSource defs = go 0
+  where
+  go depth t = case t of
+    TIndexed _ owner key | depth < 64 ->
+      let expand = apparent defs
+      in case project expand (expand (go (depth + 1) owner)) (expand key) of
+        Just result -> result
+        Nothing -> t
+    _ -> t
+
 argumentErrors :: Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
 argumentErrors defs params args =
   let table = instantiate params (map _.ty args)
@@ -28,7 +41,9 @@ argumentErrors defs params args =
         | inferred p.constraint = []
         | otherwise =
             let bound = substitute table p.constraint
-            in if assignable defs arg.ty bound then [] else [constraintError arg.at arg.ty bound]
+            in if assignable defs arg.ty bound || (case arg.ty of
+                 TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
+                 _ -> false) then [] else [constraintError arg.at arg.ty bound]
   in if A.null args || A.all (inferred <<< _.constraint) params then []
      else A.concat (A.zipWith check params args)
 
@@ -330,8 +345,13 @@ typeErrors defs ty = case ty of
           Just (AliasBody ps _ _ _ _) -> arity ps
           Nothing
             | Map.member ("@namespace#" <> name) defs -> asNamespace
+            | name == "InstanceType" -> case args of
+                [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
+                  Just _ -> []
+                  Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint 'abstract new (...args: any) => any'.")]
+                _ -> arity [typeParam (-1) "T"]
             | name == "ReturnType" -> case args of
-                [arg] -> case functionResult (apparent defs) arg.ty of
+                [arg] -> case functionResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []
                   Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint '(...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
@@ -375,6 +395,11 @@ typeErrors defs ty = case ty of
           TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
             let tested = if inferred prior then bound else TIntersection [prior, bound]
             in Map.insert n (Parameter tested) defs
+          TIndexed at (TNamed _ n []) (TLiteral raw TString)
+            | Just (Parameter prior) <- Map.lookup n defs, A.null names ->
+                let refined = TObject [{ at, numeric: false, kind: NamedKey, name: unquote raw, ty: bound, optional: false }]
+                    tested = if inferred prior then refined else TIntersection [prior, refined]
+                in Map.insert n (Parameter tested) defs
           _ -> defs
         inner = parameters narrowed names
     in inspect probe <> inspect pattern <> A.concatMap (inspect <<< _.constraint) names
@@ -385,12 +410,15 @@ typeErrors defs ty = case ty of
         renamed = not (inferred m.rename)
         key = if renamed then m.rename else m.keys
         at = if renamed then m.renameAt else m.at + 2
-        check t = case apparent inner t of
-          TUnion choices -> A.all check choices
-          TConditional _ _ _ yes no -> check yes && check no
-          TEnumMember _ _ _ _ -> true
-          t1 -> validKey t1
-        errors = if check key then [] else
+        check depth scope t
+          | depth > 64 = false
+          | otherwise = case apparent scope t of
+              TUnion choices -> A.all (check (depth + 1) scope) choices
+              TConditional _ _ bound yes no ->
+                check (depth + 1) (parameters scope (inferences bound)) yes && check (depth + 1) scope no
+              TEnumMember _ _ _ _ -> true
+              t1 -> validKey t1
+        errors = if check 0 (if renamed then inner else defs) key then [] else
           [diagnostic at 2322 ("Type '" <> describeType key <> "' is not assignable to type 'string | number | symbol'.")]
     in inspect m.keys <> errors <> typeErrors inner m.rename <> typeErrors inner m.value
   TKeyOf t -> inspect t

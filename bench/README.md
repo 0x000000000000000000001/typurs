@@ -25,10 +25,14 @@ Rebuild it after changing the reference. Only the test and benchmark tools
 invoke this binary.
 
 Run `node bench/verify.mjs` to audit the [published results](RESULTS.md)
-without rebuilding either compiler. It checks the corpus totals, regenerates
-the synthetic inputs, compares repeated output hashes and recalculates
-the timing table from individual samples. Add `--local` to check the hashes
-of `bin/typurs` and `tools/.cache/tsc` against those recorded for the run.
+without rebuilding either compiler. It checks the corpus totals, changes
+in each outcome and the list of new false acceptances. It regenerates the
+synthetic inputs, compares repeated output hashes and recalculates each
+row in the timing table from individual samples. Add `--local` to check
+the hashes of `bin/typurs` and `tools/.cache/tsc` against those recorded
+for the run. Add `--upstream` to recompute the enum input digest from
+the pinned Git blobs and the minimal global declarations. The flags can
+be combined.
 
 ## Correctness
 

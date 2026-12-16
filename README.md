@@ -19,20 +19,20 @@
 
 ## Performance
 
-**Already faster than TypeScript 7 across multi-module workloads**, including real modules from TypeScript's own source tree. Large single-file scaling and broader language coverage are actively in progress.
+**typurs took 32–35% less time than TypeScript 7** to check 35 generated enum modules from TypeScript's own source tree and emit JavaScript and declarations. On 35 linked synthetic modules the two compilers finished within 1% of each other. TypeScript 7 still leads on large single files.
 
-Lower is better. Early prototype measurements on Apple M4 Pro (macOS arm64, identical inputs with `--noLib`), built from PureScript to native Rust via [purust](https://github.com/0x000000000000000000001/purust).
+Lower is better. We measured fresh processes on Apple M4 Pro (macOS arm64) with identical inputs and minimal global declarations. TypeScript 7 ran with `--noLib`. We built typurs from PureScript to native Rust via [purust](https://github.com/0x000000000000000000001/purust).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=957c70c2">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=b14e628c">
-  <img alt="Multi-module workloads total elapsed time: typurs (Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=b14e628c">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=bfad1966">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=6a8ec4b9">
+  <img alt="Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=6a8ec4b9">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=a2857507">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=a60de9b2">
-  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=a60de9b2">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=6c4932cb">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=f9be1ebd">
+  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=f9be1ebd">
 </picture>
 
 <sub>Full tables, repeat series, and upstream compatibility progress in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>

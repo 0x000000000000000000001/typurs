@@ -21,12 +21,25 @@ type Resolver = Definitions -> Type -> Type
 -- fields have to satisfy both constraints, and either can require presence.
 intersectWith :: Resolver -> Definitions -> Array Type -> Type
 intersectWith resolve defs ts =
-  let parts = A.mapMaybe (\t -> case resolve defs t of
-        TObject fs -> Just fs
-        _ -> Nothing) ts
-  in if A.length parts == A.length ts then TObject (foldl add [] (A.concat parts))
-     else TIntersection ts
+  case fields 0 ts of
+    Just fs -> TObject (foldl add [] fs)
+    Nothing -> TIntersection ts
   where
+  -- Inherited interfaces can themselves extend instantiated generic
+  -- interfaces. Materialize each level before merging member symbols.
+  fields depth members
+    | depth >= 64 = Nothing
+    | otherwise =
+        let collect t = case resolve defs t of
+              TObject fs -> Just fs
+              TIntersection nested | TNamed _ _ _ <- t -> fields (depth + 1) nested
+              TUnknown -> Just []
+              -- An unresolved base declaration contributes no inherited
+              -- fields. Its diagnostic belongs to the base reference.
+              TAny | TNamed _ n _ <- t, not (Map.member n defs) -> Just []
+              _ -> Nothing
+            parts = A.mapMaybe collect members
+        in if A.length parts == A.length members then Just (A.concat parts) else Nothing
   add fs f = case A.find (sameField f) fs of
     Nothing -> A.snoc fs f
     Just old ->
@@ -211,6 +224,19 @@ assignableWith resolve initial = compareTypes initial 0 []
       _, TEnumMember _ _ _ _ -> false
       TUnique x owner, TUnique y other -> owner == other && x == y
       TUnique _ _, TSymbol -> true
+      -- The universal Object interface accepts boxed primitives and
+      -- objects using inherited methods. Explicit overrides still need
+      -- compatible signatures, unlike assignment to the empty type {}.
+      _, TNamed (-2) "Object" [] ->
+        let compatible f = case Library.member dst f.name of
+              Just expected | isNamed f -> check (optional f.optional f.ty) expected
+              _ -> true
+        in case src of
+          TObject fields -> A.all compatible fields
+          _ -> check src (TObject [])
+      TFunction _ _ _, TNamed (-2) "Function" [] -> true
+      TObject fields, TNamed (-2) "Function" [] -> A.any (\m -> isCall m || isConstruct m) fields
+      TNamed (-2) "Object" [], TObject [] -> true
       TNamed (-3) _ _, TString -> true
       TLiteral raw TString, TNamed (-3) name [t] -> Template.mappedLiteral name t.ty (unquote raw)
       TNamed (-3) x [a], TNamed (-3) y [b] -> x == y && check a.ty b.ty

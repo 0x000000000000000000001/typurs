@@ -23,7 +23,8 @@ classDecl block expression ambient start head =
   let abstract = token head == "abstract"
       keyword = if abstract then erase head (next head) else head
       id = next keyword
-      afterName = name (Names.typeName 2414 "Class" id)
+      afterName = if A.elem (token id) ["void", "null", "true", "false"] then problem 1005 "'{' expected." id
+                  else name (Names.typeName 2414 "Class" id)
       generics = declarationParameters true true afterName
       base = parent (erase afterName generics.rest)
       contracts = interfaces base.rest
@@ -62,15 +63,13 @@ members block expression ambient abstractClass = loop Nil
         let f = sig.node
             item =
               { at: if f.override then index c else f.at, name: f.name, numeric: false
-              , isStatic: f.isStatic, optional: false, definite: false, method: false
+              , isStatic: f.isStatic, optional: false, definite: false, declared: false, method: false
               , abstract: false, override: f.override, indexKey: f.key, computed: TInfer
               , access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
               }
         in loop (Cons item acc) (erase c (semi sig.rest))
     | otherwise =
-        let -- A field modifier inside an ambient class is legal, unlike
-            -- a redundant declaration modifier in a namespace body.
-            skipDeclare p = if ambient && modifier p "declare" then next p else p
+        let skipDeclare p = if modifier p "declare" then next p else p
             start = skipDeclare c
             visibility = modifier start "public" || modifier start "private" || modifier start "protected"
             afterVisibility = if visibility then erase start (next start) else start
@@ -116,9 +115,12 @@ members block expression ambient abstractClass = loop Nil
             definite = token after == "!"
             a = if optional || definite then erase after (next after) else after
             method = token a == "(" || token a == "<"
-            result = if method then methodBody block expression ambient abstract async key a else field expression ambient readonly a
+            declared = declareAt >= 0
+            constructor = accessor == "" && keyName == "constructor" && token key /= "["
+            result = if method then methodBody block expression ambient declared abstract async key a
+                     else field expression (ambient || declared) readonly a
             item =
-              { at: index key, name: keyName, numeric: numberKey, isStatic, optional, definite, method
+              { at: index key, name: keyName, numeric: numberKey, isStatic, optional, definite, declared, method
               , abstract, override: override && declareAt < 0, indexKey: TInfer, computed: computed.node
               , access, readonly, accessor, ty: result.node.ty, value: result.node.value
               }
@@ -127,6 +129,14 @@ members block expression ambient abstractClass = loop Nil
               _ -> true
             forbidden word at = issueAt at 1243 ("'" <> word <> "' modifier cannot be used with 'abstract' modifier.") result.rest
             checked
+              | definite && (declared || ambient || abstract) = issueAt (index after) 1255 "A definite assignment assertion '!' is not permitted in this context." result.rest
+              | definite && implemented = issueAt (index after) 1263 "Declarations with initializers cannot also have definite assignment assertions." result.rest
+              | definite && token a /= ":" = issueAt (index after) 1264 "Declarations with definite assignment assertions must also have type annotations." result.rest
+              | constructor && not method && kind key /= "string" = problem 1005 "'(' expected." after
+              | constructor && not method = issueAt (index key) 18006 "Classes may not have a field named 'constructor'." result.rest
+              | constructor && isStatic = issueAt (index place) 1089 "'static' modifier cannot appear on a constructor declaration." result.rest
+              | constructor && token a == "<" = issueAt (index a + 1) 1092 "Type parameters cannot appear on a constructor declaration." result.rest
+              | constructor && peek a == "this" = issueAt (index a + 1) 2681 "A constructor cannot have a 'this' parameter." result.rest
               | declareAt >= 0 && method = issueAt declareAt 1031 "'declare' modifier cannot appear on class elements of this kind." result.rest
               | declareAt >= 0 && override = issueAt (index beforeOverride) 1243 "'override' modifier cannot be used with 'declare' modifier." result.rest
               | incompatible = forbidden (token afterAbstract) (index afterAbstract)
@@ -143,25 +153,27 @@ members block expression ambient abstractClass = loop Nil
               | token key == "#constructor" = issueAt (index key) 18012 "'#constructor' is a reserved word." result.rest
               | method && readonly = issueAt (index afterStatic) 1024 "'readonly' modifier can only appear on a property declaration or index signature." result.rest
               | otherwise = result.rest
-            rest = if abstract then erase c checked else checked
-        in if modifier key "declare" then
-             done [] (unsupported ("the '" <> token key <> "' class modifier") key)
-           else loop (Cons item acc) rest
+            rest = if abstract || declared then erase c checked else checked
+        in loop (Cons item acc) rest
 
   modifier c word = token c == word && (word == "static" || not (lineBreak (next c))) && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[")
 
 type Content = { ty :: Type, value :: Expr }
 
-methodBody :: BodyParser -> ExpressionParser -> Boolean -> Boolean -> Boolean -> Cursor -> Cursor -> Parsed Content
-methodBody block expression ambient abstract async key c =
+methodBody :: BodyParser -> ExpressionParser -> Boolean -> Boolean -> Boolean -> Boolean -> Cursor -> Cursor -> Parsed Content
+methodBody block expression ambient declared abstract async key c =
   let generics = typeParameters c
       ps = classParameters expression (erase c generics.rest)
-      ret = returnAnnotation ps.node ps.rest
-      returnAt = if token ps.rest == ":" then index ps.rest + 1 else 0
+      annotationType = returnAnnotation ps.node ps.rest
+      invalid = token key /= "[" && propertyName key == "constructor" && token ps.rest == ":"
+      ret = if invalid then done TInfer (issueAt (index ps.rest + 1) 1093 "Type annotation cannot appear on a constructor declaration." annotationType.rest)
+            else annotationType
+      returnAt = if token ps.rest == ":" && not invalid then index ps.rest + 1 else 0
       ty = TFunction generics.node ps.node ret.node
-  in if ambient || abstract && token ret.rest /= "{" then done { ty, value: Missing (index key) } (semi ret.rest)
+  in if (ambient || declared || abstract) && token ret.rest /= "{" then done { ty, value: Missing (index key) } (semi ret.rest)
      else
-       let body = functionBody async block (expect "{" ret.rest)
+       let start = if ambient || declared && token key /= "constructor" then issue 1183 "An implementation cannot be declared in ambient contexts." ret.rest else ret.rest
+           body = functionBody async block (expect "{" start)
            value = Arrow (index key) generics.node ps.node ret.node { at: returnAt, async, dynamicThis: false, concise: false } body.node
        in done { ty, value } body.rest
 

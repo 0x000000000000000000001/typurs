@@ -71,7 +71,7 @@ type ConstructorAccess = { owner :: String, access :: String, protectedOwners ::
 -- Keep structural signatures separate from ordinary properties. Even a
 -- quoted property can have an arbitrary spelling, including the empty string.
 data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ClassKey
-  | ClassProperty String String Boolean
+  | ClassProperty String String { readonly :: Boolean, method :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean }
   | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining
   -- names must be implemented by the first concrete subclass.
@@ -88,7 +88,7 @@ type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean, dynamicThis
 data Expr
   = Literal Int String Type
   | Identifier Int String
-  | Template Int (Array Expr)
+  | Template Int { values :: Array Expr, literal :: Maybe String }
   | ObjectLit Int (Array Property)
   | Spread Int Expr
   | ArrayLit Int (Array Expr)
@@ -101,6 +101,7 @@ data Expr
   | New Int Expr (Array TypeArg) (Array Expr)
   | Call Int Expr (Array TypeArg) (Array Expr)
   | Unary Int String Expr
+  -- Preserve the start of the left operand, including parentheses.
   | Binary Int String Expr Expr
   | Conditional Int Expr Expr Expr
   | Arrow Int (Array TypeParam) (Array Param) Type ReturnSpec (Array Stmt)
@@ -117,8 +118,11 @@ type ClassMember =
   { at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
   , access :: String, readonly :: Boolean, accessor :: String
   , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type
-  , definite :: Boolean, method :: Boolean, ty :: Type, value :: Expr
+  , definite :: Boolean, declared :: Boolean, method :: Boolean, ty :: Type, value :: Expr
   }
+
+-- Truthiness diagnostics include the parentheses around a condition.
+type Condition = { at :: Int, expr :: Expr }
 
 -- Missing marks a default label. An absent catch differs from a catch
 -- without a binding, whose name is empty.
@@ -138,8 +142,8 @@ data Stmt
   | Return Int Expr
   | Expression Expr
   | Block (Array Stmt)
-  | If Expr (Array Stmt) (Array Stmt)
-  | Loop (Array Stmt) Expr Expr (Array Stmt)
+  | If Condition (Array Stmt) (Array Stmt)
+  | Loop (Array Stmt) Condition Expr (Array Stmt)
   | ForEach Boolean Int String String Type Expr (Array Stmt)
   | Switch Expr (Array CaseClause)
   | Try (Array Stmt) (Maybe CatchClause) (Array Stmt)

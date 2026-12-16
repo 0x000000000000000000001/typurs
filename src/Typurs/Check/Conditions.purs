@@ -1,0 +1,129 @@
+module Typurs.Check.Conditions (test, comparison, known, coalescing) where
+
+import Prelude
+import Data.Array as A
+import Data.Map as Map
+import Data.Maybe (Maybe(..))
+import Typurs.Check.Async as Async
+import Typurs.Check.Scope (Context, Typed)
+import Typurs.Check.Types (diagnostic, describeType, first, isCall, resolve, returnValue, unquote)
+import Typurs.Parser.Enum (parseNumber)
+import Typurs.References (usedIn)
+import Typurs.Syntax (Diagnostic, Expr(..), Stmt, Type(..))
+
+-- Truthiness mistakes are syntactic. In particular false, true, 0 and 1
+-- are intentional switches, and a variable's literal type is irrelevant.
+constant :: Context -> Expr -> Maybe Boolean
+constant env = case _ of
+  Literal _ raw TNumber | Just n <- parseNumber raw, n /= 0.0 && n /= 1.0 -> Just true
+  Literal _ raw TString -> Just (unquote raw /= "")
+  Literal _ _ TNull -> Just false
+  Literal _ _ TUndefined | not (Map.member "undefined" env.values) -> Just false
+  Literal _ _ (TNamed _ "RegExp" _) -> Just true
+  ObjectLit _ _ -> Just true
+  ArrayLit _ _ -> Just true
+  Arrow _ _ _ _ _ _ -> Just true
+  Unary _ "void" _ -> Just false
+  Unary _ "nonNull" value -> constant env value
+  Cast _ value _ -> constant env value
+  Satisfies _ value _ -> constant env value
+  Conditional _ _ yes no -> case constant env yes, constant env no of
+    Just a, Just b | a == b -> Just a
+    _, _ -> Nothing
+  _ -> Nothing
+
+test :: Context -> Int -> Expr -> Typed -> Typed
+test env at expr value =
+  let add code message = value { errors = A.snoc value.errors (diagnostic at code message) }
+  in case resolve env.defs (returnValue value.ty) of
+    TVoid -> add 1345 "An expression of type 'void' cannot be tested for truthiness."
+    _ -> case constant env expr of
+      Just true -> add 2872 "This kind of expression is always truthy."
+      Just false -> add 2873 "This kind of expression is always falsy."
+      Nothing -> value
+
+comparison :: Context -> Int -> String -> Expr -> Expr -> Array Diagnostic
+comparison env at op a b
+  | (op == "==" || op == "===" || op == "!=" || op == "!==")
+  , nan a || nan b
+  , not (Map.member "NaN" env.values) =
+      let result = if op == "===" || op == "==" then "false" else "true"
+      in [diagnostic at 2845 ("This condition will always return '" <> result <> "'.")]
+  | otherwise = []
+  where
+  nan (Identifier _ "NaN") = true
+  nan _ = false
+
+-- A named callable or a promise is often used as an intentional guard.
+-- Report only when its guarded arm does not refer back to the same value.
+known :: Context -> Expr -> Array Stmt -> Typed -> Typed
+known env expr body value =
+  let add code message = value { errors = A.snoc value.errors (diagnostic (first expr) code message) }
+      named = case expr of
+        Identifier _ _ -> true
+        Member _ (Cast _ _ _) _ -> false
+        Member _ _ _ -> true
+        _ -> false
+      callable t = case t of
+        TFunction _ _ _ -> true
+        TObject fs -> A.any isCall fs
+        TIntersection parts -> A.any (callable <<< resolve env.defs) parts
+        TUnion parts -> not (A.null parts) && A.all (callable <<< resolve env.defs) parts
+        _ -> false
+  in case resolve env.defs value.ty of
+    TEnumMember owner _ raw base | Member _ (Identifier _ name) _ <- expr, name == owner ->
+      let truth = case base of
+            TNumber -> parseNumber raw /= Just 0.0
+            _ -> unquote raw /= ""
+      in add 2845 ("This condition will always return '" <> show truth <> "'.")
+    _ | Member _ (Cast _ _ _) _ <- expr -> value
+    t@(TNamed _ name [_]) | Async.recognized name && (not named || not (usedIn expr body)) ->
+      add 2801 ("This condition will always return true since this '" <> describeType t <> "' is always defined.")
+    t | named && callable t && not (usedIn expr body) ->
+      add 2774 "This condition will always return true since this function is always defined. Did you mean to call it instead?"
+    _ -> value
+
+data Outcome = Always | Never | Sometimes
+
+-- This is a syntactic reachability diagnostic, independent of flow types.
+outcome :: Context -> Expr -> Outcome
+outcome env = case _ of
+  Literal _ _ TNull -> Always
+  Literal _ _ TUndefined -> if Map.member "undefined" env.values then Sometimes else Always
+  Identifier _ _ -> Sometimes
+  Member _ _ _ -> Sometimes
+  Index _ _ _ -> Sometimes
+  Call _ _ _ _ -> Sometimes
+  New _ _ _ _ -> Sometimes
+  Chain _ _ _ -> Sometimes
+  Unary _ "nonNull" inner -> outcome env inner
+  Unary _ "await" _ -> Sometimes
+  Cast _ value _ -> outcome env value
+  Satisfies _ value _ -> outcome env value
+  Binary _ "??" a b -> case outcome env a, outcome env b of
+    Never, _ -> Never
+    _, Never -> Never
+    Always, Always -> Always
+    _, _ -> Sometimes
+  Binary _ "=" _ value -> outcome env value
+  Binary _ op _ _ | op == "||" || op == "&&" -> Sometimes
+  Conditional _ _ a b -> case outcome env a, outcome env b of
+    Never, Never -> Never
+    Always, Always -> Always
+    _, _ -> Sometimes
+  _ -> Never
+
+coalescing :: Context -> Expr -> Typed -> Typed
+coalescing env expr value =
+  let position = case _ of
+        Cast _ x _ -> position x
+        Satisfies _ x _ -> position x
+        Unary _ "nonNull" x -> position x
+        Binary start _ _ _ -> start
+        Conditional start _ _ _ -> start
+        x -> first x
+      add code message = value { errors = A.snoc value.errors (diagnostic (position expr) code message) }
+  in case outcome env expr of
+    Never -> add 2869 "Right operand of ?? is unreachable because the left operand is never nullish."
+    Always -> add 2871 "This expression is always nullish."
+    Sometimes -> value

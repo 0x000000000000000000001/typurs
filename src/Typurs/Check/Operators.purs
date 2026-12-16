@@ -1,4 +1,4 @@
-module Typurs.Check.Operators (binary, unary, member, privateWrite, index, comparable) where
+module Typurs.Check.Operators (binary, unary, member, privateWrite, index, comparable, reaches) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -39,7 +39,10 @@ unary defs op operand = case op of
 -- and nominal enum members while looking through aliases.
 comparable :: Definitions -> Type -> Type -> Boolean
 comparable defs x y =
-  let members t = case apparent defs t of
+  let parameter t = case resolve defs t of
+        TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> true
+        _ -> false
+      members t = case apparent defs t of
         TUnion ts -> ts
         other -> [other]
       normalize t = case t of
@@ -48,15 +51,53 @@ comparable defs x y =
         _ -> t
       overlap a b = assignable defs a b || assignable defs b a
       ys = map normalize (members y)
-  in A.any (\a -> A.any (overlap (normalize a)) ys) (members x)
+  -- Two type parameters are unrelated even when their constraints agree.
+  -- A declared relationship such as U extends T still establishes overlap.
+  in if parameter x && parameter y then overlap x y
+     else A.any (\a -> A.any (overlap (normalize a)) ys) (members x)
 
-binary :: Definitions -> String -> Expr -> Type -> Expr -> Type -> Typed
-binary defs op a x b y =
+-- Logical operators return one of their operands. Keep exactly the
+-- alternatives of the left type that can short-circuit the expression.
+part :: Definitions -> String -> Boolean -> Type -> Type
+part defs op keep t =
+  let select stop = if stop == keep then t else TNever
+      test truth = select (if op == "??" then true else truth == (op == "||"))
+      numeric raw = case parseNumber raw of
+        Just n -> test (n /= 0.0)
+        Nothing -> t
+      broad falsy = if op == "??" then select true
+                    else if keep == (op == "&&") then falsy else t
+  in case resolve defs t of
+    TUnion ts -> union (map (part defs op keep) ts)
+    TNever -> TNever
+    TNull -> select (op == "&&")
+    TUndefined -> select (op == "&&")
+    TVoid -> select (op == "&&")
+    TLiteral raw TBoolean -> test (raw == "true")
+    TLiteral raw TNumber -> numeric raw
+    TEnumMember _ _ raw TNumber -> numeric raw
+    TLiteral raw TString -> test (unquote raw /= "")
+    TEnumMember _ _ raw TString -> test (unquote raw /= "")
+    TBoolean | op /= "??" -> TLiteral (if keep == (op == "||") then "true" else "false") TBoolean
+    TString -> broad (TLiteral "\"\"" TString)
+    TNumber -> broad (TLiteral "0" TNumber)
+    TAny -> t
+    TUnknown -> t
+    TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> t
+    _ -> test true
+
+reaches :: Definitions -> String -> Type -> Boolean
+reaches defs op t = case part defs op false t of
+  TNever -> false
+  _ -> true
+
+binary :: Definitions -> Int -> String -> Expr -> Type -> Expr -> Type -> Typed
+binary defs start op a x b y =
   let left = widen (apparent defs x)
       right = widen (apparent defs y)
       label = "'" <> describeType left <> "' and '" <> describeType right <> "'"
       arithmetic side at code = diagnostic at code ("The " <> side <> "-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.")
-      unsupported = invalid (diagnostic (first a) 2365 ("Operator '" <> op <> "' cannot be applied to types " <> label <> "."))
+      unsupported = invalid (diagnostic start 2365 ("Operator '" <> op <> "' cannot be applied to types " <> label <> "."))
       numeric t = assignable defs t TNumber
   in case op of
     "+" -> case left, right of
@@ -66,21 +107,20 @@ binary defs op a x b y =
       _, _ | assignable defs left TString || assignable defs right TString -> ok TString
       _, _ | numeric left && numeric right -> ok TNumber
       _, _ -> unsupported
-    "&&" -> ok y
-    "||" -> ok (union [x, y])
-    "??" ->
-      let present t = case t of
-            TNull -> false
-            TUndefined -> false
-            _ -> true
-      in case left of
-        TUnion ts -> ok (union (A.snoc (A.filter present ts) y))
-        _ -> ok (if present left then x else y)
+    _ | op == "&&" || op == "||" || op == "??" ->
+        ok (if reaches defs op x then union [part defs op true x, y] else x)
     _ | A.elem op ["==", "===", "!=", "!=="] ->
         let nullish t = case apparent defs t of
               TNull -> true
               TUndefined -> true
               _ -> false
+            -- A fresh {} describes a value with no own properties.
+            -- After storage the same shape denotes the wider empty type.
+            fresh (ObjectLit _ []) target = case apparent defs target of
+              TFunction _ _ _ -> true
+              TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> true
+              _ -> assignable defs (TObject []) target
+            fresh _ _ = true
             narrowPair = case x, y of
               TEnumMember aName _ _ _, TEnumMember bName _ _ _ -> aName == bName
               TLiteral _ _, TLiteral _ _ -> true
@@ -91,17 +131,17 @@ binary defs op a x b y =
               _, _ -> false
             describe t = describeType (if narrowPair then t else widen t)
             pair = "'" <> describe x <> "' and '" <> describe y <> "'"
-        in if nullish x || nullish y || comparable defs x y
+        in if nullish x || nullish y || comparable defs x y && fresh a y && fresh b x
            then ok TBoolean
-           else { ty: TBoolean, errors: [ diagnostic (first a) 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
+           else { ty: TBoolean, errors: [ diagnostic start 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
     _ | A.elem op ["<", ">", "<=", ">="] ->
         let n = numeric left
             m = numeric right
             -- Every alternative must be numeric when the other operand is.
             -- Other ordered types need overlap after literal widening.
             base (TUnion ts) = union (map widen ts)
-            base t = t
-            compatible = if n || m then n && m else comparable defs (base left) (base right)
+            base t = widen t
+            compatible = if n || m then n && m else comparable defs (base x) (base y)
         in if isAny left || isAny right || compatible then ok TBoolean
            else { ty: TBoolean, errors: unsupported.errors }
     "in" ->
@@ -175,6 +215,7 @@ member env strict at obj root name =
            else if hasUndefined then problem 18048 " is possibly 'undefined'."
            else access 0 root
   in case receiver of
+    TNull | Identifier _ "super" <- obj -> invalid (diagnostic (first obj) 2531 "Object is possibly 'null'.")
     _ | Identifier _ "super" <- obj, TNamed _ owner _ <- root,
         Just binding <- Map.lookup owner env.values, A.elem name (abstractNames binding.ty) ->
       invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
@@ -228,6 +269,10 @@ member env strict at obj root name =
             invalid (diagnostic at 2341 ("Property '" <> name <> "' is private and only accessible within class '" <> owner <> "'."))
           Just {kind: ClassProperty owner "protected" _} | env.className /= owner && not (inherited owner) ->
             invalid (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> owner <> "' and its subclasses."))
+          Just field@{kind: ClassProperty _ _ { method: false, isStatic: false, abstract: false }}
+            | Identifier _ "super" <- obj ->
+              { ty: optional field.optional field.ty
+              , errors: [diagnostic at 2855 ("Class field '" <> name <> "' defined by the parent class is not accessible in the child class via super.")] }
           Just field -> ok (optional field.optional field.ty)
           Nothing | Just t <- Library.member object name -> ok t
           Nothing -> case indexField (resolve defs) (TLiteral (show name) TString) fs of
@@ -242,10 +287,17 @@ member env strict at obj root name =
             _ -> error
         TIntersection ts -> case intersect defs ts of
           TObject fs -> access (depth + 1) (TObject fs)
+          _ | not privateId, Just t <- project (resolve defs) (TIntersection ts) (TLiteral (show name) TString) -> ok t
           _ -> error
         receiver -> case Library.member receiver name of
           Just builtin -> ok builtin
-          Nothing -> error
+          Nothing -> case receiver of
+            TArray t -> extension depth "Array" t
+            TReadonlyArray t -> extension depth "ReadonlyArray" t
+            _ -> error
+  extension depth array element =
+    let key = "@augment#" <> array
+    in if Map.member key defs then access (depth + 1) (TNamed (-1) key [{ at: -1, ty: element }]) else error
 
 index :: Context -> Boolean -> Int -> Expr -> Expr -> Type -> Type -> Typed
 index env strict at receiver key obj ty = case widen (apparent defs obj) of

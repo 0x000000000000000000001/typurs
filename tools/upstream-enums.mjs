@@ -6,17 +6,15 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check, checkout, compilers, revision, verifyCheckout } from './reference.mjs';
+import { check, compilers, verifyCheckout } from './reference.mjs';
+import { enumSources } from './enum-sources.mjs';
 
 verifyCheckout();
 const pair = compilers();
 const nativeVersion = execFileSync(pair.typurs.path, ['--version'], { encoding: 'utf8' });
 assert.match(nativeVersion, /^typurs /, 'TYPURS must name a native typurs executable');
-const tree = revision + ':packages/typescript/src/enums';
-const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], { cwd: checkout });
-const sources = git('ls-tree', '--name-only', '-z', tree).toString().split('\0')
-  .filter(name => name.endsWith('.enum.ts')).sort();
-assert.equal(sources.length, 35, 'Unexpected enum fixture count for ' + revision);
+const inputs = enumSources();
+const sources = [...inputs.keys()];
 const modules = sources.map(name => name.slice(0, -3));
 const outputs = modules.flatMap(name => [name + '.js', name + '.d.ts']).sort();
 const flags = ['--ignoreConfig', '--strict', '--pretty', 'false', '--target', 'esnext', '--module', 'esnext'];
@@ -32,7 +30,7 @@ try {
   mkdirSync(join(dir, 'src'));
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
   for (const name of sources) {
-    writeFileSync(join(dir, 'src', name), git('cat-file', 'blob', tree + '/' + name));
+    writeFileSync(join(dir, 'src', name), inputs.get(name));
   }
   let report;
   if (process.argv[2] === '--bench') {

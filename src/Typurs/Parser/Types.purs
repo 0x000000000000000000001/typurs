@@ -100,22 +100,35 @@ parseType c
       in leave result
 
 unionType :: Cursor -> Parsed Type
-unionType c = sequenceOf "|" TUnion intersection (intersection (eat "|" c))
+unionType c = sequenceOf "|" TUnion intersection c
 
 intersection :: Cursor -> Parsed Type
-intersection c =
-  let first = primary (eat "&" c)
-  in sequenceOf "&" TIntersection primary first
+intersection c = sequenceOf "&" TIntersection primary c
 
-sequenceOf :: String -> (Array Type -> Type) -> (Cursor -> Parsed Type) -> Parsed Type -> Parsed Type
-sequenceOf separator build part first
-  | token first.rest /= separator = first
-  | otherwise = loop [first.node] first.rest
+-- The arrow return type consumes all following union/intersection terms.
+-- When a separator introduces a signature, require parentheses around
+-- the entire signature, including after a leading separator.
+sequenceOf :: String -> (Array Type -> Type) -> (Cursor -> Parsed Type) -> Cursor -> Parsed Type
+sequenceOf separator build part start =
+  let first = if token start == separator then following (next start) else part start
+  in if token first.rest /= separator then first else loop [first.node] first.rest
   where
+  following c =
+    let parsed = part c
+        problemAt constructor =
+          let union = separator == "|"
+              code = (if union then 1385 else 1387) + (if constructor then 1 else 0)
+              label = if constructor then "Constructor" else "Function"
+              target = if union then "a union" else "an intersection"
+          in parsed { rest = issueAfter (index c - 1) code (label <> " type notation must be parenthesized when used in " <> target <> " type.") parsed.rest }
+    in case parsed.node of
+      TObject [{ kind: ConstructKey }] | token c == "new" || token c == "abstract" -> problemAt true
+      TFunction _ _ _ | token c == "<" || token c == "(" && peek c /= "(" && peek c /= "<" -> problemAt false
+      _ -> parsed
   loop acc c
     | token c /= separator || failed c = done (build acc) c
     | otherwise =
-        let p = part (next c)
+        let p = following (next c)
         in loop (A.snoc acc p.node) p.rest
 
 primary :: Cursor -> Parsed Type
@@ -156,6 +169,7 @@ primary c
   | token c == "-" && kind (next c) == "number" =
       arrays (done (TLiteral ("-" <> peek c) TNumber) (next (next c)))
   | token c == "{" = arrays (objectType (next c))
+  | token c == "abstract" && peek c == "new" = primary (next c)
   | token c == "new" && (peek c == "(" || peek c == "<") =
       let generics = typeParameters (next c)
           ps = parameters generics.rest

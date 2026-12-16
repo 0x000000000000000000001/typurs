@@ -14,9 +14,9 @@ The suite checks package lookup, declarations, project mode, source maps
 and execution of the invoice and [parcel tracking](../examples/events/main.mts)
 examples. Both compilers also detect three intentional mistakes in a
 [parcel consumer](../examples/events/wrong.mts) against either set of
-declarations. Both compilers consumed
-both sets of declarations for an API using conditional, template, mapped,
-tuple and unique symbol types, including eight invalid uses. Separate
+declarations. A second API exercises conditional, template, mapped,
+tuple and unique symbol types. Both compilers detected all eight invalid
+uses of this API with either set of declarations. Separate
 probes cover abstract classes, iterator protocols and global augmentations.
 
 The [upstream probe](results/current/corpus.json) runs all 4,923 eligible
@@ -36,11 +36,10 @@ test-specific options. It measures agreement on this selected corpus.
 | Failed runs or timeouts | 0 | 0 | 0 |
 
 The [file-by-file comparison](results/progress.json) found 377 new agreements
-and 0 lost agreements. Typurs now accepts 21 invalid files that it
-previously rejected. These are included in the 69 false acceptances above.
-The comparison lists their paths. A newly accepted invalid input can
-previously have failed with different diagnostics, so the two regression
-counts measure different things.
+and retained all 1,647 previous agreements. Typurs now accepts 21 invalid
+files it previously rejected with different diagnostics. It fixed one
+previous false acceptance, bringing the total from 49 to 69. The comparison
+lists all 21 newly accepted invalid files.
 
 ### Project checks
 
@@ -52,15 +51,16 @@ passed five HTTP scenarios using a local mock.
 
 The [full ten-file project](results/credo.json) passes TypeScript 7.
 Typurs reports **24 diagnostics**, down from
-[306](results/nodenext/credo.json) on the same checkout. There are
-0 in dependencies and 24 in project sources. The project enables
-`skipLibCheck`. Typurs parses declarations and binds their symbols but
-skips semantic checks inside these files. Remaining differences include
+[306](results/nodenext/credo.json) on the same checkout. Diagnostics in
+the project's own files fell from 26 to 24. Diagnostics in dependencies
+fell from 280 to zero. The project enables `skipLibCheck`. Typurs parses
+declarations and binds their symbols but skips semantic checks inside
+these files. Remaining differences include
 Node globals and built-in modules, contextual typing of callbacks and
 generic protocol types. This project has no timing comparison.
 
-The local TypeScript API
-package requests `isolatedDeclarations` and Fable's TypeScript library
+The local TypeScript API package requests `isolatedDeclarations` and
+Fable's TypeScript library
 targets ES2020. Typurs still stops at those options. Neither local checkout
 passed the reference configuration check either. The TypeScript package
 lacks Node types and Fable requests removed Node10 resolution. These

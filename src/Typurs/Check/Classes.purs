@@ -4,6 +4,8 @@ import Prelude hiding (bind)
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
+import Data.Set as Set
+import Typurs.Check.Initialization as Init
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), joinWith, split)
 import Typurs.Check.Bindings (ambientErrors, classMemberErrors)
@@ -57,22 +59,25 @@ checkClass check env cls =
       privateNames = Shape.privateNames cls <> env.privateNames
       protectedOwners = Shape.protectedOwners base
       self = Shape.reference cls
+      nullBase = case cls.parent of
+        TNamed _ "null" _ -> true
+        _ -> false
       memberDefs current static =
         if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
         else parameters current.defs cls.params
       context current decl m =
         let receiver = if m.isStatic then Shape.classValue decl base else self
-            super = if m.isStatic then base else if m.name == "constructor" then
-                      TFunction [] (Shape.superParameters decl base) TVoid
-                    else Shape.baseType cls base
-            ctorFn = if m.name == "constructor" && not m.isStatic then current.fn + 1 else -1
-            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn }) m.at "this" "this" receiver true
-        in if inferred cls.parent then receiverEnv else bind receiverEnv m.at "super" "super" super true
+            super = if nullBase then TNull else if m.isStatic then base else Shape.baseType cls base
+            ctorFn = if Shape.isConstructor m then current.fn + 1 else -1
+            superCall = if ctorFn < 0 || inferred cls.parent || nullBase then super else TFunction [] (Shape.superParameters decl base) TVoid
+            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn, superCall = superCall }) m.at "this" "this" receiver true
+        in bind receiverEnv m.at "super" "super" super true
       ctor = Shape.constructor cls
       body = case ctor of
         Just {value: Arrow _ _ _ _ _ stmts} -> stmts
         _ -> []
-      field m =
+      analysis = Init.analyze defs cls ctor body
+      field updated m =
         let keyContext
               | not m.method = ClassField
               | cls.ambient = AmbientMethod
@@ -84,8 +89,7 @@ checkClass check env cls =
             uninitialized = case m.value of
               Missing _ -> true
               _ -> false
-            assigned = not uninitialized || m.isStatic || m.method || m.abstract || not (inferred m.indexKey) || m.definite || m.optional || cls.ambient ||
-              assignable defs TUndefined m.ty || initialized m.name body
+            assigned = not (Set.member m.at analysis.pending)
             issues = if assigned then [] else [diagnostic m.at 2564 ("Property '" <> m.name <> "' has no initializer and is not definitely assigned in the constructor.")]
             signatures = if m.abstract && m.name /= "constructor" && m.accessor == "" then ambientErrors m.at m.name m.ty else []
         in if m.method then { item: m, errors: if cls.ambient || m.abstract then annotation <> signatures else keyErrors }
@@ -94,9 +98,12 @@ checkClass check env cls =
                  missing = if inferred ty && inferred m.indexKey && not (cls.ambient && (m.access == "private" || m.access == "private-id")) then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
              in { item: m { ty = ty }, errors: annotation <> issues <> missing }
            else
-             let checked = check (context env cls m) Assignment m.at m.ty m.value
+             let local = case updated of
+                   Just current -> context (defineClass env current true) current m
+                   Nothing -> context env cls m
+                 checked = check local Assignment m.at m.ty m.value
              in { item: m { ty = if not implicit then m.ty else if m.readonly then checked.ty else widen checked.ty }, errors: annotation <> checked.errors }
-      fields = map field cls.members
+      fields = Init.inferFields cls analysis field
       typed = cls { members = map _.item fields }
       scope = defineClass env typed true
       -- Accessors share a type when only one side has an annotation.
@@ -130,17 +137,27 @@ checkClass check env cls =
       methods = map method typed.members
       final = cls { members = map _.item methods }
       derived = final { parent = Shape.baseType cls base }
-      contracts = if inferred cls.parent then cls.implements else A.cons derived.parent cls.implements
-      instanceErrors = A.concatMap (contract (env { defs = defs }) derived) contracts
+      validate = contract (env { defs = defs }) derived
+      inherited = fromMaybe [] (fieldsOf defs derived.parent)
+      statics = fromMaybe [] (fieldsOf defs base)
+      instanceErrors = (if inferred cls.parent then [] else validate true derived.parent) <>
+                       A.concatMap (validate false) cls.implements
       staticErrors = if A.any (\d -> d.code == 2415 || d.code == 2416) instanceErrors then []
                      else staticContract defs final base
-      indexErrors = if A.any (\m -> not (inferred m.indexKey)) final.members then
-          indexSignatureErrors defs final.at (Shape.members final false []) [] <>
-          indexSignatureErrors env.defs final.at (Shape.members final true []) []
-        else []
+      indices table static parents =
+        let index f = case f.kind of
+              IndexKey _ _ -> true
+              _ -> false
+        in if A.any index parents || A.any (\m -> m.isStatic == static && not (inferred m.indexKey)) final.members then
+             let own = Shape.members final static []
+                 shadowed f = A.any (sameField f) own
+                 extra = map (\f -> { owner: 0, field: f }) (A.filter (not <<< shadowed) parents)
+             in indexSignatureErrors table final.at own extra
+           else []
+      indexErrors = indices defs false inherited <> indices env.defs true statics
       errors = classMemberErrors defs final <> extendsErrors env cls <> instanceErrors <> staticErrors <>
-               inheritedErrors defs derived base <> indexErrors <>
-               A.concatMap _.errors fields <> A.concatMap _.errors methods <> superErrors cls ctor body
+               inheritedErrors defs derived base <> overrideErrors defs derived inherited analysis.pending <> indexErrors <>
+               A.concatMap _.errors fields <> A.concatMap _.errors methods <> analysis.errors
   in { errors, env: defineClass env final true }
 
 -- Only the immediate superclass supplies inherited obligations. A subclass
@@ -227,6 +244,10 @@ propertyType m = case m.accessor, m.ty of
 
 staticContract :: Definitions -> ClassDecl -> Type -> Array Diagnostic
 staticContract defs cls base = case base of
+  _ | TNamed _ "null" _ <- cls.parent,
+      Just (AliasBody _ merged _ _ true) <- Map.lookup cls.name defs,
+      hasBase merged ->
+    [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'null'.")]
   TObject fs ->
     let incompatible m = m.isStatic && inferred m.indexKey && m.access /= "private-id" && case fieldNamed m.name fs of
           Just f -> inaccessible true m f || not (assignable defs (propertyType m) f.ty)
@@ -236,14 +257,55 @@ staticContract defs cls base = case base of
        else []
   _ -> []
 
-contract :: Context -> ClassDecl -> Type -> Array Diagnostic
-contract env cls target =
+  where
+  -- Merging an interface with its own heritage adds a second base to
+  -- the class. A class extending null cannot inherit that static side.
+  hasBase (TIntersection parts) = A.any hasBase parts
+  hasBase (TNamed _ _ _) = true
+  hasBase _ = false
+
+-- Structural compatibility alone cannot detect an instance field hiding
+-- a prototype method, or an uninitialized field erasing its parent's value.
+overrideErrors :: Definitions -> ClassDecl -> Array Field -> Set.Set Int -> Array Diagnostic
+overrideErrors defs cls inherited pending
+  | inferred cls.parent = []
+  | otherwise = A.mapMaybe check cls.members
+  where
+  parent = describeType cls.parent
+  check m
+    | m.isStatic || m.access == "private" || m.access == "private-id" || not (inferred m.indexKey) || Shape.isConstructor m = Nothing
+    | otherwise = case fieldNamed m.name inherited of
+        Just f ->
+          let issue code text = Just (diagnostic m.at code text)
+              kind code from to = issue code ("Class '" <> parent <> "' defines instance member " <> from <>
+                " '" <> m.name <> "', but extended class '" <> cls.name <> "' defines it as instance member " <> to <> ".")
+              replace code from to = issue code ("'" <> m.name <> "' is defined as " <> from <> " in class '" <>
+                parent <> "', but is overridden here in '" <> cls.name <> "' as an " <> to <> ".")
+              accessor = m.accessor /= ""
+              method = m.method && not accessor
+              unassigned = m.definite || m.optional || assignable defs TUndefined m.ty || Set.member m.at pending
+          in case f.kind of
+            ClassProperty _ "private" _ -> Nothing
+            ClassProperty _ _ info
+              | not info.method && method -> kind 2425 "property" "function"
+              | info.accessor && method -> kind 2426 "accessor" "function"
+              | info.method && not info.accessor && accessor -> kind 2423 "function" "accessor"
+              | info.abstract -> Nothing
+              | info.accessor && not m.method -> replace 2610 "an accessor" "instance property"
+              | not info.method && accessor -> replace 2611 "a property" "accessor"
+              | not info.method && not m.method && not cls.ambient && not m.abstract && not m.declared &&
+                unassigned, Missing _ <- m.value ->
+                issue 2612 ("Property '" <> m.name <> "' will overwrite the base property in '" <> parent <>
+                  "'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.")
+            MethodKey | accessor -> kind 2423 "function" "accessor"
+            _ -> Nothing
+        _ -> Nothing
+
+contract :: Context -> ClassDecl -> Boolean -> Type -> Array Diagnostic
+contract env cls atBase target =
   let defs = env.defs
       inherited = fromMaybe [] (fieldsOf defs cls.parent)
       requiredFields = fromMaybe [] (fieldsOf defs target)
-      atBase = case cls.parent, target of
-        TNamed pos _ _, TNamed at _ _ -> at == pos
-        _, _ -> false
       verify acc expected =
         case A.find (\m -> not m.isStatic && m.access /= "private-id" && not (privateField expected) &&
             (case expected.kind of
@@ -251,6 +313,8 @@ contract env cls target =
                ComputedKey _ key -> sameType (resolve defs m.computed) (resolve defs key)
                _ -> inferred m.indexKey && isNamed expected && m.name == expected.name)) cls.members of
           Just member
+            | atBase && not (inferred member.indexKey) && not (assignable defs member.ty expected.ty) ->
+                acc { inaccessible = true }
             | not (assignable defs (propertyType member) expected.ty) || (member.optional && not expected.optional) ->
                 let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> describeType target <> "'.")
                 in acc { errors = A.snoc acc.errors issue }
@@ -272,31 +336,6 @@ contract env cls target =
       invalid = if atBase then [] else implementsErrors env target
   in if A.null invalid then missing <> issues.errors else invalid
 
--- A constructor must initialize each required field on every path including
--- early returns. An exiting branch imposes no conditions on the continuation.
-type Init = { assigned :: Boolean, exits :: Boolean, valid :: Boolean }
-
-initialized :: String -> Array Stmt -> Boolean
-initialized name statements =
-  let end = foldl visit { assigned: false, exits: false, valid: true } statements
-  in end.valid && (end.assigned || end.exits)
-  where
-  visit state stmt
-    | state.exits = state
-    | otherwise = case stmt of
-        Expression (Binary _ "=" (Member _ (Identifier _ "this") key) _) | name == key -> state { assigned = true }
-        Block body -> foldl visit state body
-        Return _ _ -> state { valid = state.valid && state.assigned, exits = true }
-        If condition yes no ->
-          let a = foldl visit state yes
-              b = foldl visit state no
-          in case condition of
-            Literal _ "true" TBoolean -> a
-            Literal _ "false" TBoolean -> b
-            _ -> { assigned: (a.assigned || a.exits) && (b.assigned || b.exits)
-                 , exits: a.exits && b.exits, valid: a.valid && b.valid }
-        _ -> state
-
 inferProperty :: Maybe ClassMember -> String -> Array Stmt -> Type
 inferProperty ctor name body =
   let params = case ctor of
@@ -312,20 +351,3 @@ inferProperty ctor name body =
   in case A.mapMaybe source body of
     [] -> TInfer
     ts -> union ts
-
-superErrors :: ClassDecl -> Maybe ClassMember -> Array Stmt -> Array Diagnostic
-superErrors cls ctor body = case ctor of
-  Just m | not cls.ambient && not (inferred cls.parent) ->
-    let before = A.takeWhile (not <<< invokesSuper) body
-        requiredCall = if A.length before == A.length body then
-            [diagnostic m.at 2377 "Constructors for derived classes must contain a 'super' call."]
-          else []
-        access = case _ of
-          Expression (Binary _ "=" (Member _ (Identifier at "this") _) _) ->
-            Just (diagnostic at 17009 "'super' must be called before accessing 'this' in the constructor of a derived class.")
-          _ -> Nothing
-    in requiredCall <> A.mapMaybe access before
-  _ -> []
-  where
-  invokesSuper (Expression (Call _ (Identifier _ "super") _ _)) = true
-  invokesSuper _ = false

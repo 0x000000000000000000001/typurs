@@ -1,4 +1,4 @@
-module Typurs.References (referencedImports) where
+module Typurs.References (referencedImports, usedIn, sameReference) where
 
 import Prelude
 import Data.Array as A
@@ -21,6 +21,32 @@ referencedImports h body =
         | clause.from >= 0 = names
         | otherwise = foldl (\acc spec -> if spec.typeOnly then acc else Set.insert spec.source acc) names clause.names
   in statements (foldl add Set.empty h.imports) (foldl exported Set.empty h.clauses) body
+
+-- A condition that guards a function or promise is intentional when the
+-- same binding is used in the guarded body. Track a property path as well
+-- as its root, so a different method on the same object does not count.
+pathOf :: Expr -> Maybe { root :: String, path :: String }
+pathOf (Identifier _ name) = Just {root: name, path: name}
+pathOf (Member _ owner name) = do
+  key <- pathOf owner
+  pure (key { path = key.path <> "." <> name })
+pathOf (Call _ fn _ _) = do
+  key <- pathOf fn
+  pure (key { path = key.path <> "()" })
+pathOf _ = Nothing
+
+sameReference :: Expr -> Expr -> Boolean
+sameReference a b = case pathOf a, pathOf b of
+  Just x, Just y -> x.path == y.path
+  _, _ -> false
+
+usedIn :: Expr -> Array Stmt -> Boolean
+usedIn target body = case pathOf target of
+  Just key ->
+    let names = if key.root == key.path then Set.singleton key.root
+                else Set.fromFoldable [".", key.root, key.path]
+    in Set.member key.path (statements names Set.empty body)
+  _ -> false
 
 statements :: Names -> Names -> Array Stmt -> Names
 statements candidates used body =
@@ -54,10 +80,10 @@ statements candidates used body =
           in statements locals caught cleanup
         Throw value -> expr locals acc value
         Loop init test step nested ->
-          statements locals acc (init <> [Expression test, Expression step, Block nested])
+          statements locals acc (init <> [Expression test.expr, Expression step, Block nested])
         ForEach _ _ _ name _ collection nested ->
           statements (Set.delete name locals) (expr locals acc collection) nested
-        If cond yes no -> statements locals (statements locals (expr locals acc cond) yes) no
+        If cond yes no -> statements locals (statements locals (expr locals acc cond.expr) yes) no
         Class cls | not cls.ambient ->
           let start = case cls.parent of
                 TNamed _ name _ -> reference locals acc (fromMaybe name (A.head (split (Pattern ".") name)))
@@ -94,7 +120,7 @@ expr locals used e =
       call fn args = foldl walk (walk used fn) args
   in case e of
     Identifier _ name -> reference locals used name
-    Template _ values -> foldl walk used values
+    Template _ template -> foldl walk used template.values
     ObjectLit _ fields -> foldl (\acc p -> walk acc p.value) used fields
     Spread _ value -> walk used value
     ArrayLit _ values -> foldl walk used values
@@ -102,7 +128,12 @@ expr locals used e =
     Call _ fn _ args -> call fn args
     Optional value -> walk used value
     Chain _ _ value -> walk used value
-    Member _ obj _ -> walk used obj
+    Member _ obj _ ->
+      let refs = walk used obj
+      in if Set.member "." locals then case pathOf e of
+        Just key | Set.member key.root locals -> reference locals refs key.path
+        _ -> refs
+      else refs
     Index _ obj key -> walk (walk used obj) key
     Unary _ _ x -> walk used x
     Binary _ _ x y -> walk (walk used x) y

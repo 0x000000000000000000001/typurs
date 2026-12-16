@@ -1,8 +1,10 @@
-module Typurs.Check.Heritage (interfaceErrors, implementsErrors, extendsErrors) where
+module Typurs.Check.Heritage (interfaceErrors, implementsErrors, extendsErrors, classCycles) where
 
 import Prelude
 import Data.Array as A
 import Data.Map as Map
+import Data.Set as Set
+import Data.String (Pattern(..), split)
 import Data.Foldable (foldl)
 import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -12,7 +14,7 @@ import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Scope (Context, parentReference)
 import Typurs.Check.Validation (KeyContext(..), typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
-import Typurs.Syntax (ClassDecl, Diagnostic, Type(..), FieldKind(..))
+import Typurs.Syntax (ClassDecl, Diagnostic, Stmt(..), Type(..), FieldKind(..))
 
 primitive :: String -> Boolean
 primitive name = A.elem name ["any", "unknown", "never", "string", "number", "boolean", "bigint", "symbol"]
@@ -100,6 +102,40 @@ interfaceErrors env at name body
           TIntersection _ -> A.nubByEq (\a b -> isNamed a && sameField a b) own
           _ -> own
     in result.errors <> indexSignatureErrors defs at indexed inherited
+
+-- Resolve the value side of each base after prebinding the whole scope.
+-- Only the declarations on the cycle participate. A class deriving from
+-- one of those classes must not be reported just for reaching a cycle.
+classCycles :: Context -> Array Stmt -> Array Diagnostic
+classCycles env statements = case unit of
+  _ | not (A.any derived statements) -> []
+    | otherwise ->
+      let edge table = case _ of
+            Class cls | TNamed pos name _ <- cls.parent,
+                        Just parent <- parentReference env pos name,
+                        Just (TFunction _ _ (TNamed at owner _)) <- constructSignature parent.ty ->
+              let local = fromMaybe owner (A.last (split (Pattern "#") owner))
+              in Map.insert cls.at { name: cls.name, target: at, local } table
+            _ -> table
+          graph = foldl edge Map.empty statements
+          follow path acc at = case Map.lookup at graph of
+            Just step
+              | Set.member at acc.seen -> acc
+              | A.elem at path ->
+                  let cycle = A.cons at (A.takeWhile (_ /= at) path)
+                  in acc { circular = Set.union acc.circular (Set.fromFoldable cycle) }
+              | Just next <- Map.lookup step.target graph, next.name == step.local ->
+                  let nextState = follow (A.cons at path) acc step.target
+                  in nextState { seen = Set.insert at nextState.seen }
+            _ -> acc
+          visited = foldl (follow []) { seen: Set.empty, circular: Set.empty } (Map.keys graph)
+          issue at = case Map.lookup at graph of
+            Just cls -> Just (diagnostic at 2506 ("'" <> cls.name <> "' is referenced directly or indirectly in its own base expression."))
+            _ -> Nothing
+      in A.mapMaybe issue (Set.toUnfoldable visited.circular)
+  where
+  derived (Class cls) = not (inferred cls.parent)
+  derived _ = false
 
 -- Class heritage is a runtime expression. Its constructor may be bound to a
 -- different identifier, or be a value with no entry in the type namespace.

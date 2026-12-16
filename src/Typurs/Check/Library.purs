@@ -34,7 +34,7 @@ conversions :: Array String
 conversions = ["String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
 
 owner :: String -> Boolean
-owner name = A.elem name conversions || A.elem name ["SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
+owner name = A.elem name conversions || A.elem name ["Object", "SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
   errorClass name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
@@ -51,6 +51,7 @@ definition name
   | Just _ <- wrapper name = reference name
   | A.elem name conversions = conversion (CU.dropRight 11 name)
   | name == "SymbolConstructor" = Iterators.symbolConstructor
+  | name == "Object" || name == "Function" = reference name
   | name == "ObjectConstructor" = objectConstructor
   | name == "PromiseConstructor" = Async.constructor
   | name == "ErrorOptions" = TObject [field NamedKey "cause" TUnknown true]
@@ -212,6 +213,8 @@ inherited receiver name = case receiver of
 
 ownMember :: Type -> String -> Maybe Type
 ownMember receiver name = case receiver of
+  TNamed (-2) "Object" [] | name == "valueOf" -> Just (fn [] [] (reference "Object"))
+  TNamed (-2) "Object" [] | name == "constructor" -> Just (reference "Function")
   TNamed _ kind [t] | Async.recognized kind -> Async.member fresh kind t.ty name
   TReadonlyArray t | not (A.elem name ["reverse", "sort", "push", "pop", "shift", "unshift"]) -> arrayMember t name
   TArray t -> arrayMember t name

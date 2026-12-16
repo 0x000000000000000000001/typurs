@@ -208,7 +208,7 @@ fieldNamed name fields = find 0
 
 isReadonly :: Field -> Boolean
 isReadonly f = case f.kind of
-  ClassProperty _ _ ro -> ro
+  ClassProperty _ _ info -> info.readonly
   IndexKey ro _ -> ro
   ComputedKey ro _ -> ro
   ReadonlyKey -> true
@@ -524,7 +524,11 @@ inferences = case _ of
   TNamed _ _ args -> A.concatMap (inferences <<< _.ty) args
   TArray t -> inferences t
   TReadonlyArray t -> inferences t
-  TTemplate _ ps -> A.concatMap (inferences <<< _.ty) ps
+  TTemplate _ ps ->
+    let capture part = case part.ty of
+          TInference at n TInfer -> [(typeParam at n) { constraint = TString }]
+          ty -> inferences ty
+    in A.concatMap capture ps
   TSlot _ _ _ _ t -> inferences t
   TTuple _ ts -> A.concatMap inferences ts
   TUnion ts -> A.concatMap inferences ts
@@ -719,20 +723,32 @@ recordType expand keys value =
 -- Conditional inference uses the last available overload. Uninstantiated
 -- type parameters contribute their upper bound, or unknown if unbounded.
 functionResult :: (Type -> Type) -> Type -> Maybe Type
-functionResult expand = go 0
+functionResult = signatureResult false
+
+instanceResult :: (Type -> Type) -> Type -> Maybe Type
+instanceResult = signatureResult true
+
+-- Call and construct signatures have separate overload lists. A plain
+-- function cannot supply the construct signature required by InstanceType.
+signatureResult :: Boolean -> (Type -> Type) -> Type -> Maybe Type
+signatureResult construct expand = go 0 false
   where
-  go depth t
+  publicConstructor f = case f.kind of
+    ClassConstructor info -> info.access == "public"
+    AbstractClass info _ -> info.access == "public"
+    _ -> isConstruct f
+  go depth signature t
     | depth >= 64 = Nothing
     | otherwise = case expand t of
-        TFunction names _ result ->
+        TFunction names _ result | signature || not construct ->
           let bound table p = Map.insert p.name (if inferred p.constraint then TUnknown else substitute table p.constraint) table
           in Just (substitute (foldl bound Map.empty names) (returnValue result))
-        TObject fields -> case A.last (A.filter isCall fields) of
-          Just signature -> go (depth + 1) signature.ty
+        TObject fields -> case A.last (A.filter (if construct then publicConstructor else isCall) fields) of
+          Just field -> go (depth + 1) true field.ty
           Nothing -> Nothing
-        TIntersection parts -> A.last (A.mapMaybe (go (depth + 1)) parts)
+        TIntersection parts -> A.last (A.mapMaybe (go (depth + 1) signature) parts)
         TUnion parts ->
-          let results = A.mapMaybe (go (depth + 1)) parts
+          let results = A.mapMaybe (go (depth + 1) signature) parts
           in if A.length results == A.length parts then Just (union results) else Nothing
         TNever -> Just TNever
         other | isAny other -> Just TAny

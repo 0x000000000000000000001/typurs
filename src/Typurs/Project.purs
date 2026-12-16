@@ -12,6 +12,7 @@ import Typurs.System as IO
 
 type Project =
   { files :: Array String, outDir :: String, rootDir :: String
+  , typePackages :: Array String, typeRoots :: Array String, configFile :: String
   , moduleKind :: String, moduleResolution :: String, skipLibCheck :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
@@ -26,6 +27,7 @@ foreign import enumerate :: Array String -> (String -> Boolean -> Boolean) ->
 failure :: String -> Project
 failure error =
   { files: [], outDir: "", rootDir: ""
+  , typePackages: [], typeRoots: [], configFile: ""
   , moduleKind: "", moduleResolution: "", skipLibCheck: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
@@ -55,6 +57,7 @@ expand stack file base text = do
       directory name = if name == "" then "" else resolve name
       child = cfg
         { files = map resolve cfg.files
+        , typeRoots = map resolve cfg.typeRoots
         , include = map resolve cfg.include
         , exclude = map resolve cfg.exclude
         , rootDir = directory cfg.rootDir
@@ -116,6 +119,7 @@ discover file base cfg = do
     Just name -> pure (failure ("Unsupported project source file '" <> name <> "'."))
     Nothing -> pure
       { files, outDir, rootDir
+      , typePackages: cfg.typePackages, typeRoots: cfg.typeRoots, configFile: file
       , moduleKind: cfg.moduleKind, moduleResolution: cfg.moduleResolution, skipLibCheck: cfg.skipLibCheck
       , noEmit: cfg.noEmit, noEmitOnError: cfg.noEmitOnError, noCheck: cfg.noCheck
       , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly

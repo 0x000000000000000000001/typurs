@@ -1,6 +1,7 @@
 module Typurs.Parser.Names (binding, parameter, reference, typeName, declaration) where
 
 import Prelude
+import Data.String.CodeUnits as CU
 import Typurs.Parser.Cursor (Cursor, history, issue, name, token)
 
 -- IdentifierName includes keywords in property position. Check only identifiers
@@ -50,9 +51,12 @@ binding :: Cursor -> Cursor
 binding = name <<< strict false true
 
 parameter :: Boolean -> Cursor -> Cursor
-parameter inClass c = name (if (history c).declarationFile then c else strict inClass true c)
+parameter inClass c
+  | CU.take 1 (token c) == "#" = name (issue 18009 "Private identifiers cannot be used as parameters." c)
+  | otherwise = name (if (history c).declarationFile then c else strict inClass true c)
 
 declaration :: String -> Cursor -> Cursor
+declaration _ c | CU.take 1 (token c) == "#" = name (issue 18029 "Private identifiers are not allowed in variable declarations." c)
 declaration storage c =
   let checked = strict false true c
   in if token c == "let" && (storage == "let" || storage == "const") then

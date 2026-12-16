@@ -62,8 +62,9 @@ namespaceDecl parseBody start id =
   let parts keys c
         | not (failed c) && peek c == "." = parts (Cons c keys) (next (next c))
         | otherwise = { keys, final: c }
+      quoted = kind id == "string"
       names = parts Nil id
-      open = expect "{" (name names.final)
+      open = expect "{" (if quoted then next id else name names.final)
       outer = history open
       begin (Cursor s i d keep h) = Cursor s i d keep
         (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d, declarationFile = true })
@@ -71,7 +72,10 @@ namespaceDecl parseBody start id =
       finish (Cursor s i d keep h) =
         let wrap child c = Namespace { name: token c, at: index c, last: i - 1, body: []
                                       , children: Cons child Nil, exports: Nil, clauses: Nil }
-            label = if token id == "global" && S.lexeme s (index id - 1) == "declare" then "@global" else token names.final
+            label
+              | quoted = "@module#" <> propertyName id
+              | token id == "global" && S.lexeme s (index id - 1) /= "namespace" = "@global"
+              | otherwise = token names.final
             inner = Namespace { name: label, at: index names.final, last: i - 1, body: result.node
                               , children: h.namespaces, exports: h.exports, clauses: h.clauses }
             item = foldl wrap inner names.keys
@@ -96,8 +100,9 @@ globalExport start =
 exportAssignment :: Cursor -> Parsed Stmt
 exportAssignment start =
   let id = next (next start)
-      after = semi (name id)
-      spec = { at: index id, source: token id, local: "=", typeOnly: false, defaultImport: false }
+      target = qualifiedName (token id) (name id)
+      after = semi target.rest
+      spec = { at: index id, source: target.node, local: "=", typeOnly: false, defaultImport: false }
       clause = { first: index start, last: index after - 1, names: [spec], from: -3 }
   in done (Block []) (addClause clause (erase start after))
 

@@ -107,8 +107,8 @@ write env op lhs value =
   in if update && not (assignable env.defs result.ty TNumber) then result
      else { ty: TAny, errors: A.snoc result.errors error }
 
-binary :: Context -> String -> Expr -> Typed -> Expr -> Typed -> Typed
-binary env op a left b right =
+binary :: Context -> Int -> String -> Expr -> Typed -> Expr -> Typed -> Typed
+binary env start op a left b right =
   let guarded (Chain _ _ _) = true
       guarded _ = false
       needsValue = (guarded a || guarded b) && case op of
@@ -124,8 +124,7 @@ binary env op a left b right =
         | otherwise = value
       x = operand a left
       y = operand b right
-      source = if op == "||" && guarded a then (split env.defs x.ty).ty else x.ty
-      result = Ops.binary env.defs op a source b y.ty
+      result = Ops.binary env.defs start op a x.ty b y.ty
   in result { errors = x.errors <> y.errors <> result.errors }
 
 discarded :: Expr -> Array Diagnostic -> Array Diagnostic

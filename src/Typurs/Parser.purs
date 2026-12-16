@@ -14,12 +14,12 @@ import Typurs.Parser.Class (classDecl, construct, ambientInitializer)
 import Typurs.Parser.Enum (enumDecl)
 import Typurs.Parser.Cursor
 import Typurs.Parser.Names as Names
-import Typurs.Parser.Nullish (coalescing)
+import Typurs.Parser.Nullish (coalescing, literalComparison)
 import Typurs.Parser.Modules (defaultClause, exportAssignment, exportList, globalExport, importDecl, namespaceDecl)
 import Typurs.Parser.Types
 import Typurs.Scanner as S
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (CatchClause, TypeParam, Type(..), Expr(..), Stmt(..), Property, Param)
+import Typurs.Syntax (Condition, CatchClause, TypeParam, Type(..), Expr(..), Stmt(..), Property, Param)
 
 parse :: Boolean -> Boolean -> S.Stream -> Parsed (Array Stmt)
 parse keep declarationFile s = statements false false (initial keep declarationFile s)
@@ -79,7 +79,7 @@ operators start limit lhs = case unit of
     | op == "?" ->
         let yes = expression (next c)
             no = expression (expect ":" yes.rest)
-        in done (Conditional (index c) lhs.node yes.node no.node) no.rest
+        in done (Conditional start lhs.node yes.node no.node) no.rest
     | op == "as" || op == "satisfies" ->
         if lineBreak c then lhs
         else
@@ -88,9 +88,12 @@ operators start limit lhs = case unit of
           in operators start limit (done node (erase c t.rest))
     | otherwise ->
         let rhs = binary (if power == 1 || op == "**" then power else power + 1) (next c)
-            checked = if op == "??" || op == "||" || op == "&&" then
-              coalescing start (index c) op lhs.node rhs.node rhs.rest else rhs.rest
-        in operators start limit (done (Binary (index c) op lhs.node rhs.node) checked)
+            checked
+              | op == "??" || op == "||" || op == "&&" = coalescing start (index c) op lhs.node rhs.node rhs.rest
+              | op == "==" || op == "===" || op == "!=" || op == "!==" =
+                  literalComparison start (index c + 1) op lhs.node rhs.node rhs.rest
+              | otherwise = rhs.rest
+        in operators start limit (done (Binary start op lhs.node rhs.node) checked)
   where
   c = lhs.rest
   op = token c
@@ -195,6 +198,7 @@ template start = loop [] (Just (chunk start 2)) (next start)
     in unquote ("`" <> lf <> "`")
   substitution = case _ of
     Literal _ value TString -> Just (unquote value)
+    Template _ {literal: Just value} -> Just (unquote value)
     Literal _ value TNumber -> map decimal (parseNumber value)
     Unary _ "-" (Literal _ value TNumber) -> map (decimal <<< negate) (parseNumber value)
     _ -> Nothing
@@ -205,13 +209,11 @@ template start = loop [] (Just (chunk start 2)) (next start)
           prefixText <- cooked
           value <- substitution expr.node
           pure (prefixText <> value <> chunk expr.rest trim)
-        fallback rest = done (Template (index start) more) rest
+        templateValue cookedText = Template (index start) { values: more, literal: map (literal <<< Text) cookedText }
     in case kind expr.rest of
-      "templateTail" -> case append 1 of
-        Just text -> done (Literal (index start) (literal (Text text)) TString) (next expr.rest)
-        Nothing -> fallback (next expr.rest)
+      "templateTail" -> done (templateValue (append 1)) (next expr.rest)
       "templateMiddle" | not (failed expr.rest) -> loop more (append 2) (next expr.rest)
-      _ -> fallback (problem 1005 "'}' expected." expr.rest)
+      _ -> done (templateValue Nothing) (problem 1005 "'}' expected." expr.rest)
 
 functionExpression :: Boolean -> Int -> Cursor -> Parsed Expr
 functionExpression async at c =
@@ -291,7 +293,7 @@ statementList nested inFunction clause start = loop Nil false start
   ambientBody = topLevel start && (history start).declarationFile
   declarationStart c = A.elem (token c)
     ["declare", "export", "import", "interface", "type", "class", "abstract",
-     "enum", "namespace", "module", "function", "const", "var", "let"]
+     "enum", "namespace", "module", "global", "function", "const", "var", "let"]
   checked c
     | ambientBody && (history c).namespaceDepth > 0 && token (eat "export" c) == "declare" =
         issueAt (index (eat "export" c)) 1038 "A 'declare' modifier cannot be used in an already ambient context." c
@@ -336,7 +338,7 @@ statement inFunction c
   | failed c = done (Block []) c
   | topLevel c && token c == "export" && A.elem (token (eat "type" (next c))) ["{", "*"] = exportList c
   | token c == "export" && peek c == "as" = globalExport c
-  | depth c == 0 && token c == "export" && peek c == "=" = exportAssignment c
+  | topLevel c && token c == "export" && peek c == "=" = exportAssignment c
   | topLevel c && token c == "export" && peek c == "default" =
       let body = next (next c)
           abstract = token body == "abstract" && peek body == "class"
@@ -374,12 +376,17 @@ singleStatement inFunction cur =
     Destructure storage _ _ _ | storage /= "var" -> issueAtName (index cur) storage
     _ -> result
 
+condition :: Cursor -> Parsed Condition
+condition c =
+  let value = expression c
+  in done {at: index c, expr: value.node} value.rest
+
 declaration :: Boolean -> Cursor -> Cursor -> Parsed Stmt
 declaration inFunction start c = case token c of
   "type" | kind (next c) == "identifier" -> alias false start (next c)
   "interface" | not (lineBreak (next c)) && kind (next c) == "identifier" -> alias true start (next c)
   -- Declaration files allow exported members without an explicit declare.
-  word | (history c).declarationFile && A.elem word ["class", "function", "const", "var", "let", "namespace"] ->
+  word | (history c).declarationFile && (A.elem word ["class", "function", "const", "var", "let", "namespace", "module"] || word == "global" && peek c == "{") ->
     ambient start c
   "abstract" | peek c == "class" && not (lineBreak (next c)) ->
     classDecl (statements true true) expression (history c).declarationFile start c
@@ -420,16 +427,16 @@ declaration inFunction start c = case token c of
     in done (Jump (index c) (word == "break") label) (semi rest)
   "for" -> forLoop inFunction (expect "(" (next c))
   "while" ->
-    let test = expression (expect "(" (next c))
+    let test = condition (expect "(" (next c))
         body = singleStatement inFunction (expect ")" test.rest)
     in done (Loop [] test.node (Missing (index c)) [body.node]) body.rest
   "do" ->
     let body = singleStatement inFunction (next c)
-        test = expression (expect "(" (expect "while" body.rest))
+        test = condition (expect "(" (expect "while" body.rest))
     in done (Loop [] test.node (Missing (index c)) [body.node]) (eat ";" (expect ")" test.rest))
   ";" -> done (Block []) (next c)
   "if" ->
-    let cond = expression (expect "(" (next c))
+    let cond = condition (expect "(" (next c))
         yes = singleStatement inFunction (expect ")" cond.rest)
         no = if token yes.rest == "else" then singleStatement inFunction (next yes.rest)
              else done (Block []) yes.rest
@@ -511,7 +518,7 @@ forLoop inFunction c =
            test = optional ";" init.rest
            update = optional ")" (expect ";" test.rest)
            body = singleStatement inFunction (expect ")" update.rest)
-       in done (Loop [init.node] test.node update.node [body.node]) body.rest
+       in done (Loop [init.node] {at: index init.rest, expr: test.node} update.node [body.node]) body.rest
 
 variable :: Cursor -> Parsed Stmt
 variable c = declarator (token c) (next c)
@@ -539,6 +546,7 @@ declarator storage id =
 ambient :: Cursor -> Cursor -> Parsed Stmt
 ambient start c = case token c of
   "global" | peek c == "{" -> namespaceDecl (statements true false) start c
+  "module" | kind id == "string" || kind id == "identifier" -> namespaceDecl (statements true false) start id
   "namespace" -> namespaceDecl (statements true false) start id
   "abstract" | peek c == "class" -> classDecl (statements true true) expression true start c
   "class" -> classDecl (statements true true) expression true start c
@@ -564,7 +572,8 @@ ambient start c = case token c of
           "let" -> "ambient-let"
           "var" -> "ambient-var"
           _ -> "ambient"
-    in done (Var (index id) storage (token id) ty (Missing (index rest))) (erase start (semi rest))
+        after = if token rest == "," then rest else semi rest
+    in done (Var (index id) storage (token id) ty (Missing (index rest))) (erase start after)
 
 functionDecl :: Boolean -> Cursor -> Parsed Stmt
 functionDecl async id =

@@ -120,6 +120,11 @@ problem code message c@(Cursor s i d keep h)
 issue :: Int -> String -> Cursor -> Cursor
 issue code message c = issueAt (index c) code message c
 
+-- A negative token reference denotes the preceding token's end, even
+-- when comments or line breaks separate it from the next token.
+issueAfter :: Int -> Int -> String -> Cursor -> Cursor
+issueAfter at = issueAt (-1 - at)
+
 issueAt :: Int -> Int -> String -> Cursor -> Cursor
 issueAt at code message c@(Cursor s i d keep h)
   | failed c = c

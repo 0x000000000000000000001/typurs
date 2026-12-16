@@ -86,7 +86,7 @@ const multiTypursMs = multiData.reduce((acc, d) => acc + d.typurs, 0);
 const multiTscMs = multiData.reduce((acc, d) => acc + d.tsc, 0);
 
 const multiRows = [
-  { label: "typurs (Rust)", value: multiTypursMs, bold: true },
+  { label: "typurs (PureScript → Rust)", value: multiTypursMs, bold: true },
   { label: "TypeScript 7 (Go)", value: multiTscMs, bold: false },
 ].sort((a, b) => a.value - b.value);
 
@@ -102,12 +102,12 @@ const ratioRows = [...allData]
 const CHARTS = [
   {
     id: "bench-multimodule",
-    ariaLabel: "Multi-module workloads total elapsed time: typurs (Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)",
+    ariaLabel: "Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)",
     unit: "ms",
     caption: "5 multi-module workloads",
     maxVal: 250,
     ticks: [0, 50, 100, 150, 200, 250],
-    plotLeft: 216,
+    plotLeft: 224,
     rows: multiRows,
   },
   {
@@ -120,7 +120,7 @@ const CHARTS = [
     caption: "8 workloads · --noLib",
     maxVal: 1.8,
     ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8],
-    plotLeft: 216,
+    plotLeft: 224,
     rows: ratioRows,
   },
 ];

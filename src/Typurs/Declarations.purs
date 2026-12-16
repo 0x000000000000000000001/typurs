@@ -350,7 +350,7 @@ declarationsFor forceModule s cursor statements bindings =
       items = ordinary <> spaces
       needed = if external then reachable items (Cons "@global" roots) else Set.fromFoldable (map _.name items)
       included = A.filter (\item -> Set.member item.name needed) items
-      available = Set.fromFoldable (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "Partial", "Required", "Pick", "Omit"
+      available = Set.fromFoldable (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "InstanceType", "Partial", "Required", "Pick", "Omit"
         , "Readonly", "Exclude", "Extract", "NonNullable", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
         , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch"] <> imported <> map _.name items)
       validate item =

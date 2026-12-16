@@ -35,6 +35,7 @@ async function execute(bin, dir) {
   assert.doesNotMatch(js, /catch\s*\([^)]*:/);
   assert.doesNotMatch(js, /import[^;]*shadow/);
   const ns = await import(pathToFileURL(output));
+  assert.deepEqual([ns.choose(null), ns.choose(0), ns.choose(1)], [2, 1, 0]);
   assert.deepEqual([ns.run(4), ns.run('abc'), ns.run(null)], [11, 12, 1]);
   assert.deepEqual([ns.route(1), ns.route(2), ns.route(3)], ['small', 'small', 'large']);
   assert.deepEqual([ns.describe({ kind: 'text', text: 'abcd' }), ns.describe({ kind: 'count', count: 8 })], [4, 8]);
@@ -44,6 +45,13 @@ try {
   put('step.mts', 'export const step = 1; export const shadow = 999; export const first = 1;');
   put('main.mts', `
     import { step, shadow, first } from "./step.mjs";
+    export function choose(value: number | null): number {
+      let calls = 0;
+      function fallback() { calls++; return 2; }
+      value || fallback();
+      value ?? fallback();
+      return calls;
+    }
     export function run(input: number | string | null): number {
       let total = 0;
       outer: for (let i = 0; i < 3; i++) {
@@ -146,10 +154,103 @@ try {
     new Error(false, {});
     Error("text", { bad: 2 });
   `, [1196, 2322, 2322, 2769, 2769, 2345, 2353]);
+
+  check(`
+    if (false) {} if (1) {} if (0) {} if (true) {}
+    if (("test")) {} if ("") {} if (/abc/) {}
+    if (2) {} while (null) {} for (; undefined; ) {}
+    !({}); const n = [] ? 4 : 5;
+    if (() => false) {} if (void 1) {}
+    declare const b: boolean;
+    if (b ? 2 : 3) {} if (b ? 0 : 3) {}
+    if (\`a\${1}\`) {} if (\`\`) {}
+    declare const x: "yes"; if (x) {}
+  `, [2872, 2873, 2872, 2872, 2873, 2873, 2872, 2872, 2872, 2873, 2872, 2873]);
+
+  check(`
+    type Nothing = void;
+    declare function log(): Nothing;
+    if (log()) {} while (log()) {}
+    const a = log() || true;
+    const b = log() && false;
+    const c = !log(); const d = log() ? 1 : 0;
+    const e = log() ?? 1;
+  `, [1345, 1345, 1345, 1345, 1345, 1345]);
+
+  check(`
+    declare const n: number;
+    n === NaN; ((NaN)) != n; n < NaN; n !== Number.NaN;
+    function local(NaN: number) { return NaN === n; }
+    declare const x: any;
+    x !== {}; x == []; /test/ === x; x == function () {};
+    x === ({}); ([]) === x; ({} as any) == x;
+    x === (() => false); x === new Error();
+    const empty = {}; n == empty; n === {}; (NaN as number) === "no";
+  `, [2845, 2845, 2839, 2839, 2839, 2839, 2367, 2839, 2367]);
+
+  check(`
+    declare let maybe: number | null;
+    declare let b: boolean;
+    const a = (maybe = null) ?? 2;
+    const c = ((b ? 1 : 2)) ?? 1;
+    const d = (b ? null : undefined) ?? 0;
+    const e = (b ? null : 1) ?? 0;
+    const f = (null as any) ?? 1;
+    const g = maybe ?? 0 ?? 1;
+    const h = ("one" ?? "two") ?? "three";
+    function local(undefined: string) {
+      if (undefined) {} return undefined ?? "x";
+    }
+  `, [2871, 2869, 2871, 2871, 2869, 2869, 2869]);
+
+  check(`
+    declare const f: () => void;
+    declare const maybe: (() => void) | undefined;
+    declare const p: Promise<number>;
+    declare const obj: { step(): void; value: number };
+    if (f) {} if (f) { f(); } if (maybe) { maybe(); }
+    if (obj.step) { obj.value; }
+    if (obj.step) { obj.step(); }
+    if (p) {} if (p) { p; }
+    f && f(); f && 1; f || 1;
+    if (f || f) {} if (maybe || f) {}
+    enum Flag { No, Yes }
+    if (Flag.No || Flag.Yes) {}
+    const alias = Flag; if (alias.No) {}
+  `, [2774, 2774, 2801, 2774, 2774, 2774, 2774, 2845, 2845, 2845]);
+
+  check(`
+    declare let a: { x: number };
+    declare let b: { x: number } | undefined;
+    const u: { x: number } = a || { x: 2, bad: 0 };
+    const v: { x: number } = b || { x: 2, bad: 0 };
+    const w: { x: number } = { x: 1, bad: 0 } && a;
+    declare const q: boolean;
+    const x: false | string = q && "ok";
+    const z: string = q && "ok";
+  `, [2353, 2872, 2322]);
+
+  check(`
+    const primitive: Object = "value";
+    const overridden: Object = { valueOf: () => 1 };
+    const empty: {} = { toString: false };
+    const invalid = { toString: 3 };
+    const bad: Object = invalid;
+    const other: Object = { toString: 3 };
+    function compare<T, U, V extends T>(a: T, b: U, c: V) {
+      a === b; b < a; a === c; c >= a;
+    }
+  `, [2322, 2322, 2367, 2365]);
+
+  check(`
+    type Item = { type: "a", cb: (v: string) => void } | { type: "b", cb: (v: number) => void };
+    declare function accept(input: Item): void;
+    accept({ type: \`\${"a"}\`, cb: v => { v.toUpperCase(); } });
+  `, []);
   check('try {}', [1472]);
   check('switch (1) { case : break; }', [1109]);
   check('switch (1) { case 1 break; }', [1005]);
-  console.log('Switch narrowing, labelled jumps, catch scopes, finally and emitted execution passed');
+  console.log('Conditions, switch narrowing, labelled jumps, catch scopes, finally and emitted execution passed');
 } finally {
   rmSync(cwd, { force: true, recursive: true });
 }

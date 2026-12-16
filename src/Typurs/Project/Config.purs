@@ -13,6 +13,7 @@ import Typurs.Scanner as S
 
 type Config =
   { files :: Array String, include :: Array String, exclude :: Array String
+  , typePackages :: Array String, typeRoots :: Array String
   , bases :: Array String, specified :: Array String
   , hasFiles :: Boolean, hasInclude :: Boolean
   , outDir :: String, rootDir :: String
@@ -24,7 +25,7 @@ type Config =
 
 defaults :: Config
 defaults =
-  { files: [], include: [], exclude: []
+  { files: [], include: [], exclude: [], typePackages: [], typeRoots: []
   , hasFiles: false, hasInclude: false, bases: [], specified: []
   , outDir: "", rootDir: ""
   , moduleKind: "", moduleResolution: "", skipLibCheck: false
@@ -129,6 +130,14 @@ fields file s i compiler cfg = case token of
   _ -> case decode token of
       Nothing -> failAt i "Expected a property in double quotes."
       Just key
+        | compiler && (key == "types" || key == "typeRoots") ->
+            if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
+            else
+              let items = paths s (i + 3) []
+                  changed = if key == "types" then (mark key) { typePackages = items.values }
+                            else (mark key) { typeRoots = items.values }
+              in if items.error /= "" then failAt items.next items.error
+                 else resume items.next true changed
         | compiler -> resume (i + 3) true (option (mark key) key value)
         | key == "compilerOptions" && value == "{" -> fields file s (i + 3) true cfg
         | key == "$schema" && S.kind s (i + 2) == "string" -> resume (i + 3) false cfg
@@ -170,6 +179,8 @@ overlay parent child =
      , exclude: pick "exclude" child.exclude parent.exclude
      , hasFiles: child.hasFiles || parent.hasFiles
      , hasInclude: child.hasInclude || parent.hasInclude
+     , typePackages: pick "types" child.typePackages parent.typePackages
+     , typeRoots: pick "typeRoots" child.typeRoots parent.typeRoots
      , outDir: pick "outDir" child.outDir parent.outDir
      , rootDir: pick "rootDir" child.rootDir parent.rootDir
      , moduleKind: pick "module" child.moduleKind parent.moduleKind

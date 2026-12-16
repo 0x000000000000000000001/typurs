@@ -35,6 +35,9 @@ project opts path = do
   if cfg.error /= "" then failUsage cfg.error
   else run (opts
     { files = cfg.files
+    , configFile = cfg.configFile
+    , typePackages = if opts.typesSpecified then opts.typePackages else cfg.typePackages
+    , typeRoots = if opts.rootsSpecified then opts.typeRoots else cfg.typeRoots
     , outDir = if opts.outDir == "" then cfg.outDir else opts.outDir
     , rootDir = if opts.rootDir == "" then cfg.rootDir else opts.rootDir
     , moduleKind = if opts.moduleKind == "" then cfg.moduleKind else opts.moduleKind

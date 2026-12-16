@@ -48,8 +48,16 @@ inferFrom defs names = go false 0 []
         -- It constrains applicability but supplies no free type variables
         -- of this signature. Explicit instantiations have their own AST.
         TQuery _ _ _, _ -> table
-        TUnion [callback@(TFunction _ _ _), TNull], TFunction _ _ _ ->
-          go contra (depth + 1) active callback actual table
+        -- Infer the free part of an optional input. Remove only the
+        -- alternatives explicitly present in the parameter type.
+        TUnion parts, _ | [candidate] <- A.filter (not <<< nullish) parts ->
+          let evidence = case actual of
+                TUnion ts -> without parts ts
+                TNamed _ _ _ -> case resolve defs actual of
+                  TUnion ts -> without parts ts
+                  _ -> actual
+                _ -> actual
+          in go contra (depth + 1) active candidate evidence table
         -- A promise input accepts the value itself or a thenable. Infer
         -- its inner argument when a promise is supplied.
         TUnion [p, TNamed _ "PromiseLike" [u]], _ | render p == render u.ty ->
@@ -68,6 +76,15 @@ inferFrom defs names = go false 0 []
              else structural contra (depth + 1) (A.cons pair active) pattern actual table
         _, _ -> structural contra (depth + 1) active pattern actual table
 
+  nullish TNull = true
+  nullish TUndefined = true
+  nullish _ = false
+  without parts ts =
+    let matches t = nullish t && A.any (sameType t) parts
+    in case A.filter (not <<< matches) ts of
+      [] -> union ts
+      restTypes -> union restTypes
+
   structural contra depth active pattern actual table =
     let step = go contra depth active
     in case resolve defs pattern, resolve defs actual of
@@ -78,9 +95,21 @@ inferFrom defs names = go false 0 []
       TReadonlyArray p, TTuple _ ts -> step p (union ts) table
       TArray p, TTuple false ts -> step p (union ts) table
       TObject ps, TObject fields ->
-        foldl (\m p -> case A.find (sameField p) fields of
-          Nothing -> m
-          Just f -> step p.ty f.ty m) table ps
+        let -- A dictionary can be inferred from named properties. Use
+            -- only keys covered by the index and prefer an explicit
+            -- signature over the object's individual members.
+            selected key f = case f.kind of
+              IndexKey _ k -> indexAccepts key (resolve defs k)
+              ComputedKey _ k -> indexAccepts key (resolve defs k)
+              _ -> isNamed f && isPublic f && indexAccepts key (TLiteral (show f.name) TString)
+            member m p = case A.find (sameField p) fields of
+              Just f -> step p.ty f.ty m
+              Nothing -> case p.kind of
+                IndexKey _ key -> case A.filter (selected (resolve defs key)) fields of
+                  [] -> m
+                  matched -> step p.ty (union (map _.ty matched)) m
+                _ -> m
+        in foldl member table ps
       TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> step p a table
       TFunction ns ps p, TFunction ms qs a ->
         let result = case p of
@@ -91,6 +120,19 @@ inferFrom defs names = go false 0 []
              foldl (\m f -> f m) result (A.zipWith input (runtimeParameters ps) (runtimeParameters qs))
            else result
       _, _ -> table
+
+-- A rest parameter may use Array<T> or an alias of it. Normalize it
+-- before arity checks and before inferring individual arguments.
+callParameters :: Definitions -> Array Param -> Array Param
+callParameters defs raw =
+  let ps = runtimeParameters raw
+      expand p = case resolve defs p.ty of
+        array@(TArray _) -> p { ty = array }
+        TReadonlyArray t -> p { ty = TArray t }
+        _ -> p
+  in case A.last ps of
+    Just p | p.rest -> A.snoc (A.dropEnd 1 ps) (expand p)
+    _ -> ps
 
 rest :: Array Param -> Maybe Type
 rest ps = A.last ps >>= Library.restType
@@ -153,11 +195,13 @@ inferArguments defs evaluate names params args =
                 TNamed _ name [] -> fromMaybe TInfer (map _.constraint (A.find (\n -> n.name == name) names))
                 _ -> TInfer
           in Just (if assignable defs candidate.ty bound then candidate else evaluate TInfer arg)
-        Arrow _ _ _ _ _ _, Just p -> case resolve defs p.ty of
-          TFunction _ _ _ -> Nothing
-          TUnion [TFunction _ _ _, TNull] -> Nothing
-          _ -> Just (evaluate TInfer arg)
+        Arrow _ _ _ _ _ _, _ | callable (expectedAt Map.empty params i) -> Nothing
         _, _ -> Just (evaluate TInfer arg)
+      callable t = case resolve defs t of
+        TFunction _ _ _ -> true
+        TObject fs -> A.any isCall fs
+        TUnion ts -> A.length (A.filter callable ts) == 1
+        _ -> false
       early = A.mapWithIndex defer args
       collect p result candidatesSoFar = case result of
         Just r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty candidatesSoFar
@@ -165,10 +209,28 @@ inferArguments defs evaluate names params args =
       candidates = combine defs (foldl (\m step -> step m) initial (A.zipWith collect params early))
       lookup name = fromMaybe TInfer (map widen (Map.lookup name candidates))
       table = instantiate names (map (lookup <<< _.name) names)
+      -- A type parameter with no input evidence gives the callback a
+      -- constrained or unknown parameter, never an implicit any. Leave
+      -- the return position open for the callback's own inference.
+      bind scope p =
+        let ty = case Map.lookup p.name candidates of
+              Just t -> if inferred p.constraint then widen t else t
+              Nothing | not (inferred p.defaultType) -> substitute scope p.defaultType
+              Nothing | not (inferred p.constraint) -> substitute scope p.constraint
+              Nothing -> TUnknown
+        in Map.insert p.name ty scope
+      inputs = foldl bind Map.empty names
+      shape t = case resolve defs t of
+        TObject fs | Just f <- A.find isCall fs -> f.ty
+        other -> other
+      contextual full open = case shape full, shape open of
+        TFunction [] ps _, TFunction [] _ result -> TFunction [] ps result
+        TUnion xs, TUnion ys -> TUnion (A.zipWith contextual xs ys)
+        _, _ -> open
       complete i arg = case A.index early i of
         Just (Just r) -> r
         _ ->
-          let context = expectedAt table params i
+          let context = contextual (expectedAt inputs params i) (expectedAt table params i)
               checked = evaluate context arg
               -- Check the callback itself again against the final signature,
               -- retaining independent diagnostics from its body.
@@ -261,7 +323,7 @@ overload defs evaluate at signatures explicit source args =
         TFunction names _ _ -> A.null explicit || (minimumArity names <= A.length explicit && A.length explicit <= A.length names)
         _ -> false) all
       accepts = case _ of
-        TFunction _ ps _ -> A.null (arityErrors at (runtimeParameters ps) args)
+        TFunction _ ps _ -> A.null (arityErrors at (callParameters defs ps) args)
         _ -> false
       literal = case _ of
         TFunction _ ps _ -> A.any (case _ of
@@ -596,7 +658,7 @@ applyCall defs evaluate at fn explicit source args =
           let selected = enumerationCall defs evaluate variable p result (A.head explicit) arg
           in selected { errors = typeIssues <> selected.errors }
     TFunction names raw result ->
-      let params = runtimeParameters raw
+      let params = callParameters defs raw
           generic = not (A.null names) && A.null explicit
           lo = minimumArity names
           hi = A.length names

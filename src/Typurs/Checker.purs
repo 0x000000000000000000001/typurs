@@ -12,9 +12,11 @@ import Typurs.Check.Async as Async
 import Typurs.Check.Assertion as Assertion
 import Typurs.Check.Bindings (ambientErrors, forInErrors, propertyErrors)
 import Typurs.Check.Calls (invoke)
+import Typurs.Check.Conditions as Conditions
+import Typurs.Check.Library as Library
 import Typurs.Check.Classes (checkClass, construct)
 import Typurs.Check.Destructure (destructure)
-import Typurs.Check.Heritage (interfaceErrors)
+import Typurs.Check.Heritage (classCycles, interfaceErrors)
 import Typurs.Check.Operators as Ops
 import Typurs.Check.Optional as Optional
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, mismatch)
@@ -24,6 +26,7 @@ import Typurs.Check.Validation (varianceErrors, aliasCycles, parameterErrors, re
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
+import Typurs.References (sameReference)
 import Typurs.Syntax (Field, FieldKind(..), ReturnSpec, CaseClause, CatchClause, TypeParam, Diagnostic, Expr(..), Param, Property, Type(..), Stmt(..))
 
 type Binding = { name :: String, ty :: Type, typeOnly :: Boolean, params :: Array TypeParam }
@@ -46,7 +49,10 @@ ordered errors
   | otherwise = foldl distinct [] (A.sortBy (\a b -> compare a.at b.at <> compare a.code b.code) errors)
   where
   distinct acc d = case A.last acc of
-    Just prev | prev.at == d.at && prev.code == d.code && prev.message == d.message -> acc
+    -- Nested ?? nodes can have the same left edge but different spans.
+    -- Each contributes its own reachability error.
+    Just prev | prev.at == d.at && prev.code == d.code && prev.message == d.message
+              , d.code /= 2869 && d.code /= 2871 -> acc
     _ -> A.snoc acc d
 
 data Pass = Forward | Declarations | Check
@@ -91,7 +97,7 @@ scopedModule pass namespaces shared queries strictIndex imports statements =
       result = case pass of
         Forward -> startFlow start []
         Declarations -> foldl bindDeclaration (startFlow start []) statements
-        Check -> foldl run (startFlow start scope.errors) statements
+        Check -> foldl run (startFlow (seedQueries start statements) (scope.errors <> classCycles start statements)) statements
       value name = map (\v -> {name, ty: v.ty, typeOnly: false, params: []}) (Map.lookup name result.env.values)
       alias at name = case Map.lookup name result.env.defs of
         Just (AliasBody params ty pos _ _) | pos == at -> Just { name, ty, typeOnly: true, params }
@@ -130,7 +136,34 @@ scopedModule pass namespaces shared queries strictIndex imports statements =
 block :: Context -> Array Stmt -> Flow
 block env statements =
   let scope = hoist env statements
-  in foldl statement (startFlow scope.env scope.errors) statements
+  in foldl statement (startFlow (seedQueries scope.env statements) (scope.errors <> classCycles scope.env statements)) statements
+
+-- A type alias can be used before its queried factory is declared. Infer
+-- the factory and preceding initializers in declaration order, publishing
+-- only the query types. Value bindings keep their temporal dead zones and
+-- the normal pass still checks every declaration in its lexical scope.
+seedQueries :: Context -> Array Stmt -> Context
+seedQueries env statements
+  | Set.isEmpty env.queries = env
+  | otherwise = case A.findLastIndex queried statements of
+      Nothing -> env
+      Just i ->
+        let collect scope stmt = case stmt of
+              Var _ _ _ TInfer _ -> (statement (startFlow scope []) stmt).env
+              Function _ _ _ _ TInfer _ _ -> (statement (startFlow scope []) stmt).env
+              Destructure _ _ _ _ -> (statement (startFlow scope []) stmt).env
+              _ -> scope
+            provisional = foldl collect env (A.take (i + 1) statements)
+            publish defs name = case Map.lookup (queryKey name) provisional.defs of
+              Just binding -> Map.insert (queryKey name) binding defs
+              _ -> defs
+        in env { defs = foldl publish env.defs env.queries }
+  where
+  queried = case _ of
+    Var _ _ _ _ (Missing _) -> false
+    Var _ _ name TInfer _ -> Set.member name env.queries
+    Function _ name _ _ TInfer _ _ -> Set.member name env.queries
+    _ -> false
 
 startFlow :: Context -> Array Diagnostic -> Flow
 startFlow env errors = { env, errors, returns: [], exits: false, breaks: Map.empty, writes: false }
@@ -194,10 +227,19 @@ statement flow stmt =
                  else Scope.declareVariable (not (inferred annotation)) env at storage name ty (present || storage == "ambient-var")
       in flow { errors = append (issues <> decl.errors), env = decl.env }
     Function at name names ps result returnAt body ->
-      let fn = signature env at returnAt names ps result body TInfer
+      let fn = signature env at (returnAt { dynamicThis = true }) names ps result body TInfer
       in flow { env = bind env at "function" name fn.ty true, errors = append fn.errors }
     Return at value ->
-      let checked = if env.async then asyncReturn env at value else check env Assignment at env.result value
+      let checked = case value of
+            Missing _ | env.constructorFn == env.fn -> ok TUndefined
+            _ | env.constructorFn == env.fn ->
+              let actual = check env Assignment at (readValue env at "this").ty value
+                  incompatible d = A.elem d.code [2322, 2353, 2739, 2740, 2741]
+              in if A.any incompatible actual.errors then actual { errors = A.cons (diagnostic at 2409
+                    "Return type of constructor signature must be assignable to the instance type of the class.") actual.errors }
+                 else actual
+            _ | env.async -> asyncReturn env at value
+            _ -> check env Assignment at env.result value
       in flow { errors = append checked.errors, returns = A.snoc flow.returns (if Assertion.asserted value then checked.ty else widen checked.ty), exits = true }
     Expression value ->
       let checked = testValue env value
@@ -258,9 +300,9 @@ statement flow stmt =
                     Nothing -> false
       in if not valid then flow { errors = A.snoc flow.errors issue }
          else flow { exits = true, breaks = if stop then addBreaks flow (Map.singleton label env) else flow.breaks }
-    Loop init condition step body ->
+    Loop init { at, expr: condition } step body ->
       let head = block (env { level = env.level + 1, loop = env.fn }) init
-          test = testValue head.env condition
+          test = Conditions.test head.env at condition (testValue head.env condition)
           scope = narrowResult test head.env condition true
           update = infer scope step
           checked = block scope body
@@ -292,8 +334,8 @@ statement flow stmt =
               , breaks = addBreaks flow (Map.delete "" checked.breaks)
               , errors = append (annotated <> typeErrors env.defs annotation <> map cycle value.errors <> element.errors <> decl.errors <> checked.errors)
               , returns = flow.returns <> checked.returns }
-    If condition yes no ->
-      let test = testValue env condition
+    If { at, expr: condition } yes no ->
+      let test = guardValue env at condition yes true
           nested = env { level = env.level + 1 }
           a = block (narrowResult test nested condition true) yes
           left = carryVars env a.env (case condition of
@@ -622,9 +664,11 @@ signature env origin spec names raw result body target =
         _ -> [diagnostic at 1064 ("The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<" <> describeType expected <> ">'?")]
       inner = env { level = env.level + 1, fn = env.fn + 1, fnLevel = env.level + 1, defs = defs
                   , result = expected, async = spec.async }
-      receiver = case A.head signatureParams of
-        Just p | spec.dynamicThis && p.name == "this" -> bind inner origin "this" "this" p.ty true
-        _ -> inner
+      receiver = if not spec.dynamicThis then inner else
+        let fresh = inner { values = Map.delete "super" (Map.delete "this" inner.values) }
+        in case A.head signatureParams of
+          Just p | p.name == "this" -> bind fresh origin "this" "this" p.ty true
+          _ -> fresh
       locals = foldl arg { env: receiver, errors: [] } ps
       checked = block locals.env body
       inferredResult = if A.null checked.returns then (if spec.async && checked.exits then TNever else TVoid)
@@ -726,15 +770,18 @@ objectContext defs target props = case resolve defs target of
     let candidate t = case fieldsOf defs t of
           Nothing -> false
           Just fs -> A.all (matches fs) props
-        matches fs prop = case prop.value, fieldNamed prop.name fs of
-          Literal _ raw primitive, Just field -> case resolve defs field.ty of
-            TLiteral _ _ -> assignable defs (TLiteral raw primitive) field.ty
+        tag (Literal _ raw primitive) = Just (TLiteral raw primitive)
+        tag (Template _ {literal: Just raw}) = Just (TLiteral raw TString)
+        tag _ = Nothing
+        matches fs prop = case tag prop.value, fieldNamed prop.name fs of
+          Just literal, Just field -> case resolve defs field.ty of
+            TLiteral _ _ -> assignable defs literal field.ty
             _ -> true
           _, _ -> true
         tagged t = case fieldsOf defs t of
           Nothing -> false
-          Just fs -> A.any (\prop -> case prop.value, fieldNamed prop.name fs of
-            Literal _ _ _, Just field | TLiteral _ _ <- resolve defs field.ty -> true
+          Just fs -> A.any (\prop -> case tag prop.value, fieldNamed prop.name fs of
+            Just _, Just field | TLiteral _ _ <- resolve defs field.ty -> true
             _, _ -> false) props
         -- If the discriminants are inconclusive, missing required keys
         -- can still rule out an arm of an options union. A spread may
@@ -781,7 +828,10 @@ check env use at target expr =
             let match = propertyField env.defs p.name fields
                 expected = case match of
                   Just f -> optional f.optional f.ty
-                  Nothing -> TInfer
+                  Nothing -> case context of
+                    TNamed _ "Object" [] | TNamed (-2) "Object" [] <- resolve env.defs context ->
+                      fromMaybe TInfer (Library.member (Library.reference "Object") p.name)
+                    _ -> TInfer
                 checked = check env Assignment p.at expected p.value
                 ty = case use of
                   Satisfaction -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
@@ -879,6 +929,55 @@ check env use at target expr =
       in if inferred target || tupleHint target || arrayHint target then value else
            value { errors = value.errors <> mismatch env.defs use at value.ty target }
 
+logical :: String -> Boolean
+logical op = op == "&&" || op == "||" || op == "??"
+
+type Guard = { body :: Array Stmt, statement :: Boolean }
+
+guardValue :: Context -> Int -> Expr -> Array Stmt -> Boolean -> Typed
+guardValue env at condition body statement =
+  let value = case condition of
+        Binary start op a b | logical op -> shortCircuit env TInfer (Just {body, statement}) start op a b
+        _ -> Conditions.known env condition body (testValue env condition)
+  in Conditions.test env at condition value
+
+-- Pass the guarded body down the logical chain. Evaluate each operand
+-- once, in the flow environment that can actually reach it.
+shortCircuit :: Context -> Type -> Maybe Guard -> Int -> String -> Expr -> Expr -> Typed
+shortCircuit env context guard at op a b =
+  let operand scope target body value = case value of
+        Binary start inner x y | logical inner -> shortCircuit scope target body start inner x y
+        _ ->
+          let typed = case value of
+                ObjectLit _ _ | not (inferred target) -> check scope Assignment (first value) target value
+                _ -> infer scope value
+          in case body of
+            Just g -> Conditions.known scope value g.body typed
+            _ -> typed
+      guarded = if op /= "&&" then guard else
+        let outer = case guard of
+              Just g | g.statement -> g.body
+              _ -> []
+            body = case b of
+              Identifier _ _ -> outer
+              _ -> A.cons (Expression b) outer
+        in Just { body, statement: true }
+      initial = operand env (if op == "&&" then TInfer else context) guarded a
+      left = if op == "??" then Conditions.coalescing env a initial else Conditions.test env at a initial
+      next = if op == "??" then env else narrow env a (op == "&&")
+      reach = Ops.reaches env.defs op left.ty
+      -- A repeated identifier in an unreachable fallback has already
+      -- been tested and is narrowed to never on this branch.
+      fallback = if op == "||" && not reach && sameReference a b then Nothing else guard
+      right = operand next (if reach then context else TInfer) fallback b
+      result = Optional.binary env at op a left b right
+  -- In an OR chain the whole result can be a known callable, promise
+  -- or enum member even when the first operand by itself is optional.
+  in case a, guard of
+    Binary _ inner _ _, _ | logical inner -> result
+    _, Just g | op /= "&&", reach -> Conditions.known env a g.body result
+    _, _ -> result
+
 expression :: Context -> Type -> Expr -> Typed
 expression env context expr =
   let with errors result = result { errors = errors <> result.errors }
@@ -923,7 +1022,10 @@ expression env context expr =
       let value = eval operand
       in with value.errors (iterable env (first operand) value.ty)
     Missing _ -> ok TUndefined
-    Template _ values -> { ty: TString, errors: A.concatMap (\value -> (eval value).errors) values }
+    Template _ template -> case template.literal of
+      Just text -> ok (TLiteral text TString)
+      Nothing -> { ty: TString, errors: A.concatMap (\value -> (eval value).errors) template.values }
+    Literal at "undefined" TUndefined | Map.member "undefined" env.values -> readValue env at "undefined"
     Literal _ value ty -> case ty of
       TString -> ok (TLiteral value ty)
       TBoolean -> ok (TLiteral value ty)
@@ -939,6 +1041,12 @@ expression env context expr =
       in with fn.errors (construct env arg at targetType types args)
     Call at callee types args ->
       let fn = case callee of
+            Identifier pos "super" | env.fn /= env.constructorFn ->
+              invalid (diagnostic pos 2337 "Super calls are not permitted outside constructors or in nested functions inside constructors.")
+            Identifier pos "super" -> case env.superCall of
+              TInfer -> invalid (diagnostic pos 2335 "'super' can only be referenced in a derived class.")
+              TNull -> invalid (diagnostic pos 17005 "A constructor cannot contain a 'super' call when its class extends 'null'.")
+              signatureType -> ok signatureType
             Identifier pos "await" | not env.async && env.fn /= 0 && not (Map.member "await" env.values) ->
               invalid (diagnostic pos 2311 "Cannot find name 'await'. Did you mean to write this in an async function?")
             _ -> Optional.receiver env true callee (eval callee)
@@ -959,24 +1067,23 @@ expression env context expr =
           errors = if assignable env.defs value.ty TNumber then []
                    else [diagnostic (first operand) 2356 "An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type."]
       in { ty: TNumber, errors: value.errors <> errors }
-    Unary _ op operand ->
-      let value = eval operand
+    Unary at op operand ->
+      let value = if op == "!" then Conditions.test env (at + 1) operand (eval operand) else eval operand
       in value { ty = Ops.unary env.defs op value.ty }
     Binary _ "=" lhs rhs ->
       let left = writable "=" lhs
       in with left.errors (check env Assignment (first lhs) left.ty rhs)
-    Binary _ op a b | A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^="] ->
+    Binary at op a b | A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^="] ->
       let left = writable op a
           right = eval b
-          operation = Ops.binary env.defs (CU.dropRight 1 op) a left.ty b right.ty
+          operation = Ops.binary env.defs at (CU.dropRight 1 op) a left.ty b right.ty
           errors = mismatch env.defs Assignment (first a) operation.ty left.ty
       in with (left.errors <> right.errors <> errors) operation
-    Binary _ op a b ->
-      let left = eval a
-          right = if op == "&&" || op == "||" then infer (narrow env a (op == "&&")) b else eval b
-      in Optional.binary env op a left b right
-    Conditional _ condition yes no ->
-      let test = testValue env condition
+    Binary at op a b | logical op -> shortCircuit env context Nothing at op a b
+    Binary at op a b ->
+      with (Conditions.comparison env at op a b) (Optional.binary env at op a (eval a) b (eval b))
+    Conditional at condition yes no ->
+      let test = guardValue env at condition [Expression yes] false
           a = infer (narrowResult test env condition true) yes
           b = infer (narrowResult test env condition false) no
       in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }

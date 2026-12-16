@@ -11,10 +11,12 @@ import Data.String (Pattern(..), Replacement(..), replaceAll)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
+import Typurs.Ambient as Ambient
 import Typurs.Checker (Pass(..), Binding, checker)
 import Typurs.Namespaces as Namespaces
 import Typurs.Check.Types (Definition(..), Definitions)
 import Typurs.Declarations (declarationsFor)
+import Typurs.Directives (Reference, references, resolvePathReference, resolveTypes)
 import Typurs.Emit (emit)
 import Typurs.Exports as Exports
 import Typurs.Modules (Surface, Edge, expose, link)
@@ -24,7 +26,7 @@ import Typurs.Parser.Modules (resolutionMode)
 import Typurs.Options (Options)
 import Typurs.Parallel (Batch, Output, parallelism, traceWorkers, tryParallel)
 import Typurs.Parser (parse)
-import Typurs.Parser.Cursor (Dependency, History, history)
+import Typurs.Parser.Cursor (Cursor, Dependency, History, Namespace, history)
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
 import Typurs.Syntax (Diagnostic)
@@ -37,10 +39,10 @@ type Outputs = Map.Map String Output
 
 -- A negative budget allows the serial traversal to discover any number of
 -- modules. Reserve a worker slot before recursion so deep chains are bounded.
-type Cache = { graph :: Graph, remaining :: Int, ambient :: Map.Map String (Array Binding), shared :: Definitions, deferred :: Set.Set String, seed :: Graph }
+type Cache = { graph :: Graph, remaining :: Int, registry :: Ambient.Registry, fragments :: Ambient.Fragments, ambient :: Map.Map String (Array Binding), shared :: Definitions, deferred :: Set.Set String, seed :: Graph }
 
 start :: Int -> Cache
-start remaining = { graph: Map.empty, remaining, ambient: Map.empty, shared: Map.empty, deferred: Set.empty, seed: Map.empty }
+start remaining = { graph: Map.empty, remaining, registry: Map.empty, fragments: Map.empty, ambient: Map.empty, shared: Map.empty, deferred: Set.empty, seed: Map.empty }
 type Imports = { cache :: Cache, errors :: Array Diagnostic, bindings :: Array Binding, edges :: Array Edge }
 
 empty :: Surface
@@ -54,7 +56,7 @@ render file stream d =
 
 -- Normalize token indices and exact offsets inside tokens before sorting.
 atOffset :: S.Stream -> Diagnostic -> Diagnostic
-atOffset stream d = d { at = S.start stream d.at }
+atOffset stream d = d { at = if d.at < 0 then S.end stream (-1 - d.at) else S.start stream d.at }
 
 ordered :: Array Diagnostic -> Array Diagnostic
 ordered diagnostics
@@ -65,7 +67,17 @@ compile :: Options -> Effect (Array Output)
 compile opts = do
   let size = A.length opts.files
       serial = do
-        first <- foldM (load opts false []) (start (-1)) opts.files
+        let owner = if opts.configFile == "" then "./tsconfig.json" else opts.configFile
+            library cache name = do
+              path <- resolveTypes opts owner name
+              case path of
+                Just file -> load opts true [] cache file
+                Nothing -> do
+                  let message = "error TS2688: Cannot find type definition file for '" <> name <> "'."
+                      output = { file: owner, errors: [message], js: "", mappings: "", dts: "", declarationError: "", canEmit: false }
+                  pure (cache { graph = Map.insert ("@types:" <> name) { output, info: Invalid } cache.graph })
+        initial <- foldM library (start (-1)) opts.typePackages
+        first <- foldM (load opts false []) initial opts.files
         -- Declaration cycles have no runtime ordering. Once every file
         -- has a surface, back edges can link to its declared names. Recheck
         -- the dependent roots while retaining independent modules.
@@ -75,9 +87,11 @@ compile opts = do
                 omit g key = Map.delete key g
                 retained = A.foldl omit first.graph marked
                 retry = first { graph = retained, seed = first.graph, deferred = Set.empty }
-            foldM (load opts false []) retry opts.files
+            prelude <- foldM library retry opts.typePackages
+            let roots = A.partition isDeclaration opts.files
+            foldM (load opts false []) prelude (roots.yes <> roots.no)
         pure (map _.output (A.fromFoldable (Map.values final.graph)))
-  jobs <- if size < 4 then pure 1 else parallelism
+  jobs <- if size < 4 || not (A.null opts.typePackages) then pure 1 else parallelism
   if jobs == 1 then serial else do
     -- Each worker checks a contiguous group of roots with a private cache.
     -- A shared dependency may be read once per worker. Bound speculative
@@ -100,7 +114,7 @@ checkBatch :: Options -> Effect Batch
 checkBatch opts = do
   let remaining = 2 * A.length opts.files + 1
   cache <- foldM (load opts false []) (start remaining) opts.files
-  if cache.remaining == 0 || not (Map.isEmpty cache.ambient) || not (Set.isEmpty cache.deferred) || Map.any (\r -> not (A.null r.output.errors)) cache.graph
+  if cache.remaining == 0 || not (Map.isEmpty cache.registry) || not (Map.isEmpty cache.ambient) || not (Set.isEmpty cache.deferred) || Map.any (\r -> not (A.null r.output.errors)) cache.graph
     then pure []
     else pure (map (\(Tuple key r) -> { key, output: r.output }) (Map.toUnfoldable cache.graph))
 
@@ -159,10 +173,14 @@ load opts external stack cache file = do
       if diagnostic.code /= 0 then pure (invalid (render file s (atOffset s diagnostic)))
       else do
         mode <- fileMode opts.moduleKind key
-        let deps = List.reverse (history p.rest).imports
+        let spaces = Ambient.blocks (history p.rest).namespaces
+            allDeps = List.reverse (history p.rest).imports
+            deps = if List.null spaces.external then allDeps else List.filter (\d -> not (any (flip Ambient.inside d) spaces.external)) allDeps
             names = A.fromFoldable (history p.rest).exports
             privateModule = A.null names && List.null (history p.rest).clauses
-        imports <- foldM (dependency opts external (A.cons key stack) file s mode) { cache: reserved, errors: [], bindings: [], edges: [] } deps
+        refs <- foldM (reference opts external (A.cons key stack) file key) { cache: reserved, errors: [] } (references s)
+        imported <- foldM (dependency opts external (A.cons key stack) file s mode) { cache: refs.cache, errors: [], bindings: [], edges: [] } deps
+        imports <- foldM (publishAmbient opts external (A.cons key stack) file key s mode p.rest allDeps) imported spaces.external
         -- Declaration files are always parsed. Under skipLibCheck bind
         -- their exports without validating every type in the library.
         let skipLib = declarationFile && opts.skipLibCheck
@@ -173,22 +191,26 @@ load opts external stack cache file = do
             skipCheck = opts.noCheck && not (opts.declaration && not opts.noEmit)
             pass = if skipLib then Declarations else Check
             queries = (history p.rest).queries
-            spaces = (history p.rest).namespaces
+            script = declarationFile && privateModule && List.null deps && CU.takeRight 5 key == ".d.ts"
             known = imports.cache.ambient
-            earlier = if Map.isEmpty known then [] else A.concat (A.fromFoldable (Map.values known))
+            earlier = if Map.isEmpty known then [] else A.concat (A.fromFoldable (Map.values (Map.delete key known)))
             extra = Namespaces.augmentations pass key imports.cache.shared queries opts.noUncheckedIndexedAccess
-              (earlier <> imports.bindings) p.node spaces
-            changed = not (A.null extra.names) && not (Map.member key known)
-            ambient = if changed then Map.insert key extra.names known else known
-            visible = if Map.isEmpty ambient then imports.bindings else
-              earlier <> (if changed then extra.names else []) <> imports.bindings
+              earlier imports.bindings p.node spaces.local
+            visible = earlier <> extra.names <> imports.bindings
             check
               -- A broken import prevents emit, but declarations independent
               -- of that import must still be visible to downstream modules.
               | skipCheck || (not canEmit && privateModule) = { diagnostics: [], bindings: [], members: Map.empty }
-              | skipLib && privateModule = { diagnostics: [], bindings: [], members: Map.empty }
-              | not wantTypes && privateModule && A.null visible && List.null spaces = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty }
+              | A.null p.node && List.null spaces.local = { diagnostics: [], bindings: [], members: Map.empty }
+              | skipLib && privateModule && not script = { diagnostics: [], bindings: [], members: Map.empty }
+              | not script && not wantTypes && privateModule && Map.isEmpty known && A.null visible && List.null spaces.local = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty }
               | otherwise = Namespaces.check pass imports.cache.shared queries opts.noUncheckedIndexedAccess visible p.node extra.local
+            globals = if script then check.bindings <> extra.names else extra.names
+            changed = not (A.null globals) && not (Map.member key known)
+            -- Retain the type environment once. Rebinding every global type
+            -- for each namespace would repeatedly rebuild the same map.
+            split = A.partition _.typeOnly globals
+            ambient = if A.null globals then known else Map.insert key split.no known
             resolved = Exports.resolve (canEmit && (not opts.noCheck || wantTypes)) imports.bindings check.bindings p.rest
             published = if privateModule || skipCheck then { surface: empty, errors: [] }
                         else expose (history p.rest).queries key names resolved.aliases imports.bindings check.bindings imports.edges check.members
@@ -202,7 +224,7 @@ load opts external stack cache file = do
               (if canEmit then check.diagnostics else []) <> resolved.errors <> published.errors <> assignments
             importErrors = if skipLib then A.filter (\d -> d.code >= 90000) imports.errors else imports.errors
             regex = if opts.noCheck then [] else RegExp.validate s
-            errors = map (render file s) (ordered (map (atOffset s) (importErrors <> syntax <> diagnostics) <> regex))
+            errors = map (render file s) (ordered (map (atOffset s) (importErrors <> syntax <> diagnostics) <> refs.errors <> regex))
                   <> (if unsupportedEmit then [file <> "(1,1): error TS90001: Typurs does not support CommonJS JavaScript emit yet. Use --noEmit or an ECMAScript module."] else [])
                   <> (if types.error == "" then [] else [file <> "(1,1): error TS90004: " <> types.error])
             js = if not emitFile || opts.emitDeclarationOnly || not canEmit || unsupportedEmit
@@ -220,11 +242,63 @@ load opts external stack cache file = do
             -- worker can share this persistent map across all descendants
             -- without making any new source-level identifier visible.
             retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
-            shared = A.foldl retain imports.cache.shared published.surface.definitions
+            base = A.foldl retain imports.cache.shared published.surface.definitions
+            mergeable = if script then Set.union extra.merge (Namespaces.interfaces p.node spaces.local) else extra.merge
+            installed = Ambient.install key mergeable base imports.cache.fragments split.yes
             -- A later root can add global declarations used by an earlier
             -- one. Recheck earlier files after all augmentations are known.
-            deferred = if changed then Set.union imports.cache.deferred (Map.keys imports.cache.graph) else imports.cache.deferred
-        pure (imports.cache { shared = shared, ambient = ambient, deferred = deferred, graph = Map.insert key { output, info } imports.cache.graph })
+            prior = if changed then Set.union imports.cache.deferred (Map.keys imports.cache.graph) else imports.cache.deferred
+            deferred = if changed && not (List.null spaces.external) then Set.insert key prior else prior
+        pure (imports.cache { shared = installed.defs, fragments = installed.parts, ambient = ambient, deferred = deferred, graph = Map.insert key { output, info } imports.cache.graph })
+
+publishAmbient :: Options -> Boolean -> Array String -> String -> String -> S.Stream -> Mode -> Cursor ->
+  List.List Dependency -> Imports -> Namespace -> Effect Imports
+publishAmbient opts external stack file key s mode cursor allDeps state item = do
+  let deps = List.filter (Ambient.inside item) allDeps
+      skip = opts.skipLibCheck && isDeclaration file
+      pass = if skip then Declarations else Check
+  imported <- foldM (dependency opts external stack file s mode)
+    { cache: state.cache, errors: [], bindings: [], edges: [] } deps
+  let cache = imported.cache
+      outer = A.concat (A.fromFoldable (Map.values cache.ambient)) <> state.bindings
+      result = Ambient.bind pass (not skip && not opts.noCheck) opts.noUncheckedIndexedAccess key
+        cache.shared cursor item outer imported.bindings imported.edges
+      registry = Ambient.register result.name result.id result.surface cache.registry
+      retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
+      split = A.partition _.typeOnly result.globals
+      base = A.foldl retain cache.shared result.surface.definitions
+      installed = Ambient.install result.id result.merge base cache.fragments split.yes
+      ambient = if A.null result.globals then cache.ambient else Map.insert result.id split.no cache.ambient
+      deferred = if Map.member result.name cache.registry || not (Map.isEmpty cache.seed) then cache.deferred
+                 else Set.union cache.deferred (Map.keys cache.graph)
+      updated = cache { shared = installed.defs, fragments = installed.parts, registry = registry, ambient = ambient, deferred = deferred }
+  pure (state { cache = updated, errors = state.errors <> imported.errors <> result.errors })
+
+type Referenced = { cache :: Cache, errors :: Array Diagnostic }
+
+-- Reference directives participate in the file graph without introducing
+-- imports or causing a script to become an external module.
+reference :: Options -> Boolean -> Array String -> String -> String -> Referenced -> Reference -> Effect Referenced
+reference opts external stack parent owner state ref = do
+  let types = ref.kind == "types"
+      report code message =
+        pure (state { errors = A.snoc state.errors { at: ref.at, code, message } })
+  case ref.kind of
+    "invalid" -> report 1084 "Invalid 'reference' directive syntax."
+    "lib" -> pure state
+    _ -> do
+      path <- if types then resolveTypes opts parent ref.name else resolvePathReference parent ref.name
+      case path of
+        Nothing | types -> report 2688 ("Cannot find type definition file for '" <> ref.name <> "'.")
+        Nothing -> report 6053 ("File '" <> ref.name <> "' not found.")
+        Just file -> do
+          key <- IO.canonical file
+          if key == owner then report 1006 "A file cannot have a reference to itself."
+          else if A.elem key stack then pure state
+          else if A.length stack >= 128 then report 90002 "Module nesting limit exceeded."
+          else do
+            cache <- load opts (external || types) stack state.cache file
+            pure (state { cache = cache })
 
 assignmentErrors :: Mode -> History -> Array Binding -> Array Diagnostic
 assignmentErrors mode h bindings =
@@ -261,8 +335,16 @@ dependency opts external stack parent s format state dep = do
       report cache code message =
         pure (state { cache = cache, errors = A.snoc state.errors { at: dep.at, code, message } })
   extension <- if checking && mode == NodeImport && path == Nothing then missingExtension parent dep.path else pure Nothing
+  let fromAmbient surface =
+        let refs = link (mode /= Bundler) dep surface
+            star = dep.forward && S.lexeme s dep.first == "export" && A.any (\n -> n.local == "*") dep.names
+            edge = { key: "@module#" <> dep.path, dep, surface, star }
+        in state { bindings = state.bindings <> refs.bindings, errors = state.errors <> refs.errors
+                 , edges = A.snoc state.edges edge }
   loaded <- case path of
     Nothing | not checking -> pure state
+    _ | checking, Nothing <- path, Just surface <- Ambient.lookup dep.path state.cache.registry -> pure (fromAmbient surface)
+    Just file | checking, isJavaScript file, Just surface <- Ambient.lookup dep.path state.cache.registry -> pure (fromAmbient surface)
     Nothing | Just d <- extension -> report state.cache d.code d.message
     Nothing | dep.bare -> report state.cache 2882 ("Cannot find module or type declarations for side-effect import of '" <> dep.path <> "'.")
     Nothing -> report state.cache 2307 ("Cannot find module '" <> dep.path <> "' or its corresponding type declarations.")
