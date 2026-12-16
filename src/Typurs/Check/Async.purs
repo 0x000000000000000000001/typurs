@@ -1,0 +1,105 @@
+module Typurs.Check.Async (promise, constructor, member, unwrap, recognized, isResolver) where
+
+import Prelude
+import Data.Array as A
+import Data.Maybe (Maybe(..))
+import Typurs.Syntax (Diagnostic, FieldKind(..), Param, Type(..), typeParam)
+
+recognized :: String -> Boolean
+recognized name = name == "Promise" || name == "PromiseLike"
+
+applied :: String -> Type -> Type
+applied name ty = TNamed (-1) name [{ at: -1, ty }]
+
+promise :: Type -> Type
+promise = applied "Promise"
+
+input :: Type -> Type
+input t = TUnion [t, applied "PromiseLike" t]
+
+param :: String -> Type -> Param
+param name ty = { pattern: Nothing, at: -1, name, ty, optional: false, rest: false }
+
+opt :: String -> Type -> Param
+opt name ty = (param name ty) { optional = true }
+
+-- Keep the executor's resolve callback distinct for its arity diagnostic.
+isResolver :: Param -> Boolean
+isResolver p = p.at == -3
+
+-- Reuse generic call inference for the constructor, combinators and
+-- callbacks. Awaited is reduced after substituting the inferred arguments.
+constructor :: Type
+constructor =
+  let t = TNamed (-1) "T" []
+      generic = [typeParam (-1) "T"]
+      awaited = applied "Awaited" t
+      resolve = TFunction [] [(param "value" (input t)) { at = -3 }] TVoid
+      reject = TFunction [] [opt "reason" TAny] TVoid
+      executor = TFunction [] [param "resolve" resolve, param "reject" reject] TVoid
+      signature = TFunction generic [param "executor" executor] (promise t)
+      field kind name ty = { at: -1, kind, name, ty, numeric: false, optional: false }
+      method = field MethodKey
+      array output = TFunction generic [param "values" (TArray (input t))] (promise output)
+  in TObject
+    [ field ConstructKey "" signature
+    , method "resolve" (TIntersection
+        [ TFunction [] [] (promise TVoid)
+        , TFunction generic [param "resolvedValue" (input t)] (promise awaited) ])
+    , method "reject" (TFunction [(typeParam (-1) "T") { defaultType = TNever }] [opt "reason" TAny] (promise t))
+    , method "all" (array (TArray awaited))
+    , method "race" (array awaited)
+    , method "any" (array awaited)
+    ]
+
+member :: (Type -> String) -> String -> Type -> String -> Maybe Type
+member fresh kind t name =
+  let key = fresh t
+      u = TNamed (-1) key []
+      other = fresh (TUnion [t,u])
+      v = TNamed (-1) other []
+      argument n defaultType = (typeParam (-1) n) { defaultType = defaultType }
+      callback arg result = TUnion [TFunction [] [param "value" arg] (input result), TNull]
+      output a b = applied kind (TUnion [a,b])
+  in case name of
+    "then" -> Just (TFunction [argument key t, argument other TNever]
+      [opt "onfulfilled" (callback t u), opt "onrejected" (callback TAny v)] (output u v))
+    "catch" | kind == "Promise" -> Just (TFunction [argument key TNever]
+      [opt "onrejected" (callback TAny u)] (output t u))
+    "finally" | kind == "Promise" -> Just (TFunction []
+      [opt "onfinally" (TUnion [TFunction [] [] TVoid, TNull])] (promise t))
+    _ -> Nothing
+
+-- The same recursive resolution is used for await, async returns and the
+-- Awaited utility type. Keep a plain alias intact when it is not thenable.
+-- A callable then must accept a fulfillment callback with a value parameter.
+unwrap :: (Type -> Type) -> (Array Type -> Type) -> Int -> Int -> Type -> { ty :: Type, errors :: Array Diagnostic }
+unwrap expand union at code = go 0 []
+  where
+  ok ty = { ty, errors: [] }
+  fail n message = { ty: if code == 0 then TNever else TAny, errors: [{ at, code: n, message }] }
+  recursive = fail 1062 "Type is referenced directly or indirectly in the fulfillment callback of its own 'then' method."
+  invalid = fail code (if code == 1320
+    then "Type of 'await' operand must either be a valid promise or must not contain a callable 'then' member."
+    else "The return type of an async function must either be a valid promise or must not contain a callable 'then' member.")
+  callable ty = case expand ty of
+    TFunction _ ps _ -> Just ps
+    TUnion ts -> A.head (A.mapMaybe callable ts)
+    _ -> Nothing
+  go depth seen ty
+    | depth >= 64 = recursive
+    | otherwise =
+        let next = go (depth + 1) seen
+        in case expand ty of
+          TNamed _ name [p] | recognized name -> next p.ty
+          TUnion ts ->
+            let results = map next ts
+            in { ty: union (map _.ty results), errors: A.concatMap _.errors results }
+          TObject fs | Just f <- A.find (\field -> field.name == "then") fs ->
+            case callable f.ty of
+              Nothing -> ok ty
+              Just _ | A.elem f.at seen -> recursive
+              Just ps -> case A.head ps >>= (callable <<< _.ty) of
+                Just args | Just value <- A.head args -> go (depth + 1) (A.cons f.at seen) value.ty
+                _ -> invalid
+          _ -> ok ty

@@ -9,7 +9,7 @@ import Data.Number as Number
 import Data.Map as Map
 import Data.String (Pattern(..), joinWith)
 import Data.String.CodeUnits as CU
-import Typurs.Parser.EnumConstant (Value(..), initializer, literal)
+import Typurs.Parser.EnumConstant (EnumValue(..), initializer, literal)
 import Typurs.Parser.EnumConstant (decimal, parseNumber) as Numbers
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
@@ -61,7 +61,7 @@ ownerName id =
      else if CU.contains (Pattern "\\") word then unsupported "escaped enum binding names" id
      else name id
 
-members :: String -> Cursor -> Maybe Number -> Map.Map String Value -> List Member -> Parsed (Array Member)
+members :: String -> Cursor -> Maybe Number -> Map.Map String EnumValue -> List Member -> Parsed (Array Member)
 members owner c auto names acc
   | failed c = done [] c
   | token c == "}" = done (A.fromFoldable (List.reverse acc)) (next c)

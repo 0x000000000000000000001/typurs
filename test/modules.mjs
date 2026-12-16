@@ -66,6 +66,106 @@ try {
   check('bad.mts', /TS2614/);
   put('bad.mts', 'import missing from "./main.mjs";');
   check('bad.mts', /TS1192/);
+  // A type query captures a value in its declaring module, even when it
+  // is private or imported solely for its type. Verify both module graphs.
+  put('config.mts', [
+    'const config = {answer: 42};',
+    'export type Configuration = typeof config;',
+    'export function get(x: Configuration) {return x.answer}',
+  ].join('\n'));
+  put('barrel.mts', [
+    'import type { get } from "./config.mjs";',
+    'import * as library from "./config.mjs";',
+    'export type Output = ReturnType<typeof get>;',
+    'export const value = library.get({ answer: 42 });',
+    'export type Saved = library.Configuration;',
+  ].join('\n'));
+  check('barrel.mts');
+  run(cli, ['-d', '--outDir', 'build', 'barrel.mts']);
+  assert.doesNotMatch(read('build/barrel.mjs'), /import type|import \{.*get/);
+  assert.match(read('build/barrel.d.mts'), /import \* as library/);
+  assert.match(read('build/config.d.mts'), /declare const config/);
+  assert.equal((await import(pathToFileURL(join(cwd, 'build/barrel.mjs')))).value, 42);
+  for (const dir of ['./', './build/']) {
+    const source = 'import {value, type Output, type Saved} from "' + dir + 'barrel.mjs";\n';
+    put('use.mts', source + 'const config = {answer: "wrong"}; const ok: Saved = {answer: value}; const n: Output = ok.answer;');
+    check('use.mts');
+    for (const mismatch of ['const x: Output = "wrong";', 'const x: string = value;',
+      'const config = {answer:"shadowed"}; const x: Saved = config;']) {
+      put('use.mts', source + mismatch);
+      check('use.mts', /TS2322/);
+    }
+  }
+  put('use.mts', 'import type {get} from "./config.mjs"; get({answer: 42});');
+  check('use.mts', /TS1361/);
+  put('use.mts', 'import type * as lib from "./config.mjs"; const n: ReturnType<typeof lib.get> = "wrong";');
+  check('use.mts', /TS2322/);
+  // Declaration cycles have no initialization order. Follow each edge
+  // twice so that a dropped or incorrectly qualified alias is observable.
+  put('left.d.mts', [
+    'import type { Right } from "./right.mjs";',
+    'export interface Left<T> { next: Right<T>; id: T }',
+    'export function read(): Left<number>;',
+  ].join('\n'));
+  put('right.d.mts', [
+    'import type { Left } from "./left.mjs";',
+    'export interface Right<T> { prev: Left<T>; id: string }',
+    'export function back(b: Right<number>): Left<number>;',
+  ].join('\n'));
+  const cycleImports = ['import { read } from "./left.mjs";', 'import { back } from "./right.mjs";'];
+  for (const order of [cycleImports, [...cycleImports].reverse()]) {
+    const prefix = order.join('\n') + '\n';
+    put('cycle.mts', prefix + 'const n: number = read().next.prev.id; const s: string = back(read().next).next.id;');
+    check('cycle.mts');
+    for (const mismatch of ['const n: string = read().next.prev.id;', 'const s: number = back(read().next).next.id;']) {
+      put('cycle.mts', prefix + mismatch);
+      check('cycle.mts', /TS2322/);
+    }
+  }
+  put('inline.mts', [
+    'export type Params = import("./config.mjs").Configuration;',
+    'export type Output = ReturnType<typeof import("./config.mjs").get>;',
+    'export type Lib = typeof import("./config.mjs");',
+    'export const count: Output = 42;',
+  ].join('\n'));
+  check('inline.mts');
+  run(cli, ['-d', '--outDir', 'build', 'inline.mts']);
+  assert.doesNotMatch(read('build/inline.mjs'), /config/);
+  assert.match(read('build/inline.d.mts'), /typeof import\("\.\/config.mjs"\)\.get/);
+  for (const path of ['inline', 'build/inline']) {
+    const source = 'import type {Params, Output, Lib} from "./' + path + '.mjs"; ';
+    put('use.mts', source + 'declare const api: Lib; const x: Output = api.get({answer: 42});');
+    check('use.mts');
+    for (const mismatch of ['const x: Params = {answer: false};', 'const x: Output = "bad";',
+      'declare const lib: Lib; const x: string = lib.get({answer: 42});']) {
+      put('use.mts', source + mismatch);
+      check('use.mts', /TS2322/);
+    }
+  }
+  put('use.mts', 'type Missing = import("./config.mjs").Nope;');
+  check('use.mts', /TS2694/);
+  // Distinct private declarations with matching names have separate identities.
+  for (const side of ['alpha', 'beta']) {
+    put(side + '.mts', [
+      'export class Box {',
+      '  private secret = 42;',
+      '  readonly id: number;',
+      '  constructor(id: number) {this.id = id;}',
+      '  get value(): number {return this.secret;}',
+      '}',
+    ].join('\n'));
+    run(cli, ['-d', '--outDir', 'build', side + '.mts']);
+  }
+  for (const dir of ['./', './build/']) {
+    const source = 'import { Box as A } from "' + dir + 'alpha.mjs"; import { Box as B } from "' + dir + 'beta.mjs"; const box = new A(1); ';
+    put('use.mts', source + 'const n: number = box.value;');
+    check('use.mts');
+    for (const [invalid, error] of [['box.id = 2;', /TS2540/], ['box.secret;', /TS2341/],
+      ['const other: B = box;', /TS2322/], ['box.value = 2;', /TS2540/]]) {
+      put('use.mts', source + invalid);
+      check('use.mts', error);
+    }
+  }
   put('a0.ts', 'export interface Tag { n: number }');
   put('b0.ts', 'export interface Tag { n: string }');
   // Each pair shares both dependencies. A type belongs to its defining module

@@ -1,0 +1,14 @@
+declare const a: string | undefined;
+declare const b: string | undefined;
+declare const c: string;
+a || b ?? c;
+a ?? b || c;
+a && b ?? c;
+a ?? b && c;
+const one = ((a ?? "value")) ?? c;
+const two = (42) ?? c;
+const three = (null) ?? c;
+const four = ("first" ?? "second") ?? c;
+const five = a ?? b ?? c;
+const ok = (a || b) ?? c;
+const ok2 = a ?? (b && c);

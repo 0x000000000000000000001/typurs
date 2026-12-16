@@ -2,24 +2,29 @@ module Typurs.Compiler (compile) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (foldM)
+import Data.Foldable (any, elem, find, foldM)
 import Data.List as List
 import Data.Map as Map
+import Data.Set as Set
 import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), Replacement(..), replaceAll)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
-import Typurs.Checker (Binding, checker, checkModule)
+import Typurs.Checker (Pass(..), Binding, checker)
+import Typurs.Namespaces as Namespaces
+import Typurs.Check.Types (Definition(..), Definitions)
 import Typurs.Declarations (declarationsFor)
 import Typurs.Emit (emit)
 import Typurs.Exports as Exports
-import Typurs.Modules (Surface, expose, link)
-import Typurs.ModuleResolution (resolveFile, isDeclaration, isJavaScript, isPackage, commonJsDeclaration)
+import Typurs.Modules (Surface, Edge, expose, link)
+import Typurs.ModuleResolution (resolveFile, isDeclaration, isJavaScript, isExternal, fileMode, commonJsDeclaration, missingExtension)
+import Typurs.Package (Mode(..))
+import Typurs.Parser.Modules (resolutionMode)
 import Typurs.Options (Options)
 import Typurs.Parallel (Batch, Output, parallelism, traceWorkers, tryParallel)
 import Typurs.Parser (parse)
-import Typurs.Parser.Cursor (Dependency, history)
+import Typurs.Parser.Cursor (Dependency, History, history)
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
 import Typurs.Syntax (Diagnostic)
@@ -32,11 +37,14 @@ type Outputs = Map.Map String Output
 
 -- A negative budget allows the serial traversal to discover any number of
 -- modules. Reserve a worker slot before recursion so deep chains are bounded.
-type Cache = { graph :: Graph, remaining :: Int }
-type Imports = { cache :: Cache, errors :: Array Diagnostic, bindings :: Array Binding }
+type Cache = { graph :: Graph, remaining :: Int, shared :: Definitions, deferred :: Set.Set String, seed :: Graph }
+
+start :: Int -> Cache
+start remaining = { graph: Map.empty, remaining, shared: Map.empty, deferred: Set.empty, seed: Map.empty }
+type Imports = { cache :: Cache, errors :: Array Diagnostic, bindings :: Array Binding, edges :: Array Edge }
 
 empty :: Surface
-empty = { public: [], definitions: [] }
+empty = { public: [], definitions: [], origins: Map.empty }
 
 render :: String -> S.Stream -> Diagnostic -> String
 render file stream d =
@@ -57,8 +65,18 @@ compile :: Options -> Effect (Array Output)
 compile opts = do
   let size = A.length opts.files
       serial = do
-        cache <- foldM (load opts false []) { graph: Map.empty, remaining: -1 } opts.files
-        pure (map _.output (A.fromFoldable (Map.values cache.graph)))
+        first <- foldM (load opts false []) (start (-1)) opts.files
+        -- Declaration cycles have no runtime ordering. Once every file
+        -- has a surface, back edges can link to its declared names. Recheck
+        -- the dependent roots while retaining independent modules.
+        final <- if Set.isEmpty first.deferred then pure first
+          else do
+            let marked = (Set.toUnfoldable first.deferred :: Array String)
+                omit g key = Map.delete key g
+                retained = A.foldl omit first.graph marked
+                retry = first { graph = retained, seed = first.graph, deferred = Set.empty }
+            foldM (load opts false []) retry opts.files
+        pure (map _.output (A.fromFoldable (Map.values final.graph)))
   jobs <- if size < 4 then pure 1 else parallelism
   if jobs == 1 then serial else do
     -- Each worker checks a contiguous group of roots with a private cache.
@@ -81,8 +99,8 @@ compile opts = do
 checkBatch :: Options -> Effect Batch
 checkBatch opts = do
   let remaining = 2 * A.length opts.files + 1
-  cache <- foldM (load opts false []) { graph: Map.empty, remaining } opts.files
-  if cache.remaining == 0 || Map.any (\r -> not (A.null r.output.errors)) cache.graph
+  cache <- foldM (load opts false []) (start remaining) opts.files
+  if cache.remaining == 0 || not (Set.isEmpty cache.deferred) || Map.any (\r -> not (A.null r.output.errors)) cache.graph
     then pure []
     else pure (map (\(Tuple key r) -> { key, output: r.output }) (Map.toUnfoldable cache.graph))
 
@@ -101,6 +119,17 @@ merge (Just left) right = do
             pure (a == b)
   safe <- foldM same true (Map.values common)
   pure (if safe then Just (Map.union left right) else Nothing)
+
+-- Node files remain modules even when type erasure removes every import
+-- and export. The generated marker follows the original source map spans.
+moduleText :: String -> String
+moduleText text =
+  let s = S.scanProgram text
+      marker i
+        | i >= S.count s = text <> "\nexport {};\n"
+        | S.lexeme s i == "export" || S.lexeme s i == "import" = text
+        | otherwise = marker (i + 1)
+  in marker 0
 
 -- DFS with canonical path identity. The active path is separate from the
 -- cache so a cycle cannot be mistaken for an already checked module.
@@ -121,50 +150,105 @@ load opts external stack cache file = do
           declarationFile = isDeclaration file
           emitFile = not opts.noEmit && not declarationFile && not external
           p = parse emitFile declarationFile s
+          problem = (history p.rest).problem
           diagnostic = if S.issueCode s /= 0
                        then { at: S.issueAt s, code: S.issueCode s, message: S.issue s }
-                       else (history p.rest).problem
+                       else if problem.code /= 0 && S.lexeme s problem.at == "@" then
+                         { at: problem.at, code: 90001, message: "Typurs does not support decorators yet." }
+                       else problem
       if diagnostic.code /= 0 then pure (invalid (render file s (atOffset s diagnostic)))
       else do
+        mode <- fileMode opts.moduleKind key
         let deps = List.reverse (history p.rest).imports
             names = A.fromFoldable (history p.rest).exports
             privateModule = A.null names && List.null (history p.rest).clauses
-        imports <- foldM (dependency opts external (A.cons key stack) file) { cache: reserved, errors: [], bindings: [] } deps
-        let canEmit = A.null imports.errors
+        imports <- foldM (dependency opts external (A.cons key stack) file s mode) { cache: reserved, errors: [], bindings: [], edges: [] } deps
+        -- Declaration files are always parsed. Under skipLibCheck bind
+        -- their exports without validating every type in the library.
+        let skipLib = declarationFile && opts.skipLibCheck
+            moduleFile = (not declarationFile && mode /= Bundler) || CU.takeRight 4 file == ".mts"
+            unsupportedEmit = emitFile && not opts.emitDeclarationOnly && (mode == NodeRequire || CU.takeRight 4 file == ".cts")
+            canEmit = A.null imports.errors || skipLib
             wantTypes = opts.declaration && emitFile && canEmit
             skipCheck = opts.noCheck && not (opts.declaration && not opts.noEmit)
+            spaces = (history p.rest).namespaces
             check
-              | skipCheck || not canEmit = { diagnostics: [], bindings: [] }
-              | not wantTypes && privateModule && A.null imports.bindings = { diagnostics: checker opts.noUncheckedIndexedAccess p.node, bindings: [] }
-              | otherwise = checkModule opts.noUncheckedIndexedAccess imports.bindings p.node
+              -- A broken import prevents emit, but declarations independent
+              -- of that import must still be visible to downstream modules.
+              | skipCheck || (not canEmit && privateModule) = { diagnostics: [], bindings: [], members: Map.empty }
+              | skipLib && privateModule = { diagnostics: [], bindings: [], members: Map.empty }
+              | not wantTypes && privateModule && A.null imports.bindings && List.null spaces = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty }
+              | otherwise = Namespaces.check (if skipLib then Declarations else Check) imports.cache.shared (history p.rest).queries opts.noUncheckedIndexedAccess imports.bindings p.node spaces
             resolved = Exports.resolve (canEmit && (not opts.noCheck || wantTypes)) imports.bindings check.bindings p.rest
-            surface = if privateModule || skipCheck then empty
-                      else expose key names resolved.aliases imports.bindings check.bindings
-            types = if wantTypes then declarationsFor (CU.takeRight 4 file == ".mts") s resolved.cursor p.node check.bindings
+            published = if privateModule || skipCheck then { surface: empty, errors: [] }
+                        else expose (history p.rest).queries key names resolved.aliases imports.bindings check.bindings imports.edges check.members
+            types = if wantTypes then declarationsFor moduleFile s resolved.cursor p.node check.bindings
                     else { text: "", error: "" }
-            diagnostics = if opts.noCheck then [] else A.fromFoldable (List.reverse (history p.rest).issues) <> check.diagnostics <> resolved.errors
+            syntax = if opts.noCheck then [] else A.fromFoldable (List.reverse (history p.rest).issues)
+            assignments = assignmentErrors mode (history resolved.cursor) check.bindings
+            diagnostics = if opts.noCheck || skipLib then [] else
+              (if canEmit then check.diagnostics else []) <> resolved.errors <> published.errors <> assignments
+            importErrors = if skipLib then A.filter (\d -> d.code >= 90000) imports.errors else imports.errors
             regex = if opts.noCheck then [] else RegExp.validate s
-            errors = map (render file s) (ordered (map (atOffset s) (imports.errors <> diagnostics) <> regex))
+            errors = map (render file s) (ordered (map (atOffset s) (importErrors <> syntax <> diagnostics) <> regex))
+                  <> (if unsupportedEmit then [file <> "(1,1): error TS90001: Typurs does not support CommonJS JavaScript emit yet. Use --noEmit or an ECMAScript module."] else [])
                   <> (if types.error == "" then [] else [file <> "(1,1): error TS90004: " <> types.error])
-            js = if not emitFile || opts.emitDeclarationOnly || not canEmit
+            js = if not emitFile || opts.emitDeclarationOnly || not canEmit || unsupportedEmit
                  then { text: "", mappings: "" }
-                 else emit opts.sourceMap p.node resolved.cursor
+                 else
+                   let emitted = emit (mode == NodeImport) opts.sourceMap p.node resolved.cursor
+                   in if mode == NodeImport || not (List.null (history p.rest).clauses) then emitted { text = moduleText emitted.text } else emitted
             info
-              | not canEmit = Invalid
-              | privateModule && List.null deps && CU.takeRight 3 file == ".ts" = Script
-              | otherwise = Checked surface
+              | not canEmit && privateModule = Invalid
+              | not moduleFile && privateModule && List.null deps && CU.takeRight 3 file == ".ts" = Script
+              | otherwise = Checked published.surface
             output = { file, errors, js: js.text, mappings: js.mappings, dts: types.text, declarationError: types.error
-                     , canEmit: canEmit && not external }
-        pure (imports.cache { graph = Map.insert key { output, info } imports.cache.graph })
+                     , canEmit: canEmit && not external && not unsupportedEmit }
+            -- Private type names are qualified by the declaring module. A
+            -- worker can share this persistent map across all descendants
+            -- without making any new source-level identifier visible.
+            retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
+            shared = A.foldl retain imports.cache.shared published.surface.definitions
+        pure (imports.cache { shared = shared, graph = Map.insert key { output, info } imports.cache.graph })
 
-dependency :: Options -> Boolean -> Array String -> String -> Imports -> Dependency -> Effect Imports
-dependency opts external stack parent state dep = do
-  path <- resolveFile parent dep.path
+assignmentErrors :: Mode -> History -> Array Binding -> Array Diagnostic
+assignmentErrors mode h bindings =
+  let global at = { at, code: 1314, message: "Global module exports may only appear in module files." }
+      script = List.null h.imports && List.null h.exports && List.null h.clauses
+      globals = if script then map global (A.fromFoldable h.globals) else []
+      imports = if h.declarationFile || mode /= Bundler then [] else
+        A.mapMaybe (\d -> if A.any (\s -> s.source == "=" && not s.typeOnly) d.names then
+          Just { at: d.first, code: 1202, message: "Import assignment cannot be used when targeting ECMAScript modules." }
+          else Nothing) (A.fromFoldable h.imports)
+      exports = case find (\c -> c.from == -3) h.clauses of
+        Nothing -> []
+        Just clause ->
+          let visible b = not b.typeOnly && elem b.name h.exports
+              conflict c = c.from /= -3 && A.any (not <<< _.typeOnly) c.names
+              mixed = A.any visible bindings || any conflict h.clauses
+              problem code message = { at: clause.first, code, message }
+          in (if mixed then [problem 2309 "An export assignment cannot be used in a module with other exported elements."] else [])
+          <> (if h.declarationFile || mode == NodeRequire then [] else
+               [problem 1203 "Export assignment cannot be used when targeting ECMAScript modules."])
+  in globals <> imports <> exports
+
+dependency :: Options -> Boolean -> Array String -> String -> S.Stream -> Mode -> Imports -> Dependency -> Effect Imports
+dependency opts external stack parent s format state dep = do
+  let inlineType = dep.forward && S.lexeme s dep.first == "import"
+      attribute = if not inlineType && S.lexeme s (dep.at - 1) == "(" then "require" else resolutionMode s dep.at
+      typeOnly = inlineType || S.lexeme s (dep.first + 1) == "type" && not (A.elem (S.lexeme s (dep.first + 2)) ["from", ","])
+      mode = case attribute of
+        "require" -> NodeRequire
+        "import" -> NodeImport
+        _ -> format
+  path <- resolveFile opts mode parent dep.path
   let checking = not opts.noCheck || (opts.declaration && not opts.noEmit)
       report cache code message =
         pure (state { cache = cache, errors = A.snoc state.errors { at: dep.at, code, message } })
-  result <- case path of
+  extension <- if checking && mode == NodeImport && path == Nothing then missingExtension parent dep.path else pure Nothing
+  loaded <- case path of
     Nothing | not checking -> pure state
+    Nothing | Just d <- extension -> report state.cache d.code d.message
     Nothing | dep.bare -> report state.cache 2882 ("Cannot find module or type declarations for side-effect import of '" <> dep.path <> "'.")
     Nothing -> report state.cache 2307 ("Cannot find module '" <> dep.path <> "' or its corresponding type declarations.")
     Just file -> do
@@ -172,17 +256,46 @@ dependency opts external stack parent state dep = do
       if isJavaScript file then
         if not checking || dep.bare then pure state
         else report state.cache 7016 ("Could not find a declaration file for module '" <> dep.path <> "'. '" <> key <> "' implicitly has an 'any' type.")
-      else if A.elem key stack then report state.cache 90003 ("Cyclic module dependency through '" <> dep.path <> "' is not supported yet.")
       else if A.length stack >= 128 then report state.cache 90002 "Module nesting limit exceeded."
       else do
-        cache <- load opts (external || isPackage dep.path) stack state.cache file
-        case Map.lookup key cache.graph of
+        let cycle = A.elem key stack
+            declarations = cycle && isDeclaration key && A.all isDeclaration (A.takeWhile (_ /= key) stack)
+            waiting = declarations && checking && not dep.bare && Map.isEmpty state.cache.seed
+            blocked = cycle && not declarations
+            mark cache = cache { deferred = Set.union cache.deferred (Set.fromFoldable stack) }
+        loaded <- if cycle then pure state.cache
+                  else load opts (external || isExternal dep.path file) stack state.cache file
+        let cache = if waiting || Set.member key loaded.deferred then mark loaded else loaded
+            available = if cycle then cache.seed else cache.graph
+        case Map.lookup key available of
+          _ | blocked -> report cache 90003 ("Cyclic module dependency through '" <> dep.path <> "' is not supported yet.")
+          _ | waiting || (cycle && dep.bare) -> pure (state { cache = cache })
           Just { info: Script } | checking && not dep.bare -> report cache 2306 ("File '" <> key <> "' is not a module.")
           Just { info: Checked surface } | checking -> do
-            commonJs <- if A.any (\n -> n.source == "default") dep.names then commonJsDeclaration key else pure false
+            commonJs <- if A.any (\n -> n.source == "default") dep.names then commonJsDeclaration mode key else pure false
             let refs = link commonJs dep surface
-            pure { cache, errors: state.errors <> refs.errors, bindings: state.bindings <> refs.bindings }
+                star = dep.forward && S.lexeme s dep.first == "export" && A.any (\n -> n.local == "*") dep.names
+            pure { cache, errors: state.errors <> refs.errors, bindings: state.bindings <> refs.bindings
+                 , edges: A.snoc state.edges { key, dep, surface, star } }
           _ -> pure (state { cache = cache })
+  let add at code message = loaded { errors = A.snoc loaded.errors { at, code, message } }
+      ts = if CU.takeRight 3 dep.path == ".ts" then ".ts" else CU.takeRight 4 dep.path
+  result <- case path of
+    _ | not checking -> pure loaded
+    _ | attribute /= "" && not typeOnly && S.lexeme s (dep.at - 1) /= "(" ->
+      if opts.moduleKind == "node16" then pure (add (dep.at + 1) 2823 "Import attributes are only supported when the '--module' option is set to 'esnext', 'node18', 'node20', 'nodenext', or 'preserve'.")
+      else pure (add (dep.at + 1) 1454 "`resolution-mode` can only be set for type-only imports.")
+    Just _ | not typeOnly && isDeclaration dep.path ->
+      pure (add dep.at 2846 "A declaration file cannot be imported without 'import type'.")
+    Just _ | not typeOnly && A.elem ts [".ts", ".mts", ".cts"] ->
+      pure (add dep.at 5097 ("An import path can only end with a '" <> ts <> "' extension when 'allowImportingTsExtensions' is enabled."))
+    Just file | opts.moduleKind == "node16" && format == NodeRequire && attribute == "" -> do
+      target <- IO.canonical file >>= fileMode opts.moduleKind
+      if target /= NodeImport then pure loaded
+      else if typeOnly && not dep.forward then
+        pure (add dep.at 1541 "Type-only import of an ECMAScript module from a CommonJS module must have a 'resolution-mode' attribute.")
+      else pure (add dep.at 1479 "The current file is a CommonJS module whose imports will produce 'require' calls. The referenced file is an ECMAScript module and cannot be imported with 'require'.")
+    _ -> pure loaded
   if checking && CU.take 7 dep.path == "@types/" then
     let message = "Cannot import type declaration files. Consider importing '" <> CU.drop 7 dep.path <>
                   "' instead of '" <> dep.path <> "'."

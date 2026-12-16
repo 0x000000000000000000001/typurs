@@ -15,12 +15,12 @@ import Typurs.Syntax (Stmt)
 
 -- Both streams are in descending source order. Copy each retained span once,
 -- keeping comments, literal spelling and trivia between runtime tokens.
-emit :: Boolean -> Array Stmt -> Cursor -> { text :: String, mappings :: String }
-emit wantMap body c =
+emit :: Boolean -> Boolean -> Array Stmt -> Cursor -> { text :: String, mappings :: String }
+emit node wantMap body c =
   let deps = (history c).imports
       imports = case deps of
         Nil -> Nil
-        _ -> map (importEdit s (referencedImports (history c) body)) (List.filter (\dep -> not dep.bare && not dep.forward) deps)
+        _ -> map (importEdit node s (referencedImports (history c) body)) (List.filter (\dep -> not dep.bare && not dep.forward) deps)
   in loop (S.end s (S.count s)) (history c).edits imports Nil Nil
   where
   s = stream c
@@ -37,16 +37,30 @@ emit wantMap body c =
     let suffix = Cons (S.slice s e.hi high) parts
     in if e.text == "" then suffix else Cons e.text suffix
 
-importEdit :: S.Stream -> Set.Set String -> Dependency -> Span
-importEdit s used d =
+importEdit :: Boolean -> S.Stream -> Set.Set String -> Dependency -> Span
+importEdit node s used d =
   let lo = S.start s d.first
       hi = S.end s d.last
       live = A.filter (\n -> not n.typeOnly && Set.member n.local used) d.names
       text
         | A.null live = ""
+        | [spec] <- live, spec.source == "=" = if node then requireCall s d spec.local else ""
         | A.length live == A.length d.names = S.slice s lo hi
         | otherwise = "import " <> importClause live <> " from " <> S.lexeme s d.at <> ";"
   in { lo, hi, text }
+
+-- Node ESM import assignments must use require resolution even when
+-- the package exports a different binding under its "import" condition.
+requireCall :: S.Stream -> Dependency -> String -> String
+requireCall s dep local =
+  let fresh candidate i
+        | i >= S.count s = candidate
+        | S.lexeme s i == candidate = fresh (candidate <> "_") 0
+        | otherwise = fresh candidate (i + 1)
+      helper = fresh ("__createRequire" <> show dep.first) 0
+      exported = if S.lexeme s dep.first == "export" then "export " else ""
+  in "import { createRequire as " <> helper <> " } from \"module\";\n" <> exported <> "const " <> local <>
+     " = " <> helper <> "(import.meta.url)(" <> S.lexeme s dep.at <> ");"
 
 -- Keep a default binding separate from named imports. This preserves the
 -- source order and spelling of retained tokens when eliding type names.
@@ -54,7 +68,9 @@ importClause :: Array Specifier -> String
 importClause live =
   let render n = if n.source == n.local then n.local else n.source <> " as " <> n.local
       named = A.filter (not <<< _.defaultImport) live
-      group = "{ " <> joinWith ", " (map render named) <> " }"
+      group = case named of
+        [n] | n.source == "*" -> "* as " <> n.local
+        _ -> "{ " <> joinWith ", " (map render named) <> " }"
   in case A.find _.defaultImport live of
     Just item -> if A.null named then item.local else item.local <> ", " <> group
     Nothing -> group

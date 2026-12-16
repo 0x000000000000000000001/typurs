@@ -32,18 +32,38 @@ try {
   if (reference) run(reference, [...ref, 'consumer.mts']);
   for (const file of ['core', 'lib/core']) {
     const source = [
-      `import { type Container, Holder, identify, type List } from "./${file}.mjs";`,
+      `import { type Container, Holder, identify, type List, type Builder, type Transform, type Cache, read } from "./${file}.mjs";`,
       'interface Entity { label: number }',
       'const wrong: Container<number> = {value: 1};',
       'const badList: List<boolean> = [];',
       'const badCall = identify(123);',
       'const badClass = new Holder({ label: 1 });',
+      'declare const build: Builder;',
+      'declare const transform: Transform;',
+      'const things: Cache<string> = { package: 2 };',
+      'const item = new build(3);',
+      'const noKey = read(item, "missing");',
+      'const wrongType: number = transform(read(item, "label"));',
     ].join('\n');
     writeFileSync(join(cwd, 'invalid.mts'), source);
     const issues = run(cli, ['--noEmit', 'invalid.mts'], 2);
-    assert.deepEqual(issues.map(x => x[2]), [2344,2344,2345,2322]);
+    assert.deepEqual(issues.map(x => x[2]), [2344,2344,2345,2322,2322,2345,2345,2322]);
     if (reference) assert.deepEqual(issues, run(reference, [...ref, 'invalid.mts'], 2));
   }
+  // An inferred projection of a private interface should emit its resolved public type.
+  writeFileSync(join(cwd, 'api.mts'), [
+    'import { type Builder, type Transform, read } from "./lib/core.mjs";',
+    'declare const build: Builder;',
+    'declare const transform: Transform;',
+    'const item = new build("ts");',
+    'export const label = transform(read(item, "label"));',
+    'export const direct = read({a: true, b: "foo"}, "a");',
+  ].join('\n'));
+  run(cli, ['-d', '--outDir', 'api', 'api.mts']);
+  const emitted = readFileSync(join(cwd, 'api/api.d.mts'), 'utf8');
+  assert.match(emitted, /const label: string;/);
+  assert.match(emitted, /const direct: boolean;/);
+  if (reference) run(reference, [...ref, 'api/api.d.mts']);
   console.log('Generic constraints and dependent defaults survive module and declaration boundaries');
 } finally {
   rmSync(cwd, { force: true, recursive: true });

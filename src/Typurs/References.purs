@@ -3,10 +3,12 @@ module Typurs.References (referencedImports) where
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
+import Data.String (Pattern(..), split)
 import Data.Set as Set
 import Typurs.Parser.Cursor (History)
-import Typurs.Syntax (Stmt(..), Type(..), Expr(..))
+import Typurs.Pattern (bindings)
+import Typurs.Syntax (Param, Stmt(..), Type(..), Expr(..))
 
 -- Track value reads only. Type references and property keys cannot keep an
 -- import alive. Shadowing applies to the whole scope, including the TDZ.
@@ -23,17 +25,19 @@ referencedImports h body =
 statements :: Names -> Names -> Array Stmt -> Names
 statements candidates used body =
   let shadow names = case _ of
+        Destructure _ pattern _ _ -> withoutParameters names (bindings pattern)
         Var _ _ n _ _ -> Set.delete n names
         Class cls -> Set.delete cls.name names
         Function _ n _ _ _ _ _ -> Set.delete n names
         _ -> names
       locals = foldl shadow candidates body
       visit acc = case _ of
+        Destructure _ pattern _ e -> expr locals (expr locals acc e) pattern
         Var _ _ _ _ e -> expr locals acc e
         Expression e -> expr locals acc e
         Return _ e -> expr locals acc e
         Block nested -> statements locals acc nested
-        Function _ _ _ ps _ _ nested -> statements (withoutParameters locals ps) acc nested
+        Function _ _ _ ps _ _ nested -> functionBody locals acc ps nested
         Labelled _ _ nested -> visit acc nested
         Switch subject clauses ->
           -- Labels and bodies share one lexical scope. The discriminant
@@ -56,11 +60,22 @@ statements candidates used body =
         If cond yes no -> statements locals (statements locals (expr locals acc cond) yes) no
         Class cls | not cls.ambient ->
           let start = case cls.parent of
-                TNamed _ name _ -> reference locals acc name
+                TNamed _ name _ -> reference locals acc (fromMaybe name (A.head (split (Pattern ".") name)))
                 _ -> acc
           in foldl (\refs m -> expr locals refs m.value) start cls.members
         _ -> acc
   in if Set.isEmpty locals then used else foldl visit used body
+
+functionBody :: Names -> Names -> Array Param -> Array Stmt -> Names
+functionBody locals used ps body =
+  let remove names p = case p.pattern of
+        Just pattern -> withoutParameters names (bindings pattern)
+        Nothing -> Set.delete p.name names
+      available = foldl remove locals ps
+      defaults acc p = case p.pattern of
+        Just pattern -> expr available acc pattern
+        Nothing -> acc
+  in statements available (foldl defaults used ps) body
 
 withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
 withoutParameters = foldl (\acc p -> Set.delete p.name acc)
@@ -76,15 +91,18 @@ expr locals used e =
     Identifier _ name -> reference locals used name
     Template _ values -> foldl walk used values
     ObjectLit _ fields -> foldl (\acc p -> walk acc p.value) used fields
+    Spread _ value -> walk used value
     ArrayLit _ values -> foldl walk used values
     New _ fn _ args -> call fn args
     Call _ fn _ args -> call fn args
+    Optional value -> walk used value
+    Chain _ _ value -> walk used value
     Member _ obj _ -> walk used obj
     Index _ obj key -> walk (walk used obj) key
     Unary _ _ x -> walk used x
     Binary _ _ x y -> walk (walk used x) y
     Conditional _ cond yes no -> walk (walk (walk used cond) yes) no
-    Arrow _ _ ps _ _ body -> statements (withoutParameters locals ps) used body
+    Arrow _ _ ps _ _ body -> functionBody locals used ps body
     Cast _ x _ -> walk used x
     Satisfies _ x _ -> walk used x
     Literal _ _ _ -> used

@@ -1,4 +1,4 @@
-module Typurs.Options (Options, options, help, version) where
+module Typurs.Options (Options, options, help, version, moduleErrors, nodeMode, validModule, validResolution) where
 
 import Prelude
 import Data.Array as A
@@ -28,7 +28,9 @@ help = joinWith "\n"
   , "  --noUncheckedIndexedAccess  Add undefined to unchecked reads"
   , "  --strict           Use strict checking (default)"
   , "  --target esnext    Keep modern JavaScript syntax"
-  , "  --module esnext    Preserve ECMAScript modules"
+  , "  --module MODE      esnext, node16 or nodenext (ESM JavaScript emit only)"
+  , "  --moduleResolution MODE   bundler, node16 or nodenext"
+  , "  --skipLibCheck     Skip type errors inside declaration files"
   , "  --version, -v      Show the version"
   ]
 
@@ -37,6 +39,8 @@ type Options =
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
   , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean
+  , moduleKind :: String, moduleResolution :: String
+  , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
   , action :: String, error :: String, ignoreConfig :: Boolean
   }
 
@@ -44,6 +48,7 @@ options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
+  , moduleKind: "", moduleResolution: "", skipLibCheck: false, skipLibSpecified: false
   , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
@@ -84,11 +89,42 @@ options args = loop 0
           "--project" -> consume (opts { project = value })
           "--pretty" -> if value == "false" then consume opts else invalid
           "--target" -> if A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] then consume opts else invalid
-          "--module" -> if toLower value == "esnext" then consume opts else invalid
-          "--skiplibcheck" -> again opts
+          "--module" | validModule (toLower value) || value == "" -> consume (opts { moduleKind = toLower value })
+          "--module" -> invalid
+          "--moduleresolution" | validResolution (toLower value) || value == "" -> consume (opts { moduleResolution = toLower value })
+          "--moduleresolution" -> invalid
+          "--skiplibcheck" ->
+            let enabled = opts { skipLibCheck = value /= "false", skipLibSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          -- There is no transform to select until decorators are supported.
+          "--experimentaldecorators" -> if value == "true" || value == "false" then consume opts else again opts
           _ | startsDash arg -> opts { error = "TS5023: Unknown compiler option '" <> arg <> "'." }
-            | not (suffix ".ts" arg || suffix ".mts" arg) ->
-                opts { error = "Expected a .ts or .mts source file, got '" <> arg <> "'." }
+            | not (suffix ".ts" arg || suffix ".mts" arg || suffix ".cts" arg) ->
+                opts { error = "Expected a .ts, .mts or .cts source file, got '" <> arg <> "'." }
             | otherwise -> again (opts { files = A.snoc opts.files arg })
   startsDash arg = String.take 1 arg == "-"
   suffix ext arg = String.takeRight (String.length ext) arg == ext
+
+nodeMode :: String -> Boolean
+nodeMode mode = mode == "node16" || mode == "nodenext"
+
+validModule :: String -> Boolean
+validModule mode = mode == "esnext" || nodeMode mode
+
+validResolution :: String -> Boolean
+validResolution mode = mode == "bundler" || nodeMode mode
+
+-- Validate once, after merging inherited options and CLI overrides. Each
+-- Node module kind accepts either Node resolver, or its implicit default.
+moduleErrors :: Options -> Array String
+moduleErrors opts =
+  let display name = if name == "node16" then "Node16" else "NodeNext"
+      kind = display opts.moduleKind
+      resolution = display opts.moduleResolution
+  in if nodeMode opts.moduleKind && opts.moduleResolution == "bundler" then
+       [ "TS5095: Option 'bundler' can only be used when 'module' is set to 'preserve', 'commonjs', or 'es2015' or later."
+       , "TS5109: Option 'moduleResolution' must be set to '" <> kind <> "' (or left unspecified) when option 'module' is set to '" <> kind <> "'."
+       ]
+     else if nodeMode opts.moduleResolution && not (nodeMode opts.moduleKind) then
+       ["TS5110: Option 'module' must be set to '" <> resolution <> "' when option 'moduleResolution' is set to '" <> resolution <> "'."]
+     else []

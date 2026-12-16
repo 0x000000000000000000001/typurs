@@ -1,6 +1,6 @@
 # Build and run typurs
 
-Typurs is an experimental native TypeScript compiler. Its source language is
+typurs is an experimental native TypeScript compiler. Its source language is
 PureScript. The release executable can read, check and emit a small TypeScript
 project on its own. Only the development tools invoke Microsoft's compiler.
 
@@ -58,7 +58,9 @@ examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type '
 | `make test` | Type check, release binary, CLI and checker regressions, project discovery, parallel output, modules, declarations, maps, native scanner tests |
 | `make compare` | Build pinned TypeScript 7, compare diagnostics and runtime results, and consume the generated declarations in TypeScript |
 | `node tools/corpus.mjs 4923 4 > tools/.cache/corpus.json` | Check all eligible upstream probes with four test workers after `make compare`. Any difference sets exit status 1. |
-| `make showcase` | Run the invoice, reference tests and live comparisons on TypeScript's enum modules and two synthetic workloads |
+| `node tools/credo-web.mjs` | Compile and run two real web modules with both compilers. Requires the adjacent `purescript-credo` checkout and its installed packages. |
+| `node tools/credo-project.mjs` | Compare the full adjacent project with its original config. Exit status 1 reports a difference. |
+| `make showcase` | Run the invoice, reference tests and live comparisons on TypeScript's enum modules and three synthetic workloads |
 | `make bench` | Run the reference checks, then time the default generated input |
 
 Tests use Node 22 or newer. Comparison requires Go 1.27 and Microsoft's
@@ -75,13 +77,21 @@ and [measurements](bench/RESULTS.md).
 - The [resolver](src/Typurs/ModuleResolution.purs) looks up relative ESM
   imports, package declarations in `node_modules`, `types`, `typings`,
   `main`, some conditional and wildcard `exports`, and scoped `@types`.
-  Resolution is incomplete for NodeNext, `typesVersions`, package `imports`,
-  custom conditions and CommonJS.
+  Node16 and NodeNext modes use package scope, import and require conditions,
+  package self-references and selected `imports` mappings. Namespace imports,
+  named re-exports, star exports and inline import types are supported.
+  Custom conditions, `typesVersions` and CommonJS support remain incomplete.
+  CommonJS JavaScript emission reports an explicit diagnostic.
 - The parser handles typed declarations, objects, arrays, functions,
   templates, branches, labelled loops, switches, try/catch/finally, classes,
   interfaces and enums. The checker supports structural types, unions, some
   intersections, generic inference, constraints, dependent defaults, narrowing,
-  index and call signatures, basic `keyof` and indexed access types.
+  index and call signatures, overload selection, `keyof`, `typeof` queries,
+  indexed access types and a subset of utility types. The parser and checker
+  also cover async functions, promises, optional chains, destructuring,
+  spreads, fixed-length tuples, const assertions, class access modifiers
+  and accessors, including ECMAScript private names. Promise inference,
+  optional chaining and readonly checks still have gaps.
 - The [enum evaluator](src/Typurs/Parser/EnumConstant.purs) folds earlier
   members of the same enum, arithmetic, shifts, bit masks, strings and
   templates. Folded string concatenations have a limit of 1,048,576 UTF-16
@@ -91,11 +101,14 @@ and [measurements](bench/RESULTS.md).
   type-only imports and emits enum initializers. It can write declaration
   files and external source maps. Generated enum scaffolding maps to the
   beginning of the declaration.
-- The standard library and regular-expression checks are partial. Cyclic
-  module graphs, project references, incremental builds, JSX, decorators, namespaces,
-  full ambient declaration merging and older JavaScript targets are outside
-  the current implementation. Some valid programs are rejected and some
-  invalid programs pass. Keep checking production code with TypeScript.
+- Declaration-only dependency cycles get a second pass using the first
+  pass's exported names. Cycles involving executable source still produce
+  TS90003. The standard library, including the fetch API, and regular
+  expression checks are partial. Other gaps include project references,
+  incremental builds, JSX, decorators, namespaces, conditional and mapped
+  types, full ambient declaration merging and older JavaScript targets.
+  Some valid programs are rejected and some invalid programs pass.
+  Keep checking production code with TypeScript.
 
 ## Source guide
 

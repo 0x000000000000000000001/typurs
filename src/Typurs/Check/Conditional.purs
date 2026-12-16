@@ -1,0 +1,122 @@
+module Typurs.Check.Conditional (reduce, replaceInferences, pending) where
+
+import Prelude
+import Data.Array as A
+import Data.Foldable (foldl)
+import Data.Map as Map
+import Data.Maybe (Maybe(..), fromMaybe)
+import Typurs.Check.TypeModel
+import Typurs.Check.Template as Template
+import Typurs.Syntax (Type(..))
+
+-- An unresolved check remains symbolic until the caller instantiates it.
+-- In particular, a constraint is not the eventual choice of the caller.
+pending :: Definitions -> Type -> Boolean
+pending defs = case _ of
+  TNamed _ n args -> case Map.lookup n defs of
+    Just (Parameter _) -> true
+    _ -> A.any (pending defs <<< _.ty) args
+  TConditional _ _ _ _ _ -> true
+  TMapped _ -> true
+  TKeyOf _ -> true
+  TIndexed _ _ _ -> true
+  TArray t -> pending defs t
+  TReadonlyArray t -> pending defs t
+  TSlot _ _ _ _ t -> pending defs t
+  TTuple _ ts -> A.any (pending defs) ts
+  TUnion ts -> A.any (pending defs) ts
+  TIntersection ts -> A.any (pending defs) ts
+  _ -> false
+
+-- Replace the infer declarations, not other references with the same
+-- spelling. A nested conditional introduces an independent set of binders.
+replaceInferences :: (Int -> String -> Type -> Type) -> Type -> Type
+replaceInferences f = go
+  where
+  go = case _ of
+    TInference at n bound -> f at n bound
+    TNamed at n args -> TNamed at n (map (\p -> p { ty = go p.ty }) args)
+    TArray t -> TArray (go t)
+    TReadonlyArray t -> TReadonlyArray (go t)
+    TTemplate h ps -> TTemplate h (map (\p -> p { ty = go p.ty }) ps)
+    TSlot at n o r t -> TSlot at n o r (go t)
+    TTuple ro ts -> TTuple ro (map go ts)
+    TUnion ts -> TUnion (map go ts)
+    TIntersection ts -> TIntersection (map go ts)
+    TObject fs -> TObject (map (mapField go) fs)
+    TFunction ns ps ret -> TFunction ns (map (\p -> p { ty = go p.ty }) ps) (go ret)
+    t -> t
+
+-- Gather candidates, then check the instantiated pattern using the ordinary
+-- relation. A matching field alone cannot satisfy unrelated requirements.
+inferPattern :: (Type -> Type) -> Type -> Type -> Substitution
+inferPattern expand pattern actual = go 0 pattern actual Map.empty
+  where
+  go depth pat src table
+    | depth > 64 = table
+    | otherwise =
+        let collect = go (depth + 1)
+            pairs ps vs = foldl (\m step -> step m) table (A.zipWith collect ps vs)
+            remember name t = Map.insert name (case Map.lookup name table of
+              Just prev -> union [prev, t]
+              _ -> t) table
+        in case pat, src of
+          TInference _ n _, _ -> remember n src
+          TTemplate h ps, TLiteral raw TString -> case Template.splitLiteral h ps (unquote raw) of
+            Just values -> pairs (map _.ty ps) (map (\v -> TLiteral (show v) TString) values)
+            _ -> table
+          TNamed _ n ps, TNamed _ m vs | n == m -> pairs (map _.ty ps) (map _.ty vs)
+          _, _ -> case expand pat, expand src of
+            TArray p, TArray a -> collect p a table
+            TReadonlyArray p, TArray a -> collect p a table
+            TReadonlyArray p, TReadonlyArray a -> collect p a table
+            TArray p, TTuple false ts -> collect p (union ts) table
+            TReadonlyArray p, TTuple _ ts -> collect p (union ts) table
+            TTuple _ ps, TTuple _ vs -> case A.findIndex restSlot ps of
+              Just pos | Just (TSlot _ _ _ _ param) <- A.index ps pos ->
+                let trailing = A.length ps - pos - 1
+                    end = A.length vs - trailing
+                    combined = A.take pos vs <> [TTuple false (A.take (end - pos) (A.drop pos vs))] <> A.drop end vs
+                    remove (TSlot _ _ _ _ inner) = inner
+                    remove other = other
+                in pairs (map remove ps) (map slotType combined)
+              _ -> pairs (map slotType ps) (map slotType vs)
+            TFunction _ ps r, TFunction _ qs t ->
+              collect r t (pairs (map _.ty ps) (map _.ty qs))
+            TObject fs, TObject gs ->
+              foldl (\m p -> case A.find (sameField p) gs of
+                Just g -> collect p.ty g.ty m
+                Nothing -> m) table fs
+            TIntersection ps, t -> foldl (\m p -> collect p t m) table ps
+            _, _ -> table
+
+reduce :: Definitions -> (Type -> Type) -> (Type -> Type -> Boolean) -> Type -> Type
+reduce defs expand compatible = case _ of
+  original@(TConditional binder test pattern yes no) ->
+    let value = expand test
+        distribute = binder /= ""
+        select t =
+          let env = if distribute then Map.singleton binder t else Map.empty
+              pat = substitute env pattern
+              captures = inferences pat
+              choices = if A.null captures then Map.empty else inferPattern expand pat t
+              pick n = fromMaybe TUnknown (Map.lookup n choices)
+              fill _ n _ = pick n
+              possible p = inferred p.constraint || compatible (pick p.name) (substitute choices p.constraint)
+              target = if A.null captures then pat else replaceInferences fill pat
+              positive _ = expand (substitute (Map.union choices env) yes)
+              negative _ = expand (substitute env no)
+              definite = case expand target of
+                TAny -> true
+                TUnknown -> true
+                _ -> false
+          in if pending defs t || pending defs (expand target) then original
+             else if isAny t && not definite then union [positive unit, negative unit]
+             else if A.all possible captures && compatible t target then positive unit
+             else negative unit
+    in case value of
+      TNever | distribute -> TNever
+      TUnion ts | distribute -> union (map (select <<< expand) ts)
+      TBoolean | distribute -> union [select (TLiteral "true" TBoolean), select (TLiteral "false" TBoolean)]
+      _ -> select value
+  t -> t

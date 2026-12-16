@@ -1,7 +1,7 @@
-module Typurs.Parser.Names (binding, reference, typeName, declaration) where
+module Typurs.Parser.Names (binding, parameter, reference, typeName, declaration) where
 
 import Prelude
-import Typurs.Parser.Cursor (Cursor, issue, name, token)
+import Typurs.Parser.Cursor (Cursor, history, issue, name, token)
 
 -- IdentifierName includes keywords in property position. Check only identifiers
 -- that introduce a binding or refer to one, never `obj.default` or `{ let: 1 }`.
@@ -48,6 +48,9 @@ reference = name <<< strict false false
 
 binding :: Cursor -> Cursor
 binding = name <<< strict false true
+
+parameter :: Boolean -> Cursor -> Cursor
+parameter inClass c = name (if (history c).declarationFile then c else strict inClass true c)
 
 declaration :: String -> Cursor -> Cursor
 declaration storage c =

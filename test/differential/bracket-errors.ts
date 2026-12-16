@@ -1,0 +1,16 @@
+const o={x:1};
+const a = o["no"];
+const b = ({x:1})["no"];
+const c = ({})["no"];
+const d = "a"["missing"];
+const e = true["missing"];
+const f = (3)["missing"];
+declare const v: {};
+const g = v["missing"];
+const h = ({} as { a:number })["no"];
+const i = [1]["z"];
+declare const n: number;
+const aa = n["foo"];
+declare const k: "foo";
+const bb = n[k];
+const dd = o[true];

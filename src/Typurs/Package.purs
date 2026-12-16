@@ -1,4 +1,4 @@
-module Typurs.Package (Package, readPackage) where
+module Typurs.Package (Mode(..), Package, readPackage) where
 
 import Prelude
 import Data.Array as A
@@ -12,25 +12,38 @@ import Typurs.Project.Config (decode)
 import Typurs.Scanner as S
 import Typurs.System as IO
 
+-- The resolution mode belongs to the importing file, not to the package
+-- being resolved. In particular, .d.cts and .d.mts can follow different
+-- dependency graphs inside the same package.
+data Mode = Bundler | NodeImport | NodeRequire
+derive instance eqMode :: Eq Mode
+
 -- Nothing allows legacy lookup. Just [] means the exports map hides the path.
-type Package = { types :: String, main :: String, exports :: Maybe (Array String), esm :: Boolean }
+type Package =
+  { types :: String, main :: String, exports :: Maybe (Array String)
+  , name :: String, imports :: Array String, esm :: Boolean, present :: Boolean }
 type Entry = { key :: String, at :: Int }
 
-readPackage :: String -> String -> Effect Package
-readPackage directory subpath = do
+readPackage :: Mode -> String -> String -> Effect Package
+readPackage mode directory subpath = do
   input <- IO.readText (directory <> "/package.json")
-  if input.error /= "" then pure { types: "", main: "", exports: Nothing, esm: false }
+  if input.error /= "" then pure
+    { types: "", main: "", exports: Nothing, name: "", imports: [], esm: false, present: false }
   else do
     let s = S.scan input.text
         fields = if S.issueCode s == 0 && S.lexeme s 0 == "{" then entries s 0 else []
         field key = A.find (\e -> e.key == key) fields
         string key = fromMaybe "" (field key >>= \e -> decode (S.lexeme s e.at))
         typings = string "typings"
+        path = if subpath == "" then "." else "./" <> subpath
         exports = case field "exports" of
-          Just e | S.lexeme s e.at /= "null" -> Just (exported s e.at subpath)
+          Just e | S.lexeme s e.at /= "null" -> Just (mapped mode s e.at path)
           _ -> Nothing
+        imports = case field "imports" of
+          Just e | U.take 1 subpath == "#" -> mapped mode s e.at subpath
+          _ -> []
     pure { types: if typings == "" then string "types" else typings, main: string "main"
-         , exports, esm: string "type" == "module" }
+         , name: string "name", exports, imports, esm: string "type" == "module", present: true }
 
 -- Inspect only direct children, with the project scanner and JSON string
 -- decoder. Metadata such as scripts and dependencies can be arbitrarily
@@ -64,10 +77,11 @@ entries s start = loop (start + 1) Nil
 
 -- More specific subpath patterns win regardless of object order. Within a
 -- condition object, however, eligible properties are tried in source order.
-exported :: S.Stream -> Int -> String -> Array String
-exported s at subpath =
+mapped :: Mode -> S.Stream -> Int -> String -> Array String
+mapped mode s at path =
   let fields = if S.lexeme s at == "{" then entries s at else []
-      path = if subpath == "" then "." else "./" <> subpath
+      internal = U.take 1 path == "#"
+      resolve = targets mode internal s 0
       pattern e = case split (Pattern "*") e.key of
         [before, after]
           | U.startsWith (Pattern before) path && U.endsWith (Pattern after) path &&
@@ -76,26 +90,32 @@ exported s at subpath =
                    , match: U.dropRight (U.length after) (U.drop (U.length before) path) }
         _ -> Nothing
       priority a b = compare b.prefix a.prefix <> compare b.size a.size
-  in if not (A.any (\e -> U.take 1 e.key == ".") fields) then
-       if subpath == "" then targets s 0 "" at else []
+  in if not internal && not (A.any (\e -> U.take 1 e.key == ".") fields) then
+       if path == "." then resolve "" at else []
      else case A.find (\e -> e.key == path) fields of
-       Just e -> targets s 0 "" e.at
+       Just e -> resolve "" e.at
        Nothing -> case A.head (A.sortBy priority (A.mapMaybe pattern fields)) of
          Nothing -> []
-         Just e -> targets s 0 e.match e.at
+         Just e -> resolve e.match e.at
 
-targets :: S.Stream -> Int -> String -> Int -> Array String
-targets s depth wildcard at
+targets :: Mode -> Boolean -> S.Stream -> Int -> String -> Int -> Array String
+targets mode internal s depth wildcard at
   | depth >= 64 = []
   | otherwise = case S.lexeme s at of
       "[" -> A.concatMap descend (entries s at)
-      "{" -> A.concatMap descend (A.filter (\e -> A.elem e.key ["types", "import", "default"]) (entries s at))
+      "{" -> A.concatMap descend (A.filter (active <<< _.key) (entries s at))
       raw -> case decode raw of
-        Just path | U.take 2 path == "./" ->
-          let relative = replaceAll (Pattern "*") (Replacement wildcard) (U.drop 2 path)
+        Just path ->
+          let local = U.take 2 path == "./"
+              target = replaceAll (Pattern "*") (Replacement wildcard) path
+              relative = if local then U.drop 2 target else target
               invalid part = part == ".." || part == "." || part == "node_modules" || part == ""
-          in if U.contains (Pattern "\\") relative || A.any invalid (split (Pattern "/") relative)
-             then [] else [relative]
+          in if (not local && not internal) || U.contains (Pattern "\\") relative ||
+                A.any invalid (split (Pattern "/") relative)
+             then [] else [target]
         _ -> []
   where
-  descend e = targets s (depth + 1) wildcard e.at
+  active key = key == "types" || key == "default" ||
+    (key == "node" && mode /= Bundler) ||
+    (key == "import" && mode /= NodeRequire) || (key == "require" && mode == NodeRequire)
+  descend e = targets mode internal s (depth + 1) wildcard e.at

@@ -1,10 +1,13 @@
 module Typurs.Check.Library
-  ( global, reference, definition, isLibrary, owner, member, restType, isPredicate, hasOverloads ) where
+  ( global, reference, definition, isLibrary, owner, member, restType, isPredicate, isEnumeration, hasOverloads ) where
 
 import Prelude
 import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
+import Typurs.Check.Async as Async
+import Typurs.Check.Standard as Standard
+import Typurs.Check.Web as Web
 import Typurs.Syntax (typeParam, FieldKind(..), Field, Param, Type(..))
 
 -- Signatures for the built-in subset. Negative source positions distinguish
@@ -17,8 +20,8 @@ isLibrary (TNamed at _ _) = at == -2
 isLibrary _ = false
 
 owner :: String -> Boolean
-owner name = A.elem name ["Math", "Console", "RegExp", "ErrorOptions"] ||
-  errorClass name || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
+owner name = A.elem name ["ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
+  errorClass name || A.elem name Standard.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
 errorClass name = A.elem name
@@ -31,13 +34,16 @@ field kind name ty optional = { at: -1, numeric: false, kind, name, ty, optional
 -- its public name. Structural checks expand the instance members on demand.
 definition :: String -> Type
 definition name
+  | name == "ObjectConstructor" = objectConstructor
+  | name == "PromiseConstructor" = Async.constructor
   | name == "ErrorOptions" = TObject [field NamedKey "cause" TUnknown true]
   | errorClass name = TObject
       [ field NamedKey "name" TString false, field NamedKey "message" TString false
       , field NamedKey "stack" TString true, field NamedKey "cause" TUnknown true ]
   | CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name) =
       errorValue (CU.dropRight 11 name)
-  | otherwise = reference name
+  | A.elem name Standard.names = Standard.definition name
+  | otherwise = Web.definition name
 
 errorValue :: String -> Type
 errorValue name =
@@ -50,15 +56,52 @@ errorValue name =
        ([ field ClassKey "" signature false, field CallKey "" signature false
         , field NamedKey "prototype" instanceType false ] <> methods)
 
+-- Preserve method signatures when accessed by an alias or a string key.
+-- Enumeration has a generic dictionary/array-like overload and a fallback
+-- for other non-null values. Assign combines up to three sources.
+objectConstructor :: Type
+objectConstructor =
+  let method name ty = field MethodKey name ty false
+      plain = TObject []
+      input t = param "o" t
+      one t result = TFunction [] [input t] result
+      generic name = TNamed (-1) name []
+      variable = generic "T"
+      dictionary t = TObject [field (IndexKey false TString) "s" t false]
+      arrayLike t = TObject [field NamedKey "length" TNumber false, field (IndexKey true TNumber) "n" t false]
+      enumerate result = TIntersection
+        [ TFunction [typeParam (-1) "T"] [input (TUnion [dictionary variable, arrayLike variable])] (TArray (result variable))
+        , one plain (TArray (result TAny)) ]
+      assign names =
+        let target = (typeParam (-1) "T") { constraint = plain }
+            sources = map (typeParam (-1)) names
+            args = map (\n -> param ("source" <> n) (generic n)) names
+        in TFunction (A.cons target sources) (A.cons (param "target" variable) args)
+             (TIntersection (A.cons variable (map generic names)))
+  in TObject
+       [ method "keys" (one plain (TArray TString))
+       , method "values" (enumerate identity)
+       , method "entries" (enumerate (\t -> TTuple false [TString, t]))
+       , method "assign" (TIntersection
+          [ assign ["U"], assign ["U", "V"], assign ["U", "V", "W"]
+          , TFunction [] [param "target" TNonPrimitive, restParam "sources" TAny] TAny ])
+       ]
+
+isEnumeration :: Param -> Boolean
+isEnumeration p = p.at == -1 && p.name == "o"
+
 global :: String -> Maybe Type
 global = case _ of
+  "Object" -> Just (reference "ObjectConstructor")
+  "Promise" -> Just (reference "PromiseConstructor")
   "Math" -> Just (reference "Math")
   "console" -> Just (reference "Console")
   name | errorClass name -> Just (errorValue name)
-  _ -> Nothing
+  name | Just t <- Standard.global name -> Just t
+  name -> Web.global name
 
 param :: String -> Type -> Param
-param name ty = {at: -1, name, ty, optional: false, rest: false}
+param name ty = {at: -1, name, ty, optional: false, rest: false, pattern: Nothing}
 
 restParam :: String -> Type -> Param
 restParam name ty = (param name (TArray ty)) { rest = true }
@@ -80,7 +123,7 @@ hasOverloads p result argc code firstArg =
         TNamed _ name [] -> errorClass name
         _ -> false
   in p.at == -1 &&
-     ((A.elem p.name ["predicate", "separator", "searchValue"] && code == 2345 && firstArg) ||
+     ((A.elem p.name ["predicate", "separator", "searchValue", "resolvedValue", "o"] && code == 2345 && firstArg) ||
       (p.name == "message" && choices && A.elem code [2345, 2353, 2559]))
 
 fn :: Array Type -> Array Type -> Type -> Type
@@ -95,9 +138,39 @@ maybeType :: Type -> Type
 maybeType t = TUnion [t, TUndefined]
 
 member :: Type -> String -> Maybe Type
-member receiver name = case receiver of
+member receiver name = case ownMember receiver name of
+  Just t -> Just t
+  Nothing -> inherited receiver name
+
+-- Prototype operations are shared by dot, bracket and type-level lookups.
+-- An explicitly declared property with the same spelling takes precedence.
+inherited :: Type -> String -> Maybe Type
+inherited receiver name = case receiver of
+  TNull -> Nothing
+  TUndefined -> Nothing
+  TUnknown -> Nothing
+  TVoid -> Nothing
+  _ -> case name of
+    "toString" -> Just (fn [] [] TString)
+    "toLocaleString" -> Just (fn [] [] TString)
+    "valueOf" -> Just (fn [] [] (case receiver of
+      TString -> TString
+      TBoolean -> TBoolean
+      TNumber -> TNumber
+      TSymbol -> TSymbol
+      _ -> TNonPrimitive))
+    "isPrototypeOf" -> Just (fn [TNonPrimitive] [] TBoolean)
+    method | method == "hasOwnProperty" || method == "propertyIsEnumerable" ->
+      Just (fn [TUnion [TString, TNumber, TSymbol]] [] TBoolean)
+    _ -> Nothing
+
+ownMember :: Type -> String -> Maybe Type
+ownMember receiver name = case receiver of
+  TNamed _ kind [t] | Async.recognized kind -> Async.member fresh kind t.ty name
+  TReadonlyArray t | not (A.elem name ["reverse", "sort", "push", "pop", "shift", "unshift"]) -> arrayMember t name
   TArray t -> arrayMember t name
   TString -> stringMember name
+  TTemplate _ _ -> stringMember name
   TNumber | A.elem name ["toString", "toFixed", "toExponential", "toPrecision"] -> Just (fn [] [TNumber] TString)
   TNamed _ "Math" [] -> mathMember name
   TNamed _ "Console" [] -> consoleMember name
@@ -163,6 +236,8 @@ fresh t = choose "U"
   choose name = if occurs name t then choose (name <> "_") else name
   occurs name ty = case ty of
     TNamed _ n args -> n == name || A.any (occurs name <<< _.ty) args
+    TTuple _ ts -> A.any (occurs name) ts
+    TReadonlyArray sub -> occurs name sub
     TArray sub -> occurs name sub
     TUnion ts -> A.any (occurs name) ts
     TIntersection ts -> A.any (occurs name) ts

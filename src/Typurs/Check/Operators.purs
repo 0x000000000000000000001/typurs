@@ -1,14 +1,17 @@
-module Typurs.Check.Operators (binary, unary, member, index) where
+module Typurs.Check.Operators (binary, unary, member, privateWrite, index, comparable) where
 
 import Prelude
 import Data.Array as A
+import Data.Map as Map
+import Typurs.Parser.Enum (decimal, parseNumber)
 import Data.Maybe (Maybe(..), isJust)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
+import Typurs.Check.ClassShape (abstractNames)
 import Typurs.Check.Relation (assignable, intersect)
-import Typurs.Check.Scope (Typed, invalid, ok)
+import Typurs.Check.Scope (Context, Typed, invalid, ok)
 import Typurs.Check.Types
-import Typurs.Syntax (Expr(..), Type(..))
+import Typurs.Syntax (FieldKind(..), Expr(..), Type(..))
 
 unary :: Definitions -> String -> Type -> Type
 unary defs op operand = case op of
@@ -29,6 +32,22 @@ unary defs op operand = case op of
     TLiteral n TNumber -> TLiteral ("-" <> n) TNumber
     _ -> TNumber
   _ -> TNumber
+
+-- Equality and case labels need an overlapping pair, even when neither
+-- complete union can be assigned to the other. Preserve literal constraints
+-- and nominal enum members while looking through aliases.
+comparable :: Definitions -> Type -> Type -> Boolean
+comparable defs x y =
+  let members t = case apparent defs t of
+        TUnion ts -> ts
+        other -> [other]
+      normalize t = case t of
+        TLiteral raw TNumber | Just n <- parseNumber raw -> TLiteral (decimal n) TNumber
+        TNamed _ name _ | Just (Parameter TInfer) <- Map.lookup name defs -> TUnknown
+        _ -> t
+      overlap a b = assignable defs a b || assignable defs b a
+      ys = map normalize (members y)
+  in A.any (\a -> A.any (overlap (normalize a)) ys) (members x)
 
 binary :: Definitions -> String -> Expr -> Type -> Expr -> Type -> Typed
 binary defs op a x b y =
@@ -57,28 +76,52 @@ binary defs op a x b y =
         TUnion ts -> ok (union (A.snoc (A.filter present ts) y))
         _ -> ok (if present left then x else y)
     _ | A.elem op ["==", "===", "!=", "!=="] ->
-        let precise = case x, y of
+        let nullish t = case apparent defs t of
+              TNull -> true
+              TUndefined -> true
+              _ -> false
+            narrowPair = case x, y of
               TEnumMember aName _ _ _, TEnumMember bName _ _ _ -> aName == bName
-              TEnumMember _ _ _ _, _ -> true
-              _, TEnumMember _ _ _ _ -> true
+              TLiteral _ _, TLiteral _ _ -> true
+              TNamed _ _ _, _ -> true
+              _, TNamed _ _ _ -> true
+              TUnion _, _ -> true
+              _, TUnion _ -> true
               _, _ -> false
-            lhs = if precise then x else left
-            rhs = if precise then y else right
-            pair = "'" <> render lhs <> "' and '" <> render rhs <> "'"
-        in if assignable defs lhs rhs || assignable defs rhs lhs ||
-              A.elem (render lhs) ["null", "undefined"] || A.elem (render rhs) ["null", "undefined"]
+            describe t = render (if narrowPair then t else widen t)
+            pair = "'" <> describe x <> "' and '" <> describe y <> "'"
+        in if nullish x || nullish y || comparable defs x y
            then ok TBoolean
            else { ty: TBoolean, errors: [ diagnostic (first a) 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
     _ | A.elem op ["<", ">", "<=", ">="] ->
-        if assignable defs left right || assignable defs right left then ok TBoolean else unsupported
+        let n = numeric left
+            m = numeric right
+            -- Every alternative must be numeric when the other operand is.
+            -- Other ordered types need overlap after literal widening.
+            base (TUnion ts) = union (map widen ts)
+            base t = t
+            compatible = if n || m then n && m else comparable defs (base left) (base right)
+        in if isAny left || isAny right || compatible then ok TBoolean
+           else { ty: TBoolean, errors: unsupported.errors }
     _ | op == "in" || op == "instanceof" -> ok TBoolean
     _ ->
       let lhs = if numeric left then [] else [arithmetic "left" (first a) 2362]
           rhs = if numeric right then [] else [arithmetic "right" (first b) 2363]
       in { ty: TNumber, errors: lhs <> rhs }
 
-member :: Definitions -> Boolean -> Int -> Expr -> Type -> String -> Typed
-member defs strict at obj root name =
+privateWrite :: Context -> Expr -> Int -> String -> Typed -> Typed
+privateWrite env obj at name result =
+  let initializing owner = case obj of
+        Identifier _ "this" -> env.constructorFn == env.fn && owner == env.className
+        _ -> false
+  in if not (A.null result.errors) then result else case A.find (\m -> m.name == name) env.privateNames of
+    Just m | m.method -> invalid (diagnostic at 2803 ("Cannot assign to private method '" <> name <> "'. Private methods are not writable."))
+    Just m | m.getter || m.readonly && not (initializing m.owner) ->
+      invalid (diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property."))
+    _ -> result
+
+member :: Context -> Boolean -> Int -> Expr -> Type -> String -> Typed
+member env strict at obj root name =
   let receiver = apparent defs root
       label = case obj of
         Identifier _ n -> "'" <> n <> "'"
@@ -97,51 +140,115 @@ member defs strict at obj root name =
            else if hasUndefined then problem 18048 " is possibly 'undefined'."
            else access 0 root
   in case receiver of
+    _ | Identifier _ "super" <- obj, TNamed _ owner _ <- root,
+        Just binding <- Map.lookup owner env.values, A.elem name (abstractNames binding.ty) ->
+      invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
     TUnion ts -> nullish ts
-    TUnknown -> problem 18046 " is of type 'unknown'."
+    TUnknown ->
+      let unknown = problem 18046 " is of type 'unknown'."
+      in if privateId then unknown { errors = unknown.errors <> (access 0 TAny).errors } else unknown
     TNull -> problem 18047 " is possibly 'null'."
     TUndefined -> problem 18048 " is possibly 'undefined'."
     _ -> access 0 root
   where
+  defs = env.defs
+  privateId = CU.take 1 name == "#"
+  -- A field must be both present on the receiver and in lexical scope.
+  -- In particular, a subclass can add a second private slot of its own.
+  privateAccess fs =
+    let matches f = f.name == name && privateField f
+        visible f = case f.kind, A.find (\m -> m.name == name) env.privateNames of
+          ClassProperty owner _ _, Just m -> owner == m.owner
+          _, _ -> false
+    in case A.find (\f -> matches f && visible f) fs of
+      Just f -> ok (optional f.optional f.ty)
+      Nothing -> case A.find matches fs of
+        Just { kind: ClassProperty owner _ _ }
+          | A.any (\m -> m.name == name && m.owner == owner) env.privateNames ->
+              invalid (diagnostic at 18014 ("The property '" <> name <> "' cannot be accessed on type '" <> render root <> "' within this class because it is shadowed by another private identifier with the same spelling."))
+          | otherwise -> invalid (diagnostic at 18013 ("Property '" <> name <> "' is not accessible outside class '" <> owner <> "' because it has a private identifier."))
+        _ -> error
+  inherited owner = case Map.lookup "this" env.values of
+    Just binding | env.className /= "" -> case apparent defs binding.ty of
+      TObject fs -> A.any (\f -> case f.kind of
+        ClassProperty base _ _ -> base == owner
+        _ -> false) fs
+      _ -> false
+    _ -> false
   error = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> render root <> "'."))
   access depth ty
     | depth > 64 = error
     | otherwise = case widen (apparent defs ty) of
+        TAny | privateId && env.className == "" -> invalid (diagnostic at 18016 "Private identifiers are not allowed outside class bodies.")
+        TAny | privateId && not (A.any (\m -> m.name == name) env.privateNames) -> error
         TAny -> ok TAny
         TInfer -> ok TAny
+        TNever | privateId -> error
         TNever -> ok TNever
-        TObject fs -> case propertyField defs name fs of
-          Just field -> ok (optional (field.optional || strict && not (isNamed field)) field.ty)
-          Nothing | name == "toString" -> ok (TFunction [] [] TString)
-          Nothing -> error
+        TTuple _ ts | name == "length" -> ok (tupleLength ts)
+        TTuple ro ts -> access (depth + 1) (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
+        TObject fs | privateId -> privateAccess fs
+        object@(TObject fs) -> case readField name fs of
+          Just {kind: ClassProperty owner "private" _} | env.className /= owner ->
+            invalid (diagnostic at 2341 ("Property '" <> name <> "' is private and only accessible within class '" <> owner <> "'."))
+          Just {kind: ClassProperty owner "protected" _} | env.className /= owner && not (inherited owner) ->
+            invalid (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> owner <> "' and its subclasses."))
+          Just field -> ok (optional field.optional field.ty)
+          Nothing | Just t <- Library.member object name -> ok t
+          Nothing -> case indexField (resolve defs) (TLiteral (show name) TString) fs of
+            Just field -> ok (optional strict field.ty)
+            Nothing -> error
         TUnion ts ->
           let results = map (access (depth + 1)) ts
-          in if A.any (\t -> not (A.null t.errors)) results then error
-             else ok (union (map _.ty results))
+              errors = A.concatMap _.errors results
+          in case A.head errors of
+            Nothing -> ok (union (map _.ty results))
+            Just d | privateId && A.length errors == A.length results && A.all (\e -> e.message == d.message) errors -> invalid d
+            _ -> error
         TIntersection ts -> case intersect defs ts of
           TObject fs -> access (depth + 1) (TObject fs)
           _ -> error
         receiver -> case Library.member receiver name of
           Just builtin -> ok builtin
-          Nothing | name == "toString" -> ok (TFunction [] [] TString)
           Nothing -> error
 
-index :: Definitions -> Boolean -> Int -> Expr -> Type -> Type -> Typed
-index defs strict at key obj ty = case widen (apparent defs obj) of
+index :: Context -> Boolean -> Int -> Expr -> Expr -> Type -> Type -> Typed
+index env strict at receiver key obj ty = case widen (apparent defs obj) of
   TAny -> ok TAny
+  TUnknown -> unavailable
+  TNull -> unavailable
+  TUndefined -> unavailable
+  TUnion parts | A.any nullish parts -> unavailable
+  TTuple _ _ | Unary _ "-" (Literal _ _ TNumber) <- key ->
+    { ty: TUndefined, errors: [diagnostic (first key) 2514 "A tuple type cannot be indexed with a negative value."] }
+  TTuple _ ts | Just i <- tuplePosition (apparent defs ty) -> case tupleAt strict ts i of
+    Just t -> ok t
+    Nothing -> { ty: TUndefined, errors: [diagnostic (first key) 2493 ("Tuple type '" <> render obj <> "' of length '" <>
+      show (A.length ts) <> "' has no element at index '" <> show i <> "'.")] }
+  TTuple _ ts | numericKey -> ok (optional strict (tupleElement ts))
+  TReadonlyArray t -> atNumber t
   TArray t -> atNumber t
   TString -> atNumber TString
   TObject fs | isJust (enumName fs) && A.any numericMember fs && numericKey -> ok (optional strict TString)
   _ | isKeyOf defs obj ty -> ok (TIndexed (first key) obj ty)
   base | Just t <- project (resolve defs) base (apparent defs ty) -> ok (optional (strict && unchecked base (apparent defs ty)) t)
+  _ | ObjectLit _ _ <- receiver, TLiteral raw _ <- ty ->
+    invalid (diagnostic at 2339 ("Property '" <> unquote raw <> "' does not exist on type '" <> render obj <> "'."))
   _ | not (validKey (apparent defs ty)) ->
     invalid (diagnostic (first key) 2538 ("Type '" <> render ty <> "' cannot be used as an index type."))
   _ -> invalid (diagnostic at 7053 ("Element implicitly has an 'any' type because expression of type '" <> render (widen ty) <> "' can't be used to index type '" <> render obj <> "'."))
   where
+  nullish t = case resolve defs t of
+    TNull -> true
+    TUndefined -> true
+    _ -> false
+  defs = env.defs
+  unavailable = member env strict at receiver obj ""
   unchecked base k = case base, k of
     _, TUnion keys -> A.any (unchecked base) keys
     TUnion parts, _ -> A.any (\p -> unchecked (resolve defs p) k) parts
     TObject fs, TLiteral raw _ -> not (isJust (fieldNamed (unquote raw) fs))
+      && isJust (indexField (resolve defs) k fs)
     TObject _, _ -> true
     _, _ -> false
   numericMember f = case f.ty of
@@ -154,5 +261,5 @@ index defs strict at key obj ty = case widen (apparent defs obj) of
     _ -> assignable defs ty TNumber
   atNumber t = case ty of
     _ | numericKey -> ok (optional strict t)
-    TLiteral value TString -> member defs strict (first key) key obj (unquote value)
+    TLiteral value TString | Just method <- Library.member (widen (apparent defs obj)) (unquote value) -> ok method
     _ -> invalid (diagnostic (first key) 7015 "Element implicitly has an 'any' type because index expression is not of type 'number'.")

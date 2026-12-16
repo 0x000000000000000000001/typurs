@@ -1,0 +1,16 @@
+declare var anyPair: <X, Y>(x: X, y: Y) => void;
+declare var subPair: <T, U extends T>(x: T, y: U) => void;
+declare var pickLeft: <A, B>(x: A, y: B) => A;
+declare var pickRight: <A, B>(x: A, y: B) => B;
+declare var identity: { <T>(x: T): T };
+declare var arrayResult: { <S>(): S[] };
+declare var nested: <X>(v: X) => <Y>(w: Y) => X;
+declare var inner: <A>(v: A) => <B>(w: B) => B;
+declare var flat: { <T>(x: T, ...more: T[]): void };
+declare var arrays: { <V>(x: V, ...more: V[][]): void };
+anyPair = subPair;
+pickLeft = pickRight;
+identity = arrayResult;
+nested = inner;
+flat = arrays;
+arrays = flat;

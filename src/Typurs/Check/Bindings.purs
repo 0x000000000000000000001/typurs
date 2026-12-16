@@ -1,6 +1,6 @@
 module Typurs.Check.Bindings
   ( variableTypeErrors, ambientErrors, valueConflict, forInErrors, functionScoped
-  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, mergeParameters ) where
+  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, mergeParameters, sameDeclarationType ) where
 
 import Prelude
 import Data.Array as A
@@ -25,7 +25,7 @@ valueConflict prev prior at kind name = case unit of
     | prior == "class" && callable kind -> overload prev at
     | kind == "class" && callable prior -> overload at prev
     | prior == "ambient-class" && callable kind || kind == "ambient-class" && callable prior -> []
-    | prior == "let" || prior == "const" || prior == "ambient" ->
+    | prior == "ambient-let" || prior == "let" || prior == "const" || prior == "ambient" ->
         both (\pos -> diagnostic pos 2451 ("Cannot redeclare block-scoped variable '" <> name <> "'."))
     | otherwise -> both (\pos -> duplicate pos name)
   where
@@ -67,24 +67,34 @@ propertyErrors = duplicates _.name (\_ p ->
   [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."])
 
 classMemberErrors :: Definitions -> ClassDecl -> Array Diagnostic
-classMemberErrors defs cls = duplicates key conflict cls.members <> merged
+classMemberErrors defs cls = duplicates key conflict (A.filter (inferred <<< _.indexKey) cls.members) <> merged
   where
   -- Type inference has now filled in unannotated class properties. Compare
   -- them with the interface contribution retained during prebinding.
   merged = case Map.lookup cls.name defs of
     Just (AliasBody _ old _ _ true) ->
       let field m = { at: m.at, numeric: m.numeric, name: m.name, optional: m.optional, ty: m.ty
-                    , kind: if m.method then MethodKey else NamedKey }
-          instanceMembers = A.filter (\m -> not m.isStatic && m.name /= "constructor") cls.members
+                    , kind: if m.access /= "public" then ClassProperty cls.name m.access m.readonly
+                            else if m.method then MethodKey else NamedKey }
+          instanceMembers = A.filter (\m -> not m.isStatic && inferred m.indexKey && m.name /= "constructor") cls.members
       in mergedFieldErrors defs old (TObject (map field instanceMembers))
     _ -> []
-  key m = (if m.isStatic then "static:" else "instance:") <> m.name
+  key m = (if m.access == "private-id" then "private-id:" else if m.isStatic then "static:" else "instance:") <> m.name
   conflict old member
+    | old.isStatic /= member.isStatic =
+        let problem at = diagnostic at 2804 ("Duplicate identifier '" <> member.name <> "'. Static and instance elements cannot share the same private name.")
+        in [problem old.at, problem member.at]
+    | old.accessor /= "" && member.accessor /= "" && member.accessor /= old.accessor =
+        let rank access = if access == "public" then 2 else if access == "protected" then 1 else 0
+            getter = if old.accessor == "get" then old else member
+            setter = if old.accessor == "set" then old else member
+            issue at = diagnostic at 2808 "A get accessor must be at least as accessible as the setter"
+        in if rank getter.access < rank setter.access then [issue old.at, issue member.at] else []
     | old.method && member.method =
         let problem pos = if member.name == "constructor" && not member.isStatic
               then diagnostic pos 2392 "Multiple constructor implementations are not allowed."
               else diagnostic pos 2393 "Duplicate function implementation."
-        in if cls.ambient then [] else [problem old.at, problem member.at]
+        in if cls.ambient || old.abstract && member.abstract then [] else [problem old.at, problem member.at]
     | old.method || member.method = [duplicate old.at old.name, duplicate member.at member.name]
     | otherwise = memberConflict defs false old member
 
@@ -108,11 +118,15 @@ mergedFieldErrors defs previous current =
 
 fieldConflict :: Definitions -> Boolean -> Field -> Field -> Array Diagnostic
 fieldConflict defs merged old field = case old.kind, field.kind of
+  _, _ | merged && (isPublic old /= isPublic field || isReadonly old /= isReadonly field) ->
+    let issue at = diagnostic at 2687 ("All declarations of '" <> old.name <> "' must have identical modifiers.")
+    in [issue old.at, issue field.at]
   MethodKey, MethodKey ->
     if old.optional == field.optional then []
     else [diagnostic field.at 2386 "Overload signatures must all be optional or required."]
-  NamedKey, NamedKey -> memberConflict defs merged old field
-  _, _ -> [duplicate old.at old.name, duplicate field.at field.name]
+  MethodKey, _ -> [duplicate old.at old.name, duplicate field.at field.name]
+  _, MethodKey -> [duplicate old.at old.name, duplicate field.at field.name]
+  _, _ -> memberConflict defs merged old field
 
 memberConflict :: forall r. Definitions -> Boolean ->
   { at :: Int, name :: String, ty :: Type, optional :: Boolean | r } ->
@@ -189,7 +203,11 @@ identical defs depth seen left right
             Just g -> f.optional == g.optional && same (optional f.optional f.ty) (optional g.optional g.ty)
             _ -> false
     in case normalized defs left, normalized defs right of
+      TTuple a xs, TTuple b ys -> a == b && A.length xs == A.length ys && A.all identity (A.zipWith same xs ys)
+      TReadonlyArray x, TReadonlyArray y -> same x y
       TArray x, TArray y -> same x y
+      TPredicate _ n i a x, TPredicate _ m j b y ->
+        a == b && (n == "this") == (m == "this") && i == j && same x y
       TKeyOf x, TKeyOf y -> same x y
       TIndexed _ x k, TIndexed _ y l -> same x y && same k l
       TUnion xs, TUnion ys -> members xs ys

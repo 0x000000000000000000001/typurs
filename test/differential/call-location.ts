@@ -1,0 +1,25 @@
+declare const obj: { val: number; n: any; next: () => { val: string, n: any } };
+obj.val();
+obj.next().val();
+obj
+   .val();
+obj.next()
+   .val();
+obj
+   .next()
+   .val();
+obj
+   .n<number>();
+obj.next()
+   .n<number>();
+obj["val"]();
+obj
+   ["val"]();
+obj?.val();
+obj
+   ?.val();
+obj.next().val
+   ();
+obj.next()
+  .val
+  ();

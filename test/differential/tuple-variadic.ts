@@ -1,0 +1,30 @@
+type NonEmpty<T> = [T, ...T[]];
+type Mixed = [header: string, count?: number, ...flags: boolean[]];
+type Part<T extends unknown[]> = [prefix: string, ...rest: T];
+type WithEnd = [first: number, ...items: boolean[], last: string];
+const a: NonEmpty<string> = ["ok", "yes", "also"];
+const b: NonEmpty<string> = [];
+const c: NonEmpty<number> = [1, "bad"];
+const d: Mixed = ["hello"];
+const e: Mixed = ["hello", 2, true, false];
+const f: Mixed = ["hello", "wrong"];
+const g: Part<[number, boolean]> = ["hello", 1, false];
+const h: Part<[number, boolean]> = ["hello", "bad", true];
+const i: WithEnd = [1,"yes"];
+const j: WithEnd = [1,false,"yes"];
+const k: WithEnd = [1,"bad","yes"];
+declare const tuple: Mixed;
+const s0: string = tuple[0];
+const n1: number = tuple[1];
+const k1: boolean = tuple[100];
+const length: number = tuple.length;
+const exact: 2 = tuple.length;
+declare const fixed: [name:string, age?:number];
+const size: 1|2 = fixed.length;
+const value: boolean = fixed[1];
+const x: NonEmpty<number>[number] = "bad";
+function read(items: NonEmpty<string>) {
+ const [head, ...rest] = items;
+ const check: string = head;
+ const ok: string[] = rest;
+}

@@ -31,9 +31,16 @@ test: typecheck build
 	node test/parallel.mjs
 	node test/declarations.mjs
 	node test/modules.mjs
+	node test/module-index.mjs
+	node test/stars.mjs
 	node test/packages.mjs
+	node test/node.mjs
 	node test/generics.mjs
 	node test/indexed.mjs
+	node test/predicates.mjs
+	node test/type-functions.mjs
+	node test/namespaces.mjs
+	node test/abstract.mjs
 	node test/control-flow.mjs
 	$(PURUST) --spago-test --output output/test --dev --main ScannerTest -o bin/scanner-test.new
 	mv bin/scanner-test.new bin/scanner-test
@@ -53,9 +60,16 @@ compare: build reference
 	node test/checker.mjs tools/.cache/tsc
 	node test/declarations.mjs tools/.cache/tsc
 	node test/modules.mjs tools/.cache/tsc
+	node test/module-index.mjs tools/.cache/tsc
+	node test/stars.mjs tools/.cache/tsc
 	node test/packages.mjs tools/.cache/tsc
+	node test/node.mjs tools/.cache/tsc
 	node test/generics.mjs tools/.cache/tsc
 	node test/indexed.mjs tools/.cache/tsc
+	node test/predicates.mjs tools/.cache/tsc
+	node test/type-functions.mjs tools/.cache/tsc
+	node test/namespaces.mjs tools/.cache/tsc
+	node test/abstract.mjs tools/.cache/tsc
 	node test/control-flow.mjs tools/.cache/tsc
 	node test/regexp.mjs tools/.cache/tsc
 	node test/sourcemap.mjs tools/.cache/tsc

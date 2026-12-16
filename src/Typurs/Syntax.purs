@@ -15,6 +15,8 @@ data Type
   | TString
   | TNonPrimitive
   | TSymbol
+  | TUnique Int String
+  | TTemplate String (Array TemplatePart)
   | TNumber
   | TBoolean
   | TNull
@@ -23,30 +25,60 @@ data Type
   | TEnumMember String String String Type
   | TNamed Int String (Array TypeArg)
   | TArray Type
+  | TReadonlyArray Type
+  | TTuple Boolean (Array Type)
+  -- A tuple element with a label, optional marker or rest modifier.
+  | TSlot Int String Boolean Boolean Type
+  | TInstantiation Type (Array TypeArg)
+  | TQuery Int String (Array String)
   | TKeyOf Type
   | TIndexed Int Type Type
+  -- Substitution retains the binder for distributive conditional types.
+  | TConditional String Type Type Type Type
+  | TInference Int String Type
+  | TMapped Mapped
   | TUnion (Array Type)
   | TIntersection (Array Type)
   | TObject (Array Field)
+  -- Only a signature result can name a predicate. Keep the parameter
+  -- position for calls through aliases with different parameter names.
+  -- A missing target represents a bare truth assertion (asserts x).
+  | TPredicate Int String Int Boolean Type
   | TFunction (Array TypeParam) (Array Param) Type
 
 -- Keep source positions even for primitive type arguments. This lets a
 -- constraint failure point directly at the offending argument.
+-- Modifier spellings distinguish addition, removal and preservation.
+type Mapped =
+  { at :: Int, name :: String, keys :: Type, rename :: Type, renameAt :: Int, value :: Type
+  , readonly :: String, optional :: String }
+
+type TemplatePart = { ty :: Type, tail :: String }
+
 type TypeArg = { at :: Int, ty :: Type }
 type TypeParam =
   { name :: String, at :: Int, constraint :: Type, defaultType :: Type
-  , constraintAt :: Int, defaultAt :: Int }
+  , modifier :: String, constraintAt :: Int, defaultAt :: Int }
 
 typeParam :: Int -> String -> TypeParam
 typeParam at name =
-  { at, name, constraint: TInfer, defaultType: TInfer, constraintAt: at, defaultAt: at }
+  { at, name, constraint: TInfer, defaultType: TInfer, modifier: "", constraintAt: at, defaultAt: at }
 
 -- Keep structural signatures separate from ordinary properties. Even a
 -- quoted property can have an arbitrary spelling, including the empty string.
-data FieldKind = NamedKey | MethodKey | IndexKey Type | CallKey | ConstructKey | ClassKey
+data FieldKind = ComputedKey Boolean Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ClassKey
+  | ClassProperty String String Boolean
+  | ClassConstructor String String
+  -- Constructor metadata follows imports and value aliases. The remaining
+  -- names must be implemented by the first concrete subclass.
+  | AbstractClass String String (Array String)
 type Field = { at :: Int, numeric :: Boolean, kind :: FieldKind, name :: String, ty :: Type, optional :: Boolean }
-type Param = { at :: Int, name :: String, ty :: Type, optional :: Boolean, rest :: Boolean }
+type Param = { at :: Int, name :: String, ty :: Type, optional :: Boolean, rest :: Boolean, pattern :: Maybe Expr }
 type Property = { at :: Int, numeric :: Boolean, name :: String, value :: Expr }
+
+-- A zero position denotes an inferred return type. Concise arrows have
+-- an implicit return whose expression is also the diagnostic location.
+type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean }
 
 -- Literals carry their raw source spelling and widened type.
 data Expr
@@ -54,7 +86,12 @@ data Expr
   | Identifier Int String
   | Template Int (Array Expr)
   | ObjectLit Int (Array Property)
+  | Spread Int Expr
   | ArrayLit Int (Array Expr)
+  -- Optional guards its immediate receiver. Chain encloses all subsequent
+  -- postfix operations up to the end of the chain; parentheses close it.
+  | Optional Expr
+  | Chain Int Boolean Expr
   | Member Int Expr String
   | Index Int Expr Expr
   | New Int Expr (Array TypeArg) (Array Expr)
@@ -62,18 +99,20 @@ data Expr
   | Unary Int String Expr
   | Binary Int String Expr Expr
   | Conditional Int Expr Expr Expr
-  | Arrow Int (Array TypeParam) (Array Param) Type Int (Array Stmt)
+  | Arrow Int (Array TypeParam) (Array Param) Type ReturnSpec (Array Stmt)
   | Cast Int Expr Type
   | Satisfies Int Expr Type
   | Missing Int
 
 type ClassDecl =
   { at :: Int, name :: String, params :: Array TypeParam, parent :: Type
-  , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean
+  , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean, abstract :: Boolean
   }
 
 type ClassMember =
   { at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
+  , access :: String, readonly :: Boolean, accessor :: String
+  , abstract :: Boolean, override :: Boolean, indexKey :: Type
   , definite :: Boolean, method :: Boolean, ty :: Type, value :: Expr
   }
 
@@ -83,12 +122,13 @@ type CaseClause = { test :: Expr, body :: Array Stmt }
 type CatchClause = { at :: Int, name :: String, ty :: Type, typeAt :: Int, init :: Expr, body :: Array Stmt }
 
 -- Var token, storage class, name, declared type, initializer.
--- Function token, name, type parameters, parameters, return type, return annotation token (0 for inferred), body.
+-- Function token, name, type parameters, parameters, return type, return metadata, body.
 -- The final Alias flag identifies interfaces, which support declaration merging.
 data Stmt
   = Var Int String String Type Expr
+  | Destructure String Expr Type Expr
   | Class ClassDecl
-  | Function Int String (Array TypeParam) (Array Param) Type Int (Array Stmt)
+  | Function Int String (Array TypeParam) (Array Param) Type ReturnSpec (Array Stmt)
   | Alias Int String (Array TypeParam) Type Boolean
   | Return Int Expr
   | Expression Expr

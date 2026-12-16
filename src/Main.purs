@@ -7,7 +7,7 @@ import Data.Foldable (for_, any, foldM)
 import Data.String.CodeUnits as CU
 import Data.Traversable (traverse)
 import Effect (Effect)
-import Typurs.Options (Options, options, help)
+import Typurs.Options (Options, options, help, moduleErrors)
 import Typurs.Project (loadProject, locate, resolvePath)
 import Typurs.SourceMap as SourceMap
 import Typurs.Compiler (compile)
@@ -37,6 +37,9 @@ project opts path = do
     { files = cfg.files
     , outDir = if opts.outDir == "" then cfg.outDir else opts.outDir
     , rootDir = if opts.rootDir == "" then cfg.rootDir else opts.rootDir
+    , moduleKind = if opts.moduleKind == "" then cfg.moduleKind else opts.moduleKind
+    , moduleResolution = if opts.moduleResolution == "" then cfg.moduleResolution else opts.moduleResolution
+    , skipLibCheck = if opts.skipLibSpecified then opts.skipLibCheck else cfg.skipLibCheck
     , noEmit = opts.noEmit || cfg.noEmit
     , noEmitOnError = opts.noEmitOnError || cfg.noEmitOnError
     , noCheck = opts.noCheck || cfg.noCheck
@@ -53,6 +56,10 @@ failUsage message = do
 
 run :: Options -> Effect Unit
 run opts = do
+  let incompatible = moduleErrors opts
+  unless (A.null incompatible) do
+    for_ incompatible (IO.stderr <<< ("error " <> _))
+    IO.exitStatus (if opts.noEmitOnError then 1 else 2)
   when (opts.emitDeclarationOnly && not opts.declaration) do
     IO.stderr "error TS5069: Option 'emitDeclarationOnly' cannot be specified without specifying option 'declaration' or option 'composite'."
     IO.exitStatus 2
@@ -97,7 +104,7 @@ run opts = do
                  , { path: target <> ".map", text: output.json }
                  ]
         types = if opts.declaration && result.declarationError == ""
-                then [{ path: path (if mts then "d.mts" else "d.ts"), text: result.dts }]
+                then [{ path: path (if mts then "d.mts" else if CU.takeRight 4 file == ".cts" then "d.cts" else "d.ts"), text: result.dts }]
                 else []
     in js <> types
 

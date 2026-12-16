@@ -8,6 +8,7 @@ import Data.List as L
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (toLower)
 import Data.String.CodeUnits as U
+import Typurs.Options (validModule, validResolution)
 import Typurs.Scanner as S
 
 type Config =
@@ -15,6 +16,7 @@ type Config =
   , bases :: Array String, specified :: Array String
   , hasFiles :: Boolean, hasInclude :: Boolean
   , outDir :: String, rootDir :: String
+  , moduleKind :: String, moduleResolution :: String, skipLibCheck :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
@@ -25,6 +27,7 @@ defaults =
   { files: [], include: [], exclude: []
   , hasFiles: false, hasInclude: false, bases: [], specified: []
   , outDir: "", rootDir: ""
+  , moduleKind: "", moduleResolution: "", skipLibCheck: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
@@ -99,9 +102,11 @@ option cfg key raw =
     "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
-    "skipLibCheck" | bool -> cfg
+    "skipLibCheck" | bool -> cfg { skipLibCheck = flag }
+    "experimentalDecorators" | bool -> cfg
     "pretty" | raw == "false" -> cfg
-    "module" | toLower value == "esnext" -> cfg
+    "module" | validModule (toLower value) -> cfg { moduleKind = toLower value }
+    "moduleResolution" | validResolution (toLower value) -> cfg { moduleResolution = toLower value }
     "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg
     _ | raw == "false" && A.elem key ["declarationMap", "allowJs", "checkJs", "composite", "incremental"] -> cfg
     _ -> unsupported
@@ -167,6 +172,9 @@ overlay parent child =
      , hasInclude: child.hasInclude || parent.hasInclude
      , outDir: pick "outDir" child.outDir parent.outDir
      , rootDir: pick "rootDir" child.rootDir parent.rootDir
+     , moduleKind: pick "module" child.moduleKind parent.moduleKind
+     , moduleResolution: pick "moduleResolution" child.moduleResolution parent.moduleResolution
+     , skipLibCheck: pick "skipLibCheck" child.skipLibCheck parent.skipLibCheck
      , noEmit: pick "noEmit" child.noEmit parent.noEmit
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
      , noCheck: pick "noCheck" child.noCheck parent.noCheck

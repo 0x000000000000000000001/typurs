@@ -1,0 +1,18 @@
+type State = { name: string; readonly id: number; count?: number };
+type Same<T> = { [K in keyof T]: T[K] };
+type Strong<T> = { -readonly [K in keyof T]-?: T[K] };
+type Soft<T> = { readonly [K in keyof T]?: T[K] };
+type Drop<T, P> = { [K in keyof T as K extends P ? never : K]: T[K] };
+type Flags<K extends string> = { [Key in K]: boolean };
+const a: Same<State> = {name:"name", id: 1};
+a.id = 2;
+const b: Strong<State> = {name:"name", id: 1};
+b.id = 3;
+b.count = undefined;
+const c: Soft<State> = {};
+c.name = "x";
+const d: Drop<State, "name"> = {id: 4};
+d.name;
+const e: Flags<"foo"|"bar"> = { foo: true };
+const g: Flags<"a"|"b"> = {a:"x", b:false};
+const h: { [K in string]: number } = {a:"str"};

@@ -43,6 +43,7 @@ try {
     'export enum Color { Red, Green = 3, Blue, Text = "text" }',
     'export class Box<T> { value: T; static tested = true; constructor(v: T) { this.value = v; } get() { return this.value; } }',
     'export class Child extends Box<number> {}',
+    'export class Vault { #value = 1; static #count = 0; read(): number { return this.#value; } }',
   ].join('\n'));
   put('client.mts', [
     'import { type Pair as Duo, id, count } from "./models.mjs";',
@@ -65,6 +66,8 @@ try {
   assert.match(models, /export declare const label: "typurs";/);
   assert.match(models, /export declare class Box<T>/);
   assert.match(models, /static tested: boolean;/);
+  assert.match(models, /export declare class Vault \{\s+#private;\s+read\(\): number;\s+\}/);
+  assert.doesNotMatch(models, /#value|#count/);
   assert.match(models, /get\(\): T;/);
   assert.match(models, /export declare enum Color .*Blue = 4/);
   assert.match(read('types/global.d.ts'), /declare const initial: Entry;/);
@@ -91,10 +94,11 @@ try {
 
   // Check generated APIs again without access to the implementations.
   const source = [
-    'import { read, id, type Pair, Color, label, twice, Child } from "./types/models.mjs";',
+    'import { read, id, type Pair, Color, label, twice, Child, Vault } from "./types/models.mjs";',
     'import { first } from "./types/client.mjs";',
     'const p: Pair<number> = { left: id(1), right: 2 };',
     'const n: number = twice(first(p)) + new Child(1).get();',
+    'const stored: number = new Vault().read();',
     'const text: "typurs" = label;',
     'const color: 4 = Color.Blue;',
     'const value: number = read({ name: "ok", value: 42 });',
@@ -117,7 +121,7 @@ try {
     // Use TypeScript 7 as a consumer, checking the declarations themselves
     // and both positive and negative uses. No skipLibCheck here.
     put('consumer.mts', [
-      'import {read, id, Color, label, twice, Child, type Pair, type Result} from "./types/models.mjs";',
+      'import {read, id, Color, label, twice, Child, Vault, type Pair, type Result} from "./types/models.mjs";',
       'import {first} from "./types/client.mjs";',
       'const pair: Pair<number> = {left: id(1), right: 2};',
       'const result: Result<number> = pair;',
@@ -126,6 +130,9 @@ try {
       'const c: 4 = Color.Blue;',
       'const value: number = read({name: "ok", value: 42});',
       'const entry: Entry = initial;',
+      'const stored: number = new Vault().read();',
+      '// @ts-expect-error a matching public method does not confer the private brand',
+      'const fake: Vault = { read() { return 1; } };',
       '// @ts-expect-error a private helper type must remain private',
       'import {type Internal} from "./types/models.mjs";',
       '// @ts-expect-error verify the original parameter type was preserved',

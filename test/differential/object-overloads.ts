@@ -1,0 +1,22 @@
+declare const u:unknown;
+Object.values(null);
+Object.entries(undefined);
+Object.keys(u);
+Object.values("str", true);
+Object.keys();
+Object.entries<number>({ a: true });
+Object.values<number>({ foo: "x", bar: 2 });
+Object.values<number>(["x"]);
+Object.keys<number>({x:1});
+Object.assign(null, {});
+Object.assign(u, {});
+Object.assign();
+Object.assign(123);
+Object.assign(123, {}, {}, {}, {});
+Object.assign<number, string>(null, true);
+Object.assign<number>({}, {});
+Object.entries<number, string>({});
+interface Owned { x: number }
+declare const itf: Owned;
+Object.values<number>(itf);
+const bad = Object.entries({foo:"x", bar:1})[0][1].toFixed();

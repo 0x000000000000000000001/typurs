@@ -22,5 +22,6 @@ console.log('PureScript → purust → native TypeScript compiler');
 console.log('Minimal libraries · median of 10 fresh processes');
 measure('35 generated enum modules from TypeScript, checking and emitting JS and declarations', upstream, '--bench', '10');
 measure('500 synthetic report modules, checking and JavaScript emission', generated, '20', '10', '500', '--emit');
+measure('35 linked modules with 32 interfaces each, checking only', generated, '32', '10', '35', '--chain');
 measure('20,000 generated points in one file, checking only', generated, '20000', '10');
 console.log('\nExperimental subset. See bench/RESULTS.md for compatibility and limitations.');

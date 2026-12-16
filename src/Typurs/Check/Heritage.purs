@@ -3,14 +3,16 @@ module Typurs.Check.Heritage (interfaceErrors, implementsErrors, extendsErrors) 
 import Prelude
 import Data.Array as A
 import Data.Map as Map
+import Data.Foldable (foldl)
+import Typurs.Check.Bindings (sameDeclarationType)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.ClassShape (constructSignature)
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable, fieldsOf)
-import Typurs.Check.Scope (Context, readValue)
-import Typurs.Check.Validation (typeErrors)
+import Typurs.Check.Scope (Context, parentReference)
+import Typurs.Check.Validation (typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
-import Typurs.Syntax (ClassDecl, Diagnostic, Type(..))
+import Typurs.Syntax (ClassDecl, Diagnostic, Type(..), FieldKind(..))
 
 primitive :: String -> Boolean
 primitive name = A.elem name ["any", "unknown", "never", "string", "number", "boolean", "bigint", "symbol"]
@@ -45,24 +47,59 @@ implementsErrors env ty = case ty of
 interfaceErrors :: Context -> Int -> String -> Type -> Array Diagnostic
 interfaceErrors env at name body
   | circular env.defs name body = [ diagnostic at 2310 ("Type '" <> name <> "' recursively references itself as a base type.") ]
-  | otherwise = case body of
-      TIntersection parts -> case A.unsnoc parts of
-        Just {init, last: TObject fields} ->
-          let defs = env.defs
-              conflict base f = case A.find (sameField f) (fromMaybe [] (fieldsOf defs base)) of
-                Nothing -> false
-                Just expected -> (f.optional && not expected.optional) || not (assignable defs f.ty expected.ty)
-              check base = case base of
-                TNamed pos key _
-                  | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
-                  | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
-                  | valueOnly env key -> [ asType pos key ]
-                  | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
-                  | A.any (conflict base) fields -> [ diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> render base <> "'.") ]
-                _ -> typeErrors defs base
-          in A.concatMap check init <> typeErrors defs (TObject fields)
-        _ -> typeErrors env.defs body
-      _ -> typeErrors env.defs body
+  | otherwise = local body <> case Map.lookup name defs of
+      Just (AliasBody _ merged first _ true) | first == at -> checkMerged merged
+      _ -> []
+  where
+  defs = env.defs
+  local = case _ of
+    TObject fs -> objectMemberErrors defs fs
+    TIntersection ts -> A.concatMap local ts
+    base@(TNamed pos key _)
+      | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
+      | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
+      | valueOnly env key -> [ asType pos key ]
+      | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
+    base -> typeErrors defs base
+
+  -- A reopened interface can introduce more parents or override a member
+  -- inherited by an earlier declaration. Evaluate all parents together.
+  parts (TIntersection ts) = A.concatMap parts ts
+  parts ty = [ty]
+  checkMerged merged =
+    let all = parts merged
+        own = A.concatMap (case _ of
+          TObject fs -> fs
+          _ -> []) all
+        bases = A.filter (case _ of
+          TNamed _ _ _ -> true
+          _ -> false) all
+        invalid base = diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> render base <> "'.")
+        conflict first base key = diagnostic at 2320 ("Interface '" <> name <> "' cannot simultaneously extend types '" <>
+          render first <> "' and '" <> render base <> "'.\n  Named property '" <> key <> "' of types '" <>
+          render first <> "' and '" <> render base <> "' are not identical.")
+        incompatible actual expected = (actual.optional && not expected.optional) || not (assignable defs actual.ty expected.ty)
+        add state base =
+          let fields = fromMaybe [] (fieldsOf defs base)
+              compareField acc field = case A.find (sameField field) own of
+                Just actual -> acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
+                Nothing -> case A.find (sameField field <<< _.field) state.inherited of
+                  Just other | isNamed field ->
+                    if other.field.optional == field.optional && sameDeclarationType defs other.field.ty field.ty then acc
+                    else acc { errors = A.snoc acc.errors (conflict other.base base field.name) }
+                  Just other -> case field.kind of
+                    IndexKey _ _ -> acc { bad = acc.bad || incompatible other.field field }
+                    _ -> acc
+                  Nothing -> acc { inherited = A.snoc acc.inherited { owner: state.owner, base, field } }
+              next = foldl compareField (state { bad = false }) fields
+          in next { owner = state.owner + 1, errors = if next.bad then A.snoc next.errors (invalid base) else next.errors }
+        result = foldl add { owner: 0, inherited: [], bad: false, errors: [] } bases
+        inherited = map (\v -> { owner: v.owner, field: v.field }) result.inherited
+        -- A redeclared property is one symbol for index compatibility.
+        indexed = case merged of
+          TIntersection _ -> A.nubByEq (\a b -> isNamed a && sameField a b) own
+          _ -> own
+    in result.errors <> indexSignatureErrors defs at indexed inherited
 
 -- Class heritage is a runtime expression. Its constructor may be bound to a
 -- different identifier, or be a value with no entry in the type namespace.
@@ -73,15 +110,21 @@ extendsErrors env cls = case cls.parent of
     | name == "null" -> []
     | A.elem name ["true", "false", "undefined"] -> [ diagnostic at 2507 ("Type '" <> name <> "' is not a constructor function type.") ]
     | primitive name -> [ diagnostic at 2863 ("A class cannot extend a primitive type like '" <> name <> "'. Classes can only extend constructable values.") ]
-    | otherwise -> case Map.lookup name env.values of
+    | otherwise -> case parentReference env at name of
         Just binding ->
-          let issues = (readValue env at name).errors
+          let issues = binding.errors
               notConstructor = [ diagnostic at 2507 ("Type '" <> render binding.ty <> "' is not a constructor function type.") ]
               defs = parameters env.defs cls.params
           in issues <> case constructSignature binding.ty of
             Just (TFunction names _ _) ->
               let table = Map.insert name (AliasBody names TAny at env.level false) defs
-              in typeErrors table cls.parent
+                  access = case binding.ty of
+                    TObject fs | Just {kind: AbstractClass _ "private" _} <- A.find isClassKey fs ->
+                      [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
+                    TObject fs | Just {kind: ClassConstructor _ "private"} <- A.find isClassKey fs ->
+                      [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
+                    _ -> []
+              in access <> typeErrors table cls.parent
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
             _ -> notConstructor
         Nothing -> case Map.lookup name env.defs of

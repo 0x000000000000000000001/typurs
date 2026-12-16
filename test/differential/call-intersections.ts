@@ -1,0 +1,17 @@
+type Callable = { (value: string): number };
+type Tagged<T> = Callable & { kind: T };
+declare const empty: Callable & never;
+declare const conflict: Tagged<"read"> & { kind: number };
+declare const choices: Tagged<"read" | "write"> & { kind: "edit" | "view" };
+declare const shared: Tagged<"read" | "write"> & { kind: "write" | "view" };
+declare const regular: Tagged<string> & { kind: number };
+declare const optional: Callable & { kind?: "read" } & { kind?: number };
+declare const nested: Tagged<"read"> & ({ kind: "write" } & { id: number });
+empty("text");
+conflict();
+choices("text");
+nested("text");
+const n: number = shared("text");
+const m: number = regular("text");
+const p: number = optional("text");
+shared();

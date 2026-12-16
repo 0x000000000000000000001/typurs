@@ -1,0 +1,11 @@
+declare function gather(...values: number[]): number[];
+declare function tuple(): readonly [number, string];
+declare function sum(a:number, b:number): number;
+declare function forward(...values:string[]): string[];
+declare function combine(...values: string[]): string;
+declare function combine(...values: number[]): number;
+const wrong = gather(...gather(...forward("bad")));
+const invalid = sum(...tuple());
+const unknown = gather(...gather(...missing));
+const incompatible = combine(...[true, false]);
+const broken = gather(...gather(...12));

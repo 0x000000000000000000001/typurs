@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const cli = resolve(process.env.TYPURS || fileURLToPath(new URL('../bin/typurs', import.meta.url)));
+const reference = process.argv[2] && resolve(process.argv[2]);
+const cwd = mkdtempSync(join(tmpdir(), 'typurs-namespaces-'));
+function put(name, source) {
+  const file = join(cwd, name);
+  mkdirSync(dirname(file), {recursive:true});
+  writeFileSync(file, source);
+}
+function run(bin, args, expected = [], mode = 'nodenext') {
+  const command = ['--ignoreConfig', '--pretty', 'false', '--module', mode, '--target', 'esnext', '--strict', ...args];
+  const proc = spawnSync(bin, command, { cwd, encoding:'utf8', timeout:15000 });
+  assert.ifError(proc.error);
+  assert.equal(proc.signal, null);
+  const output = proc.stdout + proc.stderr;
+  const diagnostics = [...output.matchAll(/\((\d+),(\d+)\): error TS(\d+):/g)];
+  assert.deepEqual(diagnostics.map(m => Number(m[3])), expected, output);
+  assert.equal(proc.status === 0, !expected.length, output);
+  return diagnostics.map(m => m[0]);
+}
+function check(file, codes = [], mode) {
+  const args = ['--noEmit', file];
+  const positions = run(cli, args, codes, mode);
+  if (reference) assert.deepEqual(positions, run(reference, args, codes, mode), file);
+}
+function sample(source, codes, mode) {
+  put('use.mts', source);
+  check('use.mts', codes, mode);
+}
+
+try {
+  put('node_modules/factory/package.json', '{"name":"factory","main":"./index.cjs","types":"./index.d.cts"}');
+  put('node_modules/factory/index.cjs', 'module.exports = Object.assign(x => x, { version:42 });');
+  put('node_modules/factory/index.d.cts', `
+declare function make(spec: make.Spec): make.Item;
+declare namespace make {
+  interface Spec { id:string }
+  class Item { id:string; }
+  const version:number;
+  function parse(name:string): Spec;
+}
+export = make;
+export as namespace Factory;
+`);
+  put('alias.d.cts', 'import F = require("factory"); export = F;');
+  put('barrel.d.mts', 'export {default as build} from "./alias.cjs";');
+  put('entry.mts', `import M = require("factory");
+import D from "factory";
+import type A = require("./alias.cjs");
+import type {build} from "./barrel.mjs";
+const __createRequire0 = "ok";
+const spec: A.Spec = {id:__createRequire0};
+const item: build.Item = M(spec);
+export const result:string = D(item).id;
+export const version:number = M.version;
+`);
+  check('entry.mts');
+  for (const [dir, bin] of [['native',cli],['reference',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'entry.mts']);
+    const js = readFileSync(join(cwd,dir,'entry.mjs'), 'utf8');
+    assert.doesNotMatch(js, /alias\.cjs|barrel\.mjs|import M =/);
+    const api = await import(pathToFileURL(join(cwd,dir,'entry.mjs')));
+    assert.equal(api.version, 42);
+    assert.equal(api.result, 'ok');
+  }
+  sample(`import M = require("./alias.cjs");
+import D from "factory";
+import * as S from "factory";
+import { parse, version, type Spec } from "factory";
+import {build} from "./barrel.mjs";
+const good: S.Spec = S.default({id:"x"});
+const a:number = M({id:"a"}).id;
+const b:number = D({id:"b"}).id;
+const c:string = version;
+const d:Spec = {id:false};
+parse(1);
+build({id:42});
+S({id:"x"});
+M.default;
+D.default;`, [2322,2322,2322,2322,2345,2322,2349,2339,2339]);
+  put('forward.mts', 'export import Factory = require("factory");');
+  run(cli, ['-d','--outDir','forwarded','forward.mts']);
+  const forwarded = await import(pathToFileURL(join(cwd,'forwarded','forward.mjs')));
+  assert.equal(forwarded.Factory.version, 42);
+  sample(`import { Factory } from "./forwarded/forward.mjs";
+const ok:Factory.Spec = Factory({id:"x"});
+const bad:number = ok.id;`, [2322]);
+  sample('import M = require("factory"); M({id:"x"});', [1202], 'esnext');
+  sample('import type M = require("factory"); M({id:"x"});', [1361]);
+  sample('export * from "factory";', [2498]);
+  sample('declare const a: number; export = a;', [1203]);
+  put('conflict.d.cts', 'export const version:number; declare function f():void; export = f;');
+  check('conflict.d.cts', [2309]);
+
+  // A bundled .d.mts commonly forwards aliases declared later in the file.
+  put('models.d.mts', `
+declare namespace bundle {
+  export { Model as User, value as version, lookup as default };
+}
+declare const value:number;
+declare function lookup(key:string):number;
+export interface Model<T> { value: Model.Types<T>; }
+export declare namespace Model {
+  interface Types<T> { prop:T; }
+  function make<T>(arg:T): Types<T>;
+}
+export declare namespace Model {
+  const version:number;
+  namespace Inner {
+    interface Nested { items: Types<string>[]; }
+    const nested: Nested;
+  }
+}
+export { bundle as api };
+`);
+  sample(`import {Model, api} from "./models.mjs";
+const a: Model.Types<number> = Model.make(1);
+const b: Model<number> = {value:a};
+const c: api.User.Types<number> = b.value;
+const n: Model.Inner.Nested = Model.Inner.nested;
+const count:number = api.version + api.default("x") + Model.version;
+const bad:string = b.value.prop;
+const bad2:number = n.items[0].prop;
+const bad3:string = api.default("x");
+type Missing = api.Undeclared;`, [2322,2322,2322,2694]);
+  put('types.d.mts', 'export namespace Family { interface Entry {key:string} }');
+  sample(`import {Family} from "./types.mjs";
+let a:Family;
+const v = Family;
+const m:Family.Entry = {key:false};`, [2709,2708,2322]);
+
+  put('self.d.cts', `
+declare namespace helper {
+  interface Opt { label:string }
+  const version:number;
+  function expect(input:helper.Opt):boolean;
+  const again:typeof helper;
+}
+export = helper;`);
+  sample(`import M from "./self.cjs";
+const ok:boolean = M.expect({label:"x"});
+const bad:string = M.again.version;
+M.again.expect({label:false});`, [2322,2322]);
+
+  // Generated declarations must retain both sides of the merged symbol.
+  put('own.cts', `
+interface Private { key:string }
+declare function consume(input:consume.Input):Private;
+declare namespace consume {
+  type Input = { value:number };
+  function parse(name:string):Private;
+}
+export = consume;
+`);
+  run(cli, ['-d','--emitDeclarationOnly','--outDir','generated','own.cts']);
+  sample(`import consume from "./generated/own.cjs";
+const input:consume.Input = {value:1};
+const key:string = consume(input).key;
+const bad:number = consume.parse("x").key;`, [2322]);
+  console.log('Ambient namespaces, merged exports, export assignments and Node ESM imports passed');
+} finally {
+  rmSync(cwd, {force:true, recursive:true});
+}

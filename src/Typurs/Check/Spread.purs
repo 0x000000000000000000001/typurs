@@ -1,0 +1,120 @@
+module Typurs.Check.Spread (isSpread, iterable, iterableType, objectLiteral, objectFields, withoutUndefined) where
+
+import Prelude
+import Data.Array as A
+import Data.Foldable (foldl)
+import Data.Maybe (Maybe(..))
+import Typurs.Check.Relation (fieldsOf)
+import Typurs.Check.Scope (Context, Typed, invalid, ok)
+import Typurs.Check.Types
+import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type(..))
+
+isSpread :: Expr -> Boolean
+isSpread (Spread _ _) = true
+isSpread _ = false
+
+iterable :: Context -> Int -> Type -> Typed
+iterable env = iterableType env.defs
+
+iterableType :: Definitions -> Int -> Type -> Typed
+iterableType defs at ty = case widen (apparent defs ty) of
+  TTuple _ ts -> ok (tupleElement ts)
+  TReadonlyArray t -> ok t
+  TArray t -> ok t
+  TString -> ok TString
+  TAny -> ok TAny
+  TNever -> ok TNever
+  TUnion ts ->
+    let values = map (iterableType defs at) ts
+    in { ty: union (map _.ty values), errors: A.concatMap _.errors values }
+  _ -> invalid (diagnostic at 2488 ("Type '" <> render ty <> "' must have a '[Symbol.iterator]()' method that returns an iterator."))
+
+withoutUndefined :: Type -> Type
+withoutUndefined TUndefined = TNever
+withoutUndefined (TUnion ts) = union (map withoutUndefined ts)
+withoutUndefined t = t
+
+-- A conditional spread contributes optional keys for members present on
+-- only some branches. A falsy alternative such as undefined adds no keys.
+objectFields :: Definitions -> Type -> Maybe (Array Field)
+objectFields defs ty = case apparent defs ty of
+  TAny -> Just []
+  TNonPrimitive -> Just []
+  TFunction _ _ _ -> Just []
+  TReadonlyArray t -> objectFields defs (TArray t)
+  TTuple _ ts -> Just (A.mapWithIndex (\i t -> { at: 0, name: show i, numeric: true, kind: NamedKey, optional: optionalSlot t, ty: slotType t }) (A.takeWhile (not <<< restSlot) ts))
+  TArray t -> Just [{ at: 0, name: "", kind: IndexKey false TNumber, numeric: false, optional: false, ty: t }]
+  TUnion ts ->
+    let branch = case _ of
+          TNull -> Just []
+          TUndefined -> Just []
+          TLiteral "false" TBoolean -> Just []
+          TLiteral "0" TNumber -> Just []
+          t -> objectFields defs t
+        arms = A.mapMaybe branch ts
+        combine f =
+          let entries = A.mapMaybe (A.find (sameField f)) arms
+          in f { ty = union (map _.ty entries)
+               , optional = A.length entries < A.length arms || A.any _.optional entries }
+    in if A.length arms == A.length ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
+       else Nothing
+  t -> map (A.filter copyable) (fieldsOf defs t)
+  where
+  copyable f = case f.kind of
+    IndexKey _ _ -> true
+    MethodKey -> false
+    _ -> isNamed f && isPublic f
+
+-- Properties are evaluated in source order. A required later property
+-- replaces an earlier one, whereas an optional one leaves both possibilities.
+objectLiteral :: Definitions -> (Expr -> Typed) ->
+  (Property -> { field :: Field, errors :: Array Diagnostic }) -> Array Property -> Typed
+objectLiteral defs infer property props =
+  let add spread state field =
+        let replace prev =
+              if not (sameField field prev) then prev
+              else if field.optional then
+                prev { ty = union [prev.ty, withoutUndefined field.ty] }
+              else field
+            existing = A.find (sameField field) state.fields
+            fields = case existing of
+              Nothing -> A.snoc state.fields field
+              Just _ -> map replace state.fields
+            errors = case existing of
+              Just prev | spread && not field.optional && A.elem prev.at state.explicit ->
+                A.snoc state.errors (diagnostic prev.at 2783 ("'" <> field.name <> "' is specified more than once, so this usage will be overwritten."))
+              _ -> state.errors
+        in state { fields = fields, errors = errors }
+      -- A spread of A | B preserves the alternatives. Collapse an
+      -- empty-object branch to optional fields, as for conditional spreads.
+      mergeSpread state operandType fields =
+        let writable f = if isReadonly f then copyReadonly false f else f
+            append before fs = foldl (add true) before (map writable fs)
+            combined = append state fields
+            alternatives = case apparent defs operandType of
+              TUnion ts ->
+                let arms = A.mapMaybe (objectFields defs) ts
+                in if A.length arms == A.length ts && A.all (not <<< A.null) arms then arms else [fields]
+              _ -> [fields]
+            prior = if A.null state.cases then [state.fields] else state.cases
+            extend fs = map (\arm -> (append (state { fields = fs }) arm).fields) alternatives
+            cases = if A.length prior * A.length alternatives > 64 ||
+                    (A.null state.cases && A.length alternatives == 1) then []
+                    else A.concatMap extend prior
+        in combined { cases = cases }
+      step state p = case p.value of
+        Spread at operand ->
+          let value = infer operand
+              next = state { errors = state.errors <> value.errors }
+          in if isAny (resolve defs value.ty) then next { dynamic = true }
+             else case objectFields defs value.ty of
+               Just fields -> mergeSpread next value.ty fields
+               Nothing -> next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
+        _ ->
+          let part = property p
+              updated = add false (state { errors = state.errors <> part.errors, explicit = A.snoc state.explicit p.at }) part.field
+              update fs = (add false (state { fields = fs }) part.field).fields
+          in updated { cases = map update state.cases }
+      result = foldl step { fields: [], cases: [], errors: [], explicit: [], dynamic: false } props
+      ty = if result.dynamic then TAny else if A.null result.cases then TObject result.fields else union (map TObject result.cases)
+  in { ty, errors: result.errors }

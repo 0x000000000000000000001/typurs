@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const cli = resolve(process.env.TYPURS || fileURLToPath(new URL('../bin/typurs', import.meta.url)));
+const reference = process.argv[2] && resolve(process.argv[2]);
+const cwd = mkdtempSync(join(tmpdir(), 'typurs-type-functions-'));
+const put = (name, source) => writeFileSync(join(cwd, name), source);
+
+function run(bin, args, expected = 0) {
+  const options = ['--strict', '--ignoreConfig', '--target', 'es2022', '--module', 'esnext', '--pretty', 'false'];
+  const proc = spawnSync(bin, [...options, ...args], { cwd, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(proc.error);
+  const text = proc.stdout + proc.stderr;
+  assert.equal(proc.status, expected, text);
+  const diagnostics = [...text.matchAll(/([\w.]+)\((\d+),(\d+)\): error TS(\d+):/g)];
+  assert.equal(diagnostics.length, (text.match(/error TS/g) || []).length, text);
+  return diagnostics.map(m => [m[1], ...m.slice(2).map(Number)]);
+}
+
+try {
+  put('core.mts', `interface Entry { click: number; drag: string; }
+export type Signals<T = Entry> = { readonly [K in keyof T as K extends string ? \`on\${Capitalize<K>}\` : never]-?: T[K] };
+export type Name<T> = T extends \`\${infer Key}:\${string}\` ? Key : never;
+export type Last<T> = T extends [...infer First, infer End] ? End : never;
+export type Pair = [label: string, value: number, active?: boolean];
+export declare const token: unique symbol;
+export interface Row { readonly [token]: string; text: string; }
+export const signal: Signals = {onClick: 12, onDrag: "move"};
+export function join(pair: Pair): string { return pair[0] + ":" + pair[1]; }
+`);
+  put('consumer.mts', `import {Name, Last, signal, Signals, Pair, join, token, Row} from "./out/core.mjs";
+const prefix: Name<"cat:a" | "dog:b"> = "cat";
+const end: Last<[1,2,"done"]> = "done";
+const click: number = signal.onClick;
+const green: Signals<{red?: string}> = {onRed: "red"};
+const pair: Pair = ["g", 2];
+const text: string = join(pair);
+declare const row: Row;
+const id: string = row[token];
+`);
+  put('negative.mts', `import {Name, Last, signal, Signals, Pair, join, token, Row} from "./out/core.mjs";
+const prefix: Name<"cat:a" | "dog:b"> = "bat";
+const end: Last<[1,2,"done"]> = "other";
+const click: string = signal.onClick;
+const green: Signals<{red?: string}> = {};
+const pair: Pair = ["g", "2"];
+signal.onDrag = "down";
+declare const row: Row;
+row[token] = "oops";
+const id: boolean = row[token];
+`);
+  const compilers = [cli, reference].filter(Boolean);
+  for (const producer of compilers) {
+    // Always use a new directory so stale declarations cannot mask missing output.
+    rmSync(join(cwd, 'out'), { recursive: true, force: true });
+    run(producer, ['--declaration', '--outDir', 'out', 'core.mts']);
+    const declarations = readFileSync(join(cwd, 'out/core.d.mts'), 'utf8');
+    assert.match(declarations, /interface Entry/);
+    assert.match(declarations, /readonly \[token\]/);
+    const url = pathToFileURL(join(cwd, 'out/core.mjs'));
+    url.searchParams.set('producer', producer);
+    const mod = await import(url);
+    assert.equal(mod.join(['work', 7]), 'work:7');
+    assert.equal(mod.signal.onClick, 12);
+    for (const consumer of compilers) {
+      run(consumer, ['--noEmit', 'consumer.mts']);
+      assert.deepEqual(run(consumer, ['--noEmit', 'negative.mts'], 2), [
+        [2, 7, 2322], [3, 7, 2322], [4, 7, 2322], [5, 7, 2741], [6, 26, 2322],
+        [7, 8, 2540], [9, 5, 2540], [10, 7, 2322],
+      ].map(d => ['negative.mts', ...d]), producer + ' -> ' + consumer);
+    }
+  }
+  console.log('Conditional, mapped, tuple, template and symbol types passed declaration and runtime checks');
+} finally {
+  rmSync(cwd, { force: true, recursive: true });
+}

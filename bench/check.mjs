@@ -1,20 +1,21 @@
 import { summary } from './stats.mjs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { hashFiles, sha256 } from './hash.mjs';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { availableParallelism, cpus, release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compilers, check, revision } from '../tools/reference.mjs';
 import { projectFiles, writeInputs } from '../tools/project.mjs';
-import { workload } from './workload.mjs';
+import { chainFiles, workload } from './workload.mjs';
 
 const size = Number(process.argv[2] ?? 1000);
 const rounds = Number(process.argv[3] ?? 10);
 const modules = Number(process.argv[4] ?? 0);
 const emit = process.argv[5] === '--emit';
-if (process.argv.length > 5 && (!emit || !modules)) {
-  throw new Error('Use --emit after a project module count');
+const chain = process.argv[5] === '--chain';
+if (process.argv.length > 5 && ((!emit && !chain) || !modules || process.argv.length > 6)) {
+  throw new Error('Use --emit or --chain after a project module count');
 }
 if (!Number.isSafeInteger(rounds) || rounds < 3) throw new Error('At least 3 rounds required');
 if (!Number.isSafeInteger(modules) || modules < 0 || modules === 1) {
@@ -22,20 +23,26 @@ if (!Number.isSafeInteger(modules) || modules < 0 || modules === 1) {
 }
 const scratch = mkdtempSync(join(tmpdir(), 'typurs-bench-'));
 const file = modules ? 'tsconfig.json' : 'points.ts';
-const sha256 = content => createHash('sha256').update(content).digest('hex');
-
-// Load only the generated, repository-owned modules, outside timed rounds.
-// Read every exported status so a missing module or dropped result fails.
-async function validateOutputs(dir, minimal) {
-  const values = {};
+function expectedFiles(minimal) {
   const files = ['main.js', 'model.js'];
   if (minimal) files.push('globals.js');
   for (let i = 0; i < modules; i++) files.push(`reports/part${i}.js`);
+  return files.sort();
+}
+
+function checkOutput(dir, files) {
+  const tree = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(f => f.isFile()).map(f => join(f.parentPath, f.name).slice(dir.length + 1)).sort();
+  assert.deepEqual(tree, files);
+  return hashFiles(dir, files);
+}
+
+// Load only the generated, repository-owned modules, outside timed rounds.
+// Read every exported status so a missing module or dropped result fails.
+async function validateOutputs(dir, files, outputHashes) {
+  const values = {};
   for (const name of ['tsc', 'typurs']) {
     const out = join(dir, name);
-    const tree = readdirSync(out, { recursive: true, withFileTypes: true })
-      .filter(f => f.isFile()).map(f => join(f.parentPath, f.name).slice(out.length + 1)).sort();
-    assert.deepEqual(tree, files.toSorted());
     const results = [];
     for (let i = 0; i < modules; i++) {
       const row = await import(pathToFileURL(join(out, `reports/part${i}.js`)));
@@ -51,32 +58,39 @@ async function validateOutputs(dir, minimal) {
     values[name] = sha256(JSON.stringify(results));
   }
   assert.equal(values.tsc, values.typurs);
-  return { files: files.length, verifiedExports: size * modules, valuesSha256: values.tsc };
+  return { files: files.length, outputHashes, verifiedExports: size * modules, valuesSha256: values.tsc };
 }
 
 async function measure(minimal) {
   const dir = join(scratch, minimal ? 'minimal' : 'default');
   const pair = compilers({ script: minimal, noLib: minimal, project: Boolean(modules) });
-  const inputs = bad => modules ? projectFiles(modules, size, minimal, bad)
+  const inputs = bad => chain ? chainFiles(modules, size, minimal, bad)
+    : modules ? projectFiles(modules, size, minimal, bad)
     : { [file]: workload(size, minimal, bad) };
 
-  // The last call changes from a valid argument to a string. Refuse to
+  // The final call receives an incompatible argument in the negative input. Refuse to
   // report timings if a compiler skips checking it or emits extra errors.
-  writeInputs(dir, inputs(true));
+  const inputsForRun = bad => {
+    const files = inputs(bad);
+    if (emit) files['package.json'] = '{"type":"module"}';
+    return files;
+  };
+  writeInputs(dir, inputsForRun(true));
   const expected = check(pair.tsc, dir, file).result;
   assert.equal(expected.status, 2);
   assert.equal(expected.diagnostics.length, 1);
   assert.match(expected.diagnostics[0], / TS2345$/);
   assert.deepEqual(check(pair.typurs, dir, file).result, expected);
 
-  const clean = inputs(false);
+  const clean = inputsForRun(false);
   writeInputs(dir, clean);
   if (emit) {
-    writeInputs(dir, { 'package.json': '{"type":"module"}' });
     for (const [name, executable] of Object.entries(pair)) {
       executable.args = ['--outDir', name, ...executable.args.filter(arg => arg !== '--noEmit')];
     }
   }
+  const files = emit ? expectedFiles(minimal) : [];
+  const outputHashes = {};
   const samples = { typurs: [], tsc: [] };
   for (let round = 0; round <= rounds; round++) {
     const order = round % 2 ? ['typurs', 'tsc'] : ['tsc', 'typurs'];
@@ -84,11 +98,16 @@ async function measure(minimal) {
       if (emit) rmSync(join(dir, name), { recursive: true, force: true });
       const { result, ms } = check(pair[name], dir, file);
       assert.deepEqual(result, { status: 0, diagnostics: [] });
+      if (emit) {
+        const hash = checkOutput(join(dir, name), files);
+        if (round === 0) outputHashes[name] = hash;
+        else assert.equal(hash, outputHashes[name], name + ' output changed across rounds');
+      }
       if (round > 0) samples[name].push(ms);
     }
   }
   return {
-    outputs: emit ? await validateOutputs(dir, minimal) : undefined,
+    outputs: emit ? await validateOutputs(dir, files, outputHashes) : undefined,
     description: minimal
       ? 'Ten empty global interfaces. TypeScript uses --noLib.'
       : 'Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.',
@@ -104,6 +123,7 @@ try {
   const binaries = () => ({ tsc: sha256(readFileSync(tsc.path)), typurs: sha256(readFileSync(typurs.path)) });
   const report = {
     scope: `Synthetic ${emit ? 'check and emit' : '--noEmit'} subset, fresh processes, warm file cache. No compiler-wide speed claim.`,
+    shape: chain ? 'dependency chain' : modules ? 'independent reports' : 'single file',
     size, modules, file, rounds, warmupRounds: 1, revision, node: process.version,
     host: [process.platform, release(), process.arch, cpus()[0]?.model],
     parallelism: { available: availableParallelism(), TYPURS_JOBS: process.env.TYPURS_JOBS ?? null,

@@ -1,17 +1,18 @@
-module Typurs.Check.Calls (call) where
+module Typurs.Check.Calls (call, invoke) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Typurs.Check.Async as Async
 import Typurs.Check.Library as Library
-import Typurs.Check.Relation (Use(..), assignable, mismatch)
+import Typurs.Check.Relation (Use(..), assignable, intersect, mismatch)
 import Typurs.Check.Scope (Typed)
-import Typurs.Check.Scope as Scope
 import Typurs.Check.Validation (argumentErrors, typeErrors)
+import Typurs.Check.Spread (isSpread, iterableType)
 import Typurs.Check.Types
-import Typurs.Syntax (TypeArg, TypeParam, Diagnostic, Expr(..), Param, Type(..), Stmt(..))
+import Typurs.Syntax (FieldKind(..), TypeArg, TypeParam, Diagnostic, Expr(..), Param, Type(..), Stmt(..))
 
 -- Infer from corresponding positions. Repeated occurrences of a type
 -- parameter keep the first candidate and are checked against it below.
@@ -23,6 +24,15 @@ inferFrom defs names = go 0 []
     | otherwise = case pattern, actual of
         TNamed _ name [], _ | A.any (\param -> param.name == name) names ->
           if Map.member name table then table else Map.insert name actual table
+        TUnion [callback@(TFunction _ _ _), TNull], TFunction _ _ _ ->
+          go (depth + 1) active callback actual table
+        -- A promise input accepts the value itself or a thenable. Infer
+        -- its inner argument when a promise is supplied.
+        TUnion [p, TNamed _ "PromiseLike" [u]], _ | render p == render u.ty ->
+          let candidate = case resolve defs actual of
+                TNamed _ kind [a] | Async.recognized kind -> a.ty
+                _ -> actual
+          in go (depth + 1) active p candidate table
         -- Matching constructors expose their type arguments directly.
         -- Expanding both definitions here can generate an unbounded series
         -- of larger structures in a type like Tree<Tree<T>>.
@@ -37,28 +47,49 @@ inferFrom defs names = go 0 []
   structural depth active pattern actual table =
     let step = go depth active
     in case resolve defs pattern, resolve defs actual of
+      TTuple _ ps, TTuple _ ts -> foldl (\m f -> f m) table (A.zipWith step ps ts)
       TArray p, TArray a -> step p a table
+      TReadonlyArray p, TArray a -> step p a table
+      TReadonlyArray p, TReadonlyArray a -> step p a table
+      TReadonlyArray p, TTuple _ ts -> step p (union ts) table
+      TArray p, TTuple false ts -> step p (union ts) table
       TObject ps, TObject fields ->
         foldl (\m p -> case A.find (sameField p) fields of
           Nothing -> m
           Just f -> step p.ty f.ty m) table ps
-      TFunction _ _ p, TFunction _ _ a -> step p a table
+      TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> step p a table
+      TFunction _ _ p@(TPredicate _ _ _ _ _), TFunction _ _ a -> step p a table
+      TFunction _ _ p, TFunction _ _ a -> step p (returnValue a) table
       _, _ -> table
 
 rest :: Array Param -> Maybe Type
 rest ps = A.last ps >>= Library.restType
 
 arityErrors :: Int -> Array Param -> Array Expr -> Array Diagnostic
+arityErrors _ params args | A.length params == A.length args && not (A.any isSpread args) = []
 arityErrors start params args =
   let hi = A.length params
       n = A.length args
       at = fromMaybe start (map first (A.index args hi))
       failure count = [ diagnostic at 2554 ("Expected " <> count <> " arguments, but got " <> show n <> ".") ]
-  in case rest params of
-    Just _ ->
+      hasVoid = case _ of
+        TVoid -> true
+        TUnion members -> A.any hasVoid members
+        _ -> false
+      invalidSpread = case A.findIndex isSpread args of
+        Just i -> case rest params of
+          Just _ | i >= hi - 1 -> Nothing
+          _ -> A.index args i
+        Nothing -> Nothing
+  in case invalidSpread, rest params of
+    Just arg, _ -> [diagnostic (first arg) 2556 "A spread argument must either have a tuple type or be passed to a rest parameter."]
+    _, Nothing | [p] <- params, Async.isResolver p && n == 0 ->
+      if hasVoid p.ty then []
+      else [diagnostic at 2794 "Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?"]
+    _, Just _ ->
       let lo = required (A.dropEnd 1 params)
-      in if n < lo then failure ("at least " <> show lo) else []
-    Nothing ->
+      in if n < lo then [diagnostic at 2555 ("Expected at least " <> show lo <> " arguments, but got " <> show n <> ".")] else []
+    _, Nothing ->
       let lo = required params
       in if n < lo || n > hi then failure (if lo == hi then show lo else show lo <> "-" <> show hi)
          else []
@@ -76,9 +107,25 @@ expectedAt table params i =
 -- while checking the callback body so its return type can be inferred.
 inferArguments :: Definitions -> (Type -> Expr -> Typed) -> Array TypeParam -> Array Param -> Array Expr -> Array Typed
 inferArguments defs evaluate names params args =
-  let defer i arg = case arg, A.index params i of
+  let -- Reuse const-assertion inference for literal arguments. An existing
+      -- variable retains its ordinary type and mutability.
+      constParam p = case p.ty of
+        TNamed _ name [] -> A.any (\param -> param.name == name && param.modifier == "const") names
+        _ -> false
+      literal arg = case arg of
+        ArrayLit _ _ -> true
+        ObjectLit _ _ -> true
+        _ -> false
+      defer i arg = case arg, A.index params i of
+        _, Just p | literal arg && constParam p ->
+          let candidate = evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" []))
+              bound = case p.ty of
+                TNamed _ name [] -> fromMaybe TInfer (map _.constraint (A.find (\n -> n.name == name) names))
+                _ -> TInfer
+          in Just (if assignable defs candidate.ty bound then candidate else evaluate TInfer arg)
         Arrow _ _ _ _ _ _, Just p -> case resolve defs p.ty of
           TFunction _ _ _ -> Nothing
+          TUnion [TFunction _ _ _, TNull] -> Nothing
           _ -> Just (evaluate TInfer arg)
         _, _ -> Just (evaluate TInfer arg)
       early = A.mapWithIndex defer args
@@ -99,57 +146,392 @@ inferArguments defs evaluate names params args =
           in checked { errors = issues }
   in A.mapWithIndex complete args
 
--- A direct equality test on a callback parameter can be a type predicate.
--- Reuse the same branch narrowing as an if statement. Arbitrary truthy
--- returns, compound callbacks and explicit boolean results do not qualify.
-predicateResult :: Definitions -> Array Param -> Array Expr -> Type -> Type
-predicateResult defs params args result = case A.head params, A.head args of
-  Just p, Just (Arrow _ _ [arg] TInfer _ [Return _ condition]) | Library.isPredicate p ->
-    case p.ty, condition of
-      TFunction _ ps _, Binary _ op _ _ | A.elem op ["===", "!==", "==", "!="] -> case A.head ps of
-        Just input ->
-          let env = Scope.bind (Scope.empty { defs = defs }) arg.at "parameter" arg.name input.ty true
-              narrowed = Scope.narrow env condition true
-          in case Map.lookup arg.name narrowed.values, result of
-            Just value, TArray _ -> TArray value.ty
-            Just value, TUnion [_, TUndefined] -> optional true value.ty
-            _, _ -> result
-        _ -> result
-      _, _ -> result
-  _, _ -> result
+-- Filter and find consume the checked callback signature, including an
+-- explicitly declared guard, a named guard, or an inferred predicate.
+predicateResult :: Definitions -> Maybe Typed -> Type -> Type
+predicateResult defs (Just callback) result = case resolve defs callback.ty of
+  TFunction [] _ (TPredicate _ _ 0 false target) | A.null callback.errors -> case result of
+    TArray input | assignable defs target input -> TArray target
+    TUnion ts | assignable defs target result -> case A.last ts of
+      Just TUndefined -> optional true target
+      _ -> result
+    _ -> result
+  _ -> result
+predicateResult _ Nothing result = result
 
--- Choose an overload when the number of parameters or type arguments
--- distinguishes the signatures. Leave the actual compatibility check to call.
-overload :: Array Type -> Array TypeArg -> Array Expr -> Maybe Type
-overload signatures explicit args =
-  let viable = A.filter (case _ of
-        TFunction names _ _ -> A.null explicit || (minimumArity names <= A.length explicit && A.length explicit <= A.length names)
-        _ -> false) signatures
-      accepts = case _ of
-        TFunction _ ps _ -> A.null (arityErrors 0 ps args)
+-- An object intersection only collapses on a conflicting discriminant.
+-- For example, string & number makes a property impossible but does not
+-- erase a call signature. A finite set of literal alternatives can instead
+-- prove that there is no object satisfying every declaration of the key.
+impossible :: Definitions -> Array Type -> Boolean
+impossible defs values =
+  let bottom = case _ of
+        TNever -> true
+        TNull -> true
+        TUndefined -> true
         _ -> false
-  in case A.find accepts viable of
-    Just t -> Just t
-    Nothing -> A.head viable
+      fields table (TObject fs) = foldl add table fs
+      fields table _ = table
+      add table f
+        | isNamed f = Map.insertWith (<>) f.name [optional f.optional f.ty] table
+        | otherwise = table
+      literals depth t = case resolve defs t of
+        TUnion ts | depth < 64 -> A.concatMap (literals (depth + 1)) ts
+        TBoolean -> [TLiteral "true" TBoolean, TLiteral "false" TBoolean]
+        other -> [other]
+      unitType = case _ of
+        TLiteral _ _ -> true
+        TEnumMember _ _ _ _ -> true
+        TNull -> true
+        TUndefined -> true
+        _ -> false
+      compatible value ty = case resolve defs ty of
+        TNever -> true
+        TNamed _ _ _ -> true
+        TIndexed _ _ _ -> true
+        TKeyOf _ -> true
+        _ -> assignable defs value ty
+      conflict [_] = false
+      conflict ts = case A.find (A.all unitType) (map (literals 0) ts) of
+        Just choices -> not (A.any (\v -> A.all (compatible v) ts) choices)
+        Nothing -> false
+      primitive = case _ of
+        TLiteral _ base -> primitive base
+        TString -> Just TString
+        TNumber -> Just TNumber
+        TBoolean -> Just TBoolean
+        TSymbol -> Just TSymbol
+        _ -> Nothing
+      disjoint = case union (A.mapMaybe primitive values) of
+        TUnion _ -> true
+        _ -> false
+  in A.any bottom values || disjoint || Map.any conflict (foldl fields Map.empty values)
+
+-- An intersection may contain named function types, nested intersections
+-- or overloaded object call signatures. Keep order within each group.
+intersectionParts :: Definitions -> Array Type -> Array Type
+intersectionParts defs = A.concatMap (collect 0)
+  where
+  collect depth ty
+    | depth >= 64 = []
+    | otherwise = case resolve defs ty of
+        TIntersection parts -> A.concatMap (collect (depth + 1)) parts
+        other -> [other]
+
+-- Eliminate signatures of the wrong arity, then run ordinary inference and
+-- contextual checking for each remaining candidate. A failed trial must not
+-- leak the callback types or excess-property errors of a discarded overload.
+overload :: Definitions -> (Type -> Expr -> Typed) -> Int -> Array Type -> Array TypeArg -> Array Expr -> Array Expr -> Maybe Typed
+overload defs evaluate at signatures explicit source args =
+  let all = A.concatMap (case _ of
+        fn@(TFunction _ _ _) -> [fn]
+        TObject fields -> map _.ty (A.filter isCall fields)
+        _ -> []) signatures
+      viable = A.filter (case _ of
+        TFunction names _ _ -> A.null explicit || (minimumArity names <= A.length explicit && A.length explicit <= A.length names)
+        _ -> false) all
+      accepts = case _ of
+        TFunction _ ps _ -> A.null (arityErrors at (runtimeParameters ps) args)
+        _ -> false
+      literal = case _ of
+        TFunction _ ps _ -> A.any (case _ of
+          {ty: TLiteral _ _} -> true
+          _ -> false) ps
+        _ -> false
+      candidates = A.partition literal (A.filter accepts viable)
+      single fn = applyCall defs evaluate at fn explicit source args
+      n = A.length args
+      -- Calls nested in arguments can themselves be overloaded. Infer a
+      -- context-independent argument once and carry its diagnostics outside
+      -- the trial so they never disqualify an otherwise applicable signature.
+      cache table arg = case arg of
+        ObjectLit _ _ -> table
+        ArrayLit _ _ -> table
+        Arrow _ _ _ _ _ _ -> table
+        Spread _ _ -> table
+        _ -> Map.insert (first arg) (evaluate TInfer arg) table
+      select ordered =
+        let -- Different tuple elements synthesized from a spread share
+            -- one source position. Keep their evaluations independent.
+            known = if A.any isSpread source then Map.empty else foldl cache Map.empty args
+            independent = A.concatMap _.errors (A.fromFoldable (Map.values known))
+            check target arg = case Map.lookup (first arg) known of
+              Nothing -> evaluate target arg
+              Just value -> { ty: value.ty, errors: mismatch defs Argument (first arg) value.ty target }
+            candidate d = A.elem d.code [2322, 2344, 2345, 2353, 2559, 2739, 2741, 4104]
+            trial fn = applyCall defs check at fn explicit source args
+            -- In the subtype pass, any only matches any or unknown. If
+            -- that pass fails, try the remaining assignable signatures.
+            strictArg i arg = case Map.lookup (first arg) known of
+              Just { ty: TAny, errors: [] } -> Just i
+              _ -> Nothing
+            dynamic = A.catMaybes (A.mapWithIndex strictArg args)
+            strict = case _ of
+              TFunction _ ps _ -> A.all (\i -> case resolve defs (expectedAt Map.empty ps i) of
+                TAny -> true
+                TUnknown -> true
+                _ -> false) dynamic
+              _ -> false
+            rank = A.partition strict ordered
+            ranked = if A.null dynamic then ordered else rank.yes <> rank.no
+            locate d = case A.find (\e -> first e == d.at) args of
+              Just (Arrow _ _ ps TInfer spec [Return pos _]) | spec.concise && d.code == 2345 && A.all (inferred <<< _.ty) ps ->
+                d { at = pos }
+              _ -> d
+            run i =
+              let result = trial (fromMaybe TAny (A.index ranked i))
+              in case A.find candidate result.errors of
+                Nothing -> result
+                Just _ | i + 1 < A.length ordered -> run (i + 1)
+                Just d ->
+                  -- Report every incompatible property in the first
+                  -- failing argument, without cascading into later ones.
+                  let owner pos = A.findLastIndex (\arg -> first arg <= pos) args
+                      failed = owner d.at
+                      report issue
+                        | not (candidate issue) = Just issue
+                        | owner issue.at /= failed = Nothing
+                        | issue.code == 2344 = Just issue
+                        | otherwise = Just (noMatch (locate issue))
+                  in { ty: failureType ordered, errors: A.mapMaybe report result.errors }
+            chosen = run 0
+        in chosen { errors = independent <> chosen.errors }
+      -- This fallback rechecks the arguments. Keep it lazy so a nested
+      -- successful overload call never evaluates both paths.
+      noArity _ = case A.head viable of
+        Nothing ->
+          let count = A.length explicit
+              bound r (TFunction names _ _) =
+                let lo = minimumArity names
+                    hi = A.length names
+                in { lower: if hi < count then max r.lower hi else r.lower
+                   , upper: if lo > count then min r.upper lo else r.upper }
+              bound r _ = r
+              limits = foldl bound { lower: -1, upper: top } all
+              expected = if limits.upper == top then limits.lower else limits.upper
+              issue d
+                | d.code /= 2558 = d
+                | limits.lower >= 0 && limits.upper /= top =
+                    diagnostic d.at 2743 ("No overload expects " <> show count <> " type arguments, but overloads do exist that expect either " <>
+                      show limits.lower <> " or " <> show limits.upper <> " type arguments.")
+                | otherwise = diagnostic d.at 2558 ("Expected " <> show expected <> " type arguments, but got " <> show count <> ".")
+              report result = result { errors = map issue result.errors }
+          in map (report <<< single) (A.head all)
+        Just fn ->
+          let widths = A.mapMaybe (case _ of
+                TFunction _ ps _ -> Just { lo: required ps, hi: A.length ps, variadic: case rest ps of
+                  Nothing -> false
+                  Just _ -> true }
+                _ -> Nothing) viable
+              bounds = foldl (\r w ->
+                { lower: if w.hi < n then max r.lower w.hi else r.lower
+                , upper: if w.lo > n then min r.upper w.lo else r.upper
+                , lo: min r.lo w.lo, hi: max r.hi w.hi })
+                { lower: -1, upper: top, lo: top, hi: 0 } widths
+              fallback = single fn
+              count = if bounds.lo == bounds.hi then show bounds.lo else show bounds.lo <> "-" <> show bounds.hi
+              position = fromMaybe at (map first (A.index args bounds.hi))
+              issue d
+                | d.code /= 2554 && d.code /= 2555 = d
+                | n < bounds.lo && A.any _.variadic widths =
+                    diagnostic at 2555 ("Expected at least " <> show bounds.lo <> " arguments, but got " <> show n <> ".")
+                | bounds.lower >= 0 && bounds.upper /= top =
+                    diagnostic at 2575 ("No overload expects " <> show n <> " arguments, but overloads do exist that expect either " <>
+                      show bounds.lower <> " or " <> show bounds.upper <> " arguments.")
+                | otherwise = diagnostic position 2554 ("Expected " <> count <> " arguments, but got " <> show n <> ".")
+          in Just { ty: failureType viable, errors: map issue fallback.errors }
+  in case candidates.yes <> candidates.no of
+    [] -> noArity unit
+    [fn] -> Just (single fn)
+    many -> Just (select many)
+  where
+  -- TypeScript uses the intersection of overload results after an error.
+  -- This avoids spurious assignment errors when incompatible returns meet.
+  failureType choices = case A.mapMaybe (case _ of
+    TFunction _ _ result -> Just result
+    _ -> Nothing) choices of
+    [] -> TAny
+    [one] -> one
+    many ->
+      let primitive t = case widen (resolve defs t) of
+            TString -> Just TString
+            TNumber -> Just TNumber
+            TBoolean -> Just TBoolean
+            TSymbol -> Just TSymbol
+            _ -> Nothing
+      in case union (A.mapMaybe primitive many) of
+        TUnion _ -> TNever
+        _ -> TIntersection many
+
+noMatch :: Diagnostic -> Diagnostic
+noMatch d = diagnostic d.at 2769 ("No overload matches this call.\n  The last overload gave the following error.\n    " <> d.message)
+
+-- Arity errors point at the member name. TS2347 instead covers the
+-- entire call. An unresolved callee already carries its own diagnostic
+-- and only uses any for recovery.
+invoke :: Definitions -> (Type -> Expr -> Typed) -> Int -> Expr -> Typed -> Array TypeArg -> Array Expr -> Typed
+invoke defs evaluate start callee fn types args =
+  let at = case callee of
+        Member key _ _ -> key
+        Optional (Member key _ _) -> key
+        _ -> start
+      target = if not (A.null fn.errors) && isAny fn.ty then TInfer else fn.ty
+      result = call defs evaluate at target types args
+      name = case _ of
+        Identifier _ id -> Just id
+        Member _ obj key -> map (\path -> path <> "." <> key) (name obj)
+        _ -> Nothing
+      locate d
+        | d.at /= at = d
+        | d.code == 2349, TUnknown <- resolve defs target = case name callee of
+            Just path -> diagnostic start 18046 ("'" <> path <> "' is of type 'unknown'.")
+            Nothing -> diagnostic start 2571 "Object is of type 'unknown'."
+        | d.code == 2347 = d { at = start }
+        | otherwise = d
+  in if A.null result.errors then result else { ty: result.ty, errors: map locate result.errors }
 
 call :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
-call defs evaluate at fn explicit args =
+call defs evaluate at fn explicit source
+  | not (A.any isSpread source) = applyCall defs evaluate at fn explicit source source
+  | otherwise =
+      let -- A dynamic spread has no contextual type. Check its operand
+          -- once before overload selection, preserving the result across
+          -- arity checks, generic inference and all candidate signatures.
+          prepare (Spread _ (ArrayLit _ xs)) = A.concatMap prepare xs
+          prepare arg@(Spread pos value) =
+            let actual = evaluate TInfer value
+            in case apparent defs actual.ty of
+              TTuple _ ts | not (A.any restSlot ts) ->
+                let slot i _ = Index pos value (Literal pos (show i) TNumber)
+                in [{ pos: first value, args: A.mapWithIndex slot ts, types: map slotType ts, errors: actual.errors }]
+              _ ->
+                let item = iterableType defs (first value) actual.ty
+                in [{ pos, args: [arg], types: [item.ty], errors: actual.errors <> item.errors }]
+          prepare arg = [{ pos: first arg, args: [arg], types: [], errors: [] }]
+          group arg = { origin: first arg, parts: prepare arg }
+          groups = map group source
+          parts = A.concatMap _.parts groups
+          args = A.concatMap _.args parts
+          cache m part = if A.null part.types then m else Map.insert part.pos part.types m
+          known = foldl cache Map.empty parts
+          check target arg =
+            let pos = first arg
+                slot = case arg of
+                  Index _ _ key -> tupleIndex key
+                  _ -> 0
+            in case Map.lookup pos known >>= (flip A.index slot) of
+              Just ty -> { ty, errors: mismatch defs Argument pos ty target }
+              Nothing -> evaluate target arg
+          tupleIndex (Literal _ raw TNumber) = fromMaybe 0 (tuplePosition (TLiteral raw TNumber))
+          tupleIndex _ = 0
+          -- Every element of a fresh tuple spread points to the same
+          -- spread for conversion and excess-arity errors.
+          relocate d
+            | d.code /= 2345 && d.code /= 2554 && d.code /= 2769 = d
+            | otherwise = case A.find (\g -> A.any (\part -> part.pos == d.at) g.parts) groups of
+                Just g -> d { at = g.origin }
+                Nothing -> d
+          result = applyCall defs check at fn explicit source args
+      in result { errors = A.concatMap _.errors parts <> map relocate result.errors }
+
+-- Anonymous object types admit an implicit string index. Interfaces can
+-- be reopened, and a class may have non-public state. Neither contributes
+-- an implicit index. A declared dictionary or array-like index still wins.
+enumerated :: Definitions -> Type -> Maybe Type
+enumerated defs source =
+  let open depth t = case t of
+        TNamed _ n _ | depth < 64 -> case Map.lookup n defs of
+          Just (AliasBody _ body _ _ iface) -> iface || open (depth + 1) body
+          _ -> false
+        _ -> false
+      fields fs =
+        let index = A.find (case _ of
+              {kind: IndexKey _ key} -> case resolve defs key of
+                TString -> true
+                _ -> false
+              _ -> false) fs
+            numeric = A.find (case _ of
+              {kind: IndexKey _ key} -> case resolve defs key of
+                TNumber -> true
+                _ -> false
+              _ -> false) fs
+            visible f = case f.kind of
+              NamedKey -> Just f.ty
+              ReadonlyKey -> Just f.ty
+              MethodKey -> Just f.ty
+              IndexKey _ _ -> Just f.ty
+              _ -> Nothing
+            members = A.mapMaybe visible fs
+        in case index, numeric, fieldNamed "length" fs of
+          Just f, _, _ -> Just f.ty
+          _, Just f, Just len | not len.optional && assignable defs len.ty TNumber -> Just f.ty
+          _, _, _ | open 0 source || A.length fs /= A.length members -> Nothing
+          _, _, _ | A.null members -> Just TUnknown
+          _, _, _ -> Just (union members)
+  in case apparent defs source of
+    TAny -> Just TUnknown
+    TString -> Just TString
+    TLiteral _ TString -> Just TString
+    TArray t -> Just t
+    TReadonlyArray t -> Just t
+    TTuple _ ts -> Just (tupleElement ts)
+    TObject fs -> fields fs
+    TIntersection ts -> case intersect defs ts of
+      TObject fs -> fields fs
+      _ -> Nothing
+    _ -> Nothing
+
+-- The explicit type argument contextually checks fresh properties or
+-- elements. With no type argument, retain literal types from const
+-- assertions and use the ordinary non-generic overload as a fallback.
+enumerationCall :: Definitions -> (Type -> Expr -> Typed) -> TypeParam -> Param -> Type -> Maybe TypeArg -> Expr -> Typed
+enumerationCall defs evaluate variable param result explicit arg =
+  let context = case explicit, arg of
+        Just item, ArrayLit _ _ -> TReadonlyArray item.ty
+        Just item, ObjectLit _ _ -> TObject
+          [{ at: -1, numeric: false, name: "s", kind: IndexKey false TString, optional: false, ty: item.ty }]
+        _, _ -> TInfer
+      value = evaluate context arg
+      inferredType = enumerated defs value.ty
+      element = case explicit of
+        Just item -> item.ty
+        Nothing -> fromMaybe TAny inferredType
+      table = Map.singleton variable.name element
+      expected = substitute table param.ty
+      mismatchArg = diagnostic (first arg) 2345
+        ("Argument of type '" <> render value.ty <> "' is not assignable to parameter of type '" <> render expected <> "'.")
+      issues = case explicit, inferredType of
+        _, _ | not (A.null value.errors) -> value.errors
+        _, Nothing -> [mismatchArg]
+        Just _, Just t | inferred context && not (assignable defs t element) -> [mismatchArg]
+        _, _ -> []
+  in { ty: substitute table result, errors: issues }
+
+applyCall :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Array Expr -> Typed
+applyCall defs evaluate at fn explicit source args =
   let typeIssues = A.concatMap (typeErrors defs <<< _.ty) explicit
       noSignature errors =
         { ty: TAny
         , errors: typeIssues <> errors <> A.concatMap (\arg -> (evaluate TInfer arg).errors) args
         }
   in case resolve defs fn of
-    TFunction names params result ->
-      let generic = not (A.null names) && A.null explicit
+    TFunction [variable] [p] result
+      | Library.isEnumeration p, [arg] <- args, not (isSpread arg), A.length explicit <= 1 ->
+          let selected = enumerationCall defs evaluate variable p result (A.head explicit) arg
+          in selected { errors = typeIssues <> selected.errors }
+    TFunction names raw result ->
+      let params = runtimeParameters raw
+          generic = not (A.null names) && A.null explicit
           lo = minimumArity names
           hi = A.length names
           wrong = not (A.null explicit) && (A.length explicit < lo || A.length explicit > hi)
-          count = if lo == hi then show hi else show lo <> "-" <> show hi
-          position = fromMaybe (at + 2) (map _.at (A.head explicit))
-          arity = if wrong then [diagnostic position 2558 ("Expected " <> count <> " type arguments, but got " <> show (A.length explicit) <> ".")]
-                  else arityErrors at params args
-          typeArgs = if wrong then [] else argumentErrors defs names explicit
+          arity
+            | wrong =
+                let count = if lo == hi then show hi else show lo <> "-" <> show hi
+                    position = fromMaybe (at + 2) (map _.at (A.head explicit))
+                in [diagnostic position 2558 ("Expected " <> count <> " type arguments, but got " <> show (A.length explicit) <> ".")]
+            | otherwise = arityErrors at params args
+          typeArgs = if wrong || A.null explicit then [] else argumentErrors defs names explicit
           inferTypes = if generic then inferArguments defs evaluate names params args else []
           candidates = if generic then
               foldl (\m step -> step m) Map.empty (A.zipWith (\p r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty) params inferTypes)
@@ -157,10 +539,39 @@ call defs evaluate at fn explicit args =
           widenCandidate = case result of
             TNamed _ name [] -> not (A.any (\p -> p.name == name) names) || A.length params > 1
             _ -> true
+          -- A concrete projection should escape the call as its value type.
+          -- Otherwise an inferred export can capture a private owner from
+          -- another module. Unresolved type parameters remain symbolic.
+          nullish TNull = true
+          nullish TUndefined = true
+          nullish _ = false
+          reduce = case _ of
+            t@(TNamed _ "Awaited" [_]) -> resolve defs t
+            TNamed pos kind [a] | Async.recognized kind -> TNamed pos kind [a { ty = reduce a.ty }]
+            TTuple ro ts -> TTuple ro (map reduce ts)
+            TReadonlyArray t -> TReadonlyArray (reduce t)
+            TArray t -> TArray (reduce t)
+            TUnion ts -> union (map reduce ts)
+            -- An unconstrained source contributes no members to the
+            -- intersection. A nullish source cannot coexist with an
+            -- explicitly non-null target such as Object.assign's.
+            TIntersection ts | A.any isAny ts -> TAny
+            TIntersection ts | A.any nullish ts && A.any (flip (assignable defs) (TObject [])) ts -> TNever
+            TIntersection ts -> case A.filter (case _ of
+              TUnknown -> false
+              _ -> true) ts of
+              [] -> TUnknown
+              [t] -> t
+              parts -> TIntersection parts
+            t@(TKeyOf _) -> resolve defs t
+            t@(TIndexed _ _ _) -> resolve defs t
+            t@(TConditional _ _ _ _ _) -> resolve defs t
+            t@(TMapped _) -> resolve defs t
+            t -> t
           choose table p =
-            let bound = substitute table p.constraint
+            let bound = reduce (substitute table p.constraint)
                 inferredType = case Map.lookup p.name candidates of
-                  Just t | generic && widenCandidate && inferred bound -> widen t
+                  Just t | generic && p.modifier /= "const" && widenCandidate && inferred bound -> widen t
                   Just t -> t
                   Nothing | not (inferred p.defaultType) -> substitute table p.defaultType
                   Nothing | not (inferred bound) -> bound
@@ -171,6 +582,10 @@ call defs evaluate at fn explicit args =
                   | otherwise = inferredType
             in Map.insert p.name actual table
           substitution = if generic || wrong then foldl choose Map.empty names else candidates
+          predicate = case A.head params, A.head args of
+            Just p, Just arg | Library.isPredicate p -> Just (evaluate p.ty arg)
+            _, _ -> Nothing
+          checkArg i arg | i == 0, Just callback <- predicate = callback.errors
           checkArg i arg =
             let target = case arg of
                   Arrow _ _ _ _ _ _ -> expectedAt substitution params i
@@ -188,22 +603,29 @@ call defs evaluate at fn explicit args =
             case A.find (\e -> e.code == 2345) allErrors of
               Nothing -> allErrors
               Just bad -> A.filter (\e -> e.code /= 2345 || e.at == bad.at) allErrors
-          output = predicateResult defs params args (substitute substitution result)
+          output = reduce (predicateResult defs predicate (substitute substitution result))
           issue d = case A.head params, A.head args of
             Just p, Just arg | Library.hasOverloads p result (A.length args) d.code (d.at == first arg) ->
-              diagnostic d.at 2769 ("No overload matches this call.\n  The last overload gave the following error.\n    " <> d.message)
+              noMatch d
             _, _ -> d
       in { ty: output, errors: typeIssues <> typeArgs <> arity <> map issue errors }
-    TIntersection signatures -> case overload signatures explicit args of
-      Just selected -> call defs evaluate at selected explicit args
-      Nothing -> noSignature [diagnostic at 2349 "This expression is not callable."]
+    TIntersection signatures ->
+      let parts = intersectionParts defs signatures
+          plain (TFunction _ _ _) = true
+          plain _ = false
+      in if not (A.all plain parts) && impossible defs parts then
+           noSignature [diagnostic at 2349 "This expression is not callable.\n  Type 'never' has no call signatures."]
+         else case overload defs evaluate at parts explicit source args of
+           Just selected -> selected
+           Nothing -> noSignature [diagnostic at 2349 "This expression is not callable."]
     TObject fields | A.any isCall fields ->
       let signatures = map _.ty (A.filter isCall fields)
       in case signatures of
-        [one] -> call defs evaluate at one explicit args
-        _ -> call defs evaluate at (TIntersection signatures) explicit args
+        [one] -> applyCall defs evaluate at one explicit source args
+        _ -> applyCall defs evaluate at (TIntersection signatures) explicit source args
     TObject fields -> case A.find isConstruct fields of
       Just _ -> noSignature [diagnostic at 2348 ("Value of type '" <> render fn <> "' is not callable. Did you mean to include 'new'?")]
       Nothing -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> render fn <> "' has no call signatures.")]
+    TAny | not (A.null explicit) -> noSignature [diagnostic at 2347 "Untyped function calls may not accept type arguments."]
     ty | isAny ty -> noSignature []
     ty -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> render (widen ty) <> "' has no call signatures.")]

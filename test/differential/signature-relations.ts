@@ -1,0 +1,15 @@
+declare var same: <T>(x: T) => T;
+declare var alias: <R>(y: R) => R;
+declare var bounded: <T extends number>(x: T) => T;
+declare var concrete: (x: string) => string;
+declare var pair: <T, U>(a: T, b: U) => T;
+declare var reordered: <A, B>(a: B, b: A) => B;
+declare var nested: <X>(v: X) => <Y>(w: Y) => X;
+declare var renamed: <A>(v: A) => <B>(w: B) => A;
+declare var wrap: <X>(v: X[]) => X[];
+same = alias;
+bounded = same;
+concrete = same;
+pair = reordered;
+nested = renamed;
+wrap = same;

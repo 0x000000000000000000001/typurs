@@ -3,8 +3,9 @@ module Typurs.Parser.Cursor where
 import Prelude
 import Data.List (List(..))
 import Data.Array as Array
+import Data.Set as Set
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic)
+import Typurs.Syntax (Diagnostic, Stmt)
 
 -- Each branch owns its token index and edit history. Speculative parses can
 -- be discarded without leaking diagnostics or edits into the chosen branch.
@@ -16,12 +17,21 @@ type Dependency =
   }
 
 -- A named export records source and public names separately. A from-token
--- of -1 denotes a local list. The value -2 marks a default declaration.
+-- of -1 denotes a local list. -2 marks a default declaration, -3 an
+-- export assignment and -4 a re-exported import assignment.
 type ExportClause =
   { names :: Array Specifier, first :: Int, last :: Int, from :: Int }
 
+-- Namespace bodies have their own export list. Keep the lexical nesting
+-- instead of leaking their declarations into the surrounding module.
+data Namespace = Namespace
+  { name :: String, at :: Int, last :: Int, body :: Array Stmt, children :: List Namespace
+  , exports :: List String, clauses :: List ExportClause }
+
 type History =
   { declarationFile :: Boolean, problem :: Diagnostic, issues :: List Diagnostic, edits :: List Span
+  , queries :: Set.Set String
+  , allowAwait :: Boolean, namespaceDepth :: Int, namespaces :: List Namespace, globals :: List Int
   , imports :: List Dependency, exports :: List String, clauses :: List ExportClause
   }
 
@@ -32,9 +42,25 @@ type Parsed a = { node :: a, rest :: Cursor }
 
 initial :: Boolean -> Boolean -> S.Stream -> Cursor
 initial keep declarationFile s = Cursor s 0 0 keep
-  { declarationFile, edits: Nil, issues: Nil, imports: Nil, exports: Nil, clauses: Nil
+  { declarationFile, allowAwait: true, namespaceDepth: 0, namespaces: Nil, globals: Nil, queries: Set.empty, edits: Nil, issues: Nil, imports: Nil, exports: Nil, clauses: Nil
   , problem: { at: 0, code: 0, message: "" }
   }
+
+-- Only values mentioned by a type query need an entry in the type environment.
+addQuery :: String -> Cursor -> Cursor
+addQuery root (Cursor s i d keep h) =
+  Cursor s i d keep (h { queries = Set.insert root h.queries })
+
+-- A nested ordinary function can use await as an identifier, even inside
+-- an async function. Scope the keyword change to this body only.
+functionBody :: forall a. Boolean -> (Cursor -> Parsed a) -> Cursor -> Parsed a
+functionBody async parse c =
+  let set allowed (Cursor s i d keep h) = Cursor s i d keep (h { allowAwait = allowed })
+      outer = (history c).allowAwait
+  in if outer == async then parse c
+     else
+       let p = parse (set async c)
+       in done p.node (set outer p.rest)
 
 stream :: Cursor -> S.Stream
 stream (Cursor s _ _ _ _) = s
@@ -47,6 +73,9 @@ index (Cursor _ i _ _ _) = i
 
 depth :: Cursor -> Int
 depth (Cursor _ _ d _ _) = d
+
+topLevel :: Cursor -> Boolean
+topLevel c = depth c == (history c).namespaceDepth
 
 addExport :: String -> Cursor -> Cursor
 addExport n (Cursor s i d keep h) = Cursor s i d keep (h { exports = Cons n h.exports })
@@ -89,9 +118,12 @@ problem code message c@(Cursor s i d keep h)
 -- Non-fatal grammar checks keep parsing so independent errors are retained.
 -- Speculative parses share their input history and can discard their own issues.
 issue :: Int -> String -> Cursor -> Cursor
-issue code message c@(Cursor s i d keep h)
+issue code message c = issueAt (index c) code message c
+
+issueAt :: Int -> Int -> String -> Cursor -> Cursor
+issueAt at code message c@(Cursor s i d keep h)
   | failed c = c
-  | otherwise = Cursor s i d keep (h { issues = Cons { at: i, code, message } h.issues })
+  | otherwise = Cursor s i d keep (h { issues = Cons { at, code, message } h.issues })
 
 unsupported :: String -> Cursor -> Cursor
 unsupported feature c = problem 90001 ("Typurs does not support " <> feature <> " yet.") c

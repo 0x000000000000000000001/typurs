@@ -1,0 +1,15 @@
+declare function gather(...values: number[]): number[];
+declare function relay<T>(...values: T[]): T[];
+declare function tuple(): readonly [number, string];
+declare function route(n: number, tag: string): string;
+declare function route(n: number, tag: number): number;
+declare function pick(...values: number[]): number;
+declare function pick(...values: string[]): string;
+const nested = gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(...gather(1))))))))))))))));
+const numbers: number[] = relay(...relay(...nested));
+const pair: string = route(...tuple());
+const result: number = pick(...gather(...numbers));
+const mixed: number[] = gather(0, ...numbers, ...[1, 2], ...gather(...numbers));
+declare function repeat(x: number): readonly [number, number];
+declare function pack(a:number, b:number): readonly [number, number];
+const pair2 = pack(...pack(...pack(...pack(...pack(...pack(...repeat(1)))))));

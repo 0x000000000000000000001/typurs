@@ -1,37 +1,110 @@
-module Typurs.Parser.Modules (importDecl, exportList, defaultClause, internalName) where
+module Typurs.Parser.Modules (importDecl, namespaceDecl, globalExport, exportAssignment, exportList, defaultClause, internalName, resolutionMode) where
 
 import Prelude
 import Data.Array as A
+import Data.List (List(..))
 import Typurs.Parser.Cursor
 import Typurs.Parser.Types (propertyName)
+import Typurs.Scanner as S
+import Typurs.Literal (unquote)
 import Typurs.Syntax (Stmt(..))
 
 -- An explicit type import disappears in JavaScript, but still contributes a
 -- module edge to the checker. A bare side-effect import always survives.
 importDecl :: Cursor -> Parsed Stmt
 importDecl start =
-  let c = next start
+  let exported = token start == "export"
+      c = next (eat "export" start)
       only = token c == "type" && peek c /= "from" && peek c /= ","
       head = if only then next c else c
       bare = kind c == "string"
-      named a = if token a == "{" then separated "}" (specifier only) (next a)
-                else done [] (unsupported "namespace imports" a)
+      namespace local = { at: index local, source: "*", local: token local, typeOnly: only, defaultImport: false }
+      named a
+        | token a == "*" =
+            let id = expect "as" (next a)
+            in done [namespace id] (name id)
+        | otherwise = separated "}" (specifier only) (expect "{" a)
+      requireImport = kind head == "identifier" && peek head == "="
       names
         | bare = done [] c
+        | requireImport && token (next (next head)) == "require" =
+            done [(namespace head) { source = "=" }] (expect "(" (next (next (next head))))
+        | requireImport = done [] (unsupported "internal alias imports" head)
         | kind head == "identifier" =
             let first = { at: index head, source: "default", local: token head, typeOnly: only, defaultImport: true }
                 more = if peek head == "," then named (next (next head)) else done [] (name head)
             in done (A.cons first more.node) more.rest
         | otherwise = named head
-      path = if bare then c else expect "from" names.rest
-      after = pathEnd path
+      path = if bare || requireImport then names.rest else expect "from" names.rest
+      after = if requireImport && kind path == "string" then semi (expect ")" (next path)) else pathEnd path
       dep = { at: index path, path: propertyName path, names: names.node
             , first: index start, last: index after - 1, bare, forward: false }
-  in done (Block []) (addImport dep after)
+      publish = { at: index head, source: token head, local: token head, typeOnly: only, defaultImport: false }
+      clause = { first: dep.first, last: dep.last, names: [publish], from: -4 }
+      rest = if exported then addClause clause after else after
+  in if exported && not requireImport then done (Block []) (problem 1191 "An import declaration cannot have modifiers." start)
+     else done (Block []) (addImport dep rest)
+
+-- Type-only declarations inside an ambient namespace may omit 'declare'.
+-- Parse its exports in a new lexical scope. Dependencies and diagnostics
+-- still belong to the enclosing file, including inline import() types.
+namespaceDecl :: (Cursor -> Parsed (Array Stmt)) -> Cursor -> Cursor -> Parsed Stmt
+namespaceDecl parseBody start id =
+  let open = expect "{" (name id)
+      outer = history open
+      begin (Cursor s i d keep h) = Cursor s i d keep
+        (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d, declarationFile = true })
+      result = parseBody (begin open)
+      finish (Cursor s i d keep h) =
+        let item = Namespace { name: token id, at: index id, last: i - 1, body: result.node
+                             , children: h.namespaces, exports: h.exports, clauses: h.clauses }
+        in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
+             , exports = outer.exports, clauses = outer.clauses
+             , declarationFile = outer.declarationFile, namespaceDepth = outer.namespaceDepth })
+  in done (Block []) (erase start (finish result.rest))
+
+-- A UMD export names the global script binding. It must not be added
+-- to the module's named exports or shadow a local declaration.
+globalExport :: Cursor -> Parsed Stmt
+globalExport start =
+  let id = expect "namespace" (next (next start))
+      record (Cursor s i d keep h) = Cursor s i d keep (h { globals = Cons (index start) h.globals })
+      after = semi (name id)
+      checked
+        | depth start /= 0 = issueAt (index start) 1316 "Global module exports may only appear at top level." after
+        | not (history start).declarationFile = issueAt (index start) 1315 "Global module exports may only appear in declaration files." after
+        | otherwise = record after
+  in done (Block []) (erase start checked)
+
+exportAssignment :: Cursor -> Parsed Stmt
+exportAssignment start =
+  let id = next (next start)
+      after = semi (name id)
+      spec = { at: index id, source: token id, local: "=", typeOnly: false, defaultImport: false }
+      clause = { first: index start, last: index after - 1, names: [spec], from: -3 }
+  in done (Block []) (addClause clause (erase start after))
 
 pathEnd :: Cursor -> Cursor
 pathEnd path =
-  if kind path == "string" then semi (next path) else problem 1141 "String literal expected." path
+  if kind path /= "string" then problem 1141 "String literal expected." path
+  else if peek path /= "with" && peek path /= "assert" then semi (next path)
+  else
+    let attr = next path
+        key = expect "{" (next attr)
+        value = expect ":" (next key)
+        after = eat "," (next value)
+    in if propertyName key /= "resolution-mode" || token after /= "}" then unsupported "these import attributes" attr
+       else if kind value /= "string" || not (A.elem (propertyName value) ["import", "require"]) then
+         problem 1453 "`resolution-mode` should be either `require` or `import`." value
+       else semi (next after)
+
+-- Only the single resolution-mode attribute is accepted by pathEnd.
+-- Keep it on the original token span for declaration generation.
+resolutionMode :: S.Stream -> Int -> String
+resolutionMode s at =
+  if A.elem (S.lexeme s (at + 1)) ["with", "assert"]
+  then unquote (S.lexeme s (at + 5))
+  else ""
 
 -- A direct re-export creates an edge without introducing any name that can
 -- be used in local source. Its private slot belongs to just this specifier.
@@ -42,12 +115,20 @@ exportList :: Cursor -> Parsed Stmt
 exportList start =
   let only = peek start == "type"
       open = eat "type" (next start)
-      names = separated "}" (specifier only) (expect "{" open)
-      forward = token names.rest == "from"
-      path = next names.rest
+      star = token open == "*"
+      namespace = peek open == "as"
+      id = next (next open)
+      names
+        | star =
+            let spec = { at: index open, source: "*", local: if namespace then token id else "*"
+                       , typeOnly: only, defaultImport: false }
+            in done [spec] (if namespace then name id else next open)
+        | otherwise = separated "}" (specifier only) (expect "{" open)
+      forward = star || token names.rest == "from"
+      path = if forward then expect "from" names.rest else next names.rest
       after = if forward then pathEnd path else semi names.rest
       clause = { first: index start, last: index after - 1, from: if forward then index path else -1, names: names.node }
-      imported spec = spec { local = internalName spec }
+      imported spec = if spec.local == "*" then spec else spec { local = internalName spec }
       dep = { at: index path, path: propertyName path, names: map imported names.node
             , first: clause.first, last: clause.last, bare: false, forward: true }
   in done (Block []) (addClause clause (if forward then addImport dep after else after))

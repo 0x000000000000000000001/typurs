@@ -1,9 +1,9 @@
-# Checking Typurs against TypeScript 7
+# Checking typurs against TypeScript 7
 
 These development tools use Node 22+ and Go 1.27. They expect a release
 `bin/typurs` and the [pinned Microsoft TypeScript source](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618)
 at `../TypeScript`. Set `TS_SOURCE` to use another local path and `TYPURS`
-to select a specific Typurs executable. Run from the Typurs root.
+to select a specific typurs executable. Run from the typurs root.
 
 ```sh
 node tools/reference.mjs
@@ -16,12 +16,19 @@ node tools/corpus.mjs 100 > corpus.json
 node bench/check.mjs 1000 10 > timings.json
 node bench/check.mjs 20 10 100 > project-timings.json
 node bench/check.mjs 20 10 500 --emit > compile-timings.json
+node bench/check.mjs 32 10 35 --chain > chain-timings.json
 ```
 
 The first command verifies the source revision and builds Microsoft's Go
 compiler, version 7.1.0-dev, with the bundled libraries in `tools/.cache/tsc`.
 Rebuild it after changing the reference. Only the test and benchmark tools
 invoke this binary.
+
+Run `node bench/verify.mjs` to audit the [published results](RESULTS.md)
+without rebuilding either compiler. It checks the corpus totals, regenerates
+the synthetic inputs, compares repeated output hashes and recalculates
+the timing table from individual samples. Add `--local` to check the hashes
+of `bin/typurs` and `tools/.cache/tsc` against those recorded for the run.
 
 ## Correctness
 
@@ -36,6 +43,18 @@ The project test checks a type error at a call to an imported function,
 the complete set of JavaScript output paths, and an executed ESM entry
 point that consumes two reports. Diagnostic paths resolve to their
 canonical source file before comparison.
+
+The optional `node tools/credo-web.mjs` integration probe uses the neighboring
+`purescript-credo` project and its installed dependencies. It compiles
+`examples/web/src/Web/Http.ts` and `Qr.ts` with strict NodeNext options,
+an ES2022 target and declarations. Both compilers check a valid consumer
+and five intentional errors against each set of declarations. The probe
+compares locally generated QR images and checks five requests with a mocked
+`fetch`. It writes to a temporary directory. This is a compatibility check
+for those two modules. Run `node tools/credo-project.mjs` separately to
+compare the full project using its original configuration. This command
+records the revision, input hashes, executable hashes and diagnostic counts.
+A mismatch sets exit status 1.
 
 The upstream enum command reads 35 generated TypeScript API modules directly
 from the pinned Git objects in `packages/typescript/src/enums`. It compiles
@@ -68,12 +87,17 @@ The optional second argument selects 1 to 16 independent test workers.
 Each has its own scratch directory. The report retains the original sorted
 order and checks the hashes of both executables before and after the run.
 
+Compare two complete reports with
+`node tools/compare-corpus.mjs previous.json current.json`. This requires
+identical reference binaries, revision, corpus sizes and settings. The
+comparison lists lost agreements and new false acceptances by source path.
+
 ## Parallel project checking
 
 Projects with at least four root files use up to 16 workers,
 defaulting to available hardware parallelism within that bound. Set
 `TYPURS_JOBS=1` for the serial traversal, or choose another value up to 16.
-This controls Typurs only. The report records both `TYPURS_JOBS` and
+This controls typurs only. The report records both `TYPURS_JOBS` and
 `GOMAXPROCS` if set.
 
 The standard purust build uses local reference counting (`Rc`). Each
@@ -118,8 +142,16 @@ through relative ESM specifiers and include type aliases, renamed imports,
 object literals and calls. The entry point imports two reports. The other
 reports are discovered through the project glob. The project input hash
 covers the JSON serialization of the complete map of file paths to contents.
-Each scenario checks a negative control first. Changing the final argument to
-a string must yield TS2345 at the same location in both executables. Each
+With `--chain` as the fourth argument, the third argument gives the depth
+of a dependency chain and the first gives the number of exported interfaces
+per file. Only the entry point and any minimal global declarations are roots.
+Each layer imports the previous layer under private aliases. Every entry
+point call reads a property through the entire chain. Intermediate values
+are boolean. The bottom layer alone provides the string and number values
+that the calls require.
+
+Each scenario checks a negative control first. A type mismatch in the
+final call must yield TS2345 at the same location in both executables. Each
 executable then gets one unmeasured valid run. Measured runs alternate order,
 launch fresh processes and include startup and input reads with warm OS
 caches. Unexpected diagnostics, crashes or status codes abort the benchmark.
@@ -127,8 +159,9 @@ caches. Unexpected diagnostics, crashes or status codes abort the benchmark.
 The optional fourth argument `--emit` times checking and JavaScript emission
 for a project. Before each timed process starts, the runner removes only its
 own output directory in the temporary project. After timing, the runner
-checks every output path, loads every generated report under Node and verifies
-every status and the entry point against their expected values. The hash of
+checks the file paths and the SHA-256 digest of the tree against the warm-up
+for that compiler. It loads the final outputs under Node and verifies every
+status and the entry point against their expected values. The hash of
 the resulting sequence must be identical for both compilers. The time to
 execute that JavaScript is excluded. The initial negative control runs with
 `--noEmit` in both modes.
@@ -138,7 +171,7 @@ execute that JavaScript is excluded. The initial negative control runs with
   byte-identical input.
 - **Default libraries** omits the ten declarations.
   TypeScript still loads and binds its standard libraries with
-  `--skipLibCheck`. Typurs does not load them. This measures the effect
+  `--skipLibCheck`. typurs does not load them. This measures the effect
   of that extra work along with any differences in compiler behavior.
 
 The report includes commands' options, input and binary hashes, machine,

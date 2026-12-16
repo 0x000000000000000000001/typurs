@@ -12,6 +12,7 @@ import Typurs.System as IO
 
 type Project =
   { files :: Array String, outDir :: String, rootDir :: String
+  , moduleKind :: String, moduleResolution :: String, skipLibCheck :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
@@ -25,6 +26,7 @@ foreign import enumerate :: Array String -> (String -> Boolean -> Boolean) ->
 failure :: String -> Project
 failure error =
   { files: [], outDir: "", rootDir: ""
+  , moduleKind: "", moduleResolution: "", skipLibCheck: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
   }
@@ -87,7 +89,7 @@ source name = suffix ".ts" name || suffix ".mts" name || suffix ".tsx" name || s
 
 supported :: String -> Boolean
 supported name =
-  suffix ".ts" name || suffix ".mts" name
+  suffix ".ts" name || suffix ".mts" name || suffix ".cts" name
 
 discover :: String -> String -> Config -> Effect Project
 discover file base cfg = do
@@ -114,6 +116,7 @@ discover file base cfg = do
     Just name -> pure (failure ("Unsupported project source file '" <> name <> "'."))
     Nothing -> pure
       { files, outDir, rootDir
+      , moduleKind: cfg.moduleKind, moduleResolution: cfg.moduleResolution, skipLibCheck: cfg.skipLibCheck
       , noEmit: cfg.noEmit, noEmitOnError: cfg.noEmitOnError, noCheck: cfg.noCheck
       , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly
       , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess

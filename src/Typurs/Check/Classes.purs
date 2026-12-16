@@ -5,26 +5,41 @@ import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
-import Typurs.Check.Bindings (classMemberErrors)
+import Data.String (Pattern(..), joinWith, split)
+import Typurs.Check.Bindings (ambientErrors, classMemberErrors)
 import Typurs.Check.Calls (call)
 import Typurs.Check.ClassShape as Shape
+import Typurs.Check.Collection as Collection
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf)
 import Typurs.Check.Scope (Context, Scope, Typed, bind, defineClass, parentValue)
-import Typurs.Check.Validation (typeErrors)
+import Typurs.Check.Validation (typeErrors, indexSignatureErrors)
 import Typurs.Check.Types
-import Typurs.Syntax (TypeArg, ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (Field, FieldKind(..), TypeArg, ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
 
 type Evaluate = Context -> Use -> Int -> Type -> Expr -> Typed
 
-construct :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
-construct defs arg at value types args =
-  case Shape.constructSignature (resolve defs value) of
-    Just signature -> call defs arg at signature types args
+construct :: Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
+construct env arg at value types args =
+  let defs = env.defs
+      actual = resolve defs value
+      denied name access = [diagnostic at (if access == "private" then 2673 else 2674)
+        ("Constructor of class '" <> name <> "' is " <> access <> " and only accessible within the class declaration.")]
+      restricted = case actual of
+        TObject fs -> case A.find isClassKey fs of
+          Just {kind: ClassConstructor name access} | name /= env.className -> denied name access
+          Just {kind: AbstractClass name access _} | access /= "public" && name /= env.className -> denied name access
+          Just {kind: AbstractClass _ _ _} -> [diagnostic at 2511 "Cannot create an instance of an abstract class."]
+          _ -> []
+        _ -> []
+  in case Shape.constructSignature actual of
+    Just signature ->
+      let checked = call defs arg at (Collection.signature defs arg types args signature) types args
+      in if A.null restricted then checked else checked { errors = restricted }
     Nothing ->
-      let fallback = call defs arg at TAny types args
+      let fallback = call defs arg at (if isAny actual then actual else TInfer) types args
           issues = case value of
-            _ | isAny value -> []
+            _ | isAny actual -> []
             TFunction _ _ _ -> [diagnostic at 7009 "'new' expression, whose target lacks a construct signature, implicitly has an 'any' type."]
             _ -> [diagnostic (at + 1) 2351 ("This expression is not constructable.\n  Type '" <> render value <> "' has no construct signatures.")]
       in fallback { errors = issues <> fallback.errors }
@@ -35,6 +50,7 @@ checkClass :: Evaluate -> Context -> ClassDecl -> Scope
 checkClass check env cls =
   let base = parentValue env cls
       defs = parameters env.defs cls.params
+      privateNames = Shape.privateNames cls <> env.privateNames
       self = Shape.reference cls
       memberDefs current static =
         if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
@@ -44,7 +60,8 @@ checkClass check env cls =
             super = if m.isStatic then base else if m.name == "constructor" then
                       TFunction [] (Shape.superParameters decl base) TVoid
                     else Shape.baseType cls base
-            receiverEnv = bind (current { defs = memberDefs current m.isStatic }) m.at "this" "this" receiver true
+            ctorFn = if m.name == "constructor" && not m.isStatic then current.fn + 1 else -1
+            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, privateNames = privateNames, constructorFn = ctorFn }) m.at "this" "this" receiver true
         in if inferred cls.parent then receiverEnv else bind receiverEnv m.at "super" "super" super true
       ctor = Shape.constructor cls
       body = case ctor of
@@ -56,31 +73,156 @@ checkClass check env cls =
             uninitialized = case m.value of
               Missing _ -> true
               _ -> false
-            assigned = not uninitialized || m.isStatic || m.method || m.definite || m.optional || cls.ambient ||
+            assigned = not uninitialized || m.isStatic || m.method || m.abstract || not (inferred m.indexKey) || m.definite || m.optional || cls.ambient ||
               assignable defs TUndefined m.ty || initialized m.name body
             issues = if assigned then [] else [diagnostic m.at 2564 ("Property '" <> m.name <> "' has no initializer and is not definitely assigned in the constructor.")]
-        in if m.method then { item: m, errors: if cls.ambient then annotation else [] }
+            signatures = if m.abstract && m.name /= "constructor" && m.accessor == "" then ambientErrors m.at m.name m.ty else []
+        in if m.method then { item: m, errors: if cls.ambient || m.abstract then annotation <> signatures else [] }
            else if uninitialized then
              let ty = if implicit then inferProperty ctor m.name body else m.ty
-                 missing = if inferred ty then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
+                 missing = if inferred ty && not (cls.ambient && (m.access == "private" || m.access == "private-id")) then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
              in { item: m { ty = ty }, errors: annotation <> issues <> missing }
            else
              let checked = check (context env cls m) Assignment m.at m.ty m.value
-             in { item: m { ty = if implicit then widen checked.ty else m.ty }, errors: annotation <> checked.errors }
+             in { item: m { ty = if not implicit then m.ty else if m.readonly then checked.ty else widen checked.ty }, errors: annotation <> checked.errors }
       fields = map field cls.members
       typed = cls { members = map _.item fields }
       scope = defineClass env typed true
-      method m = if m.method && not cls.ambient then
-          let checked = check (context scope typed m) Assignment m.at TInfer m.value
-          in { item: m { ty = checked.ty }, errors: checked.errors }
-        else { item: m, errors: [] }
+      -- Accessors share a type when only one side has an annotation.
+      -- Two explicit annotations may legitimately differ.
+      counterpart kind m = A.find (\s -> s.accessor == kind && s.name == m.name && s.isStatic == m.isStatic
+          && (s.access == "private-id") == (m.access == "private-id")) typed.members
+      getterBody m = case m.accessor, m.value of
+        "get", Arrow at names ps TInfer spec getterStatements -> case counterpart "set" m of
+          Just { ty: TFunction _ [p] _ } | not (inferred p.ty) ->
+            Arrow at names ps p.ty (spec { at = at }) getterStatements
+          _ -> m.value
+        _, _ -> m.value
+      contextual m = case m.accessor, m.ty of
+        "set", TFunction _ [p] _ | inferred p.ty ->
+          case counterpart "get" m of
+            Just getter -> case (evaluate getter TInfer).ty of
+              TFunction _ _ result -> TFunction [] [p { ty = result }] TVoid
+              _ -> TInfer
+            Nothing -> TInfer
+        _, _ -> TInfer
+      evaluate m target = check (context scope typed m) Assignment m.at target (getterBody m)
+      method m = if m.method && not cls.ambient && not m.abstract then
+          let target = contextual m
+              checked = evaluate m target
+              implicit = case m.accessor, m.ty of
+                "set", TFunction _ [p] _ | inferred p.ty && inferred target ->
+                  [diagnostic m.at 7032 ("Property '" <> m.name <> "' implicitly has type 'any', because its set accessor lacks a parameter type annotation.")]
+                _, _ -> []
+          in { item: m { ty = checked.ty }, errors: checked.errors <> implicit <> accessorErrors m }
+        else { item: m, errors: accessorErrors m }
       methods = map method typed.members
       final = cls { members = map _.item methods }
       derived = final { parent = Shape.baseType cls base }
       contracts = if inferred cls.parent then cls.implements else A.cons derived.parent cls.implements
-      errors = classMemberErrors defs final <> extendsErrors env cls <> A.concatMap (contract (env { defs = defs }) derived) contracts <>
+      instanceErrors = A.concatMap (contract (env { defs = defs }) derived) contracts
+      staticErrors = if A.any (\d -> d.code == 2415 || d.code == 2416) instanceErrors then []
+                     else staticContract defs final base
+      indexErrors = if A.any (\m -> not (inferred m.indexKey)) final.members then
+          indexSignatureErrors defs final.at (Shape.members final false []) [] <>
+          indexSignatureErrors env.defs final.at (Shape.members final true []) []
+        else []
+      errors = classMemberErrors defs final <> extendsErrors env cls <> instanceErrors <> staticErrors <>
+               inheritedErrors defs derived base <> indexErrors <>
                A.concatMap _.errors fields <> A.concatMap _.errors methods <> superErrors cls ctor body
   in { errors, env: defineClass env final true }
+
+-- Only the immediate superclass supplies inherited obligations. A subclass
+-- may implement some now and pass the rest to a further subclass if abstract.
+inheritedErrors :: Definitions -> ClassDecl -> Type -> Array Diagnostic
+inheritedErrors defs cls base =
+  let implemented name = A.any (\m -> not m.isStatic && inferred m.indexKey && m.name == name) cls.members
+      remaining = if cls.abstract then [] else A.filter (not <<< implemented) (Shape.abstractNames base)
+      source = case cls.parent of
+        TNamed at name args -> render (TNamed at (fromMaybe name (A.last (split (Pattern "#") name))) args)
+        _ -> render cls.parent
+      missing code message = [diagnostic cls.at code ("Non-abstract class '" <> cls.name <> "' " <> message)]
+      requiredErrors = case remaining of
+        [] -> []
+        [name] -> missing 2515 ("does not implement inherited abstract member " <> name <> " from class '" <> source <> "'.")
+        names ->
+          let count = A.length names
+              detail = joinWith ", " (map (\s -> "'" <> s <> "'") (A.take 4 names))
+              rest = if count > 4 then " and " <> show (count - 4) <> " more" else ""
+          in missing (if count > 4 then 2655 else 2654)
+              ("is missing implementations for the following members of '" <> source <> "': " <> detail <> rest <> ".")
+      checkOverride m
+        | not m.override = Nothing
+        | inferred cls.parent = Just (diagnostic m.at 4112 ("This member cannot have an 'override' modifier because its containing class '" <> cls.name <> "' does not extend another class."))
+        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), Nothing <- fieldNamed m.name fields =
+            Just (diagnostic m.at 4113 ("This member cannot have an 'override' modifier because it is not declared in the base class '" <> source <> "'."))
+        | otherwise = Nothing
+  in requiredErrors <> A.mapMaybe checkOverride cls.members
+
+accessorErrors :: ClassMember -> Array Diagnostic
+accessorErrors member
+  | member.accessor == "" = []
+  | otherwise = case member.ty of
+      TFunction names ps ret
+        | not (A.null names) -> problem 1094 "An accessor cannot have type parameters."
+        | member.accessor == "get" && not (A.null ps) -> problem 1054 "A 'get' accessor cannot have parameters."
+        | member.accessor == "get" -> case member.value of
+            Arrow _ _ _ _ _ body | not (A.any exits body) -> problem 2378 "A 'get' accessor must return a value."
+            _ -> []
+        | not (inferred ret) -> problem 1095 "A 'set' accessor cannot have a return type annotation."
+        | otherwise -> case ps of
+            [p] | p.optional -> [diagnostic (p.at + 1) 1051 "A 'set' accessor cannot have an optional parameter."]
+            [p] | p.rest -> [diagnostic p.at 1053 "A 'set' accessor cannot have rest parameter."]
+            [_] -> case member.value of
+              Arrow _ _ _ _ _ body -> A.concatMap returned body
+              _ -> []
+            _ -> problem 1049 "A 'set' accessor must have exactly one parameter."
+      _ -> []
+  where
+  problem code message = [diagnostic member.at code message]
+  exits = case _ of
+    Return _ _ -> true
+    Throw _ -> true
+    stmt -> A.any exits (nested stmt)
+  returned = case _ of
+    Return _ (Missing _) -> []
+    Return at _ -> [diagnostic at 2408 "Setters cannot return a value."]
+    stmt -> A.concatMap returned (nested stmt)
+  -- A nested function or class owns its own return statements.
+  nested = case _ of
+    Block body -> body
+    If _ yes no -> yes <> no
+    Loop _ _ _ body -> body
+    ForEach _ _ _ _ _ _ body -> body
+    Switch _ clauses -> A.concatMap _.body clauses
+    Labelled _ _ stmt -> [stmt]
+    Try body handler cleanup -> body <> fromMaybe [] (map _.body handler) <> cleanup
+    _ -> []
+
+-- Repeating a private name creates a distinct member, even if the types
+-- agree. Protected members can be widened to public by a derived class.
+inaccessible :: Boolean -> ClassMember -> Field -> Boolean
+inaccessible derived member expected = case expected.kind of
+  ClassProperty _ "private" _ -> true
+  ClassProperty _ "protected" _ -> not derived || member.access == "private"
+  _ -> member.access /= "public"
+
+propertyType :: ClassMember -> Type
+propertyType m = case m.accessor, m.ty of
+  "get", TFunction _ _ result -> result
+  "set", TFunction _ [p] _ -> p.ty
+  _, _ -> m.ty
+
+staticContract :: Definitions -> ClassDecl -> Type -> Array Diagnostic
+staticContract defs cls base = case base of
+  TObject fs ->
+    let incompatible m = m.isStatic && inferred m.indexKey && m.access /= "private-id" && case fieldNamed m.name fs of
+          Just f -> inaccessible true m f || not (assignable defs (propertyType m) f.ty)
+          _ -> false
+    in if A.any incompatible cls.members then
+        [diagnostic cls.at 2417 ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> render cls.parent <> "'.")]
+       else []
+  _ -> []
 
 contract :: Context -> ClassDecl -> Type -> Array Diagnostic
 contract env cls target =
@@ -91,21 +233,28 @@ contract env cls target =
         TNamed pos _ _, TNamed at _ _ -> at == pos
         _, _ -> false
       verify acc expected =
-        case A.find (\m -> not m.isStatic && m.name == expected.name) cls.members of
+        case A.find (\m -> not m.isStatic && m.access /= "private-id" && not (privateField expected) &&
+            (if inferred m.indexKey then isNamed expected && m.name == expected.name
+             else case expected.kind of
+               IndexKey _ key -> render key == render m.indexKey
+               _ -> false)) cls.members of
           Just member
-            | not (assignable defs member.ty expected.ty) || (member.optional && not expected.optional) ->
+            | not (assignable defs (propertyType member) expected.ty) || (member.optional && not expected.optional) ->
                 let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> render target <> "'.")
                 in acc { errors = A.snoc acc.errors issue }
+            | inaccessible atBase member expected -> acc { inaccessible = true }
           Nothing | not expected.optional ->
-             case fieldNamed expected.name inherited of
+             case A.find (sameField expected) inherited of
                Just f | assignable defs f.ty expected.ty -> acc
                _ -> acc { missing = true }
           _ -> acc
       callable = case resolve defs target of
         TFunction _ _ _ -> true
         _ -> false
-      issues = foldl verify { missing: callable, errors: [] } requiredFields
-      missing = if issues.missing && not atBase then
+      issues = foldl verify { missing: callable, inaccessible: false, errors: [] } requiredFields
+      missing = if issues.inaccessible && atBase && A.null issues.errors then
+          [diagnostic cls.at 2415 ("Class '" <> cls.name <> "' incorrectly extends base class '" <> render target <> "'.")]
+        else if (issues.missing || issues.inaccessible) && not atBase then
           [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> render target <> "'.")]
         else []
       invalid = if atBase then [] else implementsErrors env target

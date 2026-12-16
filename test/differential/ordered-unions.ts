@@ -1,0 +1,15 @@
+declare const mixed: number | string;
+declare const both: number | Promise<number>;
+declare const ok: 1 | 2;
+declare const unrelated: number | { x: number };
+declare const other: boolean | number;
+declare const some: any;
+mixed < 1;
+mixed < mixed;
+mixed >= "hi";
+1 < both;
+both < 1;
+mixed < some;
+ok < 4;
+unrelated >= 0;
+1 < other;

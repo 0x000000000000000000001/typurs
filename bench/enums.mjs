@@ -1,22 +1,13 @@
 // The integration test supplies pinned source blobs and validates the final
 // warm-cache outputs, including cross-compilation of declaration consumers.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { hashFiles, sha256 } from './hash.mjs';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, cpus, release } from 'node:os';
 import { join } from 'node:path';
 import { check, revision } from '../tools/reference.mjs';
 import { globals } from './workload.mjs';
 import { summary } from './stats.mjs';
-
-const sha256 = content => createHash('sha256').update(content).digest('hex');
-function hashFiles(dir, files) {
-  const hash = createHash('sha256');
-  for (const file of files) {
-    hash.update(JSON.stringify([file, sha256(readFileSync(join(dir, file)))]));
-  }
-  return hash.digest('hex');
-}
 
 export function measureEnums({pair, dir, sources, outputs, flags, rounds}) {
   assert.ok(Number.isSafeInteger(rounds) && rounds >= 3, 'At least three rounds required');

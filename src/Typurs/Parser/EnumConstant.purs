@@ -1,4 +1,4 @@
-module Typurs.Parser.EnumConstant (Value(..), initializer, decimal, parseNumber, literal) where
+module Typurs.Parser.EnumConstant (EnumValue(..), initializer, decimal, parseNumber, literal) where
 
 import Prelude
 import Data.Array as A
@@ -18,9 +18,9 @@ import Typurs.Parser.Cursor
   )
 import Typurs.Scanner as S
 
-data Value = Numeric Number | Text String
+data EnumValue = Numeric Number | Text String
 
-type Scope = { owner :: String, current :: String, values :: Map.Map String Value }
+type Scope = { owner :: String, current :: String, values :: Map.Map String EnumValue }
 
 decimal :: Number -> String
 decimal n | n == 0.0 = "0"
@@ -51,7 +51,7 @@ parseNumber raw =
        in if n > 9007199254740991.0 then Nothing else Just n
 
 -- Keep one representation for enum identity, declarations and runtime values.
-literal :: Value -> String
+literal :: EnumValue -> String
 literal (Numeric n) = decimal n
 literal (Text s) = "\"" <> CU.fromCharArray (A.concatMap escape (CU.toCharArray s)) <> "\""
   where
@@ -71,10 +71,10 @@ maxExpansion = 1048576
 exceedsLimit :: String -> String -> Boolean
 exceedsLimit left right = CU.length right > maxExpansion - CU.length left
 
-tooLarge :: Cursor -> Parsed Value
+tooLarge :: Cursor -> Parsed EnumValue
 tooLarge = invalid <<< problem 90002 "Enum string expansion limit exceeded."
 
-asText :: Value -> String
+asText :: EnumValue -> String
 asText (Numeric n) = decimal n
 asText (Text s) = s
 
@@ -140,10 +140,10 @@ precedence = case _ of
   "**" -> 7
   _ -> 0
 
-invalid :: Cursor -> Parsed Value
+invalid :: Cursor -> Parsed EnumValue
 invalid = done (Numeric 0.0)
 
-initializer :: Scope -> Maybe Number -> Cursor -> Parsed Value
+initializer :: Scope -> Maybe Number -> Cursor -> Parsed EnumValue
 initializer scope auto member =
   let eq = next member
   in if token eq == "=" then expression scope 1 (next eq)
@@ -153,12 +153,12 @@ initializer scope auto member =
 
 -- Fold only side-effect-free constants. Nonconstant expressions must never
 -- acquire a made-up value by running user code or treating a name as zero.
-expression :: Scope -> Int -> Cursor -> Parsed Value
+expression :: Scope -> Int -> Cursor -> Parsed EnumValue
 expression scope limit start
   | failed start = invalid start
   | otherwise = leave (operators scope limit start (prefix scope (enter start)))
 
-operators :: Scope -> Int -> Cursor -> Parsed Value -> Parsed Value
+operators :: Scope -> Int -> Cursor -> Parsed EnumValue -> Parsed EnumValue
 operators scope limit start lhs =
   let c = lhs.rest
       op = operator c
@@ -198,7 +198,7 @@ redundantShift start opAt op b (Cursor s i d keep h) =
   in case issue 6807 message (Cursor s (index start) d keep h) of
     Cursor _ _ _ _ changed -> Cursor s i d keep changed
 
-prefix :: Scope -> Cursor -> Parsed Value
+prefix :: Scope -> Cursor -> Parsed EnumValue
 prefix scope c = case token c of
   _ | failed c -> invalid c
   "(" ->
@@ -222,7 +222,7 @@ prefix scope c = case token c of
   _ | kind c == "identifier" -> reference scope c
   _ -> invalid (problem 1109 "Expression expected." c)
 
-template :: Scope -> Cursor -> Parsed Value
+template :: Scope -> Cursor -> Parsed EnumValue
 template scope start = piece "" start
   where
   piece acc c =
@@ -241,7 +241,7 @@ template scope start = piece "" start
                  else piece (acc <> literalPart <> value) sub.rest
             else invalid (problem 1005 "'}' expected." sub.rest)
 
-reference :: Scope -> Cursor -> Parsed Value
+reference :: Scope -> Cursor -> Parsed EnumValue
 reference scope c =
   let qualified = token c == scope.owner && (peek c == "." || peek c == "[")
       item = next (next c)
