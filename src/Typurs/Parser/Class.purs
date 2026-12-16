@@ -2,12 +2,13 @@ module Typurs.Parser.Class (classDecl, construct) where
 
 import Prelude
 import Data.Array as A
+import Data.String (joinWith)
 import Data.String.CodeUnits as CU
 import Data.List (List(..))
 import Data.List as List
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, parseType, propertyName, typeArguments, typeParameters, declarationParameters)
+import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, parseType, computedKey, propertyName, typeArguments, typeParameters, declarationParameters)
 import Typurs.Scanner as S
 import Typurs.Syntax (ClassMember, Expr(..), Stmt(..), Type(..))
 
@@ -81,7 +82,16 @@ members block expression ambient abstractClass = loop Nil
             indexed = token key == "[" && token (next (next key)) == ":"
             arg = if indexed then next key else key
             keyType = if indexed then parseType (next (next arg)) else done TInfer key
+            computed = if token key == "[" && not indexed then computedKey (next key) else done TInfer key
+            keyName = case computed.node of
+              TQuery _ root parts -> "[" <> joinWith "." (A.cons root parts) <> "]"
+              TLiteral _ _ -> propertyName (next key)
+              _ -> propertyName arg
+            numberKey = case computed.node of
+              TLiteral _ TNumber -> true
+              _ -> kind key == "number"
             after = if indexed then expect "]" keyType.rest
+                    else if token key == "[" then computed.rest
                     else if kind key == "string" || kind key == "number" then next key else name key
             optional = token after == "?"
             definite = token after == "!"
@@ -89,8 +99,8 @@ members block expression ambient abstractClass = loop Nil
             method = token a == "(" || token a == "<"
             result = if method then methodBody block expression ambient abstract async key a else field expression ambient readonly a
             item =
-              { at: index arg, name: propertyName arg, numeric: kind key == "number", isStatic, optional, definite, method
-              , abstract, override, indexKey: keyType.node
+              { at: index arg, name: keyName, numeric: numberKey, isStatic, optional, definite, method
+              , abstract, override, indexKey: keyType.node, computed: computed.node
               , access, readonly, accessor, ty: result.node.ty, value: result.node.value
               }
             implemented = case result.node.value of
@@ -131,7 +141,7 @@ methodBody block expression ambient abstract async key c =
   in if ambient || abstract && token ret.rest /= "{" then done { ty, value: Missing (index key) } (semi ret.rest)
      else
        let body = functionBody async block (expect "{" ret.rest)
-           value = Arrow (index key) generics.node ps.node ret.node { at: returnAt, async, concise: false } body.node
+           value = Arrow (index key) generics.node ps.node ret.node { at: returnAt, async, dynamicThis: false, concise: false } body.node
        in done { ty, value } body.rest
 
 field :: ExpressionParser -> Boolean -> Boolean -> Cursor -> Parsed Content

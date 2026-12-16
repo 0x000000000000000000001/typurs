@@ -171,10 +171,14 @@ variableTypeErrors defs at name old ty
 
 -- Identity is stricter than mutual assignability. For example, 'any' can
 -- be assigned to a number in either direction but cannot redeclare one.
--- Remember pairs of aliases before expanding recursive object members.
-type Pair =
-  { left :: Int, right :: Int, lhs :: String, rhs :: String
-  , arguments :: Array Boolean }
+-- Compare recursive declarations coinductively. The same query may
+-- occur at several source positions, so identify it by symbol and path.
+-- A type alias can be recursive on the opposite side of a query.
+data Reference = AliasRef Int String | QueryRef String (Array String)
+
+derive instance eqReference :: Eq Reference
+
+type Pair = { left :: Reference, right :: Reference, arguments :: Array Boolean }
 
 identical :: Definitions -> Int -> Array Pair -> Type -> Type -> Boolean
 identical defs depth seen left right
@@ -187,11 +191,19 @@ identical defs depth seen left right
         -- differing unused parameters do not change structural identity.
         let sameArg a b = identical defs (depth + 1) seen a.ty b.ty
             arguments = A.zipWith sameArg xs ys
-            pair = { left: x, right: y, lhs, rhs, arguments }
+            pair = { left: AliasRef x lhs, right: AliasRef y rhs, arguments }
             same = lhs == rhs && A.length xs == A.length ys && A.all identity arguments
         in same || A.elem pair seen || compareParts (A.cons pair seen)
+      TQuery _ x px, TQuery _ y py ->
+        x == y && px == py || revisit (QueryRef x px) (QueryRef y py)
+      TQuery _ x px, TNamed at _ _ -> revisit (QueryRef x px) (AliasRef at (render right))
+      TNamed at _ _, TQuery _ y py -> revisit (AliasRef at (render left)) (QueryRef y py)
       _, _ -> compareParts seen
   where
+  revisit x y =
+    let pair = { left: x, right: y, arguments: [] }
+    in A.elem pair seen || compareParts (A.cons pair seen)
+
   compareParts path =
     let same = identical defs (depth + 1) path
         subset xs ys = A.all (\x -> A.any (same x) ys) xs
@@ -243,11 +255,22 @@ normalized defs ty = case ty of
           primitive t = case t of
             TLiteral _ base -> not (contains (render base))
             _ -> true
+          -- Keep the reference at a recursive edge. Eagerly expanding
+          -- both sides of an optional field would discard the query pair
+          -- before the next comparison can recognize it.
+          retain original expanded = case expanded of
+            TObject _ -> original
+            TFunction _ _ _ -> original
+            TArray _ -> original
+            TReadonlyArray _ -> original
+            TTuple _ _ -> original
+            _ -> expanded
+          retained = A.zipWith retain ts parts
           bools = if contains "true" && contains "false"
                   then A.cons TBoolean (A.filter (\t -> case t of
                     TLiteral _ TBoolean -> false
-                    _ -> true) parts)
-                  else parts
+                    _ -> true) retained)
+                  else retained
       in if contains "any" then TAny
          else if contains "unknown" then TUnknown
          else union (A.filter primitive bools)

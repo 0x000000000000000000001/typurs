@@ -37,10 +37,10 @@ type Outputs = Map.Map String Output
 
 -- A negative budget allows the serial traversal to discover any number of
 -- modules. Reserve a worker slot before recursion so deep chains are bounded.
-type Cache = { graph :: Graph, remaining :: Int, shared :: Definitions, deferred :: Set.Set String, seed :: Graph }
+type Cache = { graph :: Graph, remaining :: Int, ambient :: Map.Map String (Array Binding), shared :: Definitions, deferred :: Set.Set String, seed :: Graph }
 
 start :: Int -> Cache
-start remaining = { graph: Map.empty, remaining, shared: Map.empty, deferred: Set.empty, seed: Map.empty }
+start remaining = { graph: Map.empty, remaining, ambient: Map.empty, shared: Map.empty, deferred: Set.empty, seed: Map.empty }
 type Imports = { cache :: Cache, errors :: Array Diagnostic, bindings :: Array Binding, edges :: Array Edge }
 
 empty :: Surface
@@ -100,7 +100,7 @@ checkBatch :: Options -> Effect Batch
 checkBatch opts = do
   let remaining = 2 * A.length opts.files + 1
   cache <- foldM (load opts false []) (start remaining) opts.files
-  if cache.remaining == 0 || not (Set.isEmpty cache.deferred) || Map.any (\r -> not (A.null r.output.errors)) cache.graph
+  if cache.remaining == 0 || not (Map.isEmpty cache.ambient) || not (Set.isEmpty cache.deferred) || Map.any (\r -> not (A.null r.output.errors)) cache.graph
     then pure []
     else pure (map (\(Tuple key r) -> { key, output: r.output }) (Map.toUnfoldable cache.graph))
 
@@ -171,14 +171,24 @@ load opts external stack cache file = do
             canEmit = A.null imports.errors || skipLib
             wantTypes = opts.declaration && emitFile && canEmit
             skipCheck = opts.noCheck && not (opts.declaration && not opts.noEmit)
+            pass = if skipLib then Declarations else Check
+            queries = (history p.rest).queries
             spaces = (history p.rest).namespaces
+            known = imports.cache.ambient
+            earlier = if Map.isEmpty known then [] else A.concat (A.fromFoldable (Map.values known))
+            extra = Namespaces.augmentations pass key imports.cache.shared queries opts.noUncheckedIndexedAccess
+              (earlier <> imports.bindings) p.node spaces
+            changed = not (A.null extra.names) && not (Map.member key known)
+            ambient = if changed then Map.insert key extra.names known else known
+            visible = if Map.isEmpty ambient then imports.bindings else
+              earlier <> (if changed then extra.names else []) <> imports.bindings
             check
               -- A broken import prevents emit, but declarations independent
               -- of that import must still be visible to downstream modules.
               | skipCheck || (not canEmit && privateModule) = { diagnostics: [], bindings: [], members: Map.empty }
               | skipLib && privateModule = { diagnostics: [], bindings: [], members: Map.empty }
-              | not wantTypes && privateModule && A.null imports.bindings && List.null spaces = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty }
-              | otherwise = Namespaces.check (if skipLib then Declarations else Check) imports.cache.shared (history p.rest).queries opts.noUncheckedIndexedAccess imports.bindings p.node spaces
+              | not wantTypes && privateModule && A.null visible && List.null spaces = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty }
+              | otherwise = Namespaces.check pass imports.cache.shared queries opts.noUncheckedIndexedAccess visible p.node extra.local
             resolved = Exports.resolve (canEmit && (not opts.noCheck || wantTypes)) imports.bindings check.bindings p.rest
             published = if privateModule || skipCheck then { surface: empty, errors: [] }
                         else expose (history p.rest).queries key names resolved.aliases imports.bindings check.bindings imports.edges check.members
@@ -209,7 +219,10 @@ load opts external stack cache file = do
             -- without making any new source-level identifier visible.
             retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) defs
             shared = A.foldl retain imports.cache.shared published.surface.definitions
-        pure (imports.cache { shared = shared, graph = Map.insert key { output, info } imports.cache.graph })
+            -- A later root can add global declarations used by an earlier
+            -- one. Recheck earlier files after all augmentations are known.
+            deferred = if changed then Set.union imports.cache.deferred (Map.keys imports.cache.graph) else imports.cache.deferred
+        pure (imports.cache { shared = shared, ambient = ambient, deferred = deferred, graph = Map.insert key { output, info } imports.cache.graph })
 
 assignmentErrors :: Mode -> History -> Array Binding -> Array Diagnostic
 assignmentErrors mode h bindings =

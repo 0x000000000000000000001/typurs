@@ -1,4 +1,4 @@
-module Typurs.Namespaces (Checked, check) where
+module Typurs.Namespaces (Checked, check, augmentations) where
 
 import Prelude
 import Data.Array as A
@@ -80,3 +80,21 @@ check pass shared queries strict imports body declarations = case declarations o
         scopes = foldl (visit false visible) empty entries
         final = scopedModule pass scopes.values shared queries strict (imports <> scopes.locals) body
     in { diagnostics: scopes.diagnostics <> final.diagnostics, bindings: final.bindings <> scopes.locals, members: scopes.members }
+
+-- An augmentation sees its enclosing module's imports and private names.
+-- Only names declared inside "declare global" become project bindings.
+augmentations :: Pass -> String -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace ->
+  { names :: Array Binding, diagnostics :: Array Diagnostic, local :: List Namespace }
+augmentations pass file shared queries strict imports body declarations =
+  let global (Namespace n) = n.name == "@global"
+      blocks = List.filter global declarations
+  in if List.null blocks then { names: [], diagnostics: [], local: declarations }
+     else
+       let local = List.filter (not <<< global) declarations
+           outer = (scopedModule Forward Map.empty shared queries strict imports body).bindings <> imports
+           members = A.concatMap (\(Namespace n) -> n.body) (A.fromFoldable (List.reverse blocks))
+           children = List.concatMap (\(Namespace n) -> n.children) blocks
+           inner = check pass shared queries strict outer members children
+           keys = map _.name inner.bindings
+           surface = (exposeScope [] queries ("@global#" <> file) keys [] outer inner.bindings [] inner.members).surface
+       in { names: surface.public <> surface.definitions, diagnostics: inner.diagnostics, local }

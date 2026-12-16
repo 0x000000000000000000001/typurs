@@ -1,6 +1,7 @@
 module Typurs.Check.Spread (isSpread, iterable, iterableType, objectLiteral, objectFields, withoutUndefined) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
@@ -24,10 +25,37 @@ iterableType defs at ty = case widen (apparent defs ty) of
   TString -> ok TString
   TAny -> ok TAny
   TNever -> ok TNever
+  TObject fs | Just t <- iteratorElement defs fs -> ok t
   TUnion ts ->
     let values = map (iterableType defs at) ts
     in { ty: union (map _.ty values), errors: A.concatMap _.errors values }
   _ -> invalid (diagnostic at 2488 ("Type '" <> render ty <> "' must have a '[Symbol.iterator]()' method that returns an iterator."))
+
+iteratorElement :: Definitions -> Array Field -> Maybe Type
+iteratorElement defs fs = do
+  method <- indexField (resolve defs) Iterators.key fs
+  iterator <- result method
+  case Iterators.resultElement iterator of
+    Just t -> Just t
+    Nothing -> do
+      members <- fieldsOf defs iterator
+      item <- fieldNamed "next" members >>= result
+      value item
+  where
+  result f = case resolve defs f.ty of
+    TFunction _ ps t | required ps == 0 && not f.optional -> Just t
+    _ -> Nothing
+  value item = case resolve defs item of
+    TObject fields -> map _.ty (fieldNamed "value" fields)
+    TUnion parts ->
+      let yielded t = case resolve defs t of
+            TObject fields -> case fieldNamed "done" fields of
+              Just {ty: TLiteral "true" TBoolean} -> Nothing
+              _ -> map _.ty (fieldNamed "value" fields)
+            _ -> Nothing
+          values = A.mapMaybe yielded parts
+      in if A.null values then Nothing else Just (union values)
+    _ -> Nothing
 
 withoutUndefined :: Type -> Type
 withoutUndefined TUndefined = TNever

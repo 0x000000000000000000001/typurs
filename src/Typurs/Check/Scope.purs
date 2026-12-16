@@ -14,6 +14,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
+import Typurs.Parser.Enum (parseNumber)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (ClassDecl, Diagnostic, Expr(..), Stmt(..), Type(..), FieldKind(..))
 
@@ -41,7 +42,7 @@ type Context =
   , switchDepth :: Int
   , labels :: Map.Map String { fn :: Int, iteration :: Boolean }
   , noUncheckedIndexedAccess :: Boolean
-  , className :: String, constructorFn :: Int, privateNames :: Array Shape.PrivateName
+  , className :: String, protectedOwners :: Array String, constructorFn :: Int, privateNames :: Array Shape.PrivateName
   , async :: Boolean
   , result :: Type
   }
@@ -55,7 +56,7 @@ invalid :: Diagnostic -> Typed
 invalid problem = { ty: TAny, errors: [problem] }
 
 empty :: Context
-empty = { className: "", privateNames: [], constructorFn: -1, async: false, noUncheckedIndexedAccess: false, queries: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
+empty = { className: "", protectedOwners: [], privateNames: [], constructorFn: -1, async: false, noUncheckedIndexedAccess: false, queries: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
 
 put :: Context -> String -> Binding -> Context
 put env name binding =
@@ -147,6 +148,24 @@ hoist env statements = foldl declare { env, errors: [] } statements
       _ -> Nothing) statements
 
   declare scope stmt = case stmt of
+    ImportAlias at name target ->
+      let parts = split (Pattern ".") target
+          root = case A.head parts of
+            Just key -> key
+            _ -> target
+          value = case Map.lookup root scope.env.values of
+            Just b -> foldl (\v key -> v >>= \ty -> project (resolve scope.env.defs) (resolve scope.env.defs ty) (TLiteral (show key) TString))
+                            (Just b.ty) (A.drop 1 parts)
+            _ -> Nothing
+          declared = Map.lookup target scope.env.defs
+          typeEnv = case declared of
+            Just (AliasBody ps ty _ _ _) ->
+              scope.env { defs = Map.insert name (AliasBody ps ty at scope.env.level false) scope.env.defs }
+            _ -> scope.env
+      in case value, declared of
+        Just ty, _ -> symbol (scope { env = typeEnv }) at "ambient" name ty true
+        _, Just _ -> scope { env = typeEnv }
+        _, _ -> scope { errors = A.snoc scope.errors (unknownName (at + 2) target) }
     Alias at name names body isInterface ->
       let define params ty = Map.insert name (AliasBody params ty at scope.env.level isInterface) scope.env.defs
           prior = Map.lookup name scope.env.defs
@@ -372,6 +391,8 @@ narrowBy env expr positive predicate = case expr of
       in case a of
         Literal _ _ _ -> test b a
         _ -> test a b
+  Member _ (Identifier at name) field ->
+    update at name (distribute (refineField truthy field))
   _ | positive -> refine expr false (TUnion [TUndefined, TNull])
   _ -> env
   where
@@ -400,6 +421,30 @@ narrowBy env expr positive predicate = case expr of
   update at name transform = case Map.lookup name env.values of
     Just b | not (beforeDeclaration env at b) -> put env name (b { ty = transform b.ty })
     _ -> env
+  -- Discriminate a union through a property's truthiness. A missing
+  -- optional property belongs on the falsy path, as in IteratorResult.
+  truthy ty =
+    let retain yes = if yes == positive then ty else TNever
+    in case resolve env.defs ty of
+      TNull -> retain false
+      TUndefined -> retain false
+      TBoolean -> TLiteral (if positive then "true" else "false") TBoolean
+      TLiteral value TBoolean -> retain (value == "true")
+      TLiteral value TString -> retain (unquote value /= "")
+      TLiteral value TNumber | Just n <- parseNumber value -> retain (n /= 0.0)
+      _ -> ty
+  distribute f t = case resolve env.defs t of
+    TUnion types -> union (map f types)
+    _ -> f t
+  refineField narrowOne name t = case resolve env.defs t of
+    TObject fs -> case fieldNamed name fs of
+      Just field ->
+        let constrained = distribute narrowOne (optional field.optional field.ty)
+        in case constrained of
+          TNever -> TNever
+          _ -> TObject (map (\f -> if sameField f field then f { ty = constrained, optional = false } else f) fs)
+      _ -> t
+    _ -> t
   refine subject keep target =
     let refineOne t
           | isAny t, keep, Just _ <- predicate = target
@@ -412,27 +457,15 @@ narrowBy env expr positive predicate = case expr of
               TIntersection [t, target]
           | keep = TNever
           | otherwise = t
-        distribute f t = case resolve env.defs t of
-          TUnion types -> union (map f types)
-          _ -> f t
-        refineField name t = case resolve env.defs t of
-          TObject fs -> case fieldNamed name fs of
-            Just field ->
-              let constrained = distribute refineOne (optional field.optional field.ty)
-              in case constrained of
-                TNever -> TNever
-                _ -> TObject (map (\f -> if f.name == name then f { ty = constrained, optional = false } else f) fs)
-            _ -> t
-          _ -> t
     in case subject of
       Chain _ _ (Member _ (Optional (Identifier at name)) key)
         | keep /= assignable env.defs TUndefined target ->
           let present t = case resolve env.defs t of
                 TNull -> TNever
                 TUndefined -> TNever
-                _ -> refineField key t
+                _ -> refineField refineOne key t
           in update at name (distribute present)
       Chain _ _ inner | keep /= assignable env.defs TUndefined target -> reached env inner
       Identifier at name -> update at name (distribute refineOne)
-      Member _ (Identifier at name) field -> update at name (distribute (refineField field))
+      Member _ (Identifier at name) field -> update at name (distribute (refineField refineOne field))
       _ -> env

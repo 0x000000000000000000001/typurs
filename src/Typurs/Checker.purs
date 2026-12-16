@@ -106,6 +106,7 @@ scopedModule pass namespaces shared queries strictIndex imports statements =
         Var _ _ name _ _ -> A.fromFoldable (value name)
         Function _ name _ _ _ _ _ -> A.fromFoldable (value name)
         Class cls -> A.catMaybes [alias cls.at cls.name, value cls.name]
+        ImportAlias at name _ -> A.catMaybes [alias at name, value name]
         Alias at name _ _ _ -> A.fromFoldable (alias at name)
         _ -> []
       locals = A.concatMap expose statements
@@ -139,6 +140,7 @@ statement flow stmt =
   let env = flow.env
       append errors = flow.errors <> errors
   in case stmt of
+    ImportAlias _ _ _ -> flow
     Alias at name names ty true ->
       flow { errors = append (parameterErrors env.defs names <> varianceErrors env.defs true name names ty <> interfaceErrors (env { defs = parameters env.defs names }) at name ty) }
     Alias at name names ty false ->
@@ -165,10 +167,21 @@ statement flow stmt =
       let present = case value of
             Missing _ -> false
             _ -> true
-          checked = if present then check (env { initializing = at }) Assignment at annotation value
+          symbol = storage == "const" && case value of
+            Call _ (Identifier _ "Symbol") _ _ -> not (Map.member "Symbol" env.values)
+            Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> not (Map.member "Symbol" env.values)
+            _ -> false
+          target = case annotation of
+            TUnique _ _ | symbol -> TSymbol
+            _ -> annotation
+          checked = if present then check (env { initializing = at }) Assignment at target value
                     else if storage == "const" then invalid (diagnostic at 1155 "'const' declarations must be initialized.")
                     else ok TAny
           ty = if not (inferred annotation) then annotation
+               else if symbol then TUnique at ""
+               else if (case checked.ty of
+                    TUnique _ _ -> true
+                    _ -> false) then TSymbol
                else if storage == "const" || Assertion.asserted value then checked.ty
                else if isAny checked.ty && not (A.null checked.errors) then TInfer
                else case checked.ty of
@@ -543,11 +556,17 @@ signature :: Context -> Int -> ReturnSpec -> Array TypeParam -> Array Param -> T
 signature env origin spec names raw result body target =
   let at = spec.at
       defs = parameters env.defs names
-      contextual = case resolve env.defs target of
-        TFunction _ params _ | required raw <= A.length params -> params
+      -- The receiver is a pseudo-parameter. Contextual argument positions
+      -- count only runtime values. Arrows retain their lexical receiver.
+      signatureParams = case resolve env.defs target of
+        TFunction _ params _ -> params
         _ -> []
+      contextual = case A.head raw of
+        Just p | p.name == "this" -> signatureParams
+        _ -> runtimeParameters signatureParams
+      canInfer = required (runtimeParameters raw) <= A.length (runtimeParameters signatureParams)
       param i p = case A.index contextual i of
-        Just t | inferred p.ty -> p { ty = t.ty }
+        Just t | canInfer && inferred p.ty -> p { ty = t.ty }
         _ -> p
       ps = A.mapWithIndex param raw
       declarations p = case p.pattern of
@@ -603,11 +622,14 @@ signature env origin spec names raw result body target =
         _ -> [diagnostic at 1064 ("The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<" <> render expected <> ">'?")]
       inner = env { level = env.level + 1, fn = env.fn + 1, fnLevel = env.level + 1, defs = defs
                   , result = expected, async = spec.async }
-      locals = foldl arg { env: inner, errors: [] } ps
+      receiver = case A.head signatureParams of
+        Just p | spec.dynamicThis && p.name == "this" -> bind inner origin "this" "this" p.ty true
+        _ -> inner
+      locals = foldl arg { env: receiver, errors: [] } ps
       checked = block locals.env body
       inferredResult = if A.null checked.returns then (if spec.async && checked.exits then TNever else TVoid)
                        else optional (not checked.exits) (union checked.returns)
-      actual = if not (inferred result) then result else if spec.async then Async.promise inferredResult
+      actual = if not (inferred result || tupleHint result) then result else if spec.async then Async.promise inferredResult
                else inferredPredicate locals.env (runtimeParameters ps) body inferredResult
       move d = if spec.async && inferred result && (d.code == 1058 || d.code == 1062) then d { at = origin } else d
       missing = case resolve defs expected of
@@ -650,7 +672,7 @@ inferredPredicate _ _ _ other = other
 -- Keep the selected signature's instantiated predicate while testing a
 -- call. Other expressions and value contexts see boolean or void.
 testValue :: Context -> Expr -> Typed
-testValue env call@(Call _ _ _ _) = expression env call
+testValue env call@(Call _ _ _ _) = expression env TInfer call
 testValue env value = infer env value
 
 assertionError :: Context -> Expr -> Maybe Diagnostic
@@ -709,6 +731,11 @@ objectContext defs target props = case resolve defs target of
             TLiteral _ _ -> assignable defs (TLiteral raw primitive) field.ty
             _ -> true
           _, _ -> true
+        tagged t = case fieldsOf defs t of
+          Nothing -> false
+          Just fs -> A.any (\prop -> case prop.value, fieldNamed prop.name fs of
+            Literal _ _ _, Just field | TLiteral _ _ <- resolve defs field.ty -> true
+            _, _ -> false) props
         -- If the discriminants are inconclusive, missing required keys
         -- can still rule out an arm of an options union. A spread may
         -- provide those keys, so keep the full union in that case.
@@ -722,19 +749,29 @@ objectContext defs target props = case resolve defs target of
           [t] -> t
           _ -> target
     in case A.filter candidate ts of
-      [t] | complete t || A.any (isSpread <<< _.value) props -> t
+      [t] | tagged t || complete t || A.any (isSpread <<< _.value) props -> t
       choices | not (A.any (isSpread <<< _.value) props) -> case A.filter complete choices of
         [t] -> t
         _ -> fallback unit
       _ -> target
   _ -> target
 
+-- A tuple of inference slots asks for positional inference without
+-- imposing a concrete return type or discarding a candidate's own type.
+tupleHint :: Type -> Boolean
+tupleHint (TTuple _ slots) = not (A.null slots) && A.all inferred slots
+tupleHint _ = false
+
+arrayHint :: Type -> Boolean
+arrayHint (TReadonlyArray t) = tupleHint t
+arrayHint _ = false
+
 -- Contextual checking descends into fresh literals so errors point to
 -- individual members/elements. Stored object values use structural typing.
 check :: Context -> Use -> Int -> Type -> Expr -> Typed
 check env use at target expr =
   let finish result =
-        if inferred target || not (A.null result.errors) then result
+        if inferred target || tupleHint target || arrayHint target || not (A.null result.errors) then result
         else result { errors = mismatch env.defs use at result.ty target }
   in case expr of
     ObjectLit _ props ->
@@ -775,7 +812,8 @@ check env use at target expr =
       let fixed = A.takeWhile (not <<< restSlot) ts
           item i e = check env Assignment (first e) (fromMaybe TInfer (map slotType (A.index fixed i))) e
           parts = A.mapWithIndex item values
-      in finish { ty: TTuple ro (map _.ty parts), errors: A.concatMap _.errors parts }
+          slots = if tupleHint target then map (widen <<< _.ty) parts else map _.ty parts
+      in finish { ty: TTuple ro slots, errors: A.concatMap _.errors parts }
     ArrayLit _ values ->
       let expected = case resolve env.defs target of
             TReadonlyArray t -> t
@@ -790,7 +828,7 @@ check env use at target expr =
           item e = if allSpread then infer env e else check env Assignment (first e) expected e
           results = map item values
           elementOf e r = if Assertion.asserted e then r.ty else widen r.ty
-          element = if inferred expected || allSpread then union (A.zipWith elementOf values results) else expected
+          element = if inferred expected || tupleHint expected || allSpread then union (A.zipWith elementOf values results) else expected
           -- A non-tuple spread makes the remaining positions variable.
           -- TypeScript falls back to the suffix element type when reporting
           -- a failed positional check, and to the array for pure spreads.
@@ -817,6 +855,9 @@ check env use at target expr =
             _ | spec.async -> result
             TFunction _ _ (TUnion ts) | A.any inferred ts -> result
             TFunction _ _ TVoid -> result
+            -- An unknown return context imposes no result constraint.
+            -- Infer the body so a callback can preserve its type predicate.
+            TFunction _ _ TUnknown -> result
             TFunction _ _ (TPredicate _ _ _ _ _) -> result
             TFunction _ _ t | inferred result && A.any (\p -> inferred p.ty) ps -> t
             _ -> result
@@ -831,15 +872,15 @@ check env use at target expr =
           checked { errors = checked.errors <> mismatch env.defs use at checked.ty target }
         _ -> finish checked
     _ ->
-      let raw = expression env expr
+      let raw = expression env target expr
           value = case raw.ty of
             TPredicate _ _ _ _ _ -> raw { ty = returnValue raw.ty }
             _ -> raw
-      in if inferred target then value else
+      in if inferred target || tupleHint target || arrayHint target then value else
            value { errors = value.errors <> mismatch env.defs use at value.ty target }
 
-expression :: Context -> Expr -> Typed
-expression env expr =
+expression :: Context -> Type -> Expr -> Typed
+expression env context expr =
   let with errors result = result { errors = errors <> result.errors }
       eval = infer env
       -- The option only adds undefined to a read. A write still checks
@@ -901,7 +942,12 @@ expression env expr =
             Identifier pos "await" | not env.async && env.fn /= 0 && not (Map.member "await" env.values) ->
               invalid (diagnostic pos 2311 "Cannot find name 'await'. Did you mean to write this in an async function?")
             _ -> Optional.receiver env true callee (eval callee)
-          arg target e = check env Argument (first e) target e
+          -- Project an array's tuple context through a generic callback
+          -- returning its element type (for instance Array.map).
+          arg target e = case context, fn.ty, target of
+            TReadonlyArray item, TFunction [v] _ (TArray (TNamed _ n [])), TFunction ns ps TInfer
+              | tupleHint item && n == v.name -> check env Argument (first e) (TFunction ns ps item) e
+            _, _, _ -> check env Argument (first e) target e
       in with fn.errors (invoke env.defs arg at callee fn types args)
     Unary at "await" operand ->
       let value = eval operand

@@ -23,13 +23,17 @@ construct :: Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg 
 construct env arg at value types args =
   let defs = env.defs
       actual = resolve defs value
-      denied name access = [diagnostic at (if access == "private" then 2673 else 2674)
-        ("Constructor of class '" <> name <> "' is " <> access <> " and only accessible within the class declaration.")]
+      accessible info = info.access == "public" || info.owner == env.className ||
+        (info.access == "protected" && A.elem info.owner env.protectedOwners)
+      denied info =
+        let name = fromMaybe info.owner (A.last (split (Pattern "#") info.owner))
+        in [diagnostic at (if info.access == "private" then 2673 else 2674)
+             ("Constructor of class '" <> name <> "' is " <> info.access <> " and only accessible within the class declaration.")]
       restricted = case actual of
         TObject fs -> case A.find isClassKey fs of
-          Just {kind: ClassConstructor name access} | name /= env.className -> denied name access
-          Just {kind: AbstractClass name access _} | access /= "public" && name /= env.className -> denied name access
-          Just {kind: AbstractClass _ _ _} -> [diagnostic at 2511 "Cannot create an instance of an abstract class."]
+          Just {kind: ClassConstructor info} | not (accessible info) -> denied info
+          Just {kind: AbstractClass info _} | not (accessible info) -> denied info
+          Just {kind: AbstractClass _ _} -> [diagnostic at 2511 "Cannot create an instance of an abstract class."]
           _ -> []
         _ -> []
   in case Shape.constructSignature actual of
@@ -51,6 +55,7 @@ checkClass check env cls =
   let base = parentValue env cls
       defs = parameters env.defs cls.params
       privateNames = Shape.privateNames cls <> env.privateNames
+      protectedOwners = Shape.protectedOwners base
       self = Shape.reference cls
       memberDefs current static =
         if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
@@ -61,14 +66,15 @@ checkClass check env cls =
                       TFunction [] (Shape.superParameters decl base) TVoid
                     else Shape.baseType cls base
             ctorFn = if m.name == "constructor" && not m.isStatic then current.fn + 1 else -1
-            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, privateNames = privateNames, constructorFn = ctorFn }) m.at "this" "this" receiver true
+            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn }) m.at "this" "this" receiver true
         in if inferred cls.parent then receiverEnv else bind receiverEnv m.at "super" "super" super true
       ctor = Shape.constructor cls
       body = case ctor of
         Just {value: Arrow _ _ _ _ _ stmts} -> stmts
         _ -> []
       field m =
-        let annotation = typeErrors (memberDefs env m.isStatic) m.ty
+        let keyErrors = typeErrors defs m.computed
+            annotation = keyErrors <> typeErrors (memberDefs env m.isStatic) m.ty
             implicit = inferred m.ty
             uninitialized = case m.value of
               Missing _ -> true
@@ -77,7 +83,7 @@ checkClass check env cls =
               assignable defs TUndefined m.ty || initialized m.name body
             issues = if assigned then [] else [diagnostic m.at 2564 ("Property '" <> m.name <> "' has no initializer and is not definitely assigned in the constructor.")]
             signatures = if m.abstract && m.name /= "constructor" && m.accessor == "" then ambientErrors m.at m.name m.ty else []
-        in if m.method then { item: m, errors: if cls.ambient || m.abstract then annotation <> signatures else [] }
+        in if m.method then { item: m, errors: if cls.ambient || m.abstract then annotation <> signatures else keyErrors }
            else if uninitialized then
              let ty = if implicit then inferProperty ctor m.name body else m.ty
                  missing = if inferred ty && not (cls.ambient && (m.access == "private" || m.access == "private-id")) then [diagnostic m.at 7008 ("Member '" <> m.name <> "' implicitly has an 'any' type.")] else []
@@ -234,10 +240,10 @@ contract env cls target =
         _, _ -> false
       verify acc expected =
         case A.find (\m -> not m.isStatic && m.access /= "private-id" && not (privateField expected) &&
-            (if inferred m.indexKey then isNamed expected && m.name == expected.name
-             else case expected.kind of
-               IndexKey _ key -> render key == render m.indexKey
-               _ -> false)) cls.members of
+            (case expected.kind of
+               IndexKey _ key -> not (inferred m.indexKey) && render key == render m.indexKey
+               ComputedKey _ key -> sameType (resolve defs m.computed) (resolve defs key)
+               _ -> inferred m.indexKey && isNamed expected && m.name == expected.name)) cls.members of
           Just member
             | not (assignable defs (propertyType member) expected.ty) || (member.optional && not expected.optional) ->
                 let issue = diagnostic member.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> render target <> "'.")

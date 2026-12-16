@@ -2,6 +2,7 @@ module Typurs.Check.Library
   ( global, reference, definition, isLibrary, owner, member, restType, isPredicate, isEnumeration, hasOverloads ) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
@@ -21,7 +22,7 @@ isLibrary (TNamed at _ _) = at == -2
 isLibrary _ = false
 
 owner :: String -> Boolean
-owner name = A.elem name ["ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
+owner name = A.elem name ["SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
   errorClass name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
@@ -35,6 +36,7 @@ field kind name ty optional = { at: -1, numeric: false, kind, name, ty, optional
 -- its public name. Structural checks expand the instance members on demand.
 definition :: String -> Type
 definition name
+  | name == "SymbolConstructor" = Iterators.symbolConstructor
   | name == "ObjectConstructor" = objectConstructor
   | name == "PromiseConstructor" = Async.constructor
   | name == "ErrorOptions" = TObject [field NamedKey "cause" TUnknown true]
@@ -74,6 +76,8 @@ objectConstructor =
       enumerate result = TIntersection
         [ TFunction [typeParam (-1) "T"] [input (TUnion [dictionary variable, arrayLike variable])] (TArray (result variable))
         , one plain (TArray (result TAny)) ]
+      entries t = param "entries" (TNamed (-2) "Iterable" [{ at: -1, ty: t }])
+      pair = TTuple true [TUnion [TString, TNumber, TSymbol], variable]
       assign names =
         let target = (typeParam (-1) "T") { constraint = plain }
             sources = map (typeParam (-1)) names
@@ -84,6 +88,9 @@ objectConstructor =
        [ method "keys" (one plain (TArray TString))
        , method "values" (enumerate identity)
        , method "entries" (enumerate (\t -> TTuple false [TString, t]))
+       , method "fromEntries" (TIntersection
+          [ TFunction [(typeParam (-1) "T") { defaultType = TAny }] [entries pair] (dictionary variable)
+          , TFunction [] [entries (TReadonlyArray TAny)] TAny ])
        , method "assign" (TIntersection
           [ assign ["U"], assign ["U", "V"], assign ["U", "V", "W"]
           , TFunction [] [param "target" TNonPrimitive, restParam "sources" TAny] TAny ])
@@ -94,6 +101,7 @@ isEnumeration p = p.at == -1 && p.name == "o"
 
 global :: String -> Maybe Type
 global = case _ of
+  "Symbol" -> Just (reference "SymbolConstructor")
   "Object" -> Just (reference "ObjectConstructor")
   "Promise" -> Just (reference "PromiseConstructor")
   "Math" -> Just (reference "Math")
@@ -258,6 +266,9 @@ arrayMember t name =
       reduce acc = TFunction [] (A.cons (param "previous" acc) params) acc
   in case name of
     "length" -> Just TNumber
+    "values" -> Just (Iterators.method "ArrayIterator" t)
+    "keys" -> Just (Iterators.method "ArrayIterator" TNumber)
+    "entries" -> Just (Iterators.method "ArrayIterator" (TTuple false [TNumber, t]))
     "map" ->
       let n = fresh t
           u = TNamed (-1) n []

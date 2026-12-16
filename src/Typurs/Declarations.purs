@@ -12,6 +12,7 @@ import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
 import Typurs.Checker (Binding)
 import Typurs.Check.Web as Web
+import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey)
@@ -89,7 +90,10 @@ typeText bound ty =
   let render = typeText bound
       member prefix names ps result = combine ""
         [ prefix, signature bound names ps, plain ": ", typeText (map _.name ps <> map _.name names <> bound) result, plain ";" ]
-      keyName f = if f.numeric then plain f.name else property f.name
+      keyName f
+        | not f.numeric = property f.name
+        | CU.take 1 f.name == "-" = plain ("[" <> f.name <> "]")
+        | otherwise = plain f.name
       field f = case f.kind, f.ty of
         ComputedKey ro (TQuery _ root path), _ -> combine ""
           [plain (if ro then "readonly [" else "["), reference bound root (joinWith "." (A.cons root path)),
@@ -194,10 +198,12 @@ classText s instances values c =
                   else wrap " implements " "" (combine ", " (map (typeText bound) c.implements))
       -- The checker exposes instance members on the type binding and
       -- static members on the constructor binding. Keep declaration order.
+      lookupField m fields = if inferred m.computed then fieldNamed m.name fields
+                             else A.find (\f -> f.at == m.at) fields
       checked m | not (inferred m.indexKey) = m
       checked m =
         case Map.lookup c.name (if m.isStatic then values else instances) of
-          Just (TObject fields) -> case fieldNamed m.name fields of
+          Just (TObject fields) -> case lookupField m fields of
             Just f | m.accessor == "get" -> m { ty = TFunction [] [] f.ty }
             Just _ | m.accessor == "set" -> m
             Just f -> m { ty = f.ty }
@@ -213,17 +219,21 @@ classMember s bound m =
   let visibility = if m.access == "public" then "" else m.access <> " "
       modifier = if m.accessor /= "" then m.accessor <> " " else if m.readonly then "readonly " else ""
       common = "    " <> visibility <> (if m.isStatic then "static " else "") <> (if m.abstract then "abstract " else "")
-      prefix = common <> modifier <> S.lexeme s m.at <> optional m.optional
+      key = case m.computed of
+        TQuery _ root path -> reference bound root ("[" <> joinWith "." (A.cons root path) <> "]")
+        TLiteral raw _ -> plain ("[" <> raw <> "]")
+        _ -> plain (S.lexeme s m.at)
+      prefix = wrap (common <> modifier) (optional m.optional) key
   in case m.ty of
     _ | not (inferred m.indexKey) ->
       combine "" [plain (common <> modifier <> "[" <> m.name <> ": "), typeText bound m.indexKey, plain "]: ", typeText bound m.ty, plain ";"]
-    _ | m.access == "private" && m.name /= "constructor" -> plain (common <> S.lexeme s m.at <> ";")
+    _ | m.access == "private" && m.name /= "constructor" -> wrap common ";" key
     TFunction names ps ret | m.method ->
       let args = signature bound names ps
           result = if m.accessor == "set" || m.name == "constructor" && not m.isStatic then args
                    else combine ": " [args, typeText (map _.name names <> bound) ret]
-      in wrap prefix ";" result
-    _ -> wrap (prefix <> ": ") ";" (typeText bound m.ty)
+      in combine "" [prefix, wrap "" ";" result]
+    _ -> combine "" [prefix, wrap ": " ";" (typeText bound m.ty)]
 
 -- Whole erased aliases preserve the source spelling of readonly/optional
 -- properties, method signatures and heritage clauses. The AST supplies edges.
@@ -328,15 +338,16 @@ declarationsFor forceModule s cursor statements bindings =
       visible = if A.null spaceDecls then Set.empty else
         Set.fromFoldable (imported <> map _.name ordinary <> map (\(Namespace n) -> n.name) spaceDecls)
       namespace (Namespace n) =
-        let text = "declare " <> S.slice s (S.start s (n.at - 1)) (S.end s n.last)
+        let start = if n.name == "@global" then n.at else n.at - 1
+            text = "declare " <> S.slice s (S.start s start) (S.end s n.last)
             candidate i = Set.member (S.lexeme s i) visible && S.lexeme s (i - 1) /= "."
             refs = map (S.lexeme s) (A.filter candidate (A.range (n.at + 2) n.last))
         in { name: n.name, piece: { text, refs, error: "" } }
       spaces = map namespace spaceDecls
       items = ordinary <> spaces
-      needed = if external then reachable items roots else Set.fromFoldable (map _.name items)
+      needed = if external then reachable items (Cons "@global" roots) else Set.fromFoldable (map _.name items)
       included = A.filter (\item -> Set.member item.name needed) items
-      available = Set.fromFoldable (["Array", "ReadonlyArray", "Record", "ReturnType", "Partial", "Required", "Pick", "Omit"
+      available = Set.fromFoldable (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "Partial", "Required", "Pick", "Omit"
         , "Readonly", "Exclude", "Extract", "NonNullable", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
         , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch"] <> imported <> map _.name items)
       validate item =

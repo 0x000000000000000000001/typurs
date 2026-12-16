@@ -1,0 +1,12 @@
+declare const mixed: (string | number | undefined | null)[];
+const narrowed: string[] = mixed.filter(x => typeof x === "string");
+const exact: (string | number)[] = mixed.filter(x => x != null);
+const witness: number | undefined = mixed.find(x => typeof x === "number");
+const witnessLast: string | undefined = mixed.findLast(x => typeof x === "string");
+const noGuard: string[] = mixed.filter((x):boolean => typeof x === "string");
+const wrong: string[] = mixed.filter(x => typeof x === "number");
+const truth: string[] = mixed.filter(x => !!x);
+const body: string[] = mixed.filter(x => { return typeof x === "string"; });
+const explicit: number[] = mixed.filter((v): v is number => typeof v === "number");
+const named = (v: string|number|undefined|null) => v !== null;
+const known: (string | number | undefined)[] = mixed.filter(named);

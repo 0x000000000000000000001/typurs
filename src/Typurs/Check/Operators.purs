@@ -1,6 +1,7 @@
 module Typurs.Check.Operators (binary, unary, member, privateWrite, index, comparable) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
 import Typurs.Parser.Enum (decimal, parseNumber)
@@ -225,9 +226,11 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
     Just t -> ok t
     Nothing -> { ty: TUndefined, errors: [diagnostic (first key) 2493 ("Tuple type '" <> render obj <> "' of length '" <>
       show (A.length ts) <> "' has no element at index '" <> show i <> "'.")] }
+  TTuple _ ts | iterator -> ok (Iterators.method "ArrayIterator" (tupleElement ts))
   TTuple _ ts | numericKey -> ok (optional strict (tupleElement ts))
   TReadonlyArray t -> atNumber t
   TArray t -> atNumber t
+  TString | iterator -> ok (Iterators.method "StringIterator" TString)
   TString -> atNumber TString
   TObject fs | isJust (enumName fs) && A.any numericMember fs && numericKey -> ok (optional strict TString)
   _ | isKeyOf defs obj ty -> ok (TIndexed (first key) obj ty)
@@ -249,7 +252,9 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
     TUnion parts, _ -> A.any (\p -> unchecked (resolve defs p) k) parts
     TObject fs, TLiteral raw _ -> not (isJust (fieldNamed (unquote raw) fs))
       && isJust (indexField (resolve defs) k fs)
-    TObject _, _ -> true
+    TObject fs, _ -> case indexField (resolve defs) k fs of
+      Just {kind: ComputedKey _ _} -> false
+      _ -> true
     _, _ -> false
   numericMember f = case f.ty of
     TEnumMember _ _ _ TNumber -> true
@@ -259,7 +264,11 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
       let digits = CU.toCharArray (unquote raw)
       in not (A.null digits) && A.all (\c -> c >= '0' && c <= '9') digits
     _ -> assignable defs ty TNumber
+  iterator = case apparent defs ty of
+    k@(TUnique _ _) -> sameType k Iterators.key
+    _ -> false
   atNumber t = case ty of
+    _ | iterator -> ok (Iterators.method "ArrayIterator" t)
     _ | numericKey -> ok (optional strict t)
     TLiteral value TString | Just method <- Library.member (widen (apparent defs obj)) (unquote value) -> ok method
     _ -> invalid (diagnostic (first key) 7015 "Element implicitly has an 'any' type because index expression is not of type 'number'.")

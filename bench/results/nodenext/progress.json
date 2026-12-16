@@ -1,0 +1,31 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "fe22a1bd55b033a48c3bab1d77729743ac628662d49c97f854ccafabe09ebee9"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6eecb02d1221c8bf372c708d425232499f47ab5d72f9739ac9fa655dbd7ef2cc"
+  },
+  "gained": 307,
+  "lost": 0,
+  "transitions": {
+    "falseReject -> agreement": 128,
+    "differentDiagnostics -> agreement": 166,
+    "falseAccept -> agreement": 13,
+    "differentDiagnostics -> falseAccept": 8
+  },
+  "regressions": [],
+  "newFalseAccepts": [
+    "compiler/circularlyReferentialInterfaceAccessNoCrash.ts",
+    "compiler/controlFlowForFunctionLike1.ts",
+    "compiler/emptyObjectNotSubtypeOfIndexSignatureContainingObject1.ts",
+    "compiler/emptyObjectNotSubtypeOfIndexSignatureContainingObject2.ts",
+    "compiler/indexedAccessRelation.ts",
+    "compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts",
+    "compiler/noTypeToStringRecursion.ts",
+    "compiler/noTypeToStringStackOverflow.ts"
+  ]
+}

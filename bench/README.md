@@ -44,6 +44,16 @@ the complete set of JavaScript output paths, and an executed ESM entry
 point that consumes two reports. Diagnostic paths resolve to their
 canonical source file before comparison.
 
+The declaration tests in `make compare` include
+[`test/type-functions.mjs`](../test/type-functions.mjs). Both compilers
+produce declarations for a generic API using mapped, conditional, tuple,
+template and unique symbol types. Both consumers check each set, including
+eight invalid uses, with library checking enabled. The harness also runs
+the generated JavaScript. [Namespace tests](../test/namespaces.mjs)
+exercise global augmentations with both root orders, and
+[Node tests](../test/node.mjs) compare declaration checking with
+`skipLibCheck` enabled and disabled.
+
 The optional `node tools/credo-web.mjs` integration probe uses the neighboring
 `purescript-credo` project and its installed dependencies. It compiles
 `examples/web/src/Web/Http.ts` and `Qr.ts` with strict NodeNext options,

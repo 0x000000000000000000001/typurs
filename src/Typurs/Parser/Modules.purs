@@ -3,8 +3,9 @@ module Typurs.Parser.Modules (importDecl, namespaceDecl, globalExport, exportAss
 import Prelude
 import Data.Array as A
 import Data.List (List(..))
+import Data.Foldable (foldl)
 import Typurs.Parser.Cursor
-import Typurs.Parser.Types (propertyName)
+import Typurs.Parser.Types (propertyName, qualifiedName)
 import Typurs.Scanner as S
 import Typurs.Literal (unquote)
 import Typurs.Syntax (Stmt(..))
@@ -29,7 +30,7 @@ importDecl start =
         | bare = done [] c
         | requireImport && token (next (next head)) == "require" =
             done [(namespace head) { source = "=" }] (expect "(" (next (next (next head))))
-        | requireImport = done [] (unsupported "internal alias imports" head)
+        | requireImport = done [] head
         | kind head == "identifier" =
             let first = { at: index head, source: "default", local: token head, typeOnly: only, defaultImport: true }
                 more = if peek head == "," then named (next (next head)) else done [] (name head)
@@ -43,6 +44,14 @@ importDecl start =
       clause = { first: dep.first, last: dep.last, names: [publish], from: -4 }
       rest = if exported then addClause clause after else after
   in if exported && not requireImport then done (Block []) (problem 1191 "An import declaration cannot have modifiers." start)
+     else if requireImport && token (next (next head)) /= "require" then
+       let rhs = next (next head)
+           source = qualifiedName (token rhs) (name rhs)
+           end = semi source.rest
+           alias = ImportAlias (index head) (token head) source.node
+           edit = if (history start).declarationFile then erase start end
+                  else unsupported "runtime namespace alias imports" head
+       in done alias (if exported then addExport (token head) edit else edit)
      else done (Block []) (addImport dep rest)
 
 -- Type-only declarations inside an ambient namespace may omit 'declare'.
@@ -50,14 +59,22 @@ importDecl start =
 -- still belong to the enclosing file, including inline import() types.
 namespaceDecl :: (Cursor -> Parsed (Array Stmt)) -> Cursor -> Cursor -> Parsed Stmt
 namespaceDecl parseBody start id =
-  let open = expect "{" (name id)
+  let parts keys c
+        | not (failed c) && peek c == "." = parts (Cons c keys) (next (next c))
+        | otherwise = { keys, final: c }
+      names = parts Nil id
+      open = expect "{" (name names.final)
       outer = history open
       begin (Cursor s i d keep h) = Cursor s i d keep
         (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d, declarationFile = true })
       result = parseBody (begin open)
       finish (Cursor s i d keep h) =
-        let item = Namespace { name: token id, at: index id, last: i - 1, body: result.node
-                             , children: h.namespaces, exports: h.exports, clauses: h.clauses }
+        let wrap child c = Namespace { name: token c, at: index c, last: i - 1, body: []
+                                      , children: Cons child Nil, exports: Nil, clauses: Nil }
+            label = if token id == "global" && S.lexeme s (index id - 1) == "declare" then "@global" else token names.final
+            inner = Namespace { name: label, at: index names.final, last: i - 1, body: result.node
+                              , children: h.namespaces, exports: h.exports, clauses: h.clauses }
+            item = foldl wrap inner names.keys
         in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
              , exports = outer.exports, clauses = outer.clauses
              , declarationFile = outer.declarationFile, namespaceDepth = outer.namespaceDepth })

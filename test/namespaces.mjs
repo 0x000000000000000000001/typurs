@@ -149,6 +149,40 @@ const ok:boolean = M.expect({label:"x"});
 const bad:string = M.again.version;
 M.again.expect({label:false});`, [2322,2322]);
 
+  // Global augmentations also apply to roots visited before their
+  // defining module. Namespace members stay inside their dotted path.
+  put('globals.d.mts', `export interface External { name: string; }
+declare global {
+  interface Metadata { payload: External; }
+  namespace App { const ready: boolean; interface Data { kind: string; } }
+  function count<T>(value: T[]): number;
+}
+export declare namespace Tools.Models {
+  interface Row<T> { value: T; }
+  const key: string;
+}
+export declare namespace Tools.Models {
+  interface Name { text: string; }
+}
+export import Alias = Tools.Models.Name;
+`);
+  sample(`import {Tools, Alias} from "./globals.mjs";
+const a: App.Data = {kind:false};
+const b: Tools.Models.Row<string> = {value:5};
+const c: Alias = {text: 1};
+const d: number = Tools.Models.key;
+const e: number = App.ready;
+const n: number = count([1]);
+declare const m: Metadata;
+const bad: number = m.payload.name;
+`, [2322,2322,2322,2322,2322,2322]);
+  put('earlier.mts', 'const good: App.Data = {kind: "s"}; const wrong: number = App.ready;');
+  for (const files of [['earlier.mts', 'globals.d.mts'], ['globals.d.mts', 'earlier.mts']]) {
+    const args = ['--noEmit', '--skipLibCheck', ...files];
+    const actual = run(cli, args, [2322]);
+    if (reference) assert.deepEqual(actual, run(reference, args, [2322]));
+  }
+
   // Generated declarations must retain both sides of the merged symbol.
   put('own.cts', `
 interface Private { key:string }

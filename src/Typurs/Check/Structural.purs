@@ -1,6 +1,7 @@
 module Typurs.Check.Structural (assignableWith, intersectWith) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
 import Data.Foldable (foldl)
@@ -78,6 +79,11 @@ assignableWith resolve initial = compareTypes initial 0 []
         Just (AliasBody [] (TNamed at n []) _ _ _) | at /= -2 -> origin defs (depth + 1) n
         _ -> name
 
+  retained part target = case part, target of
+    TNamed _ x [], TNamed _ y [] -> x == y
+    _, TUnion ts -> A.any (retained part) ts
+    _, _ -> primitiveMatch part target
+
   compareTypes defs depth path src dst
     | depth > 64 = false
     | otherwise = case src, dst of
@@ -99,6 +105,10 @@ assignableWith resolve initial = compareTypes initial 0 []
             && (Library.isLibrary dst || not (Map.member y defs))
             && A.length xs == A.length ys ->
               A.all identity (A.zipWith (\a b -> compareTypes defs (depth + 1) path a.ty b.ty) xs ys)
+        -- A constituent of an intersection already proves membership
+        -- in the same type, including when a union contains that type.
+        -- Test before distributing or expanding generic/literal unions.
+        TIntersection parts, _ | A.any (\part -> retained part dst) parts -> true
         -- Preserve the alias identities on either side while distributing a
         -- union. Expanding one first can hide a recursive comparison.
         TUnion ts, _ -> A.all (\t -> compareTypes defs (depth + 1) path t dst) ts
@@ -156,6 +166,7 @@ assignableWith resolve initial = compareTypes initial 0 []
                 IndexKey _ key -> case resolve defs key of
                   TNumber -> check element f.ty
                   _ -> false
+                ComputedKey _ key | sameType key Iterators.key -> check (Iterators.method "ArrayIterator" element) f.ty
                 _ | isNamed f && isPublic f -> case Library.member receiver f.name of
                   Just value -> check value (optional f.optional f.ty)
                   Nothing -> f.optional
@@ -164,8 +175,11 @@ assignableWith resolve initial = compareTypes initial 0 []
         -- Primitive values expose their wrapper's members structurally.
         -- An all-optional target still needs one property in common.
         boxed receiver fields =
-          let lookup f = Library.member receiver f.name
-              matches f = isNamed f && case lookup f of
+          let lookup f = case receiver, f.kind of
+                TString, ComputedKey _ k | sameType k Iterators.key -> Just (Iterators.method "StringIterator" TString)
+                _, _ | isNamed f -> Library.member receiver f.name
+                _, _ -> Nothing
+              matches f = case lookup f of
                 Just ty -> check ty (optional f.optional f.ty)
                 Nothing -> f.optional
           in A.null fields || A.all matches fields && A.any (not <<< isNothing <<< lookup) fields

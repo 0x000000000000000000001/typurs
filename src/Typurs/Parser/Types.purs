@@ -1,8 +1,9 @@
 module Typurs.Parser.Types
-  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, publicKey ) where
+  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, computedKey, publicKey ) where
 
 import Prelude
 import Data.Array as A
+import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Literal (unquote)
@@ -279,7 +280,24 @@ propertyName :: Cursor -> String
 propertyName c
   | kind c == "string" = unquote (token c)
   | kind c == "number" = fromMaybe (token c) (map decimal (parseNumber (token c)))
+  | token c == "-" && kind (next c) == "number" =
+      let raw = propertyName (next c)
+      in if raw == "0" then raw else "-" <> raw
   | otherwise = token c
+
+-- Preserve the expression in JavaScript and keep its identity available
+-- to both class checking and type member lookup.
+computedKey :: Cursor -> Parsed Type
+computedKey root =
+  let literal raw ty after = done (TLiteral raw ty) (expect "]" after)
+  in case kind root of
+    "number" -> literal (token root) TNumber (next root)
+    "string" -> literal (token root) TString (next root)
+    _ | token root == "-" && kind (next root) == "number" ->
+      literal ("-" <> peek root) TNumber (next (next root))
+    _ ->
+      let ref = qualifiedName (token root) (addQuery (token root) (name root))
+      in done (TQuery (index root) (token root) (A.drop 1 (split (Pattern ".") ref.node))) (expect "]" ref.rest)
 
 -- A quoted "#key" is an ordinary property. Only the unquoted token
 -- declares a private identifier, and only a class may declare one.
@@ -357,18 +375,14 @@ fields = loop []
   member p
     | token p == "[" && token (next (next p)) /= ":" =
         let key = next p
-            literal = kind key == "string" || kind key == "number"
-            path acc pos
-              | token pos == "." && not (failed pos) =
-                  let part = next pos
-                  in path (A.snoc acc (token part)) (name part)
-              | otherwise = done acc pos
-            parts = if literal then done [] (next key) else path [] (addQuery (token key) (name key))
-            after = expect "]" parts.rest
+            parsed = computedKey key
+            after = parsed.rest
             args = eat "?" after
             t = if token args == "(" || token args == "<" then method args else parseType (expect ":" args)
-            tag = if literal then NamedKey else ComputedKey false (TQuery (index key) (token key) parts.node)
-        in done { at: index key, numeric: kind key == "number", kind: tag, name: propertyName key, ty: t.node, optional: token after == "?" } t.rest
+            tag = case parsed.node of
+              TQuery _ _ _ -> ComputedKey false parsed.node
+              _ -> NamedKey
+        in done { at: index key, numeric: kind key == "number" || token key == "-", kind: tag, name: propertyName key, ty: t.node, optional: token after == "?" } t.rest
     | token p == "[" =
         let arg = next p
             key = parseType (expect ":" (name arg))

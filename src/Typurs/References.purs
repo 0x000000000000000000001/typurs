@@ -62,7 +62,12 @@ statements candidates used body =
           let start = case cls.parent of
                 TNamed _ name _ -> reference locals acc (fromMaybe name (A.head (split (Pattern ".") name)))
                 _ -> acc
-          in foldl (\refs m -> expr locals refs m.value) start cls.members
+              visitMember refs m =
+                let usedKey = case m.computed of
+                      TQuery _ root _ | not m.abstract -> reference locals refs root
+                      _ -> refs
+                in expr locals usedKey m.value
+          in foldl visitMember start cls.members
         _ -> acc
   in if Set.isEmpty locals then used else foldl visit used body
 

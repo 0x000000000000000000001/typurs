@@ -156,10 +156,10 @@ arrowBody :: Boolean -> Int -> Array TypeParam -> Array Param -> Type -> Int -> 
 arrowBody async at generics ps result returnAt c
   | token c == "{" =
       let block = functionBody async (statements true true) (next c)
-      in done (Arrow at generics ps result { at: returnAt, async, concise: false } block.node) block.rest
+      in done (Arrow at generics ps result { at: returnAt, async, dynamicThis: false, concise: false } block.node) block.rest
   | otherwise =
       let body = functionBody async expression c
-      in done (Arrow at generics ps result { at: returnAt, async, concise: true } [Return (index c) body.node]) body.rest
+      in done (Arrow at generics ps result { at: returnAt, async, dynamicThis: false, concise: true } [Return (index c) body.node]) body.rest
 
 atom :: Cursor -> Parsed Expr
 atom c = case unit of
@@ -218,7 +218,7 @@ functionExpression async at c =
   let signature = arrowHead c
       fn = signature.node
       body = functionBody async (statements true true) (expect "{" signature.rest)
-  in done (Arrow at fn.generics fn.params fn.result { at: fn.returnAt, async, concise: false } body.node) body.rest
+  in done (Arrow at fn.generics fn.params fn.result { at: fn.returnAt, async, dynamicThis: true, concise: false } body.node) body.rest
 
 element :: Cursor -> Parsed Expr
 element c | token c == "," = done (Missing (index c)) c
@@ -526,6 +526,7 @@ declarator storage id =
 
 ambient :: Cursor -> Cursor -> Parsed Stmt
 ambient start c = case token c of
+  "global" | peek c == "{" -> namespaceDecl (statements true false) start c
   "namespace" -> namespaceDecl (statements true false) start id
   "abstract" | peek c == "class" -> classDecl (statements true true) expression true start c
   "class" -> classDecl (statements true true) expression true start c
@@ -558,7 +559,7 @@ functionDecl async id =
       ps = parametersWith expression (erase a generics.rest)
       ret = returnAnnotation ps.node ps.rest
       body = functionBody async (statements true true) (expect "{" ret.rest)
-  in done (Function (index id) (token id) generics.node ps.node ret.node { at: returnToken ps.rest, async, concise: false } body.node) body.rest
+  in done (Function (index id) (token id) generics.node ps.node ret.node { at: returnToken ps.rest, async, dynamicThis: false, concise: false } body.node) body.rest
 
 alias :: Boolean -> Cursor -> Cursor -> Parsed Stmt
 alias isInterface start id =

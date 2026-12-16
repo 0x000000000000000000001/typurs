@@ -31,8 +31,8 @@ intrinsic union name = go
 
 -- Finite literal substitutions form a Cartesian product. Leave broader
 -- patterns symbolic so string assignments can be checked without expansion.
-reduce :: (Array Type -> Type) -> (Type -> Type) -> String -> Array TemplatePart -> Type
-reduce union expand head parts =
+reduce :: (Type -> Type) -> String -> Array TemplatePart -> Type
+reduce expand head parts =
   let values = case _ of
         TLiteral raw _ -> Just [unquote raw]
         TEnumMember _ _ raw _ -> Just [unquote raw]
@@ -53,7 +53,12 @@ reduce union expand head parts =
       slots = map (\p -> p { ty = expand p.ty }) parts
       start = chunk 2 head
   in case foldl step (Just [start]) slots of
-    Just results -> union (map (\s -> TLiteral (show s) TString) results)
+    -- Every product is already a string literal. Deduplicate strings
+    -- before constructing nodes, avoiding a quadratic rendered-type scan.
+    Just results -> case map (\s -> TLiteral (show s) TString) (A.nub results) of
+      [] -> TNever
+      [one] -> one
+      ts -> TUnion ts
     Nothing -> case slots of
       [{ ty: TString, tail: "}`" }] | start == "" -> TString
       _ -> TTemplate head slots

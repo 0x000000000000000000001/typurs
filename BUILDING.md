@@ -79,7 +79,8 @@ and [measurements](bench/RESULTS.md).
   `main`, some conditional and wildcard `exports`, and scoped `@types`.
   Node16 and NodeNext modes use package scope, import and require conditions,
   package self-references and selected `imports` mappings. Namespace imports,
-  named re-exports, star exports and inline import types are supported.
+  named re-exports, star exports, inline import types and some declaration
+  forms of `export =` and `import = require()` are supported.
   Custom conditions, `typesVersions` and CommonJS support remain incomplete.
   CommonJS JavaScript emission reports an explicit diagnostic.
 - The parser handles typed declarations, objects, arrays, functions,
@@ -89,24 +90,39 @@ and [measurements](bench/RESULTS.md).
   index and call signatures, overload selection, `keyof`, `typeof` queries,
   indexed access types and a subset of utility types. The parser and checker
   also cover async functions, promises, optional chains, destructuring,
-  spreads, fixed-length tuples, const assertions, class access modifiers
-  and accessors, including ECMAScript private names. Promise inference,
-  optional chaining and readonly checks still have gaps.
+  spreads, labelled and variadic tuples, const assertions, abstract classes,
+  index signatures, accessors and ECMAScript private names.
+- [Conditional types](src/Typurs/Check/Conditional.purs) support union
+  distribution and `infer` in common array, tuple, template and function
+  patterns. [Mapped types](src/Typurs/Check/Mapped.purs) cover key remapping
+  with `as` and the optional and readonly modifiers. The checker also handles
+  literal template types, unique symbols, predicates, assertion functions,
+  `const` type parameters and basic variance annotations. Inference for
+  recursive and overloaded signatures is incomplete. Large template products
+  remain symbolic beyond 4,096 combinations.
+- [Ambient namespaces](src/Typurs/Namespaces.purs) include dotted and
+  reopened declarations, qualified aliases in declaration files and some
+  global augmentations. Under `skipLibCheck` the compiler parses declaration
+  files and binds their exported signatures, literal values and classes
+  without validating every type. A syntax error in a declaration file still
+  fails the build. Cross-file merging and declaration cycle resolution
+  remain incomplete.
 - The [enum evaluator](src/Typurs/Parser/EnumConstant.purs) folds earlier
   members of the same enum, arithmetic, shifts, bit masks, strings and
   templates. Folded string concatenations have a limit of 1,048,576 UTF-16
-  code units. Dynamic initializers, external references and `const enum`
-  remain unsupported.
+  code units. Dynamic initializers, external references and executable
+  `const enum` declarations remain unsupported.
 - The emitter retains modern JavaScript syntax, erases type spans, prunes
   type-only imports and emits enum initializers. It can write declaration
   files and external source maps. Generated enum scaffolding maps to the
   beginning of the declaration.
 - Declaration-only dependency cycles get a second pass using the first
   pass's exported names. Cycles involving executable source still produce
-  TS90003. The standard library, including the fetch API, and regular
-  expression checks are partial. Other gaps include project references,
-  incremental builds, JSX, decorators, namespaces, conditional and mapped
-  types, full ambient declaration merging and older JavaScript targets.
+  TS90003. The built-in library models selected Promise, Date, Object,
+  collection, iterator, typed array and web APIs. Node globals, Node built-in
+  modules, BigInt typed arrays, async iteration and regular expression checks
+  are incomplete. Other gaps include project references, incremental builds,
+  JSX, decorators, runtime namespaces and older JavaScript targets.
   Some valid programs are rejected and some invalid programs pass.
   Keep checking production code with TypeScript.
 

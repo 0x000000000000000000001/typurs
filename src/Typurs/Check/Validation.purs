@@ -1,6 +1,7 @@
 module Typurs.Check.Validation (varianceErrors, typeErrors, returnErrors, objectMemberErrors, indexSignatureErrors, parameterErrors, argumentErrors, aliasCycles) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.String (Pattern(..), split)
 import Data.Foldable (foldl)
@@ -314,6 +315,7 @@ typeErrors defs ty = case ty of
             | Standard.typeArity name == 2 -> arity [typeParam (-1) "K", typeParam (-1) "V"]
             | Standard.typeArity name == 1 -> arity [typeParam (-1) "T"]
             | TypedArrays.generic name -> arity [TypedArrays.parameter name]
+            | Iterators.generic name -> arity (Iterators.parameters name)
             | Library.owner name -> arity []
             | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> arity [typeParam (-1) "T"]
             | otherwise -> case qualified defs name of

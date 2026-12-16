@@ -186,12 +186,13 @@ exposeScope enclosing queries file exports specs imports locals edges spaces =
         TIntersection members -> TIntersection (map (qualify bound) members)
         TObject fields ->
           let owner n = if Set.member n localNames then private n else n
+              access info = info { owner = owner info.owner, protectedOwners = map owner info.protectedOwners }
               member f =
                 let part = mapField (qualify bound) f
                 in case f.kind of
                   ClassProperty n visibility readonly -> part { kind = ClassProperty (owner n) visibility readonly }
-                  ClassConstructor n access -> part { kind = ClassConstructor (owner n) access }
-                  AbstractClass n access pending -> part { kind = AbstractClass (owner n) access pending }
+                  ClassConstructor info -> part { kind = ClassConstructor (access info) }
+                  AbstractClass info pending -> part { kind = AbstractClass (access info) pending }
                   _ -> part
           in TObject (map member fields)
         TFunction names ps ret ->

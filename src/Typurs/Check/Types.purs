@@ -2,6 +2,7 @@ module Typurs.Check.Types
   ( module Model, resolve, apparent, propertyField, isKeyOf ) where
 
 import Prelude
+import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -46,6 +47,7 @@ resolveAt initial active defs = go initial Map.empty active
       | Just (AliasArgument t parent outer) <- Map.lookup name env -> go depth parent outer t
       | Library.isLibrary ty && Standard.collection name -> Standard.application name (map (materialize env <<< _.ty) args)
       | Library.isLibrary ty && TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
+      | Library.isLibrary ty && Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
       | Library.isLibrary ty -> Library.definition name
       | A.elem name path -> TAny
       | otherwise -> case Map.lookup name defs of
@@ -57,6 +59,7 @@ resolveAt initial active defs = go initial Map.empty active
               TIntersection _ | circular (parameters defs names) name body -> TAny
               _ -> go depth (bindAliasArguments env path names args) (A.cons name path) body
           Nothing -> case name, args of
+            _, _ | Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
             "Array", [t] -> TArray (materialize env t.ty)
             "ReadonlyArray", [t] -> TReadonlyArray (materialize env t.ty)
             _, [_] | Async.recognized name -> materialize env ty
@@ -91,7 +94,7 @@ resolveAt initial active defs = go initial Map.empty active
             _, _ | Library.owner name -> Library.definition name
             _, _ -> fromMaybe TAny (qualified defs name)
     TTemplate head ps | depth < 64 ->
-      Template.reduce union (go (depth + 1) env path) head ps
+      Template.reduce (go (depth + 1) env path) head ps
     TObject fs | depth < 64 && A.any computed fs ->
       let field f = case (mapField (materialize env) f) of
             g@{kind: ComputedKey ro q} ->
@@ -125,11 +128,13 @@ resolveAt initial active defs = go initial Map.empty active
       let value = go (depth + 1) env path target
           types = map (\a -> a { ty = materialize env a.ty }) args
       in (specialize value types).ty
-    TQuery at name parts
-      | depth >= 64 || A.elem (queryKey name) path -> TAny
-      | otherwise ->
-          let expand = go (depth + 1) Map.empty (A.cons (queryKey name) path)
-          in expand (queryTarget defs expand at name parts).ty
+    TQuery at name parts ->
+      -- A member may refer back to its owner. Only revisiting the same
+      -- projection is a cycle, e.g. typeof node.next can yield typeof node.
+      let key = queryKey name <> if A.null parts then "" else show parts
+          expand = go (depth + 1) Map.empty (A.cons key path)
+      in if depth >= 64 || A.elem key path then TAny
+         else expand (queryTarget defs expand at name parts).ty
     -- A projection may re-enter the same property after leaving the
     -- owner's alias path. Bound expansion independently of that path.
     TKeyOf _ | depth >= 64 -> TAny

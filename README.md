@@ -19,9 +19,9 @@
 
 ## Performance
 
-Early prototype measurements against [TypeScript 7](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618) (`7.1.0-dev`, Go) on Apple M4 Pro (macOS arm64, 14 CPUs, median of 10 fresh processes, identical inputs with `--noLib`). Lower is better.
+**Already faster than TypeScript 7 across multi-module workloads**, including real modules from TypeScript's own source tree. Large single-file scaling and broader language coverage are actively in progress.
 
-On multi-module workloads, `typurs` (compiled to Rust via [purust](https://github.com/0x000000000000000000001/purust)) currently runs **9% to 42% faster** than TypeScript 7, including **33% faster** on 35 real enum modules from TypeScript's own source tree. On large single-file inputs it still trails (**+42% to +58%**), and general project-wide coverage is still in progress (**33.5%** exact diagnostic match across 4,923 upstream corpus files).
+Lower is better. Early prototype measurements on Apple M4 Pro (macOS arm64, identical inputs with `--noLib`), built from PureScript to native Rust via [purust](https://github.com/0x000000000000000000001/purust).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=0b441cda">
@@ -35,41 +35,7 @@ On multi-module workloads, `typurs` (compiled to Rust via [purust](https://githu
   <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=e6cb0863">
 </picture>
 
-| Workload | `typurs` | TypeScript 7 | vs TS 7 |
-| --- | ---: | ---: | :---: |
-| [35 upstream enum modules (check + emit)](bench/RESULTS.md#repeated-measurements) | `11.47 ms` | `17.18 ms` | **0.67×** (−33.2%) |
-| [500 synthetic modules (check + emit JS)](bench/RESULTS.md#repeated-measurements) | `67.98 ms` | `86.55 ms` | **0.79×** (−21.5%) |
-| [35 linked modules (32 interfaces each)](bench/RESULTS.md#repeated-measurements) | `13.24 ms` | `14.49 ms` | **0.91×** (−8.7%) |
-| [One file, 20,000 points (single-file scaling)](bench/RESULTS.md#repeated-measurements) | `187.09 ms` | `118.61 ms` | **1.58×** (+57.7%) |
-
-<sub>Full benchmark tables, repeat series, and compatibility corpus in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>
-
-## Performance
-
-Early prototype measurements against [TypeScript 7](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618) (`7.1.0-dev`, Go) on Apple M4 Pro (macOS arm64, 14 CPUs, median of 10 fresh processes, identical inputs with `--noLib`). Lower is better.
-
-On multi-module workloads, `typurs` (compiled to Rust via [purust](https://github.com/0x000000000000000000001/purust)) currently runs **9% to 42% faster** than TypeScript 7, including **33% faster** on 35 real enum modules from TypeScript's own source tree. On large single-file inputs it still trails (**+42% to +58%**), and general project-wide coverage is still in progress (**33.5%** exact diagnostic match across 4,923 upstream corpus files).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg">
-  <img alt="Multi-module workloads total elapsed time: typurs (Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg">
-  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg">
-</picture>
-
-| Workload | `typurs` | TypeScript 7 | vs TS 7 |
-| --- | ---: | ---: | :---: |
-| [35 upstream enum modules (check + emit)](bench/RESULTS.md#repeated-measurements) | `11.47 ms` | `17.18 ms` | **0.67×** (−33.2%) |
-| [500 synthetic modules (check + emit JS)](bench/RESULTS.md#repeated-measurements) | `67.98 ms` | `86.55 ms` | **0.79×** (−21.5%) |
-| [35 linked modules (32 interfaces each)](bench/RESULTS.md#repeated-measurements) | `13.24 ms` | `14.49 ms` | **0.91×** (−8.7%) |
-| [One file, 20,000 points (single-file scaling)](bench/RESULTS.md#repeated-measurements) | `187.09 ms` | `118.61 ms` | **1.58×** (+57.7%) |
-
-<sub>Full benchmark tables, repeat series, and compatibility corpus in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>
+<sub>Full tables, repeat series, and upstream compatibility progress in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>
 
 ## Why PureScript?
 

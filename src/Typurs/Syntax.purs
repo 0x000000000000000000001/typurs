@@ -64,21 +64,25 @@ typeParam :: Int -> String -> TypeParam
 typeParam at name =
   { at, name, constraint: TInfer, defaultType: TInfer, modifier: "", constraintAt: at, defaultAt: at }
 
+-- A subclass inherits access to protected constructors in its ancestry,
+-- even when an intermediate subclass declares a public constructor.
+type ConstructorAccess = { owner :: String, access :: String, protectedOwners :: Array String }
+
 -- Keep structural signatures separate from ordinary properties. Even a
 -- quoted property can have an arbitrary spelling, including the empty string.
 data FieldKind = ComputedKey Boolean Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ClassKey
   | ClassProperty String String Boolean
-  | ClassConstructor String String
+  | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining
   -- names must be implemented by the first concrete subclass.
-  | AbstractClass String String (Array String)
+  | AbstractClass ConstructorAccess (Array String)
 type Field = { at :: Int, numeric :: Boolean, kind :: FieldKind, name :: String, ty :: Type, optional :: Boolean }
 type Param = { at :: Int, name :: String, ty :: Type, optional :: Boolean, rest :: Boolean, pattern :: Maybe Expr }
 type Property = { at :: Int, numeric :: Boolean, name :: String, value :: Expr }
 
 -- A zero position denotes an inferred return type. Concise arrows have
 -- an implicit return whose expression is also the diagnostic location.
-type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean }
+type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean, dynamicThis :: Boolean }
 
 -- Literals carry their raw source spelling and widened type.
 data Expr
@@ -112,7 +116,7 @@ type ClassDecl =
 type ClassMember =
   { at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
   , access :: String, readonly :: Boolean, accessor :: String
-  , abstract :: Boolean, override :: Boolean, indexKey :: Type
+  , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type
   , definite :: Boolean, method :: Boolean, ty :: Type, value :: Expr
   }
 
@@ -129,6 +133,7 @@ data Stmt
   | Destructure String Expr Type Expr
   | Class ClassDecl
   | Function Int String (Array TypeParam) (Array Param) Type ReturnSpec (Array Stmt)
+  | ImportAlias Int String String
   | Alias Int String (Array TypeParam) Type Boolean
   | Return Int Expr
   | Expression Expr

@@ -14,38 +14,56 @@ import Typurs.Check.Spread (isSpread, iterableType)
 import Typurs.Check.Types
 import Typurs.Syntax (FieldKind(..), TypeArg, TypeParam, Diagnostic, Expr(..), Param, Type(..), Stmt(..))
 
--- Infer from corresponding positions. Repeated occurrences of a type
--- parameter keep the first candidate and are checked against it below.
-inferFrom :: Definitions -> Array TypeParam -> Type -> Type -> Substitution -> Substitution
-inferFrom defs names = go 0 []
+-- Callback parameters reverse the direction of inference. Keep their
+-- upper bounds separate until all ordinary arguments and returns have
+-- contributed, so argument order cannot change which evidence wins.
+type Candidates = { inputs :: Substitution, outputs :: Substitution }
+
+initial :: Candidates
+initial = { inputs: Map.empty, outputs: Map.empty }
+
+combine :: Definitions -> Candidates -> Substitution
+combine defs table = Map.unionWith choose table.outputs table.inputs
   where
-  go depth active pattern actual table
+  choose value input = if assignable defs value input then value else input
+
+inferFrom :: Definitions -> Array TypeParam -> Type -> Type -> Candidates -> Candidates
+inferFrom defs names = go false 0 []
+  where
+  go contra depth active pattern actual table
     | depth > 64 = table
     | otherwise = case pattern, actual of
         TNamed _ name [], _ | A.any (\param -> param.name == name) names ->
-          if Map.member name table then table else Map.insert name actual table
+          if contra then
+            let narrower old = assignable defs actual old && not (assignable defs old actual)
+            in case Map.lookup name table.inputs of
+              _ | inferred actual -> table
+              Just old | not (narrower old) -> table
+              _ -> table { inputs = Map.insert name actual table.inputs }
+          else if Map.member name table.outputs then table
+          else table { outputs = Map.insert name actual table.outputs }
         TUnion [callback@(TFunction _ _ _), TNull], TFunction _ _ _ ->
-          go (depth + 1) active callback actual table
+          go contra (depth + 1) active callback actual table
         -- A promise input accepts the value itself or a thenable. Infer
         -- its inner argument when a promise is supplied.
         TUnion [p, TNamed _ "PromiseLike" [u]], _ | render p == render u.ty ->
           let candidate = case resolve defs actual of
                 TNamed _ kind [a] | Async.recognized kind -> a.ty
                 _ -> actual
-          in go (depth + 1) active p candidate table
+          in go contra (depth + 1) active p candidate table
         -- Matching constructors expose their type arguments directly.
         -- Expanding both definitions here can generate an unbounded series
         -- of larger structures in a type like Tree<Tree<T>>.
         TNamed _ x ps, TNamed _ y ts | x == y && A.length ps == A.length ts ->
-          foldl (\m f -> f m) table (A.zipWith (\p t -> go (depth + 1) active p.ty t.ty) ps ts)
+          foldl (\m f -> f m) table (A.zipWith (\p t -> go contra (depth + 1) active p.ty t.ty) ps ts)
         TNamed _ x _, TNamed _ y _ ->
           let pair = { pattern: x, actual: y }
           in if A.elem pair active then table
-             else structural (depth + 1) (A.cons pair active) pattern actual table
-        _, _ -> structural (depth + 1) active pattern actual table
+             else structural contra (depth + 1) (A.cons pair active) pattern actual table
+        _, _ -> structural contra (depth + 1) active pattern actual table
 
-  structural depth active pattern actual table =
-    let step = go depth active
+  structural contra depth active pattern actual table =
+    let step = go contra depth active
     in case resolve defs pattern, resolve defs actual of
       TTuple _ ps, TTuple _ ts -> foldl (\m f -> f m) table (A.zipWith step ps ts)
       TArray p, TArray a -> step p a table
@@ -58,8 +76,14 @@ inferFrom defs names = go 0 []
           Nothing -> m
           Just f -> step p.ty f.ty m) table ps
       TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> step p a table
-      TFunction _ _ p@(TPredicate _ _ _ _ _), TFunction _ _ a -> step p a table
-      TFunction _ _ p, TFunction _ _ a -> step p (returnValue a) table
+      TFunction ns ps p, TFunction ms qs a ->
+        let result = case p of
+              TPredicate _ _ _ _ _ -> step p a table
+              _ -> step p (returnValue a) table
+            input x y = go (not contra) depth active x.ty y.ty
+        in if A.null ns && A.null ms then
+             foldl (\m f -> f m) result (A.zipWith input (runtimeParameters ps) (runtimeParameters qs))
+           else result
       _, _ -> table
 
 rest :: Array Param -> Maybe Type
@@ -132,7 +156,7 @@ inferArguments defs evaluate names params args =
       collect p result candidatesSoFar = case result of
         Just r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty candidatesSoFar
         Nothing -> candidatesSoFar
-      candidates = foldl (\m step -> step m) Map.empty (A.zipWith collect params early)
+      candidates = combine defs (foldl (\m step -> step m) initial (A.zipWith collect params early))
       lookup name = fromMaybe TInfer (map widen (Map.lookup name candidates))
       table = instantiate names (map (lookup <<< _.name) names)
       complete i arg = case A.index early i of
@@ -507,6 +531,52 @@ enumerationCall defs evaluate variable param result explicit arg =
         _, _ -> []
   in { ty: substitute table result, errors: issues }
 
+-- The generic Object.fromEntries overload supplies tuple context to
+-- fresh arrays and projected entries. Once stored, a loose array of
+-- arrays only satisfies the fallback overload, even if each has length 2.
+fromEntries :: Definitions -> (Type -> Expr -> Typed) -> TypeParam -> Param -> Type -> Maybe TypeArg -> Expr -> Typed
+fromEntries defs evaluate variable param result explicit arg =
+  let hint = TReadonlyArray (TTuple true [TInfer, TInfer])
+      input = evaluate (case arg of
+        ArrayLit _ _ -> hint
+        Call _ _ _ _ -> hint
+        _ -> TInfer) arg
+      iter = iterableType defs (first arg) input.ty
+      parts t = case apparent defs t of
+        TUnion members -> A.concatMap parts members
+        TNever -> []
+        v -> [v]
+      items = parts iter.ty
+      pair = case _ of
+        TTuple _ [k, v] | not (optionalSlot v) && not (restSlot v) &&
+          assignable defs (slotType k) (TUnion [TString, TNumber, TSymbol]) -> Just (slotType v)
+        TAny -> Just TAny
+        _ -> Nothing
+      candidates = A.mapMaybe pair items
+      element = case explicit of
+        Just supplied -> supplied.ty
+        Nothing -> fromMaybe TAny (A.head candidates)
+      value = case explicit of
+        Nothing | A.all (case _ of
+          TLiteral _ _ -> true
+          _ -> false) candidates && not (A.null candidates) -> union candidates
+        _ -> element
+      inferredPair = A.length candidates == A.length items && A.all (flip (assignable defs) value) candidates
+      fallback = A.all (flip (assignable defs) (TReadonlyArray TAny)) items
+      table = Map.singleton variable.name value
+      invalid expected = diagnostic (first arg) 2345
+        ("Argument of type '" <> render input.ty <> "' is not assignable to parameter of type '" <> render expected <> "'.")
+      issues = case explicit of
+        _ | not (A.null input.errors) -> input.errors
+        _ | A.null iter.errors && inferredPair -> []
+        Just _ -> [invalid (substitute table param.ty)]
+        _ | A.null iter.errors && fallback -> []
+        _ -> [noMatch (invalid (TNamed (-2) "Iterable" [{ at: -1, ty: TReadonlyArray TAny }]))]
+      output = case explicit of
+        Nothing | not inferredPair -> TAny
+        _ -> substitute table result
+  in { ty: output, errors: issues }
+
 applyCall :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Array Expr -> Typed
 applyCall defs evaluate at fn explicit source args =
   let typeIssues = A.concatMap (typeErrors defs <<< _.ty) explicit
@@ -534,7 +604,7 @@ applyCall defs evaluate at fn explicit source args =
           typeArgs = if wrong || A.null explicit then [] else argumentErrors defs names explicit
           inferTypes = if generic then inferArguments defs evaluate names params args else []
           candidates = if generic then
-              foldl (\m step -> step m) Map.empty (A.zipWith (\p r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty) params inferTypes)
+              combine defs (foldl (\m step -> step m) initial (A.zipWith (\p r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty) params inferTypes))
             else instantiate names (map _.ty explicit)
           widenCandidate = case result of
             TNamed _ name [] -> not (A.any (\p -> p.name == name) names) || A.length params > 1
@@ -609,6 +679,10 @@ applyCall defs evaluate at fn explicit source args =
               noMatch d
             _, _ -> d
       in { ty: output, errors: typeIssues <> typeArgs <> arity <> map issue errors }
+    TIntersection [TFunction [variable] [p] result, TFunction [] [_] TAny]
+      | p.at == -1, p.name == "entries", [arg] <- args, not (isSpread arg), A.length explicit <= 1 ->
+          let selected = fromEntries defs evaluate variable p result (A.head explicit) arg
+          in selected { errors = typeIssues <> selected.errors }
     TIntersection signatures ->
       let parts = intersectionParts defs signatures
           plain (TFunction _ _ _) = true

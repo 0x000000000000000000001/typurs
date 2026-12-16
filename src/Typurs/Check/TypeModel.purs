@@ -10,6 +10,7 @@ import Data.String.CodeUnits as CU
 import Data.String.Common (joinWith, split)
 import Data.String.Pattern (Pattern(..))
 import Typurs.Check.Library as Library
+import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Template as Template
 import Typurs.Literal as Literal
 import Typurs.Parser.Enum (decimal, parseNumber)
@@ -274,8 +275,8 @@ tuplePosition _ = Nothing
 isPublic :: Field -> Boolean
 isPublic f = case f.kind of
   ClassProperty _ visibility _ -> visibility == "public"
-  ClassConstructor _ _ -> false
-  AbstractClass _ _ _ -> false
+  ClassConstructor _ -> false
+  AbstractClass _ _ -> false
   _ -> true
 
 -- Method signatures with the same key form a single overloaded value.
@@ -301,16 +302,16 @@ isNamed f = case f.kind of
 
 isClassKey :: Field -> Boolean
 isClassKey f = case f.kind of
-  ClassConstructor _ _ -> true
-  AbstractClass _ _ _ -> true
+  ClassConstructor _ -> true
+  AbstractClass _ _ -> true
   ClassKey -> true
   _ -> false
 
 isConstruct :: Field -> Boolean
 isConstruct f = case f.kind of
   ConstructKey -> true
-  ClassConstructor _ _ -> true
-  AbstractClass _ _ _ -> true
+  ClassConstructor _ -> true
+  AbstractClass _ _ -> true
   ClassKey -> true
   _ -> false
 
@@ -394,6 +395,10 @@ project expand = go 0
               in if A.length members == A.length ts then Just (union members) else Nothing
             arrayElement t
               | indexAccepts TNumber key = Just t
+              | TUnique _ _ <- key, sameType key Iterators.key =
+                  Just (Iterators.method (case owner of
+                    TString -> "StringIterator"
+                    _ -> "ArrayIterator") t)
               | otherwise = case key of
                   TLiteral value TString -> Library.member owner (unquote value)
                   _ -> Nothing

@@ -119,9 +119,9 @@ extendsErrors env cls = case cls.parent of
             Just (TFunction names _ _) ->
               let table = Map.insert name (AliasBody names TAny at env.level false) defs
                   access = case binding.ty of
-                    TObject fs | Just {kind: AbstractClass _ "private" _} <- A.find isClassKey fs ->
+                    TObject fs | Just {kind: AbstractClass {access: "private"} _} <- A.find isClassKey fs ->
                       [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
-                    TObject fs | Just {kind: ClassConstructor _ "private"} <- A.find isClassKey fs ->
+                    TObject fs | Just {kind: ClassConstructor {access: "private"}} <- A.find isClassKey fs ->
                       [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
                     _ -> []
               in access <> typeErrors table cls.parent
