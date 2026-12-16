@@ -42,6 +42,12 @@ inferFrom defs names = go false 0 []
               _ -> table { inputs = Map.insert name actual table.inputs }
           else if Map.member name table.outputs then table
           else table { outputs = Map.insert name actual table.outputs }
+        -- A type query denotes a value in the declaration's lexical
+        -- environment. Its methods may bind their own variables with
+        -- the same spelling as ours, or take the receiver recursively.
+        -- It constrains applicability but supplies no free type variables
+        -- of this signature. Explicit instantiations have their own AST.
+        TQuery _ _ _, _ -> table
         TUnion [callback@(TFunction _ _ _), TNull], TFunction _ _ _ ->
           go contra (depth + 1) active callback actual table
         -- A promise input accepts the value itself or a thenable. Infer

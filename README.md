@@ -55,7 +55,7 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 **We can afford to find out in ten years.**
 
-![Rust led yesterday, Go leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Go.](assets/purescript-race.png)
+![Go led yesterday, Rust leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Rust.](assets/purescript-race.png)
 
 **The lead changes. The camera keeps pace.** In this imaginary race, PureScript is the camera.
 

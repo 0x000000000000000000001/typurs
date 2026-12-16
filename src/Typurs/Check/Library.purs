@@ -1,5 +1,5 @@
 module Typurs.Check.Library
-  ( global, reference, definition, isLibrary, owner, member, restType, isPredicate, isEnumeration, hasOverloads ) where
+  ( global, reference, definition, isLibrary, wrapper, owner, member, restType, isPredicate, isEnumeration, hasOverloads ) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -21,8 +21,20 @@ isLibrary :: Type -> Boolean
 isLibrary (TNamed at _ _) = at == -2
 isLibrary _ = false
 
+-- A conversion call returns the primitive. Construction produces a
+-- distinct wrapper with the same prototype members and valueOf result.
+wrapper :: String -> Maybe Type
+wrapper = case _ of
+  "String" -> Just TString
+  "Number" -> Just TNumber
+  "Boolean" -> Just TBoolean
+  _ -> Nothing
+
+conversions :: Array String
+conversions = ["String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
+
 owner :: String -> Boolean
-owner name = A.elem name ["SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
+owner name = A.elem name conversions || A.elem name ["SymbolConstructor", "ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
   errorClass name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
@@ -36,6 +48,8 @@ field kind name ty optional = { at: -1, numeric: false, kind, name, ty, optional
 -- its public name. Structural checks expand the instance members on demand.
 definition :: String -> Type
 definition name
+  | Just _ <- wrapper name = reference name
+  | A.elem name conversions = conversion (CU.dropRight 11 name)
   | name == "SymbolConstructor" = Iterators.symbolConstructor
   | name == "ObjectConstructor" = objectConstructor
   | name == "PromiseConstructor" = Async.constructor
@@ -48,6 +62,21 @@ definition name
   | A.elem name Standard.names = Standard.definition name
   | A.elem name TypedArrays.names = TypedArrays.definition name
   | otherwise = Web.definition name
+
+conversion :: String -> Type
+conversion name =
+  let boxed = reference name
+      convert t = field CallKey "" (fn [] [TAny] t) false
+      method key ty = field MethodKey key ty false
+      signatures = case name of
+        "String" -> [convert TString, method "fromCharCode" (variadic TNumber TString), method "fromCodePoint" (variadic TNumber TString)]
+        "Number" ->
+          [convert TNumber, method "parseInt" (fn [TString] [TNumber] TNumber), method "parseFloat" (fn [TString] [] TNumber)]
+          <> map (\key -> method key (fn [TUnknown] [] TBoolean)) ["isFinite", "isInteger", "isNaN", "isSafeInteger"]
+          <> map (\key -> field ReadonlyKey key TNumber false)
+               ["EPSILON", "MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "MAX_VALUE", "MIN_VALUE", "NaN", "NEGATIVE_INFINITY", "POSITIVE_INFINITY"]
+        _ -> [convert TBoolean]
+  in TObject ([field ClassKey "" (fn [] [TAny] boxed) false, field ReadonlyKey "prototype" boxed false] <> signatures)
 
 errorValue :: String -> Type
 errorValue name =
@@ -106,6 +135,11 @@ global = case _ of
   "Promise" -> Just (reference "PromiseConstructor")
   "Math" -> Just (reference "Math")
   "console" -> Just (reference "Console")
+  name | Just _ <- wrapper name -> Just (reference (name <> "Constructor"))
+  "parseInt" -> Just (fn [TString] [TNumber] TNumber)
+  "parseFloat" -> Just (fn [TString] [] TNumber)
+  "isFinite" -> Just (fn [TNumber] [] TBoolean)
+  "isNaN" -> Just (fn [TNumber] [] TBoolean)
   name | errorClass name -> Just (errorValue name)
   name | Just t <- Standard.global name -> Just t
   name | Just t <- TypedArrays.global name -> Just t
@@ -149,6 +183,7 @@ maybeType :: Type -> Type
 maybeType t = TUnion [t, TUndefined]
 
 member :: Type -> String -> Maybe Type
+member (TNamed pos kind []) name | pos == -2, Just primitive <- wrapper kind = member primitive name
 member receiver name = case ownMember receiver name of
   Just t -> Just t
   Nothing -> inherited receiver name

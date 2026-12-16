@@ -13,6 +13,7 @@ import Data.String.CodeUnits as CU
 import Typurs.Checker (Binding)
 import Typurs.Check.Web as Web
 import Typurs.Check.Iterators as Iterators
+import Typurs.Check.Library as Library
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey)
@@ -352,7 +353,7 @@ declarationsFor forceModule s cursor statements bindings =
         , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch"] <> imported <> map _.name items)
       validate item =
         if item.piece.error /= "" then item
-        else case A.find (\n -> not (Set.member n available)) item.piece.refs of
+        else case A.find (\n -> not (Set.member n available || Library.owner n)) item.piece.refs of
           Just n -> item { piece = reject ("type '" <> n <> "' is not visible at module scope") }
           Nothing -> item
       failed = A.find (\item -> item.piece.error /= "") (map validate included)

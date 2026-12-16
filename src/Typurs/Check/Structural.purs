@@ -213,9 +213,13 @@ assignableWith resolve initial = compareTypes initial 0 []
       TUnique _ _, TSymbol -> true
       TLiteral raw TString, TTemplate h ps -> Template.matches h ps (unquote raw)
       TTemplate _ _, TString -> true
+      TTemplate _ _, TNamed pos "String" [] | pos == -2 -> true
       TTemplate _ _, TTemplate _ _ -> render src == render dst
       TLiteral x fx, TLiteral y fy -> unquote x == unquote y && check fx fy
       TLiteral _ t, _ -> check t dst
+      _, TNamed pos name [] | pos == -2, Just primitive <- Library.wrapper name, primitiveMatch src primitive -> true
+      TNamed pos name [], TNonPrimitive | pos == -2, Just _ <- Library.wrapper name -> true
+      TNamed pos name [], TObject ys | pos == -2, Just primitive <- Library.wrapper name -> boxed primitive ys
       TString, TObject ys -> boxed TString ys
       TNumber, TObject ys -> boxed TNumber ys
       TBoolean, TObject ys -> boxed TBoolean ys
