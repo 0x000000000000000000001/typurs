@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="320" viewBox="0 0 864 320" role="img" aria-labelledby="title">
+  <title id="title">typurs · PureScript and TypeScript</title>
+  <rect x="1" y="1" width="862" height="318" rx="68" fill="#262e39"/>
+  <rect x="6" y="6" width="852" height="308" rx="63" fill="#0d1117"/>
+  <g fill="#fff">
+    <path d="M150 121l15 15-49 49 49 49-15 15-56-56q-8-8 0-16z"/>
+    <path d="M177 96h101l21 21H198z M198 150h101l-21 21H177z M177 204h101l21 21H198z"/>
+    <path d="M320 71l56 56q8 8 0 16l-56 56-15-15 49-49-49-49z"/>
+    <path d="M380 71l56 56q8 8 0 16l-56 56-15-15 49-49-49-49z"/>
+    <path d="M440 71l56 56q8 8 0 16l-56 56-15-15 49-49-49-49z"/>
+  </g>
+  <rect x="561" y="58" width="204" height="204" rx="16" fill="#3178c6"/>
+  <g fill="#fff">
+    <path d="M584 139h86v20h-31v84h-24v-84h-31z"/>
+    <path d="M741 144v22c-7-6-17-9-26-9-10 0-16 4-16 10 0 7 6 10 20 16 19 8 27 16 27 31 0 20-15 31-40 31-12 0-24-2-32-7v-23c10 8 20 11 31 11 11 0 17-4 17-10 0-7-6-10-22-17-17-7-25-16-25-30 0-19 16-32 40-32 10 0 20 2 26 7z"/>
+  </g>
+</svg>
