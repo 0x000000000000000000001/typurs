@@ -1,5 +1,5 @@
 module Typurs.Parser.Types
-  ( parseType, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, publicKey ) where
+  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, publicKey ) where
 
 import Prelude
 import Data.Array as A

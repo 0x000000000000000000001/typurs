@@ -7,7 +7,7 @@ import Data.List (List(..))
 import Data.List as List
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, heritage, parseType, propertyName, typeArguments, typeParameters, declarationParameters)
+import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, parseType, propertyName, typeArguments, typeParameters, declarationParameters)
 import Typurs.Scanner as S
 import Typurs.Syntax (ClassMember, Expr(..), Stmt(..), Type(..))
 
@@ -37,10 +37,7 @@ parent c
   | token c /= "extends" = done TInfer c
   | otherwise =
       let id = next c
-          more prefix p
-            | token p /= "." || failed p = done prefix p
-            | otherwise = more (prefix <> "." <> peek p) (name (next p))
-          qualified = more (token id) (name id)
+          qualified = qualifiedName (token id) (name id)
           args = typeArguments qualified.rest
       in done (TNamed (index id) qualified.node args.node) (erase qualified.rest args.rest)
 

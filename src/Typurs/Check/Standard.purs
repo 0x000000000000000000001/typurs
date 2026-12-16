@@ -1,5 +1,5 @@
 module Typurs.Check.Standard
-  ( names, global, definition, collection, application, iterable, iterator, typeArity ) where
+  ( names, global, definition, ref, param, field, method, fn, collection, application, iterable, iterator, typeArity ) where
 
 import Prelude
 import Data.Array as A

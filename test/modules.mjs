@@ -23,6 +23,7 @@ function run(bin, args, expected) {
     assert.equal(proc.status, 0, text);
     assert.equal(text, '');
   }
+  return text;
 }
 function check(file, error) {
   run(cli, ['--noEmit', file], error);
@@ -180,6 +181,39 @@ try {
   check('graph.ts');
   put('graph.ts', graph + '2 };');
   check('graph.ts', /TS2322/);
+  // Imports with their own errors do not erase unrelated public types.
+  put('partial.mts', 'import { broken } from "./absent.mjs"; export interface Account { id: string }');
+  put('dependent.mts', 'import type { Account } from "./partial.mjs"; declare const account: Account; const n: number = account.id;');
+  for (const [binary, args] of [[cli, []], [reference, opts]]) {
+    if (!binary) continue;
+    const diagnostics = run(binary, [...args, '--noEmit', 'dependent.mts'], /TS2307/);
+    assert.match(diagnostics, /dependent.mts.*TS2322/);
+    assert.doesNotMatch(diagnostics, /TS2304|TS2305/);
+  }
+
+  // A record reached through a payload and a re-export has one identity.
+  // A different module's private class of the same name stays distinct.
+  put('model.d.mts', [
+    'type Labels = { [name: string]: string | boolean };',
+    'export declare class Entity { private token: string; id: string; update(labels: Labels & Partial<Labels>): void; }',
+    'export declare enum Kind { Open = "open", Closed = "closed" }',
+  ].join('\n'));
+  put('message.d.mts', 'import { Entity } from "./model.mjs"; export interface Envelope { entity: Entity }');
+  put('route.d.mts', 'export { type Entity as Public, Kind } from "./model.mjs"; export type { Envelope } from "./message.mjs";');
+  const routes = [
+    'import { type Public, type Envelope, Kind as State } from "./route.mjs";',
+    'declare function processItem(item: Public): void;',
+    'declare const envelope: Envelope;',
+    'const state: State.Open = State.Open;',
+    'processItem(envelope.entity);',
+  ].join('\n');
+  put('records.mts', routes);
+  check('records.mts');
+  put('records.mts', routes + '\nconst wrong: State.Open = State.Closed;');
+  check('records.mts', /TS2322/);
+  put('other.d.mts', read('model.d.mts'));
+  put('records.mts', routes + '\nimport type { Entity } from "./other.mjs"; declare const different: Entity; processItem(different);');
+  check('records.mts', /TS2345/);
   console.log('Module aliases, default exports, re-exports and shared type dependencies passed');
 } finally {
   rmSync(cwd, { recursive: true, force: true });

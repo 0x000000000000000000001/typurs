@@ -4,6 +4,7 @@ import Prelude
 import Data.Array as A
 import Data.Maybe (Maybe(..), isNothing)
 import Data.String.Common (joinWith)
+import Typurs.Check.Library as Library
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Field, Type(..))
@@ -39,6 +40,14 @@ mismatch defs use at source target
               let absent g = if privateField g then not (A.any (\f -> privateField f && f.name == g.name) fs)
                              else isNothing (fieldNamed g.name fs)
               in map _.name (A.filter (\g -> isNamed g && not g.optional && absent g) gs)
+            Nothing, Just gs ->
+              let absent receiver g = isNamed g && not g.optional && isNothing (Library.member receiver g.name)
+                  fromArray receiver = map _.name (A.filter (absent receiver) gs)
+              in case apparent defs source of
+                t@(TArray _) -> fromArray t
+                t@(TReadonlyArray _) -> fromArray t
+                TTuple ro ts -> fromArray (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
+                _ -> []
             _, _ -> []
           mutable = case resolve defs target of
             TTuple false _ -> true
@@ -53,5 +62,7 @@ mismatch defs use at source target
       in [ case missing of
              [] -> fallback
              [name] -> diagnostic at 2741 ("Property '" <> name <> "' is missing in type '" <> actual <> "' but required in type '" <> expected <> "'.")
+             ns | A.length ns > 5 -> diagnostic at 2740 ("Type '" <> actual <> "' is missing the following properties from type '" <> expected <> "': " <>
+               joinWith ", " (A.take 4 ns) <> ", and " <> show (A.length ns - 4) <> " more.")
              ns -> diagnostic at 2739 ("Type '" <> actual <> "' is missing the following properties from type '" <> expected <> "': " <> joinWith ", " ns)
          ]

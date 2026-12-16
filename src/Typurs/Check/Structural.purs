@@ -149,6 +149,18 @@ assignableWith resolve initial = compareTypes initial 0 []
                 compatible f = sameField expected f && visibility f && (not f.optional || expected.optional)
                   && check (optional f.optional f.ty) (optional expected.optional expected.ty)
             in A.any compatible actual || expected.optional && not (A.any (sameField expected) actual)
+        -- Array-like interfaces combine a numeric index signature and
+        -- named members such as length. Check both kinds of requirement.
+        array receiver element fields =
+          let compatible f = case f.kind of
+                IndexKey _ key -> case resolve defs key of
+                  TNumber -> check element f.ty
+                  _ -> false
+                _ | isNamed f && isPublic f -> case Library.member receiver f.name of
+                  Just value -> check value (optional f.optional f.ty)
+                  Nothing -> f.optional
+                _ -> false
+          in A.all compatible fields
         -- Primitive values expose their wrapper's members structurally.
         -- An all-optional target still needs one property in common.
         boxed receiver fields =
@@ -220,12 +232,11 @@ assignableWith resolve initial = compareTypes initial 0 []
       TObject xs, TObject ys -> A.all (property xs) ys
       TFunction _ _ _, TObject ys -> A.all (\f -> if isCall f then check src f.ty else f.optional) ys
       TObject xs, TFunction _ _ _ -> A.any (\f -> isCall f && check f.ty dst) xs
-      TArray x, TObject ys | not (A.null ys) ->
-        A.all (\f -> case f.kind of
-          IndexKey _ key -> case resolve defs key of
-            TNumber -> check x f.ty
-            _ -> false
-          _ -> f.optional) ys
+      TArray x, TObject ys -> array src x ys
+      TReadonlyArray x, TObject ys -> array src x ys
+      TTuple ro xs, TObject ys ->
+        let element = tupleElement xs
+        in array (if ro then TReadonlyArray element else TArray element) element ys
       _, TObject [] -> case src of
         TNull -> false
         TUndefined -> false

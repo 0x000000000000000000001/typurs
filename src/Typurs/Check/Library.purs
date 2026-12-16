@@ -7,6 +7,7 @@ import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Typurs.Check.Async as Async
 import Typurs.Check.Standard as Standard
+import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Web as Web
 import Typurs.Syntax (typeParam, FieldKind(..), Field, Param, Type(..))
 
@@ -21,7 +22,7 @@ isLibrary _ = false
 
 owner :: String -> Boolean
 owner name = A.elem name ["ObjectConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "ErrorOptions"] ||
-  errorClass name || A.elem name Standard.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
+  errorClass name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
 
 errorClass :: String -> Boolean
 errorClass name = A.elem name
@@ -43,6 +44,7 @@ definition name
   | CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name) =
       errorValue (CU.dropRight 11 name)
   | A.elem name Standard.names = Standard.definition name
+  | A.elem name TypedArrays.names = TypedArrays.definition name
   | otherwise = Web.definition name
 
 errorValue :: String -> Type
@@ -98,6 +100,7 @@ global = case _ of
   "console" -> Just (reference "Console")
   name | errorClass name -> Just (errorValue name)
   name | Just t <- Standard.global name -> Just t
+  name | Just t <- TypedArrays.global name -> Just t
   name -> Web.global name
 
 param :: String -> Type -> Param

@@ -202,11 +202,11 @@ exposeScope enclosing queries file exports specs imports locals edges spaces =
         let local = qualify (map _.name b.params)
         in b { ty = local b.ty, params = map (mapBound local) b.params }
       hidden b = (exported b) { name = private b.name }
-      -- Export a reference to the canonical definition. The definition
-      -- itself is captured below. Routes through barrels and local aliases
-      -- then preserve identity rather than copying the same object shape.
+      -- Capture a concrete object's shape once. Import paths through
+      -- separate barrels then see the same underlying declaration.
+      -- Keep enum unions and namespace tags available for qualified lookup.
       publish b
-        | b.typeOnly && A.null b.params && Set.member b.name localNames =
+        | b.typeOnly && A.null b.params && Set.member b.name localNames, TObject _ <- b.ty =
             b { ty = TNamed (-1) (private b.name) [] }
         | otherwise = exported b
       namespace name types = { id: file <> "#" <> name, restricted: false, members: map exported types }

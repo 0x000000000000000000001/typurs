@@ -143,6 +143,33 @@ try {
   check(['-p', '.'], [2322]);
   put('src/api.d.ts', 'export const value: ;');
   check([...file('src/api.d.ts'), '--skipLibCheck'], [1110]);
+  // The binding pass must retain inherited, namespace and overloaded
+  // declarations, inferred literal values and private type queries.
+  put('src/dep.d.ts', `export interface Model { label: string; raw: Missing }
+export declare function read(data: Model): number;
+export declare function read(data: string): string;
+export declare const constant = "ok";
+export declare class Sub extends Parent { n: number; }
+declare class Parent { ready: boolean; }
+export declare namespace API { class Box<T> { value: T; } type Text = string; }
+export declare const item: Model;
+export type Copy = typeof item;
+`);
+  put('src/use.ts', `import {read, Model, Copy, API, constant, Sub} from "./dep.js";
+declare const item: Copy;
+const a: string = item.label;
+const b: number = read(item);
+const s: string = read("str");
+const bad: string = read(item);
+const v: "ok" = constant;
+const w: "bad" = constant;
+declare const sub: Sub;
+const q: number = sub.ready;
+declare const box: API.Box<API.Text>;
+const fail: boolean = box.value;
+`);
+  check(['-p', '.'], [2322, 2322, 2322, 2322]);
+  check(['-p', '.', '--skipLibCheck', 'false'], [2304, 2322, 2322, 2322, 2322]);
   put('src/syntax.ts', '@decorate class Example {}');
   assert.match(run(cli, [...file('src/syntax.ts'), '--noEmit', '--experimentalDecorators'], [90001]).output, /decorators/);
   console.log('Node16/NodeNext package scopes, resolution, ESM emit and declaration diagnostics passed');

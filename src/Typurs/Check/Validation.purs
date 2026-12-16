@@ -11,6 +11,7 @@ import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.Standard as Standard
+import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (FieldKind(..), Field, Param, Diagnostic, Type(..), TypeParam, TypeArg, typeParam)
@@ -312,6 +313,7 @@ typeErrors defs ty = case ty of
                   _ -> arity [t, key (TKeyOf (TNamed (-1) "T" []))]
             | Standard.typeArity name == 2 -> arity [typeParam (-1) "K", typeParam (-1) "V"]
             | Standard.typeArity name == 1 -> arity [typeParam (-1) "T"]
+            | TypedArrays.generic name -> arity [TypedArrays.parameter name]
             | Library.owner name -> arity []
             | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> arity [typeParam (-1) "T"]
             | otherwise -> case qualified defs name of

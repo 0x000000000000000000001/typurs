@@ -1,0 +1,16 @@
+const bytes = new Uint8Array(8);
+const fromShared = new Uint8Array(new SharedArrayBuffer(16));
+const wrong: ArrayBuffer = fromShared.buffer;
+const invalid: ArrayBuffer = fromShared.subarray().buffer;
+const badCopy: SharedArrayBuffer = fromShared.slice().buffer;
+bytes[2] = "bad";
+bytes.byteLength = 1;
+const wrongByte: string = bytes[0];
+bytes.set(["a"]);
+const bad: Uint8Array<number> = bytes;
+const wrongArray: Uint16Array = bytes;
+const badValue: Uint8Array = [1,2];
+new Uint8Array("not bytes");
+const item: number = bytes.at(2);
+const numbers: ArrayLike<number> = [1,"bad"];
+const words: ArrayLike<string> = bytes;

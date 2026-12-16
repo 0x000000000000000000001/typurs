@@ -13,6 +13,7 @@ import Data.String.CodeUnits as CU
 import Typurs.Checker (Binding)
 import Typurs.Check.Web as Web
 import Typurs.Check.Standard as Standard
+import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey)
 import Typurs.Exports (clauseText)
 import Typurs.Parser.Cursor (Cursor, Dependency, Namespace(..), Span, history)
@@ -337,7 +338,7 @@ declarationsFor forceModule s cursor statements bindings =
       included = A.filter (\item -> Set.member item.name needed) items
       available = Set.fromFoldable (["Array", "ReadonlyArray", "Record", "ReturnType", "Partial", "Required", "Pick", "Omit"
         , "Readonly", "Exclude", "Extract", "NonNullable", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
-        , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> ["fetch"] <> imported <> map _.name items)
+        , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch"] <> imported <> map _.name items)
       validate item =
         if item.piece.error /= "" then item
         else case A.find (\n -> not (Set.member n available)) item.piece.refs of

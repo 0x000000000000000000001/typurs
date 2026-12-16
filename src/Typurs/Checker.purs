@@ -780,6 +780,9 @@ check env use at target expr =
       let expected = case resolve env.defs target of
             TReadonlyArray t -> t
             TArray t -> t
+            TObject fs -> case indexField (resolve env.defs) TNumber fs of
+              Just {kind: IndexKey _ TNumber, ty} -> ty
+              _ -> TInfer
             _ -> TInfer
           dynamic (Spread _ (ArrayLit _ _)) = false
           dynamic e = isSpread e

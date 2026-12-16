@@ -8,6 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.Async as Async
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Standard as Standard
+import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Library as Library
 import Typurs.Check.Template as Template
@@ -44,6 +45,7 @@ resolveAt initial active defs = go initial Map.empty active
     TNamed _ name args
       | Just (AliasArgument t parent outer) <- Map.lookup name env -> go depth parent outer t
       | Library.isLibrary ty && Standard.collection name -> Standard.application name (map (materialize env <<< _.ty) args)
+      | Library.isLibrary ty && TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
       | Library.isLibrary ty -> Library.definition name
       | A.elem name path -> TAny
       | otherwise -> case Map.lookup name defs of
@@ -85,6 +87,7 @@ resolveAt initial active defs = go initial Map.empty active
             _, [t, k] | name == "Pick" || name == "Omit" ->
               selectFields (go (depth + 1) Map.empty path) (name == "Pick") (go (depth + 1) env path t.ty) (materialize env k.ty)
             _, _ | Standard.collection name -> Standard.application name (map (materialize env <<< _.ty) args)
+            _, _ | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
             _, _ | Library.owner name -> Library.definition name
             _, _ -> fromMaybe TAny (qualified defs name)
     TTemplate head ps | depth < 64 ->
