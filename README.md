@@ -16,16 +16,24 @@
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler. You give it TypeScript files. It checks your types and generates JavaScript.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler. It checks your TypeScript files and generates JavaScript.
 
-**Where do Rust and Go come in?** That's a choice we make when building typurs itself.
+## If we switched from Rust to Go, what would we have to rewrite?
 
-- **Rust** is how we build typurs today. [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript code into Rust, and the Rust compiler turns it into a standalone executable.
-- **Go** is another option for PureScript through [gopurs](https://github.com/0x000000000000000000001/gopurs). To build typurs that way, we still need Go versions of four native modules.
+We'd keep the **compiler core in PureScript** and port the **four Rust files we wrote by hand**. The rest of the Rust code for typurs is generated when we build it.
 
-**Imagine a new programming language called Foo.** Suppose someone builds a tool like `purust` that translates PureScript into Foo. With the right libraries, we might need just a few `.foo` files for tasks like reading files and running work in parallel. Our parser, type checker and JavaScript emitter would stay in PureScript.
+Take a TypeScript file containing `const price: number = "free"`. To report that `"free"` isn't a number, typurs has two jobs.
 
-We'd switch if the new build compiled the same projects **faster**, with **identical diagnostics and JavaScript**.
+| Job | Rust build today | Proposed Go build |
+| --- | --- | --- |
+| Read your file | We wrote `System.rs` in Rust. | We'd write its Go equivalent, `System.go`. |
+| Check the types | [purust](https://github.com/0x000000000000000000001/purust) translates `Checker.purs` into Rust. | [gopurs](https://github.com/0x000000000000000000001/gopurs) would translate **the same `Checker.purs`** into Go. |
+
+Now imagine a new programming language called **Foo**. If a tool could translate PureScript into Foo and the libraries we need were available, we could write `System.foo` and a few other `.foo` files. We'd still use the same `Checker.purs`.
+
+That means **one place to fix a type-checking bug**, however many languages we use to build typurs.
+
+How would we choose? Run each build on the same projects, check that the **errors and JavaScript match**, then pick the **fastest**.
 
 ## Why PureScript?
 
