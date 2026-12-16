@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/typurs-logo-badge.svg" alt="typurs" width="111" height="80" />
+  <img src="assets/typurs-logo-badge.svg" alt="typurs" width="160" />
 </p>
 
 <h1 align="center">🏛️<br>typurs (WIP)</h1>
