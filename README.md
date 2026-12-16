@@ -5,7 +5,7 @@
 <h1 align="center">🏛️<br>typurs (WIP)</h1>
 
 <p align="center">
-  Building the <strong>fastest</strong> and <strong>most stable</strong> TypeScript compiler.
+  Building the <strong>fastest</strong>, <strong>most stable</strong>, and <strong>most future-proof</strong> TypeScript compiler.
 </p>
 
 <p align="center">
@@ -16,9 +16,13 @@
 
 ---
 
-**typurs** is an experimental rewrite of the TypeScript 7 compiler. We write the scanner, parser, type checker and JavaScript emitter in PureScript. Today, [purust](https://github.com/0x000000000000000000001/purust) compiles that code to Rust and builds a standalone native executable. A Go build via [gopurs](https://github.com/0x000000000000000000001/gopurs) is a future possibility.
+**typurs** is an experimental rewrite of the TypeScript 7 compiler. Its scanner, parser, type checker and JavaScript emitter share one PureScript codebase.
 
-**What stays stable as toolchains evolve?** We want to fix a type-checking bug once in PureScript and carry that fix across every target. Before comparing speed, we'd check that each build produces the same diagnostics and JavaScript for the same projects.
+Today, [purust](https://github.com/0x000000000000000000001/purust) compiles typurs to Rust and builds a standalone native executable. **Go is already a target for PureScript** via [gopurs](https://github.com/0x000000000000000000001/gopurs). Bringing typurs to Go still requires porting our four native modules.
+
+**What if Foo is the next big thing?** Once Foo has a PureScript backend and the libraries we need, a few `.foo` files could be enough to connect typurs to its runtime. The compiler core stays in PureScript. Fix a type-checking bug once and every target inherits the fix.
+
+We'd switch targets if the new build compiles the same projects **faster**, with **identical diagnostics and JavaScript**.
 
 ## Why PureScript?
 
