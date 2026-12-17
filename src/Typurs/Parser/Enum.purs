@@ -32,13 +32,13 @@ enumDecl start id =
       parsed = members owner first (Just 0.0) Map.empty Nil
       after = if (history start).declarationFile then parsed.rest else eat ";" parsed.rest
       field m =
-        let ty = TEnumMember owner m.key m.literal (if m.numeric then TNumber else TString)
+        let ty = TEnumMember ((history start).namespacePath <> owner) m.key m.literal (if m.numeric then TNumber else TString)
         in { at, numeric: false, kind: NamedKey, name: m.key, ty, optional: false }
       fields = map field parsed.node
       alias = Alias at owner [] (TUnion (map _.ty fields)) false
       value = Var at "ambient" owner (TObject fields) (Missing at)
       edited = case start of
-        Cursor _ _ _ true _ -> replaceSpan start after (emitEnum exported owner parsed.node)
+        Cursor _ _ _ true _ -> replaceSpan start after (emitEnum (exported && (history start).namespaceDepth == 0) owner parsed.node)
         _ -> after
   in if failed parsed.rest then done [] parsed.rest
      else done [alias, value] (if exported then addExport owner edited else edited)

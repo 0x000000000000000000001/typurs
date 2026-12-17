@@ -14,6 +14,7 @@
             "numbers",
             "ordered-collections",
             "prelude",
+            "refs",
             "strings",
             "tuples"
           ]

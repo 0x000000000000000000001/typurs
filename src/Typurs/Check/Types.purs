@@ -54,7 +54,7 @@ resolve :: Definitions -> Type -> Type
 resolve = resolveAt 0 []
 
 resolveAt :: Int -> Array String -> Definitions -> Type -> Type
-resolveAt initial active defs = go initial Map.empty active
+resolveAt initial active defs input = go initial Map.empty active input
   where
   conditional depth path ty = Conditional.reduce defs (go (depth + 1) Map.empty path)
     (Structural.assignableWith (resolveAt (depth + 1) path) defs) ty
@@ -69,6 +69,7 @@ resolveAt initial active defs = go initial Map.empty active
       | Library.isLibrary ty && Standard.collection name -> Standard.application name (map (materialize env <<< _.ty) args)
       | Library.isLibrary ty && TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
       | Library.isLibrary ty && Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
+      | Library.isLibrary ty && Async.recognized name -> materialize env ty
       | Library.isLibrary ty -> Library.definition name
       | A.elem name path -> TAny
       | otherwise -> case Map.lookup name defs of
@@ -129,7 +130,12 @@ resolveAt initial active defs = go initial Map.empty active
       in TTuple ro (A.concatMap flatten xs)
     TMapped _ | depth >= 64 -> TAny
     TMapped _ -> case materialize env ty of
-      TMapped m -> Mapped.reduce (go (depth + 1) Map.empty path) m
+      TMapped m ->
+        let expand = go (depth + 1) Map.empty path
+            owner t = case expand t of
+              TIntersection parts -> Structural.intersectWith (resolveAt (depth + 1) path) defs parts
+              other -> other
+        in Mapped.reduce owner expand m
       other -> other
     TConditional _ _ _ _ _ | depth >= 64 -> TAny
     TConditional _ probe _ _ _
@@ -157,19 +163,38 @@ resolveAt initial active defs = go initial Map.empty active
     TKeyOf _ | depth >= 64 -> TAny
     TKeyOf t -> keyType (go (depth + 1) Map.empty path) (go (depth + 1) env path t)
     TIndexed _ _ _ | depth >= 64 -> TAny
-    TIndexed at owner key ->
-      let access = go (depth + 1) Map.empty path
-          obj = go (depth + 1) env path owner
-          k = go (depth + 1) env path key
-          deferred = TIndexed at (materialize env owner) (materialize env key)
-      in case obj, k of
-        TNamed _ _ _, _ -> deferred
-        _, TNamed _ _ _ -> deferred
-        _, _ -> case project access obj k of
-          Just result -> access result
-          Nothing -> TAny
+    TIndexed _ owner key ->
+      case go (depth + 1) env path owner of
+        TNamed _ _ _ -> materialize env ty
+        obj -> case go (depth + 1) env path key of
+          TNamed _ _ _ -> materialize env ty
+          k ->
+            let access = go (depth + 1) Map.empty path
+            in case project access obj k of
+              Just result -> access result
+              Nothing -> TAny
     TUnion ts -> TUnion (components defs true (members env ts))
-    TIntersection ts -> TIntersection (components defs false (members env ts))
+    TIntersection ts ->
+      let parts = components defs false (members env ts)
+          -- Intersecting with {} removes null and undefined. Reduce a
+          -- concrete projection before testing individual union arms.
+          nonNull t = case go (depth + 1) Map.empty path t of
+            TNull -> TNever
+            TUndefined -> TNever
+            TUnion choices -> union (map restrict choices)
+            actual -> restrict actual
+          restrict = case _ of
+            TNull -> TNever
+            TUndefined -> TNever
+            TUnknown -> TObject []
+            t@(TNamed _ _ _) -> TIntersection [t, TObject []]
+            t@(TIndexed _ _ _) -> TIntersection [t, TObject []]
+            t@(TConditional _ _ _ _ _) -> TIntersection [t, TObject []]
+            t -> t
+      in case parts of
+        [t, TObject []] | depth < 64 -> nonNull t
+        [TObject [], t] | depth < 64 -> nonNull t
+        _ -> TIntersection parts
     _ -> materialize env ty
 
 -- Read operations may use a type parameter's constraint. Assignment into

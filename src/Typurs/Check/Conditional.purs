@@ -106,11 +106,12 @@ reduce defs expand compatible = case _ of
               target = if A.null captures then pat else replaceInferences fill pat
               positive _ = expand (substitute (Map.union choices env) yes)
               negative _ = expand (substitute env no)
-              definite = case expand target of
+              expanded = expand target
+              definite = case expanded of
                 TAny -> true
                 TUnknown -> true
                 _ -> false
-          in if pending defs t || pending defs (expand target) then original
+          in if pending defs t || pending defs expanded then original
              else if isAny t && not definite then union [positive unit, negative unit]
              else if A.all possible captures && compatible t target then positive unit
              else negative unit

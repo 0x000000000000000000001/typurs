@@ -1,0 +1,141 @@
+{
+  "scope": "Synthetic --noEmit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "single file",
+  "size": 5000,
+  "modules": 0,
+  "file": "points.ts",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "bc26585871b7ee0fda537b656bdb2d27076c44c53c30d70aba234dc630d57350"
+  },
+  "minimal": {
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 455904,
+    "sha256": "26ae12296b5ace4ee26d2cde529c16e36fa7e69fa5f05a3f7c319225e34f8dbc",
+    "negativeDiagnostic": "points.ts(10012,44) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--ignoreConfig",
+        "--pretty",
+        "false",
+        "--strict",
+        "--skipLibCheck",
+        "--module",
+        "esnext",
+        "--target",
+        "esnext",
+        "--moduleDetection",
+        "legacy",
+        "--noLib"
+      ],
+      "medianMs": 33.972396,
+      "minMs": 33.801167,
+      "maxMs": 34.639708,
+      "samplesMs": [
+        34.639708,
+        34.083208,
+        33.801167,
+        33.907708,
+        33.978792,
+        33.927834,
+        33.855083,
+        34.170166,
+        34.163375,
+        33.966
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit"
+      ],
+      "medianMs": 45.3064585,
+      "minMs": 44.872709,
+      "maxMs": 45.99625,
+      "samplesMs": [
+        45.99625,
+        45.622958,
+        45.2705,
+        45.588542,
+        45.1595,
+        45.052,
+        45.457,
+        44.939417,
+        45.342417,
+        44.872709
+      ]
+    }
+  },
+  "defaultLib": {
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 455676,
+    "sha256": "1dcf2c27a0cb21f436163f1f08107f30e580df46cd9eed051673d27b8857cfb6",
+    "negativeDiagnostic": "points.ts(10002,44) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--ignoreConfig",
+        "--pretty",
+        "false",
+        "--strict",
+        "--skipLibCheck",
+        "--module",
+        "esnext",
+        "--target",
+        "esnext",
+        "--moduleDetection",
+        "force"
+      ],
+      "medianMs": 40.951896,
+      "minMs": 40.24425,
+      "maxMs": 42.43225,
+      "samplesMs": [
+        41.618625,
+        41.658959,
+        40.766,
+        40.56075,
+        41.137792,
+        40.2665,
+        41.62075,
+        42.43225,
+        40.24425,
+        40.322417
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit"
+      ],
+      "medianMs": 45.167292,
+      "minMs": 43.93675,
+      "maxMs": 48.413958,
+      "samplesMs": [
+        45.200292,
+        45.4535,
+        43.93675,
+        45.223584,
+        48.413958,
+        44.978125,
+        45.134292,
+        44.607208,
+        44.890833,
+        45.202583
+      ]
+    }
+  }
+}

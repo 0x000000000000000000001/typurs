@@ -1,0 +1,10 @@
+declare const rows: {id:string; flag?:number} & { name:string; id:"v" };
+const ok: {id:"v"} = rows;
+const missing: {flag?:number} = rows;
+const bad: {id:"x"} = rows;
+const badOptional: {flag:number} = rows;
+declare const marker: unique symbol;
+declare const markers: {tag:string} & {[marker]:number};
+const tagged: {[marker]:number}=markers;
+const invalid: {[marker]:boolean}=markers;
+const index: {[key:string]: string} = rows;

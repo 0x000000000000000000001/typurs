@@ -34,7 +34,7 @@ install id merge defs parts bindings = foldl add { defs, parts } bindings
   where
   add state b
     | not (Set.member b.name merge) =
-        state { defs = Map.insert b.name (AliasBody b.params b.ty 0 (-1) false) state.defs }
+        state { defs = Map.insert b.name (AliasBody b.params b.ty 0 (-1) b.isInterface) state.defs }
     | otherwise =
         let fragment = case Map.lookup b.name state.parts of
               Nothing -> Map.singleton id b
@@ -100,7 +100,7 @@ bind pass checking strict file shared cursor (Namespace n) outer imports edges =
         (h { clauses = n.clauses, exports = n.exports, namespaces = n.children, edits = List.Nil })
       -- An export list in an ambient module can name a global type.
       global spec = case Map.lookup spec.source shared of
-        Just (AliasBody params ty _ _ _) -> Just { name: spec.source, params, ty, typeOnly: true }
+        Just (AliasBody params ty _ _ isInterface) -> Just { name: spec.source, params, ty, isInterface, typeOnly: true }
         _ -> Nothing
       accessible = extra.names <> A.mapMaybe global (A.concatMap _.names (A.fromFoldable n.clauses))
       resolved = Exports.resolve checking (imports <> accessible) checked.bindings (local cursor)

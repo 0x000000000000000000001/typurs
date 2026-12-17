@@ -57,6 +57,18 @@ try {
   put('node_modules/dual/index.d.cts', 'export const value: string; export type Kind = string;');
   put('node_modules/dual/other.d.ts', 'export const value: boolean;');
   put('node_modules/dual/index.mjs', 'export const value = 2;');
+  // The same lookup string can have several answers in one compilation.
+  put('both/app.mts', 'import {value} from "dual"; const n: number=value;');
+  put('both/app.cts', 'import {value} from "dual"; const s: string=value;');
+  put('nested/node_modules/dual/package.json', {types: './other.d.ts'});
+  put('nested/node_modules/dual/other.d.ts', 'export const value: boolean;');
+  put('nested/app.mts', 'import {value} from "dual"; const b: boolean=value;');
+  const dual = ['both/app.mts','both/app.cts','nested/app.mts'];
+  for (const order of [dual, [...dual].reverse()]) {
+    check(['--ignoreConfig','--module','nodenext',...order]);
+  }
+  put('both/app.cts', 'import {value} from "dual"; const n: number=value;');
+  check(['--ignoreConfig','--module','nodenext', ...dual], [2322]);
   put('src/left.ts', 'export const a = 10;');
   put('src/right.ts', 'export const b = 20;');
   put('src/add.mts', 'export function add(x: number, y: number): number { return x + y; }');

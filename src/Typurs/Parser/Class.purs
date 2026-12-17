@@ -96,9 +96,11 @@ members block expression ambient abstractClass = loop Nil
             accessor = if modifier beforeAccessor "get" || modifier beforeAccessor "set" then token beforeAccessor else ""
             modifierAt = if accessor == "" then beforeAccessor else next beforeAccessor
             async = modifier modifierAt "async" && not (lineBreak (next modifierAt))
-            key = if async then next (if token (next modifierAt) == "constructor" && not isStatic
+            beforeStar = if async then next (if token (next modifierAt) == "constructor" && not isStatic
                      then issue 1089 "'async' modifier cannot appear on a constructor declaration." modifierAt else modifierAt)
                   else modifierAt
+            generator = token beforeStar == "*"
+            key = eat "*" beforeStar
             privateId = CU.take 1 (token key) == "#"
             access = if privateId then "private-id" else if visibility then token start else "public"
             computed = if token key == "[" then computedKey (next key) else done TInfer key
@@ -117,7 +119,7 @@ members block expression ambient abstractClass = loop Nil
             method = token a == "(" || token a == "<"
             declared = declareAt >= 0
             constructor = accessor == "" && keyName == "constructor" && token key /= "["
-            result = if method then methodBody block expression ambient declared abstract async key a
+            result = if method then methodBody block expression ambient declared abstract async generator key a
                      else field expression (ambient || declared) readonly a
             item =
               { at: index key, name: keyName, numeric: numberKey, isStatic, optional, definite, declared, method
@@ -129,6 +131,9 @@ members block expression ambient abstractClass = loop Nil
               _ -> true
             forbidden word at = issueAt at 1243 ("'" <> word <> "' modifier cannot be used with 'abstract' modifier.") result.rest
             checked
+              | generator && ambient = issueAt (index beforeStar) 1221 "Generators are not allowed in an ambient context." result.rest
+              | generator && constructor = issueAt (index key) 1368 "Class constructor may not be a generator." result.rest
+              | generator && not implemented = issueAt (index beforeStar) 1222 "An overload signature cannot be declared as a generator." result.rest
               | definite && (declared || ambient || abstract) = issueAt (index after) 1255 "A definite assignment assertion '!' is not permitted in this context." result.rest
               | definite && implemented = issueAt (index after) 1263 "Declarations with initializers cannot also have definite assignment assertions." result.rest
               | definite && token a /= ":" = issueAt (index after) 1264 "Declarations with definite assignment assertions must also have type annotations." result.rest
@@ -154,27 +159,29 @@ members block expression ambient abstractClass = loop Nil
               | method && readonly = issueAt (index afterStatic) 1024 "'readonly' modifier can only appear on a property declaration or index signature." result.rest
               | otherwise = result.rest
             rest = if abstract || declared then erase c checked else checked
-        in loop (Cons item acc) rest
+        in if generator && not implemented && not (ambient || abstract)
+           then loop acc (erase c rest)
+           else loop (Cons item acc) rest
 
-  modifier c word = token c == word && (word == "static" || not (lineBreak (next c))) && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[")
+  modifier c word = token c == word && (word == "static" || not (lineBreak (next c))) && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[" || peek c == "*")
 
 type Content = { ty :: Type, value :: Expr }
 
-methodBody :: BodyParser -> ExpressionParser -> Boolean -> Boolean -> Boolean -> Boolean -> Cursor -> Cursor -> Parsed Content
-methodBody block expression ambient declared abstract async key c =
+methodBody :: BodyParser -> ExpressionParser -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Cursor -> Cursor -> Parsed Content
+methodBody block expression ambient declared abstract async generator key c =
   let generics = typeParameters c
-      ps = classParameters expression (erase c generics.rest)
+      ps = functionBody async generator (classParameters expression) (erase c generics.rest)
       annotationType = returnAnnotation ps.node ps.rest
       invalid = token key /= "[" && propertyName key == "constructor" && token ps.rest == ":"
       ret = if invalid then done TInfer (issueAt (index ps.rest + 1) 1093 "Type annotation cannot appear on a constructor declaration." annotationType.rest)
             else annotationType
       returnAt = if token ps.rest == ":" && not invalid then index ps.rest + 1 else 0
       ty = TFunction generics.node ps.node ret.node
-  in if (ambient || declared || abstract) && token ret.rest /= "{" then done { ty, value: Missing (index key) } (semi ret.rest)
+  in if (ambient || declared || abstract || generator) && token ret.rest /= "{" then done { ty, value: Missing (index key) } (semi ret.rest)
      else
        let start = if ambient || declared && token key /= "constructor" then issue 1183 "An implementation cannot be declared in ambient contexts." ret.rest else ret.rest
-           body = functionBody async block (expect "{" start)
-           value = Arrow (index key) generics.node ps.node ret.node { at: returnAt, async, dynamicThis: false, concise: false } body.node
+           body = functionBody async generator block (expect "{" start)
+           value = Arrow (index key) generics.node ps.node ret.node { at: returnAt, async, generator, dynamicThis: false, concise: false } body.node
        in done { ty, value } body.rest
 
 field :: ExpressionParser -> Boolean -> Boolean -> Cursor -> Parsed Content

@@ -11,6 +11,7 @@ import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (functionScoped, mergedFieldErrors, mergeParameters, valueConflict, variableTypeErrors)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Library as Library
+import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
@@ -34,6 +35,7 @@ type Binding =
 type Context =
   { defs :: Definitions
   , queries :: Set.Set String
+  , neverAssigned :: Set.Set Int
   , values :: Map.Map String Binding
   , level :: Int
   , fn :: Int
@@ -46,6 +48,7 @@ type Context =
   , superCall :: Type
   , className :: String, protectedOwners :: Array String, constructorFn :: Int, privateNames :: Array Shape.PrivateName
   , async :: Boolean
+  , generator :: Maybe { explicit :: Boolean, types :: Iterators.Channels }
   , result :: Type
   }
 
@@ -58,7 +61,7 @@ invalid :: Diagnostic -> Typed
 invalid problem = { ty: TAny, errors: [problem] }
 
 empty :: Context
-empty = { superCall: TInfer, className: "", protectedOwners: [], privateNames: [], constructorFn: -1, async: false, noUncheckedIndexedAccess: false, queries: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
+empty = { superCall: TInfer, className: "", protectedOwners: [], privateNames: [], constructorFn: -1, async: false, generator: Nothing, noUncheckedIndexedAccess: false, queries: Set.empty, neverAssigned: Set.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer }
 
 put :: Context -> String -> Binding -> Context
 put env name binding =
@@ -209,7 +212,9 @@ hoist env statements = foldl declare { env, errors: [] } statements
             _ -> conflicts scope.env cls.at storage cls.name
       in { errors: scope.errors <> clash, env: if A.null clash then defineClass scope.env cls cls.ambient else scope.env }
     Function at name names ps result spec _ ->
-      let ty = if spec.async && inferred result then Async.promise result else result
+      let ty | spec.generator && inferred result = Iterators.generatorType spec.async {yielded: TAny, returned: TAny, input: TUnknown}
+             | spec.async && inferred result = Async.promise result
+             | otherwise = result
       in symbol scope at "function" name (TFunction names ps ty) true
     Destructure storage pattern _ _
       | storage == "var" && scope.env.level /= scope.env.fnLevel -> scope
@@ -316,6 +321,8 @@ declareVariable explicit freshLiteral env at storage name ty assigned
 
 readValue :: Context -> Int -> String -> Typed
 readValue env at name = case Map.lookup name env.values of
+  Nothing | Map.member ("@namespace#" <> name) env.defs && not (Map.member (queryKey name) env.defs) ->
+    invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
   Nothing | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup name env.defs ->
     invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
   Nothing | Map.member ("@typeExport#" <> name) env.defs ->
@@ -331,6 +338,10 @@ readValue env at name = case Map.lookup name env.values of
     _ -> case Library.global name of
       Just ty -> ok ty
       Nothing -> invalid (unknownName at name)
+  Just binding | binding.storage == "namespace-this" ->
+    { ty: TAny, errors:
+        [ diagnostic at 2331 "'this' cannot be referenced in a module or namespace body."
+        , diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation." ] }
   Just binding | binding.storage == "super" && inferred binding.ty ->
     invalid (diagnostic at 2335 "'super' can only be referenced in a derived class.")
   Just binding ->
@@ -352,7 +363,7 @@ beforeDeclaration env at binding =
 accessErrors :: Context -> Int -> String -> Binding -> Boolean -> Array Diagnostic
 accessErrors env at name binding reads =
   let before = beforeDeclaration env at binding
-      pending = env.fn == binding.fn && (not binding.assigned || before)
+      pending = before || not binding.assigned && (env.fn == binding.fn || Set.member binding.at env.neverAssigned)
       self = pending && env.initializing == binding.at
       cycle = if self && inferred binding.ty then
           [diagnostic binding.at 7022 ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")]

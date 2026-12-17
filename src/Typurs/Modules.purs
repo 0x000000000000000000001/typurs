@@ -61,7 +61,7 @@ origin file name surface = fromMaybe
 -- The namespace meaning is independent of the value and type meanings.
 -- Record it even for a module with no exported types, for lookup errors.
 namespaceMarker :: String -> Binding
-namespaceMarker name = { name: "@namespace#" <> name, ty: TObject [], typeOnly: true, params: [] }
+namespaceMarker name = { name: "@namespace#" <> name, ty: TObject [], isInterface: false, typeOnly: true, params: [] }
 
 namespaces :: Surface -> Array Binding
 namespaces surface =
@@ -246,7 +246,7 @@ link commonJs dep surface =
       assignment = lookupBindings index "="
       contents b = case b.ty of
         TObject fields | not b.typeOnly ->
-          map (\f -> { name: f.name, ty: f.ty, params: [], typeOnly: false }) (A.filter (\f -> isNamed f && isPublic f) fields)
+          map (\f -> { name: f.name, ty: f.ty, params: [], isInterface: false, typeOnly: false }) (A.filter (\f -> isNamed f && isPublic f) fields)
         _ -> []
       members = A.concatMap contents assignment
       typesOf key = case Map.lookup key surface.origins of
@@ -259,11 +259,11 @@ link commonJs dep surface =
         | assigned surface && keyFor spec == "=" = assignment
         | assigned surface && spec.source == "*" =
             let defaults = map (\b -> b { name = "default" }) (A.filter (not <<< _.typeOnly) assignment)
-            in [{ name: "*", ty: TObject (map field (defaults <> members)), typeOnly: false, params: [] }]
+            in [{ name: "*", ty: TObject (map field (defaults <> members)), isInterface: false, typeOnly: false, params: [] }]
         | assigned surface = A.filter (\b -> b.name == spec.source) (typesOf "=" <> members)
         | keyFor spec == "*" || synthetic && spec.source == "default" =
             let exportedFields = map field (A.filter (\b -> not b.typeOnly && not (restricted b.name)) surface.public)
-            in [{ name: spec.source, ty: TObject exportedFields, typeOnly: false, params: [] }]
+            in [{ name: spec.source, ty: TObject exportedFields, isInterface: false, typeOnly: false, params: [] }]
         | otherwise = lookupBindings index spec.source
       resolve spec = case find spec of
         [] ->
@@ -291,7 +291,7 @@ link commonJs dep surface =
                       else typesOf (keyFor spec)
               qualified = map (\b -> b { name = spec.local <> "." <> b.name }) types
               marker = if exportedType && not spec.typeOnly && A.any (not <<< _.typeOnly) matches then
-                         [{ name: "@typeExport#" <> spec.local, ty: TAny, params: [], typeOnly: true }]
+                         [{ name: "@typeExport#" <> spec.local, ty: TAny, params: [], isInterface: false, typeOnly: true }]
                        else []
               namespace = if keyFor spec == "*" || not (A.null types) then [namespaceMarker spec.local] else []
               renamed = map rename matches <> qualified <> marker <> namespace

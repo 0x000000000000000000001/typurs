@@ -26,10 +26,16 @@ constraintError at actual bound =
 constraintSource :: Definitions -> Type -> Type
 constraintSource defs = go 0
   where
-  go depth t = case t of
+  go depth t = case apparent defs t of
     TIndexed _ owner key | depth < 64 ->
       let expand = apparent defs
-      in case project expand (expand (go (depth + 1) owner)) (expand key) of
+          source = expand (go (depth + 1) owner)
+          -- A concrete source can supply the keys of its constraint.
+          -- A deferred mapped type has no enumerable members yet.
+          index = case source of
+            TObject _ | isKeyOf defs owner key -> keyType expand source
+            _ -> expand key
+      in case project expand source index of
         Just result -> result
         Nothing -> t
     _ -> t
@@ -203,7 +209,7 @@ indexedErrors defs at base key
     _ | isAny k -> []
     _ | isAny (resolve defs base) && not (validKey k) && not (generic k) ->
       [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
-    _ | Just _ <- project (resolve defs) (apparent defs base) (apparent defs k) -> []
+    _ | Just _ <- project (resolve defs) (apparent defs (constraintSource defs base)) (apparent defs k) -> []
     _ | generic base || generic k ->
       [diagnostic start 2536 ("Type '" <> describeType k <> "' cannot be used to index type '" <> describeType base <> "'.")]
     _ | not (validKey k) -> [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
@@ -412,7 +418,7 @@ typeErrors defs ty = case ty of
         at = if renamed then m.renameAt else m.at + 2
         check depth scope t
           | depth > 64 = false
-          | otherwise = case apparent scope t of
+          | otherwise = case apparent scope (constraintSource scope t) of
               TUnion choices -> A.all (check (depth + 1) scope) choices
               TConditional _ _ bound yes no ->
                 check (depth + 1) (parameters scope (inferences bound)) yes && check (depth + 1) scope no

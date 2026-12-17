@@ -87,7 +87,7 @@ type Property = { at :: Int, numeric :: Boolean, name :: String, computed :: Typ
 
 -- A zero position denotes an inferred return type. Concise arrows have
 -- an implicit return whose expression is also the diagnostic location.
-type ReturnSpec = { at :: Int, async :: Boolean, concise :: Boolean, dynamicThis :: Boolean }
+type ReturnSpec = { at :: Int, async :: Boolean, generator :: Boolean, concise :: Boolean, dynamicThis :: Boolean }
 
 -- Literals carry their raw source spelling and widened type.
 data Expr
@@ -149,7 +149,7 @@ data Stmt
   | Block (Array Stmt)
   | If Condition (Array Stmt) (Array Stmt)
   | Loop (Array Stmt) Condition Expr (Array Stmt)
-  | ForEach Boolean Int String String Type Expr (Array Stmt)
+  | ForEach { ofValues :: Boolean, async :: Boolean } Int String String Type Expr (Array Stmt)
   | Switch Expr (Array CaseClause)
   | Try (Array Stmt) (Maybe CatchClause) (Array Stmt)
   | Throw Expr

@@ -7,7 +7,8 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String.Common (joinWith)
 import Typurs.Check.Relation (Use(..))
 import Typurs.Check.Scope (Context, Scope, Typed, invalid, ok, variable)
-import Typurs.Check.Spread (isSpread, iterable, objectFields, withoutUndefined)
+import Typurs.Check.Spread (isSpread, objectFields, withoutUndefined)
+import Typurs.Check.Generators as Generators
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
 import Typurs.Pattern (bindings)
@@ -98,7 +99,7 @@ destructure check env storage pattern annotation value =
                 in visit (acc { errors = acc.errors <> result.errors }) lhs result.ty child
       in foldl member extra (A.mapWithIndex (\i prop -> { i, prop }) props)
     ArrayLit at slots ->
-      let element = iterable state.env at ty
+      let element = Generators.consuming state.env.defs false 2765 at ty
           start = state { errors = state.errors <> element.errors }
           -- A fresh array matched against a pattern supplies positional
           -- evidence. A stored array supplies only its element type.

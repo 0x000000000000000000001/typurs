@@ -60,7 +60,7 @@ try {
   run(['--noEmit', 'main.mts'], 2, /TS2882/);
   put('main.mts', 'import "./lib.mjs";');
   put('lib.mts', 'import "./main.mjs";');
-  run(['--noEmit', 'main.mts'], 2, /TS90003/);
+  run(['--noEmit', 'main.mts']);
 
   put('model.mts', [
     'export interface Row { amount: number }',

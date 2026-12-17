@@ -154,8 +154,8 @@ enumName fs = case A.head fs of
   _ -> Nothing
 
 qualified :: Definitions -> String -> Maybe Type
-qualified defs fullName = case split (Pattern ".") fullName of
-  [name, key] -> case Map.lookup name defs of
+qualified defs fullName = case A.unsnoc (split (Pattern ".") fullName) of
+  Just {init, last: key} | not (A.null init) -> case Map.lookup (joinWith "." init) defs of
     Just (AliasBody _ (TUnion ts) _ _ _) ->
       A.find (\t -> case t of
         TEnumMember _ member _ _ -> member == key
@@ -174,10 +174,14 @@ isAny _ = false
 
 -- Collapse primitive repetitions while retaining the original union order.
 union :: Array Type -> Type
-union types = case foldl add [] types of
-  [] -> TNever
-  [t] -> t
-  ts -> TUnion ts
+union types =
+  let large (TUnion xs) = A.length xs > 16
+      large _ = false
+      parts = if A.length types > 16 || A.any large types then distinctUnion types else foldl add [] types
+  in case parts of
+    [] -> TNever
+    [t] -> t
+    ts -> TUnion ts
   where
   add ts t = case t of
     TNever -> ts
@@ -186,6 +190,24 @@ union types = case foldl add [] types of
     _ -> case ts of
       [ TAny ] -> ts
       _ -> if A.any (sameType t) ts then ts else A.snoc ts t
+
+-- Type equality renders the complete type for every comparison. For a
+-- large union, compute one comparison key per member. nubBy keeps the
+-- first representative in source order. Unique symbols need the same
+-- declaration identity as sameType, even when their display names agree.
+distinctUnion :: Array Type -> Array Type
+distinctUnion types =
+  let flatten TNever = []
+      flatten (TUnion ts) = A.concatMap flatten ts
+      flatten t = [t]
+      key (TUnique i n) = "U" <> show i <> ":" <> n
+      key t = "T" <> render t
+      anyType TAny = true
+      anyType _ = false
+      values = A.concatMap flatten types
+      keyed t = { key: key t, value: t }
+  in if A.any anyType values then [TAny]
+     else map _.value (A.nubBy (\a b -> compare a.key b.key) (map keyed values))
 
 optional :: Boolean -> Type -> Type
 optional true t = union [ t, TUndefined ]
@@ -436,7 +458,18 @@ project expand = go 0
             case A.mapMaybe (\p -> access (expand p) key) parts of
               [] -> Nothing
               [one] -> Just one
-              multiple -> Just (TIntersection multiple)
+              -- An inherited field may be reached through more than one
+              -- base. Equal projections retain their discriminant type.
+              multiple ->
+                let constraints = A.filter (case _ of
+                      TUnknown -> false
+                      _ -> true) multiple
+                in case A.nubByEq sameType constraints of
+                  [] -> Just TUnknown
+                  [one] -> Just one
+                  [t@(TLiteral _ base), other] | sameType base other -> Just t
+                  [other, t@(TLiteral _ base)] | sameType base other -> Just t
+                  distinct -> Just (TIntersection distinct)
           TObject fs, _ -> case lookup fs of
             Just f -> Just (optional f.optional f.ty)
             Nothing -> case key of
@@ -469,8 +502,12 @@ keyType expand = go 0
         TObject fs -> union (map key fs)
         TIntersection parts -> union (map (go (depth + 1) <<< expand) parts)
         TUnion parts ->
-          let common k = A.all (\p -> isJust (project expand (expand p) k)) parts
-          in case union (map (go (depth + 1) <<< expand) parts) of
+          -- Find candidate keys and check them against the same expanded
+          -- alternatives. Expanding a mapped alias once per key can repeat
+          -- a complete conditional type comparison for each property.
+          let alternatives = map expand parts
+              common k = A.all (\p -> isJust (project expand p k)) alternatives
+          in case union (map (go (depth + 1)) alternatives) of
             TUnion choices -> union (A.filter common choices)
             one -> if common one then one else TNever
         TTuple _ ts -> union ([TNumber, TLiteral "\"length\"" TString] <> A.mapWithIndex (\i _ -> TLiteral (show (show i)) TString) ts)
@@ -667,6 +704,8 @@ queryTarget defs expand at root path =
           | otherwise -> Library.global root
   in case value of
     Just t -> read (at + 2) t path
+    Nothing | Map.member ("@namespace#" <> root) defs ->
+      { ty: TAny, errors: [diagnostic at 2708 ("Cannot use namespace '" <> root <> "' as a value.")] }
     Nothing | Map.member root defs ->
       { ty: TAny, errors: [diagnostic at 2693 ("'" <> root <> "' only refers to a type, but is being used as a value here.")] }
     _ -> { ty: TAny, errors: [unknownName at root] }

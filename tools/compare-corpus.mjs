@@ -37,8 +37,18 @@ for (const name of new Set([...previous.files.keys(), ...current.files.keys()]))
   if (after === 'falseAccept') newFalseAccepts.push(name);
 }
 const gained = previous.files.size - current.files.size + regressions.length;
+// Distinguish fixing a rejection from silently accepting invalid input.
+// Keep the reference codes and positions for every remaining false accept.
+const missedErrors = {};
+for (const name of [...current.files.keys()].sort()) {
+  const { category, expected, actual } = current.files.get(name);
+  if (category !== 'falseAccept') continue;
+  assert.deepEqual(actual, { status: 0, diagnostics: [] }, name);
+  assert.ok(expected.status !== 0 && expected.diagnostics.length, name);
+  missedErrors[name] = expected.diagnostics;
+}
 console.log(JSON.stringify({
   revision: current.revision, tested: current.tested, previous: previous.binaries,
   current: current.binaries, gained, lost: regressions.length, transitions,
-  regressions: regressions.sort(), newFalseAccepts: newFalseAccepts.sort(),
+  regressions: regressions.sort(), newFalseAccepts: newFalseAccepts.sort(), missedErrors,
 }, null, 2));

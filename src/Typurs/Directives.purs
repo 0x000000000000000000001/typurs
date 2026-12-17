@@ -14,6 +14,7 @@ import Typurs.Options (Options)
 import Typurs.Project (resolvePath)
 import Typurs.Scanner as S
 import Typurs.System as IO
+import Typurs.Lookup as Lookup
 
 -- The scanner strips all trivia. Only the leading trivia of a source file
 -- can introduce references. Keep code-unit offsets for the path diagnostics.
@@ -65,8 +66,8 @@ resolvePathReference parent name =
 
 -- Explicit type reference directives prefer the containing file's @types
 -- ancestors. A configured type root is relative to its declaring config.
-resolveTypes :: Options -> String -> String -> Effect (Maybe String)
-resolveTypes opts parent name = roots 0
+resolveTypes :: Lookup.Cache -> Options -> String -> String -> Effect (Maybe String)
+resolveTypes cache opts parent name = roots 0
   where
   scoped = CU.take 1 name == "@"
   key = if scoped then joinWith "__" (split (Pattern "/") (CU.drop 1 name)) else name
@@ -74,11 +75,11 @@ resolveTypes opts parent name = roots 0
     Just file | isJavaScript file -> Nothing
     _ -> path
   resolve path = do
-    mode <- fileMode opts.moduleKind parent
-    map typed (resolveFile opts mode parent path)
+    mode <- fileMode cache opts.moduleKind parent
+    map typed (resolveFile cache opts mode parent path)
   roots i = case A.index opts.typeRoots i of
     Just root -> do
-      base <- IO.canonical root
+      base <- Lookup.canonical cache root
       hit <- resolve (resolvePath base key)
       case hit of
         Just _ -> pure hit

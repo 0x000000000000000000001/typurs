@@ -74,6 +74,9 @@ examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type '
 | `node tools/corpus.mjs 4923 4 > tools/.cache/corpus.json` | Check all eligible upstream probes with four test workers after `make compare`. Any difference sets exit status 1. |
 | `node tools/credo-web.mjs` | Compile and run two real web modules with both compilers. Requires the adjacent `purescript-credo` checkout and its installed packages. |
 | `node tools/credo-project.mjs` | Compare the full adjacent project with its original config. Exit status 1 reports a difference. |
+| `node --experimental-vm-modules tools/credo-emit.mjs` | Parse and link the full project's emitted modules and compare imports and exported names. |
+| `node tools/credo-types.mjs` | Compare six intentional errors in a consumer of the installed Credo packages. |
+| `node tools/credo-project.mjs --bench 5` | Time five clean checks of the neighboring project per compiler. |
 | `make showcase` | Run the invoice, reference tests and live comparisons on TypeScript's enum modules and three synthetic workloads |
 | `make bench` | Run the reference checks, then time the default generated input |
 
@@ -100,6 +103,10 @@ and [measurements](bench/RESULTS.md).
   forms of `export =` and `import = require()` are supported.
   Custom conditions, `typesVersions` and CommonJS support remain incomplete.
   CommonJS JavaScript emission reports an explicit diagnostic.
+  Each worker [caches](src/Typurs/Lookup.purs) filesystem queries within
+  one build. The cache distinguishes the lexical directory, import path
+  and resolution mode. Rechecking can reuse syntax and source edits while
+  rebinding imports against the completed global environment.
 - The parser handles typed declarations, objects, arrays, functions,
   templates, branches, labelled loops, switches, try/catch/finally, classes,
   interfaces and enums. The checker supports structural types, unions, some
@@ -112,6 +119,15 @@ and [measurements](bench/RESULTS.md).
   in object literals accept literals, identifiers and qualified names.
   The checker distinguishes method parameters from parameters of
   function-valued properties when checking assignments and overrides.
+  When two objects have several fields with the same generic types,
+  the [structural checker](src/Typurs/Check/Structural.purs) can reuse
+  successful comparisons within that pair of objects. It still checks
+  each field's name, visibility and optionality. An argument change or
+  a different signature mode triggers a separate comparison.
+  [Generators](src/Typurs/Check/Generators.purs) support synchronous and
+  asynchronous iteration, `yield*`, and common yield, return and input
+  types. Generator overloads and contextual inference remain partial.
+  Function and method parameters can have default initializers.
 - [Conditional types](src/Typurs/Check/Conditional.purs) support union
   distribution and `infer` in common array, tuple, template and function
   patterns. [Mapped types](src/Typurs/Check/Mapped.purs) cover key remapping
@@ -122,7 +138,10 @@ and [measurements](bench/RESULTS.md).
   remain symbolic beyond 4,096 combinations.
 - [Ambient modules](src/Typurs/Ambient.purs) support quoted names and
   wildcard imports. [Namespaces](src/Typurs/Namespaces.purs) can reopen
-  across files. The checker merges global interface declarations with
+  across files. [Executable namespaces](src/Typurs/NamespaceEmit.purs)
+  use immediately invoked functions and preserve exported variable updates
+  across reopened blocks. Tests cover merges with classes, functions and
+  enums. The checker merges global interface declarations with
   selected built-in interfaces. Under `skipLibCheck` it parses declaration
   files and binds their exported signatures, literal values and classes
   without validating every type. A syntax error in a declaration file still
@@ -137,13 +156,18 @@ and [measurements](bench/RESULTS.md).
   type-only imports and emits enum initializers. It can write declaration
   files and external source maps. Generated enum scaffolding maps to the
   beginning of the declaration.
-- Declaration-only dependency cycles get a second pass using the first
-  pass's exported names. Cycles involving executable source still produce
-  TS90003. The built-in library models selected Promise, Date, Object,
-  collection, iterator, typed array and web APIs. Node globals, Node built-in
-  modules, BigInt typed arrays, async iteration and regular expression checks
-  are incomplete. Other gaps include project references, incremental builds,
-  JSX, decorators, runtime namespaces and older JavaScript targets.
+- [Module cycles](src/Typurs/Cycles.purs) can carry imported types,
+  functions and inferred values. Side-effect imports can close a cycle
+  directly. When a file needs an export still being checked, the compiler
+  revisits the affected files after the first traversal. It allows up to
+  eight additional passes for source cycles. Unstable results produce
+  TS90002. Detection of circular inference is partial, especially through
+  callbacks, property accesses and re-exports.
+- The built-in library models selected Promise, Date, Object, collection,
+  iterator, typed array and web APIs. Node globals, Node built-in modules,
+  BigInt typed arrays and regular expression checks are incomplete. Other
+  gaps include project references, incremental builds, JSX, decorators,
+  CommonJS emission and older JavaScript targets.
   Some valid programs are rejected and some invalid programs pass.
   Keep checking production code with TypeScript.
 

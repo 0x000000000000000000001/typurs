@@ -234,7 +234,115 @@ const bad:number = consume.parse("x").key;`, [2322]);
   for (const bin of [cli, reference].filter(Boolean)) {
     run(bin, ['--noEmit', '--skipLibCheck', 'grammar.d.mts']);
   }
-  console.log('Ambient namespaces, merged exports, export assignments and Node ESM imports passed');
+  // Only runtime references in this namespace keep the helper import alive.
+  // An exported variable is shared by the originating block, later
+  // reopenings, and direct assignments through the namespace value.
+  put('helper.mts', 'export const offset = 2;');
+  put('catalog.mts', `import { offset } from "./helper.mjs";
+export namespace Catalog {
+  interface Hidden { n: number }
+  interface Unused { name: string }
+  export interface Record { count: number }
+  export const unit = 1;
+  export let counter = 0, inc = offset;
+  export function read(x: Hidden): Record { counter += x.n; return {count:counter}; }
+  export enum Key { A, B = 3 }
+  export class Row { count = counter; }
+  export namespace Child { export const start = read({n:unit}).count; }
+}
+export namespace Catalog {
+  const hidden = 99;
+  export const row = new Row();
+  export function next(counter: number) { return read({ n: counter + inc }); }
+  export const snapshot = { counter };
+}
+export namespace Catalog.Child { export const second = start + counter; }
+export function build(x: number) { return x + 1; }
+export namespace build { export const flag = 4; }
+export class Box { static version = 7; }
+export namespace Box { export const sum = Box.version + 1; }
+export enum Job { Ready = 1 }
+export namespace Job { export const next = Job.Ready + 2; }
+export namespace Extract {
+  export let { a, b: alt, c = 1 } = {a:10, b:"x", c:2};
+  export const [first, second] = [1,2], x = first;
+  export function increment() { return ++a; }
+}
+export namespace Empty { export interface T { s: string; } }
+`);
+  for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'-d','catalog.mts']);
+    const js = readFileSync(join(cwd,dir,'catalog.mjs'), 'utf8');
+    assert.doesNotMatch(js, /\bnamespace\b|\bEmpty\b/);
+    const types = readFileSync(join(cwd,dir,'catalog.d.mts'), 'utf8');
+    assert.match(types, /interface Hidden/);
+    assert.doesNotMatch(types, /interface Unused|counter \+=/);
+    const {Catalog: api, build, Box, Job, Extract} = await import(pathToFileURL(join(cwd,dir,'catalog.mjs')));
+    assert.equal(api.hidden, undefined);
+    assert.equal(api.Key[3], 'B');
+    assert.equal(api.Child.start, 1);
+    assert.equal(api.Child.second, 2);
+    assert.equal(api.row.count, 1);
+    assert.deepEqual(api.snapshot, {counter:1});
+    api.counter = 7;
+    assert.equal(api.next(3).count, 12);
+    assert.equal(api.counter, 12);
+    assert.equal(build(build.flag), 5);
+    assert.equal(Box.sum, 8);
+    assert.equal(Job.next, 3);
+    assert.equal(Extract.increment(), 11);
+    assert.equal(Extract.a, 11);
+    assert.equal(Extract.alt, 'x');
+    assert.equal(Extract.x, 1);
+  }
+  for (const file of ['catalog', 'runtime/catalog']) {
+    sample(`import {Catalog, build, Box, Job, Empty} from "./${file}.mjs";
+const v: Catalog.Record = Catalog.read({n:2});
+const row: Catalog.Row = Catalog.row;
+const key: Catalog.Key.B = Catalog.Key.B;
+const typed: Empty.T = {s:"text"};
+const bad: string = Catalog.Child.second;
+const call: string = build(build.flag) + Box.sum + Job.next;
+type Hidden = Catalog.Hidden;
+Catalog.hidden;`, [2322,2322,2694,2339]);
+  }
+  sample(`namespace A {
+  const hidden = 1;
+  type Local = number;
+  export const unit = 1;
+  export interface Pair { x: number }
+  export function read(p: Pair) { return p.x; }
+}
+namespace A {
+  const n: Local = hidden;
+  export const invalid: string = read({x:1});
+  export const pair: Pair = {x:"x"};
+}
+A.unit = 2;
+A = {};
+A.hidden;`, [2304,2304,2322,2322,2540,2631,2339]);
+  sample(`namespace Earlier { export const n = 1; }
+class Earlier {}
+export namespace Mixed { export const left = 1; }
+namespace Mixed { export const right = 2; }
+namespace Illegal { const local = 1; export {local}; }
+function f() { namespace Local { export const x = 1; } }
+module Legacy { export const a = 1; }`, [2434,2395,2395,1194,1235,1540]);
+  // TS7 diagnoses the legacy spelling but still lowers it in emit-only
+  // mode. An ordinary identifier before an operator remains an expression.
+  sample('let module = "key"; module in {};', []);
+  sample('namespace Scope { const obj = { [this.bar]: 0 }; }', [2331,2683]);
+  put('legacy.mts', `export module Legacy { export const n = 1; }
+export module Legacy.Child { export const m = n+1; }`);
+  check('legacy.mts', [1540,1540,1540]);
+  for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'--noCheck','legacy.mts']);
+    const { Legacy } = await import(pathToFileURL(join(cwd,dir,'legacy.mjs')));
+    assert.equal(Legacy.Child.m, 2);
+  }
+  console.log('Runtime and ambient namespaces, merged exports, export assignments and Node ESM imports passed');
 } finally {
   rmSync(cwd, {force:true, recursive:true});
 }

@@ -1,0 +1,127 @@
+{
+  "scope": "Synthetic --noEmit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "dependency chain",
+  "size": 32,
+  "modules": 35,
+  "file": "tsconfig.json",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "bc26585871b7ee0fda537b656bdb2d27076c44c53c30d70aba234dc630d57350"
+  },
+  "minimal": {
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 111453,
+    "sha256": "47900164715e065bddaef6b0977ee60322278b14b66405ea7371e46b1ea14129",
+    "negativeDiagnostic": "main.ts(67,6) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy",
+        "--noLib",
+        "--project"
+      ],
+      "medianMs": 14.391812999999999,
+      "minMs": 14.067208,
+      "maxMs": 14.884334,
+      "samplesMs": [
+        14.286709,
+        14.513125,
+        14.747875,
+        14.137459,
+        14.751833,
+        14.884334,
+        14.245667,
+        14.277292,
+        14.496917,
+        14.067208
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--project"
+      ],
+      "medianMs": 14.350354,
+      "minMs": 13.988583,
+      "maxMs": 15.095416,
+      "samplesMs": [
+        14.371958,
+        15.095416,
+        14.286208,
+        14.32875,
+        14.233041,
+        14.43325,
+        14.393541,
+        14.327042,
+        13.988583,
+        14.608
+      ]
+    }
+  },
+  "defaultLib": {
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 111212,
+    "sha256": "a57f1822770019266b2b058308f6cf9cb581038c7846eb6bff8ea170be20a7dd",
+    "negativeDiagnostic": "main.ts(67,6) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 26.3828125,
+      "minMs": 25.575667,
+      "maxMs": 26.741333,
+      "samplesMs": [
+        26.341917,
+        26.741333,
+        26.6555,
+        26.312583,
+        26.609041,
+        26.036125,
+        26.423708,
+        25.804792,
+        25.575667,
+        26.664792
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--project"
+      ],
+      "medianMs": 14.293667,
+      "minMs": 13.612083,
+      "maxMs": 14.535833,
+      "samplesMs": [
+        14.12125,
+        14.346667,
+        14.175083,
+        14.535833,
+        14.332584,
+        14.343833,
+        13.932625,
+        14.25475,
+        13.612083,
+        14.444375
+      ]
+    }
+  }
+}

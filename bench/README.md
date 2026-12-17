@@ -28,7 +28,8 @@ Run `node bench/verify.mjs` to audit the [published results](RESULTS.md)
 without rebuilding either compiler. It checks the corpus totals, changes
 in each outcome and the list of new false acceptances. It regenerates the
 synthetic inputs, compares repeated output hashes and recalculates each
-row in the timing table from individual samples. Add `--local` to check
+timing and memory row from individual samples. It verifies Credo's output
+paths, negative controls and input hashes. Add `--local` to check
 the hashes of `bin/typurs` and `tools/.cache/tsc` against those recorded
 for the run. Add `--upstream` to recompute the enum input digest from
 the pinned Git blobs and the minimal global declarations. The flags can
@@ -54,15 +55,22 @@ produce declarations for a generic API using mapped, conditional, tuple,
 template and unique symbol types. Both consumers check each set, including
 eight invalid uses, with library checking enabled. The harness also runs
 the generated JavaScript for the API and the [parcel tracking example](../examples/events/main.mts).
+It also checks generic trees twenty levels deep. Two branches share a
+child type, and the negative controls change only the last branch of
+the source or target. Both compilers must flag the same assignments.
 Each compiler checks three [incorrect uses](../examples/events/wrong.mts)
 of the parcel API against the declarations produced by each compiler.
 Both compilers execute a custom `Symbol.search` method and check computed
 keys against each set of declarations. [Ambient module tests](../test/ambient.mjs)
 cover triple-slash directives, type roots and declaration merging.
-[Namespace tests](../test/namespaces.mjs) exercise global augmentations
-with both root orders, and
-[Node tests](../test/node.mjs) compare declaration checking with
-`skipLibCheck` enabled and disabled.
+[Namespace tests](../test/namespaces.mjs) exercise global augmentations,
+private names, updates to exports and JavaScript execution.
+[Module tests](../test/modules.mjs) cover cyclic import graphs in both
+directions, circular inference errors and the emitted declarations.
+[Generator tests](../test/generators.mjs) check delegation, async iteration,
+defaults and declaration consumers. [Node tests](../test/node.mjs) compare
+declaration checking with `skipLibCheck` enabled and disabled. They resolve
+different types from the same package name in a single compilation.
 
 The optional `node tools/credo-web.mjs` integration probe uses the neighboring
 `purescript-credo` project and its installed dependencies. It compiles
@@ -77,6 +85,42 @@ records the revision, input hashes, executable hashes and diagnostic
 codes and locations. Use those locations to distinguish resolved errors
 from new ones when comparing builds.
 A mismatch sets exit status 1.
+
+Run `node --experimental-vm-modules tools/credo-emit.mjs` to compare
+the JavaScript output for the full project. Node parses the ECMAScript
+modules and links the local imports. The harness compares the output
+tree, module requests and exported names. External packages are replaced
+with inert modules for linking. No generated JavaScript is evaluated.
+
+Run `node tools/credo-types.mjs` for a separate [negative control](../test/integration/credo.mts).
+The fixture has six intentional errors alongside correct assignments.
+The probe compares codes and positions with both compilers. It only
+checks types and never runs the packages.
+
+Run `node tools/credo-project.mjs --bench 5` twice to measure checking
+the full project. The tool requires a clean checkout and a successful
+warm-up by each compiler. Timed runs alternate which compiler goes first
+and must agree with the warm-up. Input hashes include all tracked TypeScript
+sources, the configuration, package metadata and lockfile. The tool also
+hashes the installed TypeScript sources and package manifests before and
+after the timed runs. Both compilers use their own default libraries and
+the original project configuration with `--noEmit`.
+
+Run `node tools/credo-web.mjs --bench 10` twice for the two timed series.
+Each compiler checks the original files and writes both JavaScript and
+declarations. Both use the installed packages and their own default
+libraries. Library coverage differs between the two compilers. Both
+warm-ups must pass the consumer and runtime checks. Each measured process
+starts with a clean output directory. The harness verifies all four output
+hashes against that compiler's warm-up outside the timer. The report also
+records the package lock and hashes declaration files and package metadata
+for `qrcode`, its types, Node types and `undici-types`.
+
+On macOS, `node tools/credo-web.mjs --memory` records six peak resident
+set sizes per compiler with `/usr/bin/time -l`. An optional path after
+`--memory` adds a previous typurs binary. This runs independently from
+the timings. Each process writes a fresh output directory. The previous
+binary must reproduce the current typurs outputs byte for byte.
 
 The upstream enum command reads 35 generated TypeScript API modules directly
 from the pinned Git objects in `packages/typescript/src/enums`. It compiles
@@ -113,6 +157,8 @@ Compare two complete reports with
 `node tools/compare-corpus.mjs previous.json current.json`. This requires
 identical reference binaries, revision, corpus sizes and settings. The
 comparison lists lost agreements and new false acceptances by source path.
+The `missedErrors` field includes every input that typurs accepted despite
+TypeScript diagnostics, along with the expected positions and codes.
 
 ## Parallel project checking
 

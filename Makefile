@@ -36,6 +36,7 @@ test: typecheck build
 	node test/packages.mjs
 	node test/node.mjs
 	node test/generics.mjs
+	node test/generators.mjs
 	node test/indexed.mjs
 	node test/predicates.mjs
 	node test/type-functions.mjs
@@ -68,6 +69,7 @@ compare: build reference
 	node test/packages.mjs tools/.cache/tsc
 	node test/node.mjs tools/.cache/tsc
 	node test/generics.mjs tools/.cache/tsc
+	node test/generators.mjs tools/.cache/tsc
 	node test/indexed.mjs tools/.cache/tsc
 	node test/predicates.mjs tools/.cache/tsc
 	node test/type-functions.mjs tools/.cache/tsc

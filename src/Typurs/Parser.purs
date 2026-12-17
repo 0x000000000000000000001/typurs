@@ -70,7 +70,21 @@ expression c = binary 1 c
 binary :: Int -> Cursor -> Parsed Expr
 binary limit c
   | failed c = done (Missing (index c)) c
+  | token c == "yield" && ((history c).allowYield || not (lineBreak (next c)) &&
+      A.elem (kind (next c)) ["identifier", "number", "string", "template", "templateHead"]) =
+      if limit > 1 then done (Missing (index c)) (problem 1109 "Expression expected." c)
+      else leave (yieldExpression (enter c))
   | otherwise = leave (operators (index c) limit (prefix (enter c)))
+
+-- Yield has assignment precedence. A line terminator ends the expression
+-- before either an operand or a delegation star.
+yieldExpression :: Cursor -> Parsed Expr
+yieldExpression c =
+  let a = next c
+      bare = lineBreak a || eof a || A.elem (token a) [";", "}", ")", "]", ",", ":"]
+      delegate = not bare && token a == "*"
+      value = if bare then done (Missing (index c)) a else expression (if delegate then next a else a)
+  in done (Unary (index c) (if delegate then "yield*" else "yield") value.node) value.rest
 
 operators :: Int -> Int -> Parsed Expr -> Parsed Expr
 operators start limit lhs = case unit of
@@ -158,16 +172,16 @@ returnToken c = if token c == ":" then (index c) + 1 else 0
 arrowBody :: Boolean -> Int -> Array TypeParam -> Array Param -> Type -> Int -> Cursor -> Parsed Expr
 arrowBody async at generics ps result returnAt c
   | token c == "{" =
-      let block = functionBody async (statements true true) (next c)
-      in done (Arrow at generics ps result { at: returnAt, async, dynamicThis: false, concise: false } block.node) block.rest
+      let block = functionBody async false (statements true true) (next c)
+      in done (Arrow at generics ps result { at: returnAt, async, generator: false, dynamicThis: false, concise: false } block.node) block.rest
   | otherwise =
-      let body = functionBody async expression c
-      in done (Arrow at generics ps result { at: returnAt, async, dynamicThis: false, concise: true } [Return (index c) body.node]) body.rest
+      let body = functionBody async false expression c
+      in done (Arrow at generics ps result { at: returnAt, async, generator: false, dynamicThis: false, concise: true } [Return (index c) body.node]) body.rest
 
 atom :: Cursor -> Parsed Expr
 atom c = case unit of
   _
-    | token c == "function" && (peek c == "(" || peek c == "<") -> functionExpression false (index c) (next c)
+    | token c == "function" && (peek c == "(" || peek c == "<" || peek c == "*") -> functionExpression false (index c) (next c)
     | token c == "{" ->
         let fields = separated "}" property (next c)
         in done (ObjectLit (index c) fields.node) fields.rest
@@ -219,10 +233,17 @@ template start = loop [] [] (Just (chunk start 2)) (next start)
 
 functionExpression :: Boolean -> Int -> Cursor -> Parsed Expr
 functionExpression async at c =
-  let signature = arrowHead c
+  let generator = token c == "*"
+      start = eat "*" c
+      head = if generator && kind start == "identifier" then Names.binding start else start
+  in methodExpression async generator at head
+
+methodExpression :: Boolean -> Boolean -> Int -> Cursor -> Parsed Expr
+methodExpression async generator at c =
+  let signature = functionBody async generator arrowHead c
       fn = signature.node
-      body = functionBody async (statements true true) (expect "{" signature.rest)
-  in done (Arrow at fn.generics fn.params fn.result { at: fn.returnAt, async, dynamicThis: true, concise: false } body.node) body.rest
+      body = functionBody async generator (statements true true) (expect "{" signature.rest)
+  in done (Arrow at fn.generics fn.params fn.result { at: fn.returnAt, async, generator, dynamicThis: true, concise: false } body.node) body.rest
 
 element :: Cursor -> Parsed Expr
 element c | token c == "," = done (Missing (index c)) c
@@ -240,8 +261,10 @@ property c | token c == "..." =
   in done { at: index c, numeric: false, name: "", computed: TInfer, method: false, value: value.node } value.rest
 property start =
   let async = token start == "async" && not (lineBreak (next start)) &&
-        (peek start == "[" || A.elem (kind (next start)) ["identifier", "number", "string"] && A.elem (peek (next start)) ["(", "<"])
-      c = publicKey (if async then next start else start)
+        (peek start == "*" || peek start == "[" || A.elem (kind (next start)) ["identifier", "number", "string"] && A.elem (peek (next start)) ["(", "<"])
+      beforeKey = if async then next start else start
+      generator = token beforeKey == "*"
+      c = publicKey (eat "*" beforeKey)
       computed = if token c == "[" then computedKey (next c) else done TInfer c
       key = case computed.node of
         TQuery _ root path -> joinWith "." (A.cons root path)
@@ -256,7 +279,7 @@ property start =
       a = if token c == "[" then computed.rest else if kind c == "number" || kind c == "string" then next c else name c
       method = token a == "(" || token a == "<"
       value = if token a == ":" then expression (next a)
-              else if method then functionExpression async (index c) a
+              else if method || generator then methodExpression async generator (index c) a
               else done (Identifier (index c) key) (if kind c == "identifier" then Names.reference c else expect ":" a)
   in done { at: index c, name: key, numeric, computed: query, method, value: value.node } value.rest
 
@@ -308,6 +331,13 @@ statementList nested inFunction clause start = loop Nil false start
     ["declare", "export", "import", "interface", "type", "class", "abstract",
      "enum", "namespace", "module", "global", "function", "const", "var", "let"]
   checked c
+    | not ambientBody && topLevel c && (history c).namespaceDepth > 0 && token c == "export" =
+        case peek c of
+          "default" -> issueAt (if peek (next c) == "function" || peek (next c) == "class" then index c + 1 else index c)
+            1319 "A default export can only be used in an ECMAScript-style module." c
+          "=" -> issue 1063 "An export assignment cannot be used in a namespace." c
+          _ | A.elem (token (eat "type" (next c))) ["{", "*"] -> issue 1194 "Export declarations are not permitted in a namespace." c
+          _ -> c
     | ambientBody && (history c).namespaceDepth > 0 && token (eat "export" c) == "declare" =
         issueAt (index (eat "export" c)) 1038 "A 'declare' modifier cannot be used in an already ambient context." c
     | otherwise = c
@@ -324,8 +354,10 @@ statementList nested inFunction clause start = loop Nil false start
         let result = enumDecl c (next (eat "const" (eat "declare" (eat "export" (checked c)))))
         in loop (foldl (flip Cons) acc result.node) reported (erase c result.rest)
     | token c == "enum" || (token c == "export" && peek c == "enum" && topLevel c) =
-        let result = enumDecl c (next (eat "export" c))
-        in loop (foldl (flip Cons) acc result.node) reported result.rest
+        let id = next (eat "export" c)
+            result = enumDecl c id
+            rest = if token c == "export" && (history c).namespaceDepth > 0 then addMember c (token id) result.rest else result.rest
+        in loop (foldl (flip Cons) acc result.node) reported rest
     | otherwise =
         let p = statement inFunction (checked c)
             rest = if (index p.rest) <= (index c) then problem 1128 "Declaration or statement expected." p.rest else p.rest
@@ -340,7 +372,10 @@ statementList nested inFunction clause start = loop Nil false start
     let id = next comma
         p = declarator storage id
         rest = if A.elem storage ["ambient", "ambient-let", "ambient-var"] then erase comma p.rest else p.rest
-        after = if exported then exportNames p.node (token id) rest else rest
+        published = case p.node of
+          Destructure _ _ _ _ | exported && (history comma).namespaceDepth > 0 -> addMember id "" rest
+          _ -> rest
+        after = if exported then exportNames p.node (token id) published else published
         nodes = Cons p.node acc
     in if token after == "," && not (failed after) then more reported nodes storage exported after
        else loop nodes reported after
@@ -353,10 +388,14 @@ statement inFunction c
   | topLevel c && token c == "export" && A.elem (token (eat "type" (next c))) ["{", "*"] = exportList c
   | token c == "export" && peek c == "as" = globalExport c
   | topLevel c && token c == "export" && peek c == "=" = exportAssignment c
+  | topLevel c && token c == "export" && peek c == "default" && (history c).namespaceDepth > 0 &&
+    not (history c).declarationFile && not (A.elem (peek (next c)) ["function", "class", "interface", "async", "abstract"]) =
+      let value = expression (next (next c))
+      in done (Expression value.node) (semi value.rest)
   | topLevel c && token c == "export" && peek c == "default" =
       let body = next (next c)
           abstract = token body == "abstract" && peek body == "class"
-          id = if asyncFunction body || abstract then next (next body) else next body
+          id = eat "*" (if asyncFunction body || abstract then next (next body) else next body)
           named = token body == "interface" || token body == "function" || token body == "class" || asyncFunction body || abstract
           result = if named then declaration false (enter c) (enter body)
                    else done (Block []) (semi (name (enter body)))
@@ -372,7 +411,14 @@ statement inFunction c
             done (Block []) (problem 1233 "An import or export declaration is only allowed at the top level." c)
          else if (index body) /= (index entered) && token body /= "import" && peek body /= "}" then
             let id = if token body == "declare" || asyncFunction body then peek (next body) else peek body
-            in leave (done result.node (exportNames result.node id rest))
+                member = if (history c).namespaceDepth > 0 && not (history c).declarationFile then
+                  case result.node of
+                    Destructure _ _ _ _ -> addMember (next body) "" rest
+                    Function _ key _ _ _ _ _ -> addMember c key rest
+                    Class cls -> addMember c cls.name rest
+                    _ -> rest
+                  else rest
+            in leave (done result.node (exportNames result.node id member))
          else leave result
 
 asyncFunction :: Cursor -> Boolean
@@ -402,6 +448,17 @@ declaration inFunction start c = case token c of
   -- Declaration files allow exported members without an explicit declare.
   word | (history c).declarationFile && (A.elem word ["class", "function", "const", "var", "let", "namespace", "module"] || word == "global" && peek c == "{") ->
     ambient start c
+  "module" | kind (next c) == "string" && not (lineBreak (next c)) ->
+    let keyword = next c
+        scope (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = true })
+        parsed = namespaceDecl (statements true false) start (scope (issue 1035 "Only ambient modules can use quoted names." keyword))
+        restore (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = false, namespaces = (history start).namespaces })
+    in done parsed.node (restore parsed.rest)
+  word | (word == "namespace" || word == "module") && kind (next c) == "identifier" &&
+         precedence (peek c) == 0 && not (lineBreak (next c)) ->
+    let checked = if depth start == (history c).namespaceDepth + 1 then c
+                  else issue 1235 "A namespace declaration is only allowed at the top level of a namespace or module." c
+    in namespaceDecl (statements true false) start (next checked)
   "abstract" | peek c == "class" && not (lineBreak (next c)) ->
     classDecl (statements true true) expression (history c).declarationFile start c
   "class" -> classDecl (statements true true) expression false start c
@@ -439,7 +496,12 @@ declaration inFunction start c = case token c of
         label = if named then token after else ""
         rest = if named then Names.reference after else after
     in done (Jump (index c) (word == "break") label) (semi rest)
-  "for" -> forLoop inFunction (expect "(" (next c))
+  "for" ->
+    let async = peek c == "await"
+        checked = if async && not (history c).allowAwait
+                  then issue 1103 "'for await' loops are only allowed within async functions and at the top levels of modules." (next c)
+                  else next c
+    in forLoop inFunction async (expect "(" (eat "await" checked))
   "while" ->
     let test = condition (expect "(" (next c))
         body = singleStatement inFunction (expect ")" test.rest)
@@ -457,7 +519,7 @@ declaration inFunction start c = case token c of
     in done (If cond.node [yes.node] [no.node]) no.rest
   word
     | (index start) /= (index c) -> done (Block []) (unsupported "this export form" c)
-    | word == "enum" || word == "namespace" ->
+    | word == "enum" ->
         done (Block []) (unsupported ("'" <> word <> "' statements") c)
     | kind c == "identifier" && peek c == ":" ->
         let invalid = A.elem (token (next (next c))) ["let", "var", "const", "class", "function"]
@@ -513,18 +575,21 @@ handler inFunction c =
   in done (Just { at: index id, name: if bound then token id else "", ty: ann.node
                 , typeAt: index id + 2, init: init.node, body: body.node }) body.rest
 
-forLoop :: Boolean -> Cursor -> Parsed Stmt
-forLoop inFunction c =
+forLoop :: Boolean -> Boolean -> Cursor -> Parsed Stmt
+forLoop inFunction async c =
   let storage = token c
       declared = storage == "const" || storage == "let" || storage == "var"
-      id = next c
-      ann = annotation (Names.declaration storage id)
+      id = if declared then next c else c
+      ann = if declared then annotation (Names.declaration storage id) else done TInfer (next id)
       kindOfLoop = token ann.rest
       optional stop a = if token a == stop then done (Missing (index a)) a else expression a
-  in if declared && (kindOfLoop == "of" || kindOfLoop == "in") then
-       let collection = expression (next ann.rest)
+  in if (declared || kind c == "identifier") && (kindOfLoop == "of" || kindOfLoop == "in") then
+       let after = if not async && not declared && kindOfLoop == "of" && token id == "async"
+                   then issueAt (index id) 1106 "The left-hand side of a 'for...of' statement may not be 'async'." ann.rest
+                   else ann.rest
+           collection = expression (next after)
            body = singleStatement inFunction (expect ")" collection.rest)
-       in done (ForEach (kindOfLoop == "of") (index id) storage (token id) ann.node collection.node [body.node]) body.rest
+       in done (ForEach {ofValues: kindOfLoop == "of", async} (index id) (if declared then storage else "") (token id) ann.node collection.node [body.node]) body.rest
      else
        let init = if declared then variable c else
                     let value = optional ";" c
@@ -538,6 +603,7 @@ variable :: Cursor -> Parsed Stmt
 variable c = declarator (token c) (next c)
 
 exportNames :: Stmt -> String -> Cursor -> Cursor
+exportNames (Function _ name _ _ _ _ _) _ c = addExport name c
 exportNames (Class cls) _ c = addExport cls.name c
 exportNames (Destructure _ pattern _ _) _ c = foldl (\cur b -> addExport b.name cur) c (bindings pattern)
 exportNames _ nameAt c = addExport nameAt c
@@ -579,7 +645,9 @@ ambient start c = case token c of
          in done (Var (index id) storage (token id) ann.node value.node) (erase start (semi after))
   _ -> done (Block []) (unsupported "this ambient declaration" c)
   where
-  id = next c
+  id = if token c == "function" && peek c == "*" then
+         next (issue 1221 "Generators are not allowed in an ambient context." (next c))
+       else next c
   binding ty rest =
     let storage = case token c of
           "function" -> "ambient-fn"
@@ -590,13 +658,18 @@ ambient start c = case token c of
     in done (Var (index id) storage (token id) ty (Missing (index rest))) (erase start after)
 
 functionDecl :: Boolean -> Cursor -> Parsed Stmt
-functionDecl async id =
-  let a = Names.binding id
+functionDecl async head =
+  let generator = token head == "*"
+      id = eat "*" head
+      a = Names.binding id
       generics = typeParameters a
-      ps = parametersWith expression (erase a generics.rest)
+      ps = functionBody async generator (parametersWith expression) (erase a generics.rest)
       ret = returnAnnotation ps.node ps.rest
-      body = functionBody async (statements true true) (expect "{" ret.rest)
-  in done (Function (index id) (token id) generics.node ps.node ret.node { at: returnToken ps.rest, async, dynamicThis: false, concise: false } body.node) body.rest
+  in if generator && token ret.rest == ";" then
+       done (Block []) (issueAt (index head) 1222 "An overload signature cannot be declared as a generator." (next ret.rest))
+     else
+       let body = functionBody async generator (statements true true) (expect "{" ret.rest)
+       in done (Function (index id) (token id) generics.node ps.node ret.node { at: returnToken ps.rest, async, generator, dynamicThis: false, concise: false } body.node) body.rest
 
 alias :: Boolean -> Cursor -> Cursor -> Parsed Stmt
 alias isInterface start id =

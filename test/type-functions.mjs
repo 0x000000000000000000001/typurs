@@ -107,6 +107,48 @@ const offset: boolean = "tape".search(searcher);
       ]);
     }
   }
+  // Tags receive a stable template object at each source site. Raw
+  // chunks retain escapes while the ordinary entries are cooked by JS.
+  put('records.mts', readFileSync(new URL('./fixtures/template-objects.mts', import.meta.url), 'utf8'));
+  put('tag-consumer.mts', [
+    'import { capture, cooked, built } from "./records/records.mjs";',
+    'const n: number = cooked + built;',
+    'const ok: string = capture`got ${"text"}`;',
+    'capture`bad ${123}`;',
+  ].join('\n'));
+  for (const producer of compilers) {
+    rmSync(join(cwd, 'records'), { recursive: true, force: true });
+    run(producer, ['--declaration', '--sourceMap', '--outDir', 'records', 'records.mts']);
+    const url = pathToFileURL(join(cwd, 'records/records.mjs'));
+    url.searchParams.set('producer', producer);
+    const { first, second, escaped, cooked, built } = await import(url);
+    assert.deepEqual([first, second, escaped, cooked, built], [
+      'row\\n:row\n:20:false', 'row\\n:row\n:22:true', 'a\\n3b', 42, 42,
+    ]);
+    for (const consumer of compilers) {
+      assert.deepEqual(run(consumer, ['--noEmit', 'tag-consumer.mts'], 2), [['tag-consumer.mts', 4, 15, 2345]]);
+    }
+  }
+  // Nested generic objects can share the same child shape many times.
+  // Change the order and separate equal siblings with a scalar property.
+  // A distinct final sibling must still be checked in both directions.
+  const levels = Array.from({ length: 20 }, (_, i) =>
+    `interface Branch${i + 1}<T> { left: Branch${i}<T>; size: number; right: Branch${i}<T> }`);
+  put('tree.mts', [
+    'interface Branch0<T> { value: T }',
+    ...levels,
+    'declare const tree: Branch20<"leaf">;',
+    'const ordinary: Branch20<string> = tree;',
+    'const reverse: { right: Branch19<string>; left: Branch19<string> } = tree;',
+    'const bad: { left: Branch19<string>; right: Branch19<number> } = tree;',
+    'declare const mixed: { left: Branch19<"ok">; size: number; right: Branch19<0> };',
+    'const invalid: Branch20<string> = mixed;',
+  ].join('\n'));
+  for (const compiler of compilers) {
+    assert.deepEqual(run(compiler, ['--noEmit', 'tree.mts'], 2), [
+      ['tree.mts', 25, 7, 2322], ['tree.mts', 27, 7, 2322],
+    ]);
+  }
   // Check the public example using only emitted declarations and JS.
   const example = name => readFileSync(new URL('../examples/events/' + name, import.meta.url), 'utf8');
   for (const file of ['main.mts', 'handlers.mts']) put(file, example(file));

@@ -7,9 +7,10 @@ import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as U
 import Effect (Effect)
 import Typurs.Options (Options, nodeMode)
-import Typurs.Package (Mode(..), Package, readPackage)
-import Typurs.Project (locate, resolvePath)
+import Typurs.Package (Mode(..), Package)
+import Typurs.Project (resolvePath)
 import Typurs.System as IO
+import Typurs.Lookup as Lookup
 
 isDeclaration :: String -> Boolean
 isDeclaration path = U.takeRight 5 path == ".d.ts" || U.takeRight 6 path == ".d.mts" || U.takeRight 6 path == ".d.cts"
@@ -27,35 +28,35 @@ isExternal :: String -> String -> Boolean
 isExternal specifier file = isPackage specifier && U.contains (Pattern "/node_modules/") file
 
 -- Don't carry the publishing project's module type across node_modules.
-scope :: String -> Effect (Maybe String)
-scope dir = do
+scope :: Lookup.Cache -> String -> Effect (Maybe String)
+scope cache dir = Lookup.memo cache.scopes dir do
   let up = resolvePath dir ".."
   if U.takeRight 13 dir == "/node_modules" then pure Nothing
   else do
     exists <- IO.fileExists (dir <> "/package.json")
     if exists then pure (Just dir)
     else if up == dir then pure Nothing
-    else scope up
+    else scope cache up
 
 -- .mts and .cts take priority over the nearest package's type. The caller
 -- passes the canonical filename, also used to key the dependency graph.
-fileMode :: String -> String -> Effect Mode
-fileMode kind file
+fileMode :: Lookup.Cache -> String -> String -> Effect Mode
+fileMode cache kind file
   | not (nodeMode kind) = pure Bundler
   | A.elem (U.takeRight 4 file) [".mts", ".mjs"] = pure NodeImport
   | A.elem (U.takeRight 4 file) [".cts", ".cjs"] = pure NodeRequire
   | otherwise = do
-      root <- scope (resolvePath file "..")
+      root <- scope cache (resolvePath file "..")
       case root of
         Nothing -> pure NodeRequire
         Just dir -> do
-          info <- readPackage NodeImport dir ""
+          info <- Lookup.packageInfo cache NodeImport dir ""
           pure (if info.esm then NodeImport else NodeRequire)
 
-commonJsDeclaration :: Mode -> String -> Effect Boolean
-commonJsDeclaration mode file
+commonJsDeclaration :: Lookup.Cache -> Mode -> String -> Effect Boolean
+commonJsDeclaration cache mode file
   | not (isDeclaration file) && mode /= NodeImport = pure false
-  | otherwise = map (_ == NodeRequire) (fileMode "nodenext" file)
+  | otherwise = map (_ == NodeRequire) (fileMode cache "nodenext" file)
 
 -- Only suggest an extension backed by a source or JS file. Directory
 -- indices and standalone .d.ts files are not valid suggestions.
@@ -116,22 +117,22 @@ directory typed path info =
 
 -- Relative directories and legacy package subpaths use their own package
 -- fields. Only a bare package request consults the root's exports map.
-local :: Mode -> Boolean -> String -> Effect (Maybe String)
-local mode typed path | mode == NodeImport = search (candidates typed true path)
-local mode typed path = do
+local :: Lookup.Cache -> Mode -> Boolean -> String -> Effect (Maybe String)
+local cache mode typed path | mode == NodeImport = search (candidates typed true path)
+local cache mode typed path = do
   file <- search (candidates typed false path)
   case file of
     Just _ -> pure file
     Nothing -> do
-      info <- readPackage mode path ""
+      info <- Lookup.packageInfo cache mode path ""
       directory typed path info
 
-packageAt :: Mode -> Boolean -> String -> String -> Effect (Maybe String)
-packageAt mode typed root subpath = do
-  info <- readPackage mode root subpath
+packageAt :: Lookup.Cache -> Mode -> Boolean -> String -> String -> Effect (Maybe String)
+packageAt cache mode typed root subpath = do
+  info <- Lookup.packageInfo cache mode root subpath
   case info.exports of
     Just exports -> search (A.concatMap (candidates typed true <<< resolvePath root) exports)
-    Nothing | subpath /= "" -> local mode typed (resolvePath root subpath)
+    Nothing | subpath /= "" -> local cache mode typed (resolvePath root subpath)
     Nothing | mode == NodeImport -> if info.present then directory typed root info else pure Nothing
     Nothing -> do
       file <- search (candidates typed false root)
@@ -141,13 +142,13 @@ packageAt mode typed root subpath = do
 
 -- Search all ancestors for types before falling back to untyped JS. At
 -- each level, try the package's own declarations before its @types peer.
-packages :: Mode -> String -> String -> Effect (Maybe String)
-packages mode parent specifier = case unit of
+packages :: Lookup.Cache -> Mode -> String -> String -> Effect (Maybe String)
+packages cache mode parent specifier = case unit of
   _
     | A.any invalid parts || U.contains (Pattern "\\") specifier || U.take 1 specifier == "#" -> pure Nothing
     | scoped && A.length parts < 2 -> pure Nothing
     | otherwise -> do
-        start <- IO.canonical (IO.relativeTo parent ".")
+        start <- Lookup.canonical cache (IO.relativeTo parent ".")
         found <- ascend true start
         case found of
           Just _ -> pure found
@@ -163,12 +164,12 @@ packages mode parent specifier = case unit of
   ascend typed dir = do
     let modules = resolvePath dir "node_modules"
         up = resolvePath dir ".."
-    loc <- locate modules
+    loc <- Lookup.locate cache modules
     hit <- if not loc.directory || U.takeRight 13 dir == "/node_modules" then pure Nothing
            else do
-             file <- packageAt mode typed (resolvePath modules name) subpath
+             file <- packageAt cache mode typed (resolvePath modules name) subpath
              case file of
-               Nothing | typed -> packageAt mode true (resolvePath modules ("@types/" <> types)) subpath
+               Nothing | typed -> packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
                _ -> pure file
     case hit of
       Nothing | up /= dir -> ascend typed up
@@ -176,10 +177,10 @@ packages mode parent specifier = case unit of
 
 -- Within the publishing project, an imports/exports target can refer to
 -- output that does not exist until the current build has finished.
-mappedTargets :: Options -> Mode -> String -> Array String -> Effect (Maybe String)
-mappedTargets opts mode root targets = do
-  out <- if opts.outDir == "" then pure "" else map _.path (locate opts.outDir)
-  src <- if opts.rootDir == "" then pure "" else map _.path (locate opts.rootDir)
+mappedTargets :: Lookup.Cache -> Options -> Mode -> String -> Array String -> Effect (Maybe String)
+mappedTargets cache opts mode root targets = do
+  out <- if opts.outDir == "" then pure "" else map _.path (Lookup.locate cache opts.outDir)
+  src <- if opts.rootDir == "" then pure "" else map _.path (Lookup.locate cache opts.rootDir)
   let files target =
         let path = resolvePath root target
         in if out /= "" && src /= "" && U.startsWith (Pattern (out <> "/")) path
@@ -190,33 +191,38 @@ mappedTargets opts mode root targets = do
         Nothing -> pure Nothing
         Just target -> do
           hit <- if U.take 2 target == "./" then search (A.concatMap (candidates typed true) (files target))
-                 else packages mode (root <> "/package.json") target
+                 else packages cache mode (root <> "/package.json") target
           case hit of
             Just _ -> pure hit
             Nothing -> find typed (i + 1)
   find true 0
 
-resolveFile :: Options -> Mode -> String -> String -> Effect (Maybe String)
-resolveFile opts mode parent specifier
+resolveFile :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
+resolveFile cache opts mode parent specifier =
+  Lookup.memo cache.files (Lookup.request mode (IO.relativeTo parent ".") specifier)
+    (resolveUncached cache opts mode parent specifier)
+
+resolveUncached :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
+resolveUncached cache opts mode parent specifier
   | isPackage specifier = do
-      start <- IO.canonical (IO.relativeTo parent ".")
-      nearest <- scope start
+      start <- Lookup.canonical cache (IO.relativeTo parent ".")
+      nearest <- scope cache start
       case nearest of
-        Nothing -> packages mode parent specifier
+        Nothing -> packages cache mode parent specifier
         Just dir -> do
           let internal = U.take 1 specifier == "#"
               parts = split (Pattern "/") specifier
               size = if U.take 1 specifier == "@" then 2 else 1
               name = joinWith "/" (A.take size parts)
               path = if internal then specifier else joinWith "/" (A.drop size parts)
-          info <- readPackage mode dir path
+          info <- Lookup.packageInfo cache mode dir path
           case info.exports of
-            _ | internal -> mappedTargets opts mode dir info.imports
-            Just targets | name == info.name -> mappedTargets opts mode dir targets
-            _ -> packages mode parent specifier
+            _ | internal -> mappedTargets cache opts mode dir info.imports
+            Just targets | name == info.name -> mappedTargets cache opts mode dir targets
+            _ -> packages cache mode parent specifier
   | otherwise = do
       let path = IO.relativeTo parent specifier
-      file <- local mode true path
+      file <- local cache mode true path
       case file of
         Just _ -> pure file
-        Nothing -> local mode false path
+        Nothing -> local cache mode false path

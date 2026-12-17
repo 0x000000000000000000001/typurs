@@ -67,23 +67,22 @@ run opts = do
     IO.stderr "error TS5069: Option 'emitDeclarationOnly' cannot be specified without specifying option 'declaration' or option 'composite'."
     IO.exitStatus 2
   results <- compile opts
-  for_ results \r -> for_ r.errors IO.stderr
-  let errors = any (\r -> not (A.null r.errors)) results
+  for_ results \r -> for_ r.output.errors IO.stderr
+  let errors = any (\r -> not (A.null r.output.errors)) results
   if opts.noEmit then when errors (IO.exitStatus 2)
   else if opts.noEmitOnError && errors then IO.exitStatus 1
   else do
     let declaration = isDeclaration
-        emitted = A.filter (\r -> r.canEmit && not (declaration r.file)) results
-        declarations = A.filter (declaration <<< _.file) results
-    sources <- traverse (IO.canonical <<< _.file) emitted
+        emitted = A.filter (\r -> r.output.canEmit && not (declaration r.output.file)) results
+        declarations = A.filter (declaration <<< _.file <<< _.output) results
+        sources = map _.key emitted
     root <- if opts.rootDir /= "" then IO.canonical opts.rootDir else pure (IO.commonDir sources)
     cwd <- if opts.sourceMap then map _.path (locate ".") else pure ""
-    let outputs = A.concat (A.zipWith (plan cwd root) sources emitted)
+    let outputs = A.concatMap (\r -> plan cwd root r.key r.output) emitted
         paths = map _.path outputs
     -- A declaration input can also be the destination of a generated .d.ts.
     -- Compare canonical paths before writing any file, including symlinks.
-    inputs <- if A.null declarations then pure Set.empty
-              else map Set.fromFoldable (traverse (IO.canonical <<< _.file) declarations)
+    let inputs = Set.fromFoldable (map _.key declarations)
     targets <- if A.null declarations then pure [] else traverse IO.canonical paths
     if any (flip Set.member inputs) targets then
       failUsage "TS5055: Cannot write a file because it would overwrite an input file."

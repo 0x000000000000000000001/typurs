@@ -24,14 +24,20 @@ type ExportClause =
 
 -- Namespace bodies have their own export list. Keep the lexical nesting
 -- instead of leaking their declarations into the surrounding module.
-data Namespace = Namespace
-  { name :: String, at :: Int, last :: Int, body :: Array Stmt, children :: List Namespace
+type ExportedMember = { first :: Int, last :: Int, name :: String }
+
+data Namespace = Namespace NamespaceInfo
+
+type NamespaceInfo =
+  { name :: String, at :: Int, first :: Int, open :: Int, last :: Int
+  , ambient :: Boolean, exported :: Boolean, dotted :: Boolean
+  , body :: Array Stmt, children :: List Namespace, members :: List ExportedMember
   , exports :: List String, clauses :: List ExportClause }
 
 type History =
   { declarationFile :: Boolean, problem :: Diagnostic, issues :: List Diagnostic, edits :: List Span
   , queries :: Set.Set String
-  , allowAwait :: Boolean, namespaceDepth :: Int, namespaces :: List Namespace, globals :: List Int
+  , allowAwait :: Boolean, allowYield :: Boolean, namespaceDepth :: Int, namespacePath :: String, members :: List ExportedMember, namespaces :: List Namespace, globals :: List Int
   , imports :: List Dependency, exports :: List String, clauses :: List ExportClause
   }
 
@@ -42,7 +48,7 @@ type Parsed a = { node :: a, rest :: Cursor }
 
 initial :: Boolean -> Boolean -> S.Stream -> Cursor
 initial keep declarationFile s = Cursor s 0 0 keep
-  { declarationFile, allowAwait: true, namespaceDepth: 0, namespaces: Nil, globals: Nil, queries: Set.empty, edits: Nil, issues: Nil, imports: Nil, exports: Nil, clauses: Nil
+  { declarationFile, allowAwait: true, allowYield: false, namespaceDepth: 0, namespacePath: "", members: Nil, namespaces: Nil, globals: Nil, queries: Set.empty, edits: Nil, issues: Nil, imports: Nil, exports: Nil, clauses: Nil
   , problem: { at: 0, code: 0, message: "" }
   }
 
@@ -51,16 +57,16 @@ addQuery :: String -> Cursor -> Cursor
 addQuery root (Cursor s i d keep h) =
   Cursor s i d keep (h { queries = Set.insert root h.queries })
 
--- A nested ordinary function can use await as an identifier, even inside
--- an async function. Scope the keyword change to this body only.
-functionBody :: forall a. Boolean -> (Cursor -> Parsed a) -> Cursor -> Parsed a
-functionBody async parse c =
-  let set allowed (Cursor s i d keep h) = Cursor s i d keep (h { allowAwait = allowed })
-      outer = (history c).allowAwait
-  in if outer == async then parse c
+-- Await and yield are scoped independently. Ordinary nested functions,
+-- including arrow bodies, must restore both flags on exit.
+functionBody :: forall a. Boolean -> Boolean -> (Cursor -> Parsed a) -> Cursor -> Parsed a
+functionBody async generator parse c =
+  let set a g (Cursor s i d keep h) = Cursor s i d keep (h { allowAwait = a, allowYield = g })
+      outer = history c
+  in if outer.allowAwait == async && outer.allowYield == generator then parse c
      else
-       let p = parse (set async c)
-       in done p.node (set outer p.rest)
+       let p = parse (set async generator c)
+       in done p.node (set outer.allowAwait outer.allowYield p.rest)
 
 stream :: Cursor -> S.Stream
 stream (Cursor s _ _ _ _) = s
@@ -79,6 +85,13 @@ topLevel c = depth c == (history c).namespaceDepth
 
 addExport :: String -> Cursor -> Cursor
 addExport n (Cursor s i d keep h) = Cursor s i d keep (h { exports = Cons n h.exports })
+
+-- Keep the source extent of a declaration. Function and class exports
+-- become assignments immediately after the declaration inside the IIFE.
+addMember :: Cursor -> String -> Cursor -> Cursor
+addMember start name (Cursor s i d keep h) =
+  let member = { first: index start, last: i - 1, name }
+  in Cursor s i d keep (h { members = Cons member h.members })
 
 addClause :: ExportClause -> Cursor -> Cursor
 addClause clause (Cursor s i d keep h) = Cursor s i d keep (h { clauses = Cons clause h.clauses })

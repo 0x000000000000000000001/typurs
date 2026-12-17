@@ -8,6 +8,7 @@ import Data.Set as Set
 import Data.Maybe (Maybe(..))
 import Data.String (joinWith)
 import Typurs.Parser.Cursor (Cursor, Dependency, Span, Specifier, stream, history)
+import Typurs.NamespaceEmit as NamespaceEmit
 import Typurs.References (referencedImports)
 import Typurs.Scanner as S
 import Typurs.SourceMap as SourceMap
@@ -21,7 +22,7 @@ emit node wantMap body c =
       imports = case deps of
         Nil -> Nil
         _ -> map (importEdit node s (referencedImports (history c) body)) (List.filter (\dep -> not dep.bare && not dep.forward) deps)
-  in loop (S.end s (S.count s)) (history c).edits imports Nil Nil
+  in loop (S.end s (S.count s)) (NamespaceEmit.edits s body (history c).namespaces (history c).edits) imports Nil Nil
   where
   s = stream c
   loop high edits imports parts changes = case edits, imports of

@@ -43,7 +43,7 @@ privateNames cls = A.mapMaybe entry cls.members
 methodType :: ClassMember -> Type
 methodType m = case m.ty, m.value of
   TFunction names ps TInfer, Arrow _ _ _ _ spec body
-    | m.method && not spec.async && not (A.any returns body) -> TFunction names ps TVoid
+    | m.method && not spec.async && not spec.generator && not (A.any returns body) -> TFunction names ps TVoid
   _, _ -> m.ty
   where
   returns = case _ of

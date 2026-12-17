@@ -43,7 +43,7 @@ constant env infer at expr =
   visit = case _ of
     Template _ template -> Interpolation.evaluate env infer true template
     ObjectLit _ raw ->
-      let keys = ObjectKeys.prepare env.defs raw
+      let keys = ObjectKeys.prepare env raw
           props = keys.props
           property p =
             let value = visit p.value

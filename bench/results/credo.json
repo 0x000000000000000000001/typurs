@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "703d3d192d9c62feb73728718fd0207df1c1404356e19ac5b8279203675f3a61"
+    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
   },
   "manifest": {
     "head": "483b74a3984f5258cccc904a91c0d8bb1a1f58f8",
@@ -24,7 +24,11 @@
     }
   },
   "command": "--noEmit --project tsconfig.json",
-  "matches": false,
+  "matches": true,
+  "diagnostics": {
+    "tsc": [],
+    "typurs": []
+  },
   "tsc": {
     "status": 0,
     "total": 0,
@@ -33,16 +37,10 @@
     "codes": {}
   },
   "typurs": {
-    "status": 2,
-    "total": 24,
+    "status": 0,
+    "total": 0,
     "dependencies": 0,
-    "project": 24,
-    "codes": {
-      "TS2322": 10,
-      "TS2339": 1,
-      "TS7006": 11,
-      "TS2307": 1,
-      "TS2304": 1
-    }
+    "project": 0,
+    "codes": {}
   }
 }

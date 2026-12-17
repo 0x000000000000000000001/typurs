@@ -19,23 +19,23 @@
 
 Think compiling PureScript to Rust has to be slower than hand-written, optimized Rust? **Think twice**, and [check the benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
 
-## Performance
+## Performance (WIP)
 
-The [purust](https://github.com/0x000000000000000000001/purust) build of typurs already beats TypeScript 7 on several multi-module benchmarks.
+Built with [purust](https://github.com/0x000000000000000000001/purust), typurs beats TypeScript 7 on our synthetic projects with independent modules and minimal libraries.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=bfad1966">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=6a8ec4b9">
-  <img alt="Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=6a8ec4b9">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=0fb31914">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=d179bfd0">
+  <img alt="Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=d179bfd0">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=6c4932cb">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=f9be1ebd">
-  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=f9be1ebd">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=c59efc0e">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=11c83b95">
+  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=11c83b95">
 </picture>
 
-<sub>Full tables, repeat series, and upstream compatibility progress in [bench/RESULTS.md](bench/RESULTS.md) · [Methodology & reproduction](bench/README.md).</sub>
+<sub>[Full results](bench/RESULTS.md) · [Credo Web with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)</sub>
 
 ## Why PureScript?
 
@@ -57,7 +57,7 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 ![Go led yesterday, Rust leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Rust.](assets/purescript-race.png)
 
-**The lead changes. The camera keeps pace.** In this imaginary race, Go led yesterday, Rust leads today, and Foo could take the lead tomorrow. **PureScript is the camera.**
+**The lead changes. The camera keeps pace.** In this imaginary race, for **our given need** (performance here, but that could be 99.99% reliability, portability... or anything else in another context...): Go led yesterday, Rust leads today, and Foo could take the lead tomorrow. **PureScript is the camera**, and it can focus on the winner every year.
 
 **And the best part? We get to root for everyone.** Any breakthrough in Rust, Go, C, Zig, Blood, or a language nobody has invented yet can make the exact same PureScript codebase faster, leaner, or more portable.
 
@@ -68,114 +68,50 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 **Same parser. Same type checker. Same JavaScript emitter.**
 
+![typurs two-layer architecture: 100% shared PureScript core over 4 small native modules targeting Rust via purust, Go via gopurs, or a future language Foo](assets/typurs-architecture.png)
+
 We run each build on the same projects, verify that they report the exact same errors and produce the same JavaScript, and let the benchmarks decide.
 
 ## Inside the compiler
 
-One rule stays the same across all those targets. When typurs generates JavaScript, it needs to know which imports the program actually uses.
+Today, **over 65 PureScript modules** implement the scanner, parser, type checker, and JavaScript emitter on top of just **4 small Rust FFI files** ([`Parallel.rs`](src/Typurs/Parallel.rs), [`Project.rs`](src/Typurs/Project.rs), [`Scanner.rs`](src/Typurs/Scanner.rs), [`System.rs`](src/Typurs/System.rs)).
 
-### Can we drop this import?
-
-Suppose `rates.js` exports `tax = 20`. We import it, then give a function parameter the same name.
-
-```ts
-import { tax } from "./rates.js";
-
-export function getTax(tax?: number) {
-  return tax;
-}
-```
-
-The `?` makes the argument optional. What happens when we leave it out?
-
-- `getTax(5)` returns `5`.
-- `getTax()` returns **`undefined`**. The parameter still hides the imported `20`.
-
-Both typurs and TypeScript 7 drop the unused import. Remove the parameter from the function declaration and `getTax()` returns `20`. Now both compilers keep the import.
-
-### A safeguard in the type signature
-
-For each parameter, typurs knows its name, type, position and whether it's optional. **Only the name matters here.**
-
-Here's the helper from [`Typurs.References`](src/Typurs/References.purs).
+**Recursive types, zero memory plumbing** ([`Typurs.Syntax`](src/Typurs/Syntax.purs)):
 
 ```purescript
-withoutParameters
-  :: forall r
-   . Names
-  -> Array { name :: String | r }
-  -> Names
-withoutParameters = foldl (\acc p ->
-  Set.delete p.name acc)
+data Type
+  = TInfer | TAny | TUnknown | TNever
+  | TString | TNumber | TBoolean
+  | TArray Type
+  | TKeyOf Type
+  | TConditional String Type Type Type Type
+  | TMapped Mapped
+  | TUnion (Array Type)
+  | TIntersection (Array Type)
+  | TObject (Array Field)
+  | TFunction (Array TypeParam) (Array Param) Type
+  -- ...
 ```
 
-`Set.delete` removes each parameter's name from the set of imports visible inside the function.
+No `Box<Type>`, no lifetimes, no arena pointers, and no dynamic interfaces. Just the algebra of TypeScript types, leaving memory layout to the backend compiler.
 
-The signature limits what the helper can read. In `{ name :: String | r }`, the `name` field is guaranteed. The `r` stands for any other fields the caller supplies.
-
-If a contributor tries to skip optional parameters by reading `p.optional`, **PureScript rejects the change**. The `forall r` means the helper must work even for records that have only a name. This is called **row polymorphism**.
-
-### What about the next function?
-
-Another function in the same file might need the imported `tax`. It must see the original set of names.
-
-The helper is **pure**. It leaves its input untouched and always returns the same result for the same inputs. Its entire calculation is a set difference, where `∖` means “remove these names.”
-
-```text
-{ tax, fee } ∖ { tax } = { fee }
-```
-
-That gives us a test. Removing `tax` twice should give the same result as removing it once.
-
-PureScript also makes side effects visible in the types. Reading a file requires an `Effect`. This helper returns plain `Names`, so the compiler would reject a file read through the ordinary file API.
-
-In the source file, this rule fits on **two lines of PureScript**, including the signature. We've wrapped it above for smaller screens.
-
-<details>
-<summary><strong>Compare PureScript, Rust and Go</strong></summary>
-
-All three versions preserve their input. The counts apply to this helper alone.
-
-| Language | Lines | Relative to PureScript |
-| --- | ---: | ---: |
-| PureScript | 2 | 1× |
-| Rust | 3 | 1.5× |
-| Go | 7 | 3.5× |
-
-**PureScript** uses a `Set String` for `Names`.
+**Pure, exhaustive passes** ([`Typurs.References`](src/Typurs/References.purs)):
 
 ```purescript
-withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
-withoutParameters = foldl (\acc p -> Set.delete p.name acc)
+expr :: Names -> Names -> Expr -> Names
+expr locals used e =
+  let walk = expr locals
+      call fn args = foldl walk (walk used fn) args
+  in case e of
+    Identifier _ name -> reference locals used name
+    Call _ fn _ args -> call fn args
+    Member _ obj _ -> walk used obj
+    Conditional _ cond yes no -> walk (walk (walk used cond) yes) no
+    Arrow _ _ ps _ _ body -> functionBody locals used ps body
+    -- ...
 ```
 
-**Rust** uses a `BTreeSet<String>` for `Names`.
-
-```rust
-fn without_parameters(names: &Names, params: &[Param]) -> Names {
-    names - &params.iter().map(|p| p.name.clone()).collect()
-}
-```
-
-**Go** uses a `map[string]struct{}` for `Names`.
-
-```go
-func withoutParameters(names Names, params []Param) Names {
-	visible := maps.Clone(names)
-	for _, p := range params {
-		delete(visible, p.Name)
-	}
-	return visible
-}
-```
-
-Rust can also restrict the helper to names by using a trait or passing just the names. The PureScript signature lets callers pass full records while limiting which fields the helper can read.
-
-**Tests.** We tried all 8 subsets of `{ tax, fee, net }` against all 13 parameter lists of length 0, 1 or 2, including repeats. All three versions returned the expected set, preserved the input and gave the same result on a second application.
-
-**Counting lines.** We counted nonblank lines from signature to end of function after formatting with `purs-tidy`, `rustfmt` and `gofmt`. We excluded imports, type definitions and tests. Formatting matters. Rust and PureScript have almost the same number of non-whitespace characters (112 and 113 respectively).
-
-</details>
+Add a new AST node and PureScript flags every pass that needs updating. Because `expr` returns plain `Names` rather than `Effect`, no hidden mutation or file I/O can slip into the analysis.
 
 ## Try the prototype
 

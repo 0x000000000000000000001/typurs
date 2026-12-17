@@ -53,7 +53,7 @@ export function compilers({ script = false, noLib = false, project = false } = {
 export function check(compiler, cwd, file) {
   const start = process.hrtime.bigint();
   const run = spawnSync(compiler.path, [...compiler.args, file], {
-    cwd, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
+    cwd, encoding: 'utf8', timeout: compiler.timeout ?? 30000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024,
   });
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   if (run.error) throw run.error;

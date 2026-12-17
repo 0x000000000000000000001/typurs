@@ -12,6 +12,10 @@
       <stop offset="0%" stop-color="#facc15"/>
       <stop offset="100%" stop-color="#ca8a04"/>
     </linearGradient>
+    <linearGradient id="grad-orange" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
   </defs>
   <rect x="0.5" y="0.5" width="859" height="393" rx="12" fill="#0d1117" stroke="#30363d"/>
   <line x1="224.0" y1="32" x2="224.0" y2="360" stroke="#21262d" stroke-width="1"/>
@@ -37,39 +41,40 @@
   <text x="206" y="378" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#8b949e">8 workloads · --noLib</text>
   <text x="210" y="22" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#f0f6fc">Ratio /TS 7</text>
   <rect x="224" y="44.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="44.0" width="205.8" height="24" rx="6" fill="url(#grad-green)"/>
+  <rect x="224" y="44.0" width="201.7" height="24" rx="6" fill="url(#grad-green)"/>
   <rect x="224" y="84.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="84.0" width="216.7" height="24" rx="6" fill="url(#grad-green)"/>
+  <rect x="224" y="84.0" width="209.3" height="24" rx="6" fill="url(#grad-green)"/>
   <rect x="224" y="124.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="124.0" width="218.7" height="24" rx="6" fill="url(#grad-green)"/>
+  <rect x="224" y="124.0" width="220.0" height="24" rx="6" fill="url(#grad-green)"/>
   <rect x="224" y="164.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="164.0" width="241.5" height="24" rx="6" fill="url(#grad-green)"/>
+  <rect x="224" y="164.0" width="305.1" height="24" rx="6" fill="url(#grad-green)"/>
   <rect x="224" y="204.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="204.0" width="296.0" height="24" rx="6" fill="url(#grad-green)"/>
+  <rect x="224" y="204.0" width="316.5" height="24" rx="6" fill="url(#grad-lime)"/>
   <rect x="224" y="244.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="244.0" width="340.7" height="24" rx="6" fill="url(#grad-lime)"/>
+  <rect x="224" y="244.0" width="349.7" height="24" rx="6" fill="url(#grad-lime)"/>
   <rect x="224" y="284.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="284.0" width="429.9" height="24" rx="6" fill="url(#grad-yellow)"/>
+  <rect x="224" y="284.0" width="456.3" height="24" rx="6" fill="url(#grad-yellow)"/>
   <rect x="224" y="324.0" width="608" height="24" rx="6" fill="#161b22"/>
-  <rect x="224" y="324.0" width="491.5" height="24" rx="6" fill="url(#grad-yellow)"/>
+  <rect x="224" y="324.0" width="522.3" height="24" rx="6" fill="url(#grad-orange)"/>
   <line x1="561.8" y1="30" x2="561.8" y2="360" stroke="#0d1117" stroke-opacity="0.45" stroke-width="3" stroke-dasharray="4 3"/>
   <line x1="561.8" y1="30" x2="561.8" y2="360" stroke="#ffffff" stroke-opacity="0.95" stroke-width="1.5" stroke-dasharray="4 3"/>
   <text x="561.8" y="22" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#ffffff">1× TS 7</text>
   <text x="210" y="60.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">100 modules (check)</text>
-  <text x="439.8" y="60.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.61x</text>
+  <text x="435.7" y="60.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.60x</text>
   <text x="210" y="100.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">500 modules (check)</text>
-  <text x="450.7" y="100.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.64x</text>
-  <text x="210" y="140.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">35 upstream enums (emit)</text>
-  <text x="452.7" y="140.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.65x</text>
-  <text x="210" y="180.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">500 modules (check + emit)</text>
-  <text x="475.5" y="180.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.72x</text>
+  <text x="443.3" y="100.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.62x</text>
+  <text x="210" y="140.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">500 modules (check + emit)</text>
+  <text x="454.0" y="140.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.65x</text>
+  <text x="210" y="180.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">35 upstream enums (emit)</text>
+  <rect x="536.1" y="166.0" width="44.0" height="20" rx="3" fill="#161b22"/>
+  <text x="539.1" y="180.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.90x</text>
   <text x="210" y="220.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">1 file, 1k points (check)</text>
-  <rect x="527.0" y="206.0" width="44.0" height="20" rx="3" fill="#161b22"/>
-  <text x="530.0" y="220.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.88x</text>
+  <rect x="547.5" y="206.0" width="44.0" height="20" rx="3" fill="#161b22"/>
+  <text x="550.5" y="220.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">0.94x</text>
   <text x="210" y="260.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">35 linked modules (check)</text>
-  <text x="574.7" y="260.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.01x</text>
+  <text x="583.7" y="260.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.04x</text>
   <text x="210" y="300.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">1 file, 5k points (check)</text>
-  <text x="663.9" y="300.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.27x</text>
+  <text x="690.3" y="300.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.35x</text>
   <text x="210" y="340.3" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#c9d1d9">1 file, 20k points (check)</text>
-  <text x="725.5" y="340.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.46x</text>
+  <text x="756.3" y="340.3" text-anchor="start" font-family="ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#b1bac4">1.55x</text>
 </svg>

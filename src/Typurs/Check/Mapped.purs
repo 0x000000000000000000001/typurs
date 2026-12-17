@@ -18,10 +18,10 @@ readonly = case _ of
 -- A homomorphic map copies modifiers from its source unless the syntax
 -- explicitly adds or removes them. Indexing an optional field while
 -- removing '?' removes the undefined introduced by that optional field.
-reduce :: (Type -> Type) -> Mapped -> Type
-reduce expand m =
+reduce :: (Type -> Type) -> (Type -> Type) -> Mapped -> Type
+reduce source expand m =
   let owner = case m.keys of
-        TKeyOf base -> expand base
+        TKeyOf base -> source base
         _ -> TInfer
       ro inherited = if m.readonly == "" then inherited else m.readonly /= "-readonly"
       opt inherited = if m.optional == "" then inherited else m.optional /= "-?"
@@ -33,8 +33,16 @@ reduce expand m =
         TUndefined -> false
         _ -> true
       specialize k = substitute (Map.singleton m.name k)
+      -- For an identity projection the materialized member already carries
+      -- the value of T[K]. Reprojecting it separately for every key would
+      -- repeatedly reconstruct the same nested mapped intersection.
+      direct = case m.keys, m.value of
+        TKeyOf base, TIndexed _ item (TNamed _ n []) -> n == m.name && sameType base item
+        _, _ -> false
       value k =
-        let v = specialize k m.value
+        let v = case property k of
+              Just f | direct -> f.ty
+              _ -> specialize k m.value
         in if m.optional == "-?" && maybe false _.optional (property k) then case expand v of
             TUnion choices -> union (A.filter present choices)
             actual -> actual
@@ -56,7 +64,10 @@ reduce expand m =
           _ -> []
       make keys = TObject (foldl add [] (A.concatMap fields keys))
       member k = optional (opt false) (value k)
-  in case owner, expand m.keys of
+      domain = case owner of
+        TObject _ -> keyType expand owner
+        _ -> expand m.keys
+  in case owner, domain of
     TTuple frozen xs, _ | inferred m.rename ->
       TTuple (ro frozen) (A.mapWithIndex (\i _ -> member (TLiteral (show (show i)) TString)) xs)
     TArray _, _ | inferred m.rename ->

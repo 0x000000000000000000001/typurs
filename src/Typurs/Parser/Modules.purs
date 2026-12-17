@@ -4,6 +4,7 @@ import Prelude
 import Data.Array as A
 import Data.List (List(..))
 import Data.Foldable (foldl)
+import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
 import Typurs.Parser.Types (propertyName, qualifiedName)
 import Typurs.Scanner as S
@@ -52,37 +53,54 @@ importDecl start =
            edit = if (history start).declarationFile then erase start end
                   else unsupported "runtime namespace alias imports" head
        in done alias (if exported then addExport (token head) edit else edit)
+     else if (history start).namespaceDepth > 0 && not (history start).declarationFile then
+       done (Block []) (issueAt (index path) 1147 "Import declarations in a namespace cannot reference a module." (erase start rest))
      else done (Block []) (addImport dep rest)
 
--- Type-only declarations inside an ambient namespace may omit 'declare'.
+-- Runtime and ambient namespace bodies have distinct export rules.
 -- Parse its exports in a new lexical scope. Dependencies and diagnostics
 -- still belong to the enclosing file, including inline import() types.
 namespaceDecl :: (Cursor -> Parsed (Array Stmt)) -> Cursor -> Cursor -> Parsed Stmt
 namespaceDecl parseBody start id =
-  let parts keys c
-        | not (failed c) && peek c == "." = parts (Cons c keys) (next (next c))
-        | otherwise = { keys, final: c }
-      quoted = kind id == "string"
+  let quoted = kind id == "string"
+      ambient = (history id).declarationFile
+      legacy = not quoted && S.lexeme (stream id) (index id - 1) == "module"
+      parts keys c =
+        let checked = if legacy then issue 1540 "A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead." c else c
+        in if not (failed c) && peek c == "." then parts (Cons c keys) (next (next checked))
+           else { keys, final: checked }
       names = parts Nil id
-      open = expect "{" (if quoted then next id else name names.final)
+      quotedId = if (history id).namespaceDepth > 0 then issue 2435 "Ambient modules cannot be nested in other modules or namespaces." id else id
+      checkedId = if token start == "export" then issueAt (index start) 2668 "'export' modifier cannot be applied to ambient modules and module augmentations since they are always visible." quotedId else quotedId
+      first = if quoted then next checkedId else if ambient then name names.final else Names.binding names.final
+      open = expect "{" first
       outer = history open
+      -- Enum member types capture their full enclosing path, including
+      -- segments introduced by a dotted namespace declaration.
+      prefix = if quoted || token id == "global" && S.lexeme (stream id) (index id - 1) /= "namespace" then ""
+               else outer.namespacePath <> foldl (\rest part -> token part <> "." <> rest) (token names.final <> ".") names.keys
       begin (Cursor s i d keep h) = Cursor s i d keep
-        (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d, declarationFile = true })
+        (h { exports = Nil, clauses = Nil, namespaces = Nil, members = Nil, namespaceDepth = d, namespacePath = prefix })
       result = parseBody (begin open)
       finish (Cursor s i d keep h) =
-        let wrap child c = Namespace { name: token c, at: index c, last: i - 1, body: []
-                                      , children: Cons child Nil, exports: Nil, clauses: Nil }
+        let node c key body children exports clauses members =
+              let dotted = index c /= index id
+              in Namespace { name: key, at: index c, first: if dotted then index c else index start
+                           , open: index open - 1, last: i - 1, body, children, exports, clauses, members, ambient
+                           , dotted, exported: dotted || token start == "export" }
+            wrap child@(Namespace n) c = node c (token c) [] (Cons child Nil) (Cons n.name Nil) Nil Nil
             label
               | quoted = "@module#" <> propertyName id
               | token id == "global" && S.lexeme s (index id - 1) /= "namespace" = "@global"
               | otherwise = token names.final
-            inner = Namespace { name: label, at: index names.final, last: i - 1, body: result.node
-                              , children: h.namespaces, exports: h.exports, clauses: h.clauses }
+            inner = node names.final label result.node h.namespaces h.exports h.clauses h.members
             item = foldl wrap inner names.keys
         in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
              , exports = outer.exports, clauses = outer.clauses
-             , declarationFile = outer.declarationFile, namespaceDepth = outer.namespaceDepth })
-  in done (Block []) (erase start (finish result.rest))
+             , members = outer.members, declarationFile = outer.declarationFile
+             , namespaceDepth = outer.namespaceDepth, namespacePath = outer.namespacePath })
+      after = finish result.rest
+  in done (Block []) (if ambient then erase start after else after)
 
 -- A UMD export names the global script binding. It must not be added
 -- to the module's named exports or shadow a local declaration.

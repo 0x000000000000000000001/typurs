@@ -1,0 +1,22 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "703d3d192d9c62feb73728718fd0207df1c1404356e19ac5b8279203675f3a61"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "bc26585871b7ee0fda537b656bdb2d27076c44c53c30d70aba234dc630d57350"
+  },
+  "gained": 188,
+  "lost": 0,
+  "transitions": {
+    "differentDiagnostics -> agreement": 110,
+    "falseReject -> agreement": 45,
+    "falseAccept -> agreement": 33,
+    "falseAccept -> differentDiagnostics": 5
+  },
+  "regressions": [],
+  "newFalseAccepts": []
+}

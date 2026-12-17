@@ -12,11 +12,12 @@ import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
 import Typurs.Checker (Binding)
 import Typurs.Check.Web as Web
+import Typurs.Check.Defaults as Defaults
 import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Library as Library
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypedArrays as TypedArrays
-import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey)
+import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey, isCall, substitute)
 import Typurs.Exports (clauseText)
 import Typurs.Parser.Cursor (Cursor, Dependency, Namespace(..), Span, history)
 import Typurs.Scanner as S
@@ -183,6 +184,7 @@ functionText :: String -> Type -> Piece
 functionText name ty = case ty of
   TFunction names ps ret ->
     wrap ("declare function " <> name) ";" (combine ": " [signature [] names ps, typeText (map _.name ps <> map _.name names) ret])
+  TObject fields | Just call <- A.find isCall fields -> functionText name call.ty
   _ -> reject "missing function signature"
 
 enumText :: String -> Type -> Piece
@@ -267,6 +269,7 @@ describe s spans instances types stmt =
     Function _ name names ps result _ _ ->
       let ty = case result of
             TInfer -> inferred name
+            _ | A.any Defaults.defaulted ps -> inferred name
             _ -> TFunction names ps result
       in item name (functionText name ty)
     Var at storage name annotation _ ->
@@ -320,37 +323,79 @@ hasModuleMarker s i
   | otherwise = hasModuleMarker s (i + 1)
 
 declarations :: S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
-declarations = declarationsFor false
+declarations = declarationsFor false Map.empty
 
-declarationsFor :: Boolean -> S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
-declarationsFor forceModule s cursor statements bindings =
+-- The checker qualifies namespace-local aliases when they escape their
+-- block. A public type has a spellable name in the surrounding module.
+describeBlock :: S.Stream -> Map.Map Int Span -> Array Binding -> Array Stmt -> Array Item
+describeBlock s spans bindings body =
+  let restore table b = case b.ty of
+        TNamed _ hidden [] | b.typeOnly && CU.take 10 hidden == "#namespace" && CU.take 1 b.name /= "#" ->
+          Map.insert hidden (TNamed (-1) b.name []) table
+        _ -> table
+      names = foldl restore Map.empty bindings
+      collect only m b = if b.typeOnly == only then Map.insert b.name (substitute names b.ty) m else m
+      types = foldl (collect false) Map.empty bindings
+      instances = foldl (collect true) Map.empty bindings
+      one = describe s spans instances types
+      all = case _ of
+        Destructure storage pattern _ value ->
+          A.mapMaybe (\b -> one (Var b.at storage b.name TInfer value)) (Pattern.bindings pattern)
+        stmt -> A.fromFoldable (one stmt)
+  in A.concatMap all body
+
+-- Ambient source can be reused verbatim. Runtime blocks require a fresh
+-- declaration body with inferred signatures and no executable statements.
+-- Retain referenced private types under an explicit export list so an
+-- unexported helper cannot become public through ambient default exports.
+namespaceItems :: S.Stream -> Map.Map Int Span -> Map.Map Int (Array Binding) ->
+  Set.Set String -> List Namespace -> Array Item
+namespaceItems s spans snapshots visible spaces =
+  let entries = A.fromFoldable (List.reverse spaces)
+      include table (Namespace n) = Map.insertWith Set.union n.name (Set.fromFoldable n.exports) table
+      groups = foldl include Map.empty entries
+      ambient n =
+        let start = if n.name == "@global" then n.at else n.at - 1
+            text = "declare " <> S.slice s (S.start s start) (S.end s n.last)
+            candidate i = Set.member (S.lexeme s i) visible && S.lexeme s (i - 1) /= "."
+            refs = map (S.lexeme s) (A.filter candidate (A.range (n.at + 2) n.last))
+        in { text, refs, error: "" }
+      render (Namespace n) | n.ambient = { name: n.name, piece: ambient n }
+      render (Namespace n) =
+        let bindings = fromMaybe [] (Map.lookup n.at snapshots)
+            ordinary = describeBlock s spans bindings n.body
+            locals = Set.fromFoldable (map _.name ordinary <> map (\(Namespace child) -> child.name) (A.fromFoldable n.children))
+            nested = namespaceItems s spans snapshots (Set.union locals visible) n.children
+            items = ordinary <> nested
+            exported = Set.fromFoldable n.exports
+            names = Set.union locals (fromMaybe Set.empty (Map.lookup n.name groups))
+            needed = reachable items n.exports
+            inside item =
+              let content = item.piece
+                  text = if CU.take 8 content.text == "declare " then CU.drop 8 content.text else content.text
+                  prefix = if Set.member item.name exported then "export " else ""
+              in content { text = prefix <> text, refs = A.filter (\r -> not (Set.member r names)) content.refs }
+            retained = A.filter (\item -> Set.member item.name needed) items
+            private = A.any (\item -> not (Set.member item.name exported)) retained
+            members = map inside retained <> (if private then [plain "export {};"] else [])
+            piece = wrap ("declare namespace " <> n.name <> " {\n") "\n}" (combine "\n" members)
+        in { name: n.name, piece }
+  in map render entries
+
+declarationsFor :: Boolean -> Map.Map Int (Array Binding) -> S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
+declarationsFor forceModule snapshots s cursor statements bindings =
   let h = history cursor
       exported = Set.fromFoldable h.exports
       clauses = A.fromFoldable (List.reverse h.clauses)
       roots = foldl (\acc clause -> if clause.from >= 0 then acc else foldl (\rest spec -> Cons spec.source rest) acc clause.names) h.exports clauses
       external = forceModule || not (A.null clauses) || not (Set.isEmpty exported) || not (List.null h.imports) || hasModuleMarker s 0
-      types = foldl (\m b -> if b.typeOnly then m else Map.insert b.name b.ty m) Map.empty bindings
       spans = foldl (\m e -> Map.insert e.lo e m) Map.empty h.edits
-      instances = foldl (\m b -> if b.typeOnly then Map.insert b.name b.ty m else m) Map.empty bindings
-      describeOne = describe s spans instances types
-      describeAll = case _ of
-        Destructure storage pattern _ value ->
-          A.mapMaybe (\b -> describeOne (Var b.at storage b.name TInfer value)) (Pattern.bindings pattern)
-        stmt -> A.fromFoldable (describeOne stmt)
-      -- The namespace is already ambient syntax. Preserve its local export
-      -- lists and overload order while retaining any outer names it uses.
-      ordinary = A.concatMap describeAll statements
+      ordinary = describeBlock s spans bindings statements
       imported = A.concatMap (\d -> map _.local d.names) (A.fromFoldable h.imports)
       spaceDecls = A.fromFoldable (List.reverse h.namespaces)
       visible = if A.null spaceDecls then Set.empty else
         Set.fromFoldable (imported <> map _.name ordinary <> map (\(Namespace n) -> n.name) spaceDecls)
-      namespace (Namespace n) =
-        let start = if n.name == "@global" then n.at else n.at - 1
-            text = "declare " <> S.slice s (S.start s start) (S.end s n.last)
-            candidate i = Set.member (S.lexeme s i) visible && S.lexeme s (i - 1) /= "."
-            refs = map (S.lexeme s) (A.filter candidate (A.range (n.at + 2) n.last))
-        in { name: n.name, piece: { text, refs, error: "" } }
-      spaces = map namespace spaceDecls
+      spaces = namespaceItems s spans snapshots visible h.namespaces
       items = ordinary <> spaces
       needed = if external then reachable items (Cons "@global" roots) else Set.fromFoldable (map _.name items)
       included = A.filter (\item -> Set.member item.name needed) items

@@ -8,7 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.Async as Async
 import Typurs.Check.Library as Library
 import Typurs.Check.Interpolation as Interpolation
-import Typurs.Check.Relation (Use(..), assignable, intersect, mismatch)
+import Typurs.Check.Relation (Use(..), assignable, fieldsOf, intersect, mismatch)
 import Typurs.Check.Scope (Typed)
 import Typurs.Check.Validation (argumentErrors, typeErrors)
 import Typurs.Check.Spread (isSpread, iterableType)
@@ -43,6 +43,25 @@ inferFrom defs names = go false 0 []
               _ -> table { inputs = Map.insert name actual table.inputs }
           else if Map.member name table.outputs then table
           else table { outputs = Map.insert name actual table.outputs }
+        -- Every constituent constrains the same argument. In particular
+        -- a free type parameter can capture fields beyond a fixed shape.
+        TIntersection parts, _ ->
+          foldl (\m part -> go contra (depth + 1) active part actual m) table parts
+        -- Reverse an identity map using the whole source. For a map over
+        -- a key parameter, collect keys from every argument independently
+        -- and combine them before contextual checking.
+        TMapped m, _ | inferred m.rename -> case m.keys, m.value of
+          TKeyOf owner@(TNamed _ n []), TIndexed _ (TNamed _ base []) (TNamed _ key [])
+            | n == base && key == m.name && not contra ->
+              go contra (depth + 1) active owner actual table
+          TNamed _ n [], _ | not contra && A.any (\p -> p.name == n) names
+            , obj@(TObject _) <- resolve defs actual ->
+              let keys = keyType (resolve defs) obj
+                  allKeys = case Map.lookup n table.outputs of
+                    Nothing -> keys
+                    Just prev -> union [prev, keys]
+              in table { outputs = Map.insert n allKeys table.outputs }
+          _, _ -> structural contra (depth + 1) active pattern actual table
         -- A type query denotes a value in the declaration's lexical
         -- environment. Its methods may bind their own variables with
         -- the same spelling as ours, or take the receiver recursively.
@@ -112,6 +131,19 @@ inferFrom defs names = go false 0 []
                 _ -> m
         in foldl member table ps
       TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> step p a table
+      -- Inference uses the last visible overload. Applicability still
+      -- checks the complete set of signatures against the inferred type.
+      TFunction _ _ _, TIntersection types ->
+        let signatures ty = case resolve defs ty of
+              fn@(TFunction _ _ _) -> [fn]
+              TObject fs -> map _.ty (A.filter isCall fs)
+              _ -> []
+        in case A.last (A.concatMap signatures types) of
+          Just fn -> step pattern fn table
+          Nothing -> table
+      TFunction _ _ _, TObject fs -> case A.last (A.filter isCall fs) of
+        Just f -> step pattern f.ty table
+        Nothing -> table
       TFunction ns ps p, TFunction ms qs a ->
         let result = case p of
               TPredicate _ _ _ _ _ -> step p a table
@@ -137,6 +169,13 @@ callParameters defs raw =
 
 rest :: Array Param -> Maybe Type
 rest ps = A.last ps >>= Library.restType
+
+-- A rest slot provides evidence for every remaining argument, including
+-- ones beyond the written parameter list.
+inferenceParams :: Array Param -> Int -> Array Param
+inferenceParams ps count = case A.last ps of
+  Just p | p.rest && count > A.length ps -> ps <> A.replicate (count - A.length ps) p
+  _ -> ps
 
 arityErrors :: Int -> Array Param -> Array Expr -> Array Diagnostic
 arityErrors _ params args | A.length params == A.length args && not (A.any isSpread args) = []
@@ -182,23 +221,52 @@ inferArguments :: Definitions -> (Type -> Expr -> Typed) -> Array TypeParam -> A
 inferArguments defs evaluate names params args =
   let -- Reuse const-assertion inference for literal arguments. An existing
       -- variable retains its ordinary type and mutability.
-      constParam p = case p.ty of
+      constParam = case _ of
         TNamed _ name [] -> A.any (\param -> param.name == name && param.modifier == "const") names
+        TIntersection parts -> A.any constParam parts
         _ -> false
       literal arg = case arg of
         ArrayLit _ _ -> true
         ObjectLit _ _ -> true
         _ -> false
+      -- A constrained type parameter can provide a contextual object
+      -- shape before its actual type argument is known. Pass only the
+      -- constraints that correspond to fresh objects, leaving unrelated
+      -- properties and other parameters free for ordinary inference.
+      literalShape props bound =
+        let selected f = A.any (\prop -> prop.name == f.name && case prop.value of
+              Literal _ _ _ -> true
+              Template _ _ -> true
+              _ -> false) props
+            selectHints t = case fieldsOf defs t of
+              Just fs | not (A.null fs) -> Just (TObject (A.filter selected fs))
+              _ -> Nothing
+            options = case resolve defs bound of
+              TUnion ts -> A.mapMaybe selectHints ts
+              t -> A.fromFoldable (selectHints t)
+        in if A.null options then TInfer else union options
+      hint ty (ObjectLit _ props) = case ty of
+        TNamed _ n [] | Just v <- A.find (\item -> item.name == n) names, not (inferred v.constraint) ->
+          literalShape props v.constraint
+        TObject fs ->
+          let context f = case A.find (\item -> item.name == f.name) props of
+                Just prop -> f { ty = hint f.ty prop.value }
+                _ -> f { ty = TInfer }
+              fields = A.filter (not <<< inferred <<< _.ty) (map context fs)
+          in if A.null fields then TInfer else TObject fields
+        _ -> TInfer
+      hint _ _ = TInfer
       defer i arg = case arg, A.index params i of
         Template _ _, Just p | TNamed _ n [] <- p.ty, Just v <- A.find (\item -> item.name == n) names
           , v.modifier == "const" || Interpolation.stringConstraint defs v.constraint ->
               Just (evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" [])))
-        _, Just p | literal arg && constParam p ->
+        _, Just p | literal arg && constParam p.ty ->
           let candidate = evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" []))
               bound = case p.ty of
                 TNamed _ name [] -> fromMaybe TInfer (map _.constraint (A.find (\n -> n.name == name) names))
                 _ -> TInfer
           in Just (if assignable defs candidate.ty bound then candidate else evaluate TInfer arg)
+        ObjectLit _ _, Just p -> Just (evaluate (hint p.ty arg) arg)
         Arrow _ _ _ _ _ _, _ | callable (expectedAt Map.empty params i) -> Nothing
         _, _ -> Just (evaluate TInfer arg)
       callable t = case resolve defs t of
@@ -210,7 +278,7 @@ inferArguments defs evaluate names params args =
       collect p result candidatesSoFar = case result of
         Just r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty candidatesSoFar
         Nothing -> candidatesSoFar
-      candidates = combine defs (foldl (\m step -> step m) initial (A.zipWith collect params early))
+      candidates = combine defs (foldl (\m step -> step m) initial (A.zipWith collect (inferenceParams params (A.length args)) early))
       lookup name = fromMaybe TInfer (map widen (Map.lookup name candidates))
       table = instantiate names (map (lookup <<< _.name) names)
       -- A type parameter with no input evidence gives the callback a
@@ -652,12 +720,29 @@ fromEntries defs evaluate variable param result explicit arg =
 
 applyCall :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Array Expr -> Typed
 applyCall defs evaluate at fn explicit source args =
-  let typeIssues = A.concatMap (typeErrors defs <<< _.ty) explicit
+  let tupleChoice (TTuple _ _) = true
+      tupleChoice _ = false
+      typeIssues = A.concatMap (typeErrors defs <<< _.ty) explicit
       noSignature errors =
         { ty: TAny
         , errors: typeIssues <> errors <> A.concatMap (\arg -> (evaluate TInfer arg).errors) args
         }
   in case resolve defs fn of
+    -- A tuple-rest union describes a choice of argument lists. This is
+    -- how Iterator.next permits omission without accepting undefined.
+    TFunction [] [p] result
+      | p.rest, TUnion choices <- p.ty, A.all tupleChoice choices, A.null explicit ->
+          let selected = A.filter (\t -> case t of
+                TTuple _ slots -> A.length slots == A.length args
+                _ -> false) choices
+              target i = case selected of
+                [TTuple _ slots] -> fromMaybe TInfer (map slotType (A.index slots i))
+                _ -> TInfer
+              typed = A.mapWithIndex (\i arg -> evaluate (target i) arg) args
+              errors = A.concatMap _.errors typed
+              actual = TTuple false (map _.ty typed)
+              pos = fromMaybe at (map first (A.head args))
+          in { ty: result, errors: if A.null errors then mismatch defs Argument pos actual p.ty else errors }
     TFunction [variable] [p] result
       | Library.isEnumeration p, [arg] <- args, not (isSpread arg), A.length explicit <= 1 ->
           let selected = enumerationCall defs evaluate variable p result (A.head explicit) arg
@@ -677,7 +762,7 @@ applyCall defs evaluate at fn explicit source args =
           typeArgs = if wrong || A.null explicit then [] else argumentErrors defs names explicit
           inferTypes = if generic then inferArguments defs evaluate names params args else []
           candidates = if generic then
-              combine defs (foldl (\m step -> step m) initial (A.zipWith (\p r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty) params inferTypes))
+              combine defs (foldl (\m step -> step m) initial (A.zipWith (\p r -> inferFrom defs names (fromMaybe p.ty (Library.restType p)) r.ty) (inferenceParams params (A.length args)) inferTypes))
             else instantiate names (map _.ty explicit)
           widenCandidate = case result of
             TNamed _ name [] -> not (A.any (\p -> p.name == name) names) || A.length params > 1

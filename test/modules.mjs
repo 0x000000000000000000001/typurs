@@ -101,6 +101,54 @@ try {
   check('use.mts', /TS1361/);
   put('use.mts', 'import type * as lib from "./config.mjs"; const n: ReturnType<typeof lib.get> = "wrong";');
   check('use.mts', /TS2322/);
+  // Interfaces remain open across module boundaries. A closed type with
+  // the same named fields can instead supply an implicit string index.
+  put('shape.mts', 'export interface Open<T> { a:T } export type Alias<T> = Open<T>; export type Closed = {a:number};');
+  put('dictionary.mts', 'import type {Closed} from "./shape.mjs"; declare const value: Closed; const dict: Record<string,number> = value;');
+  check('dictionary.mts');
+  for (const name of ['Open','Alias']) {
+    put('dictionary.mts', `import type {${name}} from "./shape.mjs"; declare const value: ${name}<number>; const dict: Record<string,number> = value;`);
+    check('dictionary.mts', /TS2322/);
+  }
+
+  // Circular imports do not imply circular value inference. Exercise
+  // both entry points and the declaration consumer, then execute the JS.
+  const even = 'import {odd} from "./odd.mjs"; export function even(n:number):boolean { return n ? odd(n-1) : true; }';
+  const odd = 'import {even} from "./even.mjs"; export function odd(n:number):boolean { return n ? even(n-1) : false; }';
+  put('even.mts', even);
+  put('odd.mts', odd);
+  for (const root of ['even.mts', 'odd.mts']) check(root);
+  run(cli, ['-d', '--sourceMap', '--outDir', 'build', 'even.mts']);
+  assert.deepEqual(JSON.parse(read('build/odd.mjs.map')).sources, ['../odd.mts']);
+  assert.equal((await import(pathToFileURL(join(cwd, 'build/even.mjs')))).even(42), true);
+  put('parity.mts', 'import {odd} from "./build/odd.mjs"; const result: boolean = odd(5);');
+  check('parity.mts');
+  put('odd.mts', odd.replace('even(n-1)', 'even("bad")'));
+  for (const root of ['even.mts', 'odd.mts']) check(root, /TS2345/);
+  put('odd.mts', odd.replace('even}', 'missing as even}'));
+  check('even.mts', /TS2305/);
+  put('even.mts', even.replace(':boolean', ''));
+  put('odd.mts', odd.replace(':boolean', ''));
+  check('even.mts', /TS7023/);
+  put('start.mts', 'import {mid} from "./mid.mjs"; export const seed=1; export const result=mid;');
+  put('mid.mts', 'import {end} from "./end.mjs"; export const mid=end;');
+  put('end.mts', 'import {seed,result} from "./start.mjs"; export const end=seed; const bad:string=result;');
+  for (const root of ['start.mts', 'mid.mts', 'end.mts']) check(root, /TS2322/);
+  put('start.mts', 'export const start=2; import {start as local} from "./start.mjs"; const bad: string=local;');
+  check('start.mts', /TS2322/);
+  put('x.mts', 'import {y as other} from "./y.mjs"; export const x=other;');
+  put('y.mts', 'import {x} from "./x.mjs"; export const y=x;');
+  check('x.mts', /TS7022/);
+  put('x.mts', 'export {x} from "./y.mjs";');
+  put('y.mts', 'export {x} from "./x.mjs";');
+  check('x.mts', /TS2303/);
+  if (reference) {
+    for (const name of ['even.mts','x.mts']) {
+      const positions = bin => [...run(bin, [...opts, '--noEmit', name], /TS/).matchAll(/(\w+\.mts\(\d+,\d+\): error TS\d+)/g)].map(m => m[1]).sort();
+      assert.deepEqual(positions(cli), positions(reference));
+    }
+  }
+
   // Declaration cycles have no initialization order. Follow each edge
   // twice so that a dropped or incorrectly qualified alias is observable.
   put('left.d.mts', [

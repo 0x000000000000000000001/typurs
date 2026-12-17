@@ -583,5 +583,13 @@ paramsIn inClass expression c =
         after = parsed.rest
         optional = token after == "?"
         ann = annotation (eat "?" after)
-        rest = if token ann.rest == "=" then unsupported "default parameters" ann.rest else ann.rest
-    in done { at: index p, name, ty: ann.node, optional, rest: variadic, pattern } (erase after rest)
+        rest = erase after ann.rest
+        base = { at: index p, name, ty: ann.node, optional, rest: variadic, pattern }
+    in if token rest /= "=" then done base rest else
+         let value = expression (next rest)
+             checked
+               | optional = issueAt (index p) 1015 "Parameter cannot have question mark and initializer." value.rest
+               | variadic = issueAt (index id) 1048 "A rest parameter cannot have an initializer." value.rest
+               | otherwise = value.rest
+             binding = Binary (index rest) "=" parsed.node value.node
+         in done (base { optional = not variadic, pattern = Just binding }) checked

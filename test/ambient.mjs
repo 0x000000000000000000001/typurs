@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +85,23 @@ draw({x: false});
 const secret: Point = { x: 2 };`);
   for (const files of [['models.d.ts','imports.mts'],['imports.mts','models.d.ts']]) verify(files, [2322, 2304]);
 
+  // Emission must use bindings from the final environment and edits from
+  // the original parse, even when the global declaration is a later root.
+  put('late.d.ts', 'interface Label { value: string }');
+  put('label.mts', 'const item: Label = {value: "ok"}; export const output = item.value;');
+  const snapshots = [];
+  for (const files of [['late.d.ts','label.mts'],['label.mts','late.d.ts']]) {
+    verify(files, [], ['--skipLibCheck']);
+    const dir = 'emit' + snapshots.length;
+    const run = spawnSync(cli, ['--module', 'nodenext', '--sourceMap', '--declaration',
+      '--skipLibCheck', '--outDir', dir, ...files], {cwd, encoding: 'utf8'});
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const read = ext => readFileSync(join(cwd, dir, 'label.' + ext), 'utf8');
+    assert.match(read('d.mts'), /output: string/);
+    assert.doesNotMatch(read('mjs'), /Label/);
+    snapshots.push(['d.mts','mjs','mjs.map'].map(read));
+  }
+  assert.deepEqual(...snapshots);
   // Type declarations reopened by a different file have to retain their
   // original generic parameters, including under skipLibCheck.
   put('base.d.ts', `declare namespace Env {

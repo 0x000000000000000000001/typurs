@@ -65,7 +65,12 @@ try {
   compare('transpile', roots, 17, { flags: ['--noCheck'] });
   write('src/r1.ts', 'import "./r15.js";');
   write('src/r15.ts', 'import "./r1.js";');
-  compare('cycle', roots, /TS90003/, { retry: true });
+  compare('bare-cycle', roots, 17);
+  write('src/r1.ts', 'import {g} from "./r15.js"; export function f(x: number): number { return g(x); }');
+  write('src/r15.ts', 'import {f} from "./r1.js"; export function g(x: number): number { return x ? f(x-1) : 0; }');
+  compare('value-cycle', roots, 34, { flags: ['--declaration'], retry: true });
+  write('src/r1.ts', 'import {g} from "./r15.js"; export function f(x: number): number { return g("bad"); }');
+  compare('cycle-errors', roots, /TS2345/, { retry: true });
 
   // The graph exceeds the speculative batch limit even with four jobs.
   for (let i = 0; i < 16; i++) {
