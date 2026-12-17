@@ -1,0 +1,13 @@
+type Nested = [1, [2, Nested[1][0]]];
+type Parenthesized = [1, ( [2, Parenthesized[1][0]] )];
+type Labeled = [a: 1, b: readonly [x: 2, y: Labeled[1][0]]];
+type Both = [[1, Both[0][0]], [2, Both[1][0]]];
+type Deeper = [1, [[3, Deeper[1][0][0]]]];
+type Wrapped = Array<[Wrapped[0][0]]>;
+type ArrayCycle = [1, (ArrayCycle[1][0] | string)[]];
+type Mapped = Readonly<[string, Mapped[0]]>;
+type Mixed = number | [Mixed[0]];
+type OutOfRange = [0, [1, OutOfRange[1][3]]];
+type Lazy = [0, [1, Lazy[0]]];
+type ObjectMember = [1, { value: ObjectMember[0] }];
+type Recursive = [1, Recursive[]];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,6 +112,17 @@ try {
     'import "#hidden";',
   ].join('\n'));
   put('src/directory/index.ts', 'export const a = 1;');
+  // Relative imports in a linked declaration are resolved beside the link.
+  put('node_modules/linked/package.json', { type: 'module', types: './index.d.mts' });
+  put('node_modules/linked/index.d.mts', 'export { linked } from "./nested/../entry.mjs";');
+  mkdirSync(path('node_modules/linked/nested'));
+  put('real/entry.d.mts', 'export { linked } from "./neighbor.mjs";');
+  symlinkSync('../../real/entry.d.mts', path('node_modules/linked/entry.d.mts'));
+  put('node_modules/linked/neighbor.d.mts', 'export declare const linked: 12;');
+  put('real/neighbor.d.mts', 'export declare const linked: 99;');
+  put('link.mts', 'import { linked } from "linked";\nconst correct: 12 = linked;\nconst wrong: 99 = linked;');
+  assert.match(check(file('link.mts'), [2322]), /link\.mts\(3,7\)/);
+
   for (const mode of ['node16', 'nodenext']) {
     const errors = check(file('src/check.ts', mode), [2835, 2835, 2835, 2834, 2834, 2307, 5097, 2882]);
     assert.match(errors, /left\.js/);
@@ -184,6 +195,34 @@ const fail: boolean = box.value;
   check(['-p', '.', '--skipLibCheck', 'false'], [2304, 2322, 2322, 2322, 2322]);
   put('src/syntax.ts', '@decorate class Example {}');
   assert.match(run(cli, [...file('src/syntax.ts'), '--noEmit', '--experimentalDecorators'], [90001]).output, /decorators/);
+  // Relative imports through a symlink retain the lexical directory.
+  // Importing the package itself by its bare name resolves the real entry.
+  put('node_modules/through/package.json', { types: 'index.d.ts', type: 'module' });
+  put('node_modules/through/index.d.ts', 'export { id } from "./walk/entry.js";');
+  put('node_modules/through/target.d.ts', 'export declare const id: 12;');
+  put('physical/inner/package.json', { types: 'entry.d.ts' });
+  put('physical/inner/entry.d.ts', 'export { id } from "../target";');
+  put('physical/target.d.ts', 'export declare const id: 99;');
+  symlinkSync('../../physical/inner', path('node_modules/through/walk'), 'dir');
+  symlinkSync('../physical/inner', path('node_modules/direct'), 'dir');
+  put('through.ts', 'import { id } from "through"; const correct: 12 = id;');
+  put('direct.ts', 'import { id } from "direct"; const correct: 99 = id;');
+  check(file('through.ts', 'esnext'));
+  check(file('direct.ts', 'esnext'));
+  put('through.ts', 'import { id } from "through"; const wrong: 99 = id;');
+  check(file('through.ts', 'esnext'), [2322]);
+  put('physical/inner/package.json', { type: 'commonjs' });
+  put('physical/inner/entry.d.ts', '/// <reference types="select" />\nexport declare const id: typeof selected;');
+  put('node_modules/@types/select/package.json', { exports: { '.': { import: './esm.d.ts', require: './cjs.d.ts' } } });
+  put('node_modules/@types/select/esm.d.ts', 'declare const selected: 12;');
+  put('node_modules/@types/select/cjs.d.ts', 'declare const selected: 99;');
+  put('mode.mts', 'import { id } from "through"; const correct: 99 = selected;');
+  put('linked-mode.json', { compilerOptions: { module: 'nodenext', types: [], strict: true }, files: ['mode.mts'] });
+  check(['--project', 'linked-mode.json']);
+  rmSync(path('physical/inner/package.json'));
+  put('physical/package.json', { type: 'commonjs' });
+  put('mode.mts', 'import { id } from "through"; const correct: 12 = selected;');
+  check(['--project', 'linked-mode.json']);
   console.log('Node16/NodeNext package scopes, resolution, ESM emit and declaration diagnostics passed');
 } finally {
   rmSync(cwd, { recursive: true, force: true });

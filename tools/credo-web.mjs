@@ -120,11 +120,25 @@ function fingerprints() {
 // Separate from wall-clock measurements. On macOS, time -l reports the
 // child process's maximum resident set size in bytes. Use fresh output
 // directories and validate each run against the corresponding warm-up.
-function measureMemory(scratch, initial, outputHashes) {
+async function measureMemory(scratch, initial, outputHashes, expectedResults) {
   const prior = process.argv[3] && resolve(process.argv[3]);
   const paths = { typurs: pair.typurs.path, tsc: pair.tsc.path };
   if (prior) paths.previous = prior;
   const previous = prior && sha256(readFileSync(prior));
+  // A change in the declaration printer can change the bytes without
+  // changing this API. Check the prior binary with the same consumers and
+  // runtime cases before using its own output digest for the memory runs.
+  let previousOutputHash;
+  if (prior) {
+    const dir = join(scratch, 'prior-warmup');
+    const args = [...flags, '--outDir', dir, files[0]];
+    const { result } = check({ path: prior, args }, credo, files[1]);
+    assert.deepEqual(result, clean);
+    assert.deepEqual(readdirSync(dir).sort(), outputs);
+    previousOutputHash = hashFiles(dir, outputs);
+    consume(dir);
+    assert.deepEqual(await exercise(dir), expectedResults);
+  }
   const names = Object.keys(paths);
   const bytes = Object.fromEntries(names.map(name => [name, []]));
   for (let i = 0; i < 6; ++i) {
@@ -138,14 +152,14 @@ function measureMemory(scratch, initial, outputHashes) {
       assert.ok(match, proc.stderr);
       bytes[name].push(Number(match[1]));
       assert.deepEqual(readdirSync(dir).sort(), outputs);
-      const expected = name === 'previous' ? outputHashes.typurs : outputHashes[name];
+      const expected = name === 'previous' ? previousOutputHash : outputHashes[name];
       assert.equal(hashFiles(dir, outputs), expected);
     }
     names.reverse();
   }
   assert.deepEqual(fingerprints(), initial);
   if (prior) assert.equal(previous, sha256(readFileSync(prior)));
-  return { revision, ...initial, previous, flags, files, outputs, outputHashes,
+  return { revision, ...initial, previous, previousOutputHash, flags, files, outputs, outputHashes,
     host: [process.platform, release(), process.arch, cpus()[0]?.model],
     tool: '/usr/bin/time -l', peakResidentBytes: bytes };
 }
@@ -180,7 +194,7 @@ try {
     if (!round) assert.equal(results.typurs, results.tsc);
   }
   if (memory) {
-    console.log(JSON.stringify(measureMemory(scratch, initial, outputHashes), null, 2));
+    console.log(JSON.stringify(await measureMemory(scratch, initial, outputHashes, results.tsc), null, 2));
   } else if (rounds) {
     assert.deepEqual(fingerprints(), initial);
     console.log(JSON.stringify({

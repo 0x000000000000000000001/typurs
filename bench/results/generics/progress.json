@@ -1,0 +1,49 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "69b416f11fcb043220e8c4ddd6bbcda9155fe1c3cc471906a98b005a644bfb3d"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "b440474b083bb1acd4976e4c221f5f2f13cdc13041f350a44a98167e354f2b10"
+  },
+  "gained": 25,
+  "lost": 0,
+  "transitions": {
+    "falseReject -> agreement": 17,
+    "differentDiagnostics -> agreement": 8
+  },
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {},
+  "emission": {
+    "fixed": [
+      "compiler/arrowFunctionWithObjectLiteralBody5.ts",
+      "compiler/arrowFunctionWithObjectLiteralBody6.ts",
+      "compiler/castParentheses.ts",
+      "compiler/classVarianceCircularity.ts",
+      "compiler/cloduleWithRecursiveReference.ts",
+      "compiler/collisionCodeGenModuleWithEnumMemberConflict.ts",
+      "compiler/collisionCodeGenModuleWithMemberInterfaceConflict.ts",
+      "compiler/collisionCodeGenModuleWithModuleChildren.ts",
+      "compiler/comparisonOfPartialDeepAndIndexedAccessTerminatesWithoutError.ts",
+      "compiler/indirectGlobalSymbolPartOfObjectType.ts",
+      "compiler/mergedModuleDeclarationCodeGen5.ts",
+      "compiler/recursiveCloduleReference.ts",
+      "compiler/superAccessCastedCall.ts",
+      "compiler/unaryPlus.ts",
+      "compiler/unionExcessPropsWithPartialMember.ts",
+      "conformance/controlFlow/controlFlowForInStatement2.ts",
+      "conformance/expressions/superCalls/superCalls.ts",
+      "conformance/expressions/typeGuards/typeGuardsInFunctionAndModuleBlock.ts",
+      "conformance/types/literal/stringLiteralsAssertionsInEqualityComparisons01.ts",
+      "conformance/types/stringLiteral/stringLiteralCheckedInIf01.ts"
+    ],
+    "regressions": [],
+    "newDifferences": [],
+    "noLongerEmitted": [],
+    "changed": []
+  }
+}

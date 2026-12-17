@@ -1,0 +1,148 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "bc26585871b7ee0fda537b656bdb2d27076c44c53c30d70aba234dc630d57350"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+  },
+  "gained": 458,
+  "lost": 0,
+  "transitions": {
+    "falseReject -> agreement": 190,
+    "differentDiagnostics -> agreement": 267,
+    "falseAccept -> agreement": 1
+  },
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {
+    "compiler/circularlyReferentialInterfaceAccessNoCrash.ts": [
+      "case.ts(11,19) TS4110",
+      "case.ts(2,12) TS4109",
+      "case.ts(9,16) TS4110"
+    ],
+    "compiler/coAndContraVariantInferences5.ts": [
+      "case.ts(13,9) TS2322"
+    ],
+    "compiler/conditionalDoesntLeakUninstantiatedTypeParameter.ts": [
+      "case.ts(8,7) TS2322"
+    ],
+    "compiler/controlFlowForFunctionLike1.ts": [
+      "case.ts(13,12) TS2345",
+      "case.ts(34,10) TS2345"
+    ],
+    "compiler/emptyThenWarning.ts": [
+      "case.ts(2,6) TS1313",
+      "case.ts(5,19) TS1313"
+    ],
+    "compiler/evolvingArrayResolvedAssert.ts": [
+      "case.ts(4,5) TS7034",
+      "case.ts(5,15) TS7005",
+      "case.ts(6,9) TS7005"
+    ],
+    "compiler/excessivelyLargeTupleSpread.ts": [
+      "case.ts(23,12) TS2799",
+      "case.ts(39,13) TS2800",
+      "case.ts(7,10) TS2799"
+    ],
+    "compiler/genericArrayExtenstions.ts": [
+      "case.ts(2,22) TS2420"
+    ],
+    "compiler/indexedAccessRelation.ts": [
+      "case.ts(17,25) TS2322"
+    ],
+    "compiler/inferentiallyTypingAnEmptyArray.ts": [
+      "case.ts(18,9) TS2339"
+    ],
+    "compiler/infiniteRecursionDestructuringLoop.ts": [
+      "case.ts(13,17) TS7022",
+      "case.ts(13,27) TS7022",
+      "case.ts(29,17) TS7022",
+      "case.ts(29,27) TS7022"
+    ],
+    "compiler/mappedTypeAsStringTemplate.ts": [
+      "case.ts(8,5) TS2741"
+    ],
+    "compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts": [
+      "case.ts(5,5) TS7034",
+      "case.ts(9,5) TS7005"
+    ],
+    "compiler/nestedRecursiveArraysOrObjectsError01.ts": [
+      "case.ts(11,9) TS2353"
+    ],
+    "compiler/relationComplexityError.ts": [
+      "case.ts(16,5) TS2859",
+      "case.ts(16,5) TS2859"
+    ],
+    "compiler/reverseMappedTypeContextualTypeNotCircular.ts": [
+      "case.ts(11,3) TS2322"
+    ],
+    "compiler/templateLiteralTypeTooComplex.ts": [
+      "case.ts(5,10) TS2590"
+    ],
+    "compiler/typeAliasDeclareKeywordNewlines.ts": [
+      "case.ts(7,1) TS1142"
+    ],
+    "compiler/unionSubtypeReductionErrors.ts": [
+      "case.ts(5009,9) TS2590"
+    ],
+    "conformance/es2019/globalThisGlobalExportAsGlobal.ts": [
+      "case.ts(4,14) TS2661",
+      "case.ts(4,5) TS2666"
+    ],
+    "conformance/es6/for-ofStatements/for-of22.ts": [
+      "case.ts(15,1) TS2454"
+    ],
+    "conformance/es6/for-ofStatements/for-of30.ts": [
+      "case.ts(17,15) TS2767"
+    ],
+    "conformance/es6/for-ofStatements/for-of8.ts": [
+      "case.ts(2,1) TS2454"
+    ],
+    "conformance/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithIdenticalPrimitiveType.ts": [
+      "case.ts(16,11) TS18050",
+      "case.ts(16,18) TS18050",
+      "case.ts(17,11) TS18050",
+      "case.ts(17,23) TS18050",
+      "case.ts(25,11) TS18050",
+      "case.ts(25,18) TS18050",
+      "case.ts(26,11) TS18050",
+      "case.ts(26,23) TS18050",
+      "case.ts(34,11) TS18050",
+      "case.ts(34,19) TS18050",
+      "case.ts(35,11) TS18050",
+      "case.ts(35,24) TS18050",
+      "case.ts(43,11) TS18050",
+      "case.ts(43,19) TS18050",
+      "case.ts(44,11) TS18050",
+      "case.ts(44,24) TS18050"
+    ],
+    "conformance/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts": [
+      "case.ts(45,25) TS2339"
+    ],
+    "conformance/expressions/unaryOperators/incrementOperator/incrementOperatorWithEnumType.ts": [
+      "case.ts(11,9) TS2540",
+      "case.ts(13,7) TS2540",
+      "case.ts(7,31) TS2540",
+      "case.ts(8,29) TS2540"
+    ],
+    "conformance/parser/ecmascript5/ErrorRecovery/VariableLists/parserErrorRecovery_VariableList1.ts": [
+      "case.ts(2,6) TS1009",
+      "case.ts(3,1) TS1108"
+    ],
+    "conformance/parser/ecmascript5/ErrorRecovery/VariableLists/parserInvalidIdentifiersInVariableStatements1.ts": [
+      "case.ts(2,5) TS1389",
+      "case.ts(4,10) TS1005",
+      "case.ts(4,5) TS1389"
+    ],
+    "conformance/scanner/ecmascript5/scannerS7.8.4_A7.1_T4.ts": [
+      "case.ts(14,7) TS1125"
+    ],
+    "conformance/types/spread/objectSpreadIndexSignature.ts": [
+      "case.ts(8,1) TS7053"
+    ]
+  }
+}

@@ -1,0 +1,145 @@
+{
+  "scope": "Synthetic --noEmit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "mapped properties",
+  "size": 2500,
+  "modules": 0,
+  "file": "fields.ts",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "69b416f11fcb043220e8c4ddd6bbcda9155fe1c3cc471906a98b005a644bfb3d"
+  },
+  "minimal": {
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 107865,
+    "sha256": "ba99010695a946151763ee571657dcee256ab28ad6028bb2efeb81f920e11420",
+    "negativeDiagnostic": "fields.ts(5017,7) TS2322",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--ignoreConfig",
+        "--pretty",
+        "false",
+        "--strict",
+        "--skipLibCheck",
+        "--module",
+        "esnext",
+        "--target",
+        "esnext",
+        "--moduleDetection",
+        "legacy",
+        "--noLib"
+      ],
+      "medianMs": 11.0524375,
+      "minMs": 10.608,
+      "maxMs": 11.33,
+      "samplesMs": [
+        10.992334,
+        10.963792,
+        11.250166,
+        11.109333,
+        11.209542,
+        10.608,
+        11.33,
+        10.995542,
+        11.289084,
+        10.839041
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy"
+      ],
+      "medianMs": 8.7346665,
+      "minMs": 8.204458,
+      "maxMs": 8.955708,
+      "samplesMs": [
+        8.518542,
+        8.893333,
+        8.204458,
+        8.855209,
+        8.571375,
+        8.8775,
+        8.335833,
+        8.955708,
+        8.625083,
+        8.84425
+      ]
+    }
+  },
+  "defaultLib": {
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 107637,
+    "sha256": "a62852024375e2411421026c800ee72cb662ddbb1f97d9698892cd4c32a66fdd",
+    "negativeDiagnostic": "fields.ts(5007,7) TS2322",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--ignoreConfig",
+        "--pretty",
+        "false",
+        "--strict",
+        "--skipLibCheck",
+        "--module",
+        "esnext",
+        "--target",
+        "esnext",
+        "--moduleDetection",
+        "force"
+      ],
+      "medianMs": 24.845458,
+      "minMs": 24.356375,
+      "maxMs": 25.314625,
+      "samplesMs": [
+        24.620125,
+        24.855,
+        24.972708,
+        24.814625,
+        24.356375,
+        24.835916,
+        25.314625,
+        24.54675,
+        24.885083,
+        24.900667
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force"
+      ],
+      "medianMs": 8.843375,
+      "minMs": 8.315333,
+      "maxMs": 9.384,
+      "samplesMs": [
+        8.315333,
+        9.283834,
+        8.525083,
+        9.384,
+        8.618417,
+        9.059125,
+        8.518125,
+        9.227833,
+        8.627625,
+        9.202042
+      ]
+    }
+  }
+}

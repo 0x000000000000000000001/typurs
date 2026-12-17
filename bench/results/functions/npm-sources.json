@@ -1,0 +1,327 @@
+{
+  "scope": "Strict check and JS plus declaration emit per npm package. Fresh processes, minimal libraries.",
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6398d4b6b074b9f6c055f80f81ff41a6348d64fcd153e528af7241cc840416e9"
+  },
+  "rounds": 10,
+  "warmupRounds": 1,
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "packages": [
+    {
+      "name": "compare-versions",
+      "version": "6.1.1",
+      "files": [
+        "src/compare.ts",
+        "src/compareVersions.ts",
+        "src/index.ts",
+        "src/satisfies.ts",
+        "src/utils.ts",
+        "src/validate.ts",
+        "runtime.d.ts"
+      ],
+      "inputSha256": "de3f4d541d9774c7cf7eb96c6b1df162b6961d12a524b3342a4a9b3a374a2b80",
+      "sourceSha256": "0b6e4959dee14b2a54e8362f6e412b6f3fdde61d659c0cd76bf2fe46dc6612c1",
+      "outputs": [
+        "compare.d.ts",
+        "compare.js",
+        "compareVersions.d.ts",
+        "compareVersions.js",
+        "index.d.ts",
+        "index.js",
+        "satisfies.d.ts",
+        "satisfies.js",
+        "utils.d.ts",
+        "utils.js",
+        "validate.d.ts",
+        "validate.js"
+      ],
+      "outputHashes": {
+        "tsc": "19fbbf6eae6bf6e698de1e40170633153dde5114acaae9b3433fe6f8a921d952",
+        "typurs": "4c59756f093ee20e3c2e2ef6e42ecbef2212e01be8807d73611a1df30b172ae1"
+      },
+      "normalizedJsSha256": "ff162ca051ee895d355d2290940971104cb62b1fdd41e05e10185bace9ac9e32",
+      "controls": [
+        "invalid.ts(2,19) TS2345",
+        "invalid.ts(3,7) TS2322",
+        "invalid.ts(4,7) TS2322",
+        "invalid.ts(5,7) TS2322"
+      ],
+      "globalsSha256": "b2c0e6af1bc111151866fc81e30ac01d829620ca67f7ba9fac81537717451736",
+      "consumerSha256": "36a02bdcea85183a8baad4475f4f7d750a358279a8c576698d01dbe2952d1997",
+      "tsc": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "tsc",
+          "--skipLibCheck",
+          "--noLib",
+          "runtime.d.ts",
+          "src/index.ts"
+        ],
+        "medianMs": 10.3041245,
+        "minMs": 9.3315,
+        "maxMs": 10.815292,
+        "samplesMs": [
+          10.016542,
+          9.3315,
+          9.621792,
+          10.272541,
+          10.469,
+          10.618833,
+          10.770459,
+          10.815292,
+          10.335708,
+          9.719458
+        ]
+      },
+      "typurs": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "typurs",
+          "--skipLibCheck",
+          "runtime.d.ts",
+          "src/index.ts"
+        ],
+        "medianMs": 8.846084000000001,
+        "minMs": 8.231417,
+        "maxMs": 17.388709,
+        "samplesMs": [
+          8.914583,
+          9.201625,
+          8.545083,
+          17.388709,
+          8.822584,
+          9.602041,
+          8.509,
+          8.869584,
+          8.231417,
+          8.653416
+        ]
+      }
+    },
+    {
+      "name": "@stablelib/int",
+      "version": "2.0.1",
+      "files": [
+        "int.ts",
+        "runtime.d.ts"
+      ],
+      "inputSha256": "58541d9a913e308dbc05693163251b2d624dbb46565f1fc283a31837f419901a",
+      "sourceSha256": "ca2aef353d01ec3fd2ccf0c49b7eecfa524aeda47027d17d8318f6767c25262b",
+      "outputs": [
+        "int.d.ts",
+        "int.js"
+      ],
+      "outputHashes": {
+        "tsc": "5aff46fe5682bac1f31e146b233bfa05140f66a1cbba1abace015f67220f2f61",
+        "typurs": "2330e85938945df0b00796c0274b13d1fc092505d15d464aaf3146a2f74eac72"
+      },
+      "normalizedJsSha256": "295e6b15678816f2a936798e5cc3f74bc2233ed0fc915dd3f0b3fd93eff3200b",
+      "controls": [
+        "invalid.ts(2,5) TS2345",
+        "invalid.ts(3,7) TS2322",
+        "invalid.ts(4,7) TS2322"
+      ],
+      "globalsSha256": "b2c0e6af1bc111151866fc81e30ac01d829620ca67f7ba9fac81537717451736",
+      "consumerSha256": "0de3cff0de49c51972b695d62cd1469c6c488b5640482376c41102bfc73a8f1d",
+      "tsc": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "tsc",
+          "--skipLibCheck",
+          "--noLib",
+          "runtime.d.ts",
+          "int.ts"
+        ],
+        "medianMs": 8.3574165,
+        "minMs": 7.957458,
+        "maxMs": 8.861667,
+        "samplesMs": [
+          8.455125,
+          8.861667,
+          8.10275,
+          8.187834,
+          7.994916,
+          8.347666,
+          8.419459,
+          8.367167,
+          8.412667,
+          7.957458
+        ]
+      },
+      "typurs": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "typurs",
+          "--skipLibCheck",
+          "runtime.d.ts",
+          "int.ts"
+        ],
+        "medianMs": 5.0911665,
+        "minMs": 4.526875,
+        "maxMs": 5.456,
+        "samplesMs": [
+          4.910167,
+          5.456,
+          4.526875,
+          5.141792,
+          4.791416,
+          5.048833,
+          4.978542,
+          5.269541,
+          5.334458,
+          5.1335
+        ]
+      }
+    },
+    {
+      "name": "@stablelib/binary",
+      "version": "2.0.1",
+      "files": [
+        "binary.ts",
+        "runtime.d.ts",
+        "node_modules/@stablelib/int/lib/int.d.ts",
+        "node_modules/@stablelib/int/package.json"
+      ],
+      "inputSha256": "ff7bdbe9e7375173547e11168d1d1deeece3a6e56d950c069a0c8afb94c1e2b2",
+      "sourceSha256": "0d0fd98820a9701f669388aee6438d7eb8a8dfe736cf02fda051ae08d11254c2",
+      "outputs": [
+        "binary.d.ts",
+        "binary.js"
+      ],
+      "outputHashes": {
+        "tsc": "4a877e2ac008f94d58450003fed8d26dc08c112ba560eff0f20831c5646c1c2a",
+        "typurs": "de618d524a43d51a88226a13fc2ec31377aa286f16490404ec763f6608d0cdbe"
+      },
+      "normalizedJsSha256": "676663be9933c475ff44f885ece8f2e8d437f3e9579e7073702553e6f573473d",
+      "controls": [
+        "invalid.ts(2,13) TS2345",
+        "invalid.ts(3,7) TS2322",
+        "invalid.ts(4,33) TS2345"
+      ],
+      "globalsSha256": "b2c0e6af1bc111151866fc81e30ac01d829620ca67f7ba9fac81537717451736",
+      "consumerSha256": "5ce02d031ecb05056a8d4cda7c8a0e5c0f3c158626a96e0b732058a037fa8a2a",
+      "tsc": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "tsc",
+          "--skipLibCheck",
+          "--noLib",
+          "runtime.d.ts",
+          "binary.ts"
+        ],
+        "medianMs": 10.183166499999999,
+        "minMs": 9.205583,
+        "maxMs": 10.694083,
+        "samplesMs": [
+          9.721458,
+          9.205583,
+          10.207208,
+          9.715833,
+          10.159125,
+          9.573792,
+          10.519458,
+          10.694083,
+          10.601666,
+          10.379417
+        ]
+      },
+      "typurs": {
+        "args": [
+          "--ignoreConfig",
+          "--strict",
+          "--pretty",
+          "false",
+          "--target",
+          "es2022",
+          "--module",
+          "esnext",
+          "--declaration",
+          "--noEmitOnError",
+          "--outDir",
+          "typurs",
+          "--skipLibCheck",
+          "runtime.d.ts",
+          "binary.ts"
+        ],
+        "medianMs": 11.3776045,
+        "minMs": 10.809958,
+        "maxMs": 12.921792,
+        "samplesMs": [
+          10.988125,
+          11.046917,
+          11.60425,
+          11.440792,
+          11.146209,
+          11.314417,
+          10.809958,
+          12.064167,
+          11.620292,
+          12.921792
+        ]
+      }
+    }
+  ]
+}

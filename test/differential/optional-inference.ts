@@ -1,0 +1,18 @@
+type Choices<T> = T[] | {key:T}[];
+type Color = "red" | "green";
+declare const options: Choices<Color>, opt2: Color[], opt3: {key:Color}[];
+declare const onChange: (x:Color | null)=>void;
+declare function use<T extends string>(props: {options?: Choices<T>, onChange:(arg:T)=>void}): T;
+declare function req<T extends string>(props: {options: Choices<T>, onChange:(arg:T)=>void}): T;
+declare function alt<T extends string>(props: {options: Choices<T>|undefined, onChange:(arg:T)=>void}): T;
+declare function arr<T extends string>(props: {options?: T[], onChange:(arg:T)=>void}): T;
+declare function naked<T extends string>(props:{options?: Choices<T>}):T;
+export const a = use({options, onChange});
+export const b = use({options:opt2, onChange});
+export const c = use({options:opt3, onChange});
+export const d = req({options, onChange});
+export const e = alt({options, onChange});
+export const f = arr({options:opt2, onChange});
+export const g = naked({options});
+export const h = naked({options:opt2});
+export const i = naked({options:opt3});

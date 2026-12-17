@@ -1,0 +1,41 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext module, normalized target, single-file sources",
+  "eligible": 4923,
+  "tested": 4923,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "b440474b083bb1acd4976e4c221f5f2f13cdc13041f350a44a98167e354f2b10"
+  },
+  "stats": {
+    "validMatch": 1493,
+    "errorMatch": 1916,
+    "falseAccept": 0,
+    "falseReject": 358,
+    "differentDiagnostics": 1156,
+    "failedRun": 0,
+    "failedReference": 0
+  },
+  "emission": {
+    "node": "v24.8.0",
+    "counts": {
+      "identical": 41,
+      "normalized": 1450,
+      "different": 2,
+      "unparsedReference": 0,
+      "invalidJs": 0,
+      "failedEmit": 0
+    },
+    "issues": [
+      {
+        "name": "compiler/commentOnAmbientVariable1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/castFunctionExpressionShouldBeParenthesized.ts",
+        "category": "different"
+      }
+    ]
+  }
+}

@@ -25,6 +25,43 @@ function verify(files, codes = [], flags = []) {
 }
 
 try {
+  // Each reopening chooses its own implicit exports. A class exported
+  // from a sibling block remains available through an assignment alias
+  // and a derived class, including after a method returning this.
+  const explicit = 'namespace Client { export { Client }; class Private {} }';
+  const implicit = 'namespace Client { class Sender { finish(): number } }';
+  const transport = parts => put('transport.d.ts', `declare module "transport" {
+    class Client {}
+    ${parts.join('\n')}
+  export = Client;
+}
+declare module "bus" {
+  import Transport = require("transport");
+  export = Transport;
+}
+declare module "network" {
+  import * as bus from "bus";
+  class Socket extends bus.Sender { write(value: string): void }
+}`);
+  const methods = `import * as net from "network";
+import * as bus from "bus";
+interface Handler extends net.Socket { status(code: number): this }
+declare const res: Handler;
+const a: number = res.status(200).finish();
+const b: number = res.finish();
+declare const sink: bus.Sender;
+const c: number = sink.finish();`;
+  for (const parts of [[explicit, implicit], [implicit, explicit]]) {
+    transport(parts);
+    put('methods.ts', methods);
+    verify(['transport.d.ts', 'methods.ts'], [], ['--skipLibCheck']);
+    put('methods.ts', methods + `
+declare const hidden: bus.Private;
+const fail: string = res.status(404).finish();
+res.status(500).invalid();`);
+    verify(['transport.d.ts', 'methods.ts'], [2694, 2322, 2339], ['--skipLibCheck']);
+  }
+
   put("node_modules/@types/runner/package.json", JSON.stringify({types: "./index.d.ts"}));
   put("packages/runner/package.json", JSON.stringify({types: "./index.d.ts"}));
   put('node_modules/@types/runner/index.d.ts', `/// <reference path="metadata.d.ts" />
@@ -71,6 +108,72 @@ const bad: number = "wrong";`);
   put('cycle.mts', '/// <reference path="first.d.ts" />\nconst sum: number = start + finish;');
   verify(['cycle.mts']);
 
+  // A bodyless declaration permits arbitrary runtime bindings. It has
+  // no named types, and export * cannot enumerate its unknown members.
+  put('shorthand.d.ts', `declare module "legacy"
+declare module "*.raw";
+declare module "legacy";`);
+  put('reexport.mts', `export { build as make, type Entry } from "legacy";
+export * as raw from "./input.raw";
+export * from "legacy";`);
+  put('shorthand-use.mts', `import legacy, { build, type Entry } from "legacy";
+import * as raw from "./input.raw";
+import { make, raw as file } from "./reexport.mjs";
+const value: typeof build = legacy(raw);
+make(file.open());
+const n: number = raw.convert(value);
+type Read = typeof import("legacy");`);
+  put('shorthand-errors.mts', `import type { Entry } from "legacy";
+import { build, make } from "./reexport.mjs";
+let x: Entry;
+let y: make.Unknown;
+type Missing = import("legacy").Unknown;
+Entry();`);
+  for (const files of [['shorthand.d.ts', 'shorthand-use.mts'], ['shorthand-use.mts', 'shorthand.d.ts']]) {
+    verify(files);
+    verify(files.map(s => s.replace('shorthand-use', 'shorthand-errors')), [2305, 2709, 2694, 2694, 1361]);
+  }
+
+  // The first ambient declaration determines whether the merged
+  // module is untyped. A real block, including {}, has a finite surface.
+  put('loose.d.ts', 'declare module "mode";');
+  put('checked.d.ts', 'declare module "mode" { export const id: number; }');
+  put('mode.mts', 'import { id, missing } from "mode"; const s: string = id; missing();');
+  verify(['loose.d.ts', 'checked.d.ts', 'mode.mts']);
+  verify(['mode.mts', 'checked.d.ts', 'loose.d.ts'], [2305, 2322]);
+
+  put('paths.d.ts', `declare module "*.view";
+declare module "app/*.view" { export interface Data { id: number } }
+declare module "app/theme.view" { export const title: string; }`);
+  put('paths.mts', `import unknown from "any.view";
+import { title } from "app/theme.view";
+import { id, type Data } from "app/a.view";
+import { id as hidden } from "app/b.view";
+declare module "app/a.view" { const id: number; interface Data { tag: string } }
+declare const data: Data;
+const valid: number = data.id + id;
+const text: string = data.tag + title;
+unknown();`);
+  verify(['paths.d.ts', 'paths.mts'], [2305]);
+  verify(['paths.mts', 'paths.d.ts'], [2305]);
+  put('bad-pattern.d.ts', 'declare module "bad**name";');
+  verify(['bad-pattern.d.ts'], [5061]);
+
+  // The consumer may precede the fragment that publishes its binding.
+  put('first-part.d.ts', 'declare module "pieces" { export const left: number; }');
+  put('last-part.d.ts', 'declare module "pieces" { export const right: number; }');
+  put('between.mts', 'import { left, right } from "pieces"; const n: number = left + right;');
+  verify(['first-part.d.ts', 'between.mts', 'last-part.d.ts']);
+  verify(['last-part.d.ts', 'between.mts', 'first-part.d.ts']);
+
+  put('stubs.ts', 'declare module "events-legacy"\ndeclare module "*.data";');
+  const stubs = spawnSync(cli, ['--module', 'esnext', '--moduleDetection', 'legacy', '-d',
+    '--outDir', 'published', 'stubs.ts'], { cwd, encoding: 'utf8' });
+  assert.equal(stubs.status, 0, stubs.stderr + stubs.stdout);
+  assert.doesNotMatch(readFileSync(join(cwd, 'published/stubs.js'), 'utf8'), /declare module/);
+  put('stub-user.mts', 'import send from "events-legacy"; import { tag } from "./a.data"; send(tag);');
+  verify(['published/stubs.d.ts', 'stub-user.mts']);
+
   put('models.d.ts', `declare module "model" { interface Point { x: number } }
 declare module "chart" {
   import { Point } from "model";
@@ -84,6 +187,85 @@ const text: string = draw({x: 2}) + title;
 draw({x: false});
 const secret: Point = { x: 2 };`);
   for (const files of [['models.d.ts','imports.mts'],['imports.mts','models.d.ts']]) verify(files, [2322, 2304]);
+
+  // Both the type and the value query must survive a private namespace
+  // import across ambient modules, in either root order.
+  put('unit.d.ts', `declare module "unit" {
+  export namespace Rates { type Unit = number; const base: number; }
+}
+declare module "bridge" {
+  import * as U from "unit";
+  export type Cost = U.Rates.Unit;
+  export type Base = typeof U.Rates.base;
+}`);
+  put('cost.mts', `import type {Cost, Base} from "bridge";
+const ok: Cost = 1;
+const wrong: Cost = "x";
+const bad: Base = "x";`);
+  for (const files of [['unit.d.ts','cost.mts'],['cost.mts','unit.d.ts']]) verify(files, [2322, 2322]);
+
+  // Private declarations in an importing ambient module cannot change
+  // which global interface the original generic refers to.
+  put('global.d.ts', 'interface Entry { data: number; }');
+  put('types.d.ts', `declare module "origin" {
+  export type Holder<T> = { child: Entry, tag:T }
+}
+declare module "reader" {
+  import { Holder } from "origin";
+  type Entry = { data: string; }
+  export type Result = Holder<boolean>;
+}`);
+  put('reader.mts', `import type { Result } from "reader";
+declare const actual: Result;
+const result: number = actual.child.data;
+const mismatch: string = actual.child.data;
+const valid: boolean = actual.tag;`);
+  verify(['global.d.ts', 'types.d.ts', 'reader.mts'], [2322]);
+
+  // An augmented library interface does not hide the global constructor.
+  put('augment.d.ts', 'interface String { version: string; }');
+  put('builtins.mts', 'const text: string = String(12);');
+  verify(['augment.d.ts', 'builtins.mts']);
+
+  // An imported type can shadow the interface name without changing
+  // the global constructor or its standard call signatures.
+  put('symbols.d.ts', 'export {}; declare global { interface SymbolConstructor { readonly token: symbol } }');
+  put('local.d.mts', 'export interface SymbolConstructor { privateKey: string }');
+  put('symbols.mts', `import type { SymbolConstructor } from "./local.mjs";
+declare const other: SymbolConstructor;
+const tag: symbol = Symbol.token;
+const known: symbol = Symbol.for("key");
+other.token;
+Symbol.privateKey;
+Symbol.for(false);`);
+  verify(['symbols.d.ts', 'symbols.mts'], [2339, 2339, 2345], ['--skipLibCheck']);
+  put('object-extensions.d.ts', 'export {}; declare global { interface ObjectConstructor { count: number } }');
+  put('objects.mts', 'const count: string = Object.count; Object.keys({});');
+  verify(['object-extensions.d.ts', 'objects.mts'], [2322]);
+
+  // A reopened namespace still contributes all of its members once the
+  // intermediate lexical lookup tables have been discarded.
+  put('data.d.mts', `declare namespace Hidden { type Unit = number; }
+export declare namespace Root.Inner {
+  interface Box<T> { value: T }
+  const enabled: boolean;
+}
+export declare namespace Root.Inner {
+  interface Box<T> { extra: T }
+}
+export declare namespace Root.Inner.Further {
+  type Label = Box<string>;
+  type Count = Hidden.Unit;
+}`);
+  put('use.mts', `import {Root} from "./data.mjs";
+declare const b: Root.Inner.Box<number>;
+declare const named: Root.Inner.Further.Label;
+const bad:string = b.value;
+const bad2:boolean = b.extra;
+const bad3:number = named.extra;
+const bad4:Root.Inner.Further.Count = "x";
+const active: boolean = Root.Inner.enabled;`);
+  for (const flags of [[], ['--skipLibCheck']]) verify(['use.mts'], [2322,2322,2322,2322], flags);
 
   // Emission must use bindings from the final environment and edits from
   // the original parse, even when the global declaration is a later root.

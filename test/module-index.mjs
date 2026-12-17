@@ -61,6 +61,73 @@ try {
     put('use.mts', use + '\nexport { missingA, missingB };');
     check('use.mts', [2304, 2304]);
   }
+  // A barrel can shadow a global used by an imported generic. Only its
+  // own declarations should resolve Array to the barrel's private alias.
+  put('source.mts', `export type Model<T> = { values: Array<T> };
+export function pack<T>(items: Array<T>): Array<T> { return items; }`);
+  put('middle.mts', `import type { Model, pack as imported } from "./source.mjs";
+type Array<T> = { unrelated: T };
+export type Box = Model<number>;
+export type Packer = typeof imported;
+export type Own = Array<boolean>;
+export { pack } from "./source.mjs";`);
+  const valid = `import { type Box, type Packer, type Own, pack } from "./middle.mjs";
+declare const b: Box;
+declare const f: Packer;
+declare const custom: Own;
+const local: boolean = custom.unrelated;
+const direct: number[] = b.values;
+const forwarded: number[] = pack([1]);
+const queried: number[] = f([1]);`;
+  put('use.mts', valid);
+  check('use.mts');
+  put('use.mts', valid + `
+const wrongBox: string[] = b.values;
+const wrongPack: string[] = pack([1]);
+const wrongQuery: string[] = f([1]);
+const wrongLocal: number = custom.unrelated;`);
+  check('use.mts', [2322, 2322, 2322, 2322]);
+
+  // Private class identity survives named and namespace import paths.
+  put('token.mts', 'export class Token { private id: number = 1; }');
+  put('named.mts', 'import { Token } from "./token.mjs"; export type A = { x: Token };');
+  put('space.mts', 'import type * as lib from "./token.mjs"; export type B = { x: lib.Token };');
+  put('use.mts', `import type { A } from "./named.mjs";
+import type { B } from "./space.mjs";
+declare const a: A;
+const same: B = a;
+class Token { private id: number = 1; }
+const wrong: Token = a.x;`);
+  check('use.mts', [2322]);
+
+  // Simple arguments are reusable. Private types in otherwise identical
+  // signatures and local binders with the same spelling keep their scope.
+  put('store.d.mts', `type Row = { id: string };
+export interface Store {
+  (rows: number[]): string;
+  list(): Array<string>;
+  map(cb: (a: Row) => string): string[];
+  load(): Array<Row>;
+  readonly view: readonly [number, Row];
+  local<Row>(items: Array<Row>): Array<Row>;
+  pin(value: NoInfer<Row>): Row;
+}`);
+  const store = `import type { Store } from "./store.mjs";
+type Row = { id: boolean };
+type NoInfer<T> = number;
+declare const store: Store;
+const text: string = store([1, 2]);
+const names: readonly string[] = store.list();
+const ids: string[] = store.map(row => row.id);
+const value: string = store.load()[0].id;
+const first: string = store.view[1].id;
+const local: boolean = store.local([{ id: false }])[0].id;
+const pinned: string = store.pin({ id: "valid" }).id;`;
+  put('use.mts', store);
+  check('use.mts');
+  put('use.mts', store + '\nconst bad: boolean = store.load()[0].id;');
+  check('use.mts', [2322]);
+
   // Distinct modules reuse every short name. The leaf can only be
   // resolved through each intervening module's private alias.
   for (const [depth, width] of [[2, 1], [29, 24]]) {

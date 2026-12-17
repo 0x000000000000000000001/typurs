@@ -1,0 +1,24 @@
+const point: { x?: number; y?: number } = {};
+point.x = 2;
+const wrong: string = point.x;
+point.x = 4;
+const required: { x: number } = point;
+point.x = 5;
+const unrelated: number = point.y;
+point.x = undefined;
+const overwritten: number = point.x;
+point.x = 6;
+delete point.x;
+const deleted: number = point.x;
+if (Math.random()) point.x = 7;
+const conditional: number = point.x;
+
+const other: { x?: number } = {};
+const alias = other;
+alias.x = 4;
+const throughAlias: number = other.x;
+other.x = 2;
+const delayed = () => other.x.toFixed();
+declare const uncertain: number | undefined;
+other.x = uncertain;
+const unknownValue: number = other.x;

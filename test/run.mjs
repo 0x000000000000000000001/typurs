@@ -10,9 +10,12 @@ const cwd = mkdtempSync(join(tmpdir(), 'typurs-cli-'));
 const path = file => join(cwd, file);
 const put = (file, text) => writeFileSync(path(file), text);
 const read = file => readFileSync(path(file), 'utf8');
+// The native CLI must be able to check and emit a project without finding
+// node, tsc, purust or any other build tools on PATH.
+const env = { ...process.env, PATH: path('no-tools') };
 let assertions = 0;
 function run(args, status = 0, expected) {
-  const proc = spawnSync(cli, args, { cwd, encoding: 'utf8', timeout: 10000 });
+  const proc = spawnSync(cli, args, { cwd, env, encoding: 'utf8', timeout: 10000 });
   assert.ifError(proc.error);
   const text = proc.stderr + proc.stdout;
   assert.equal(proc.signal, null, args.join(' '));
@@ -78,7 +81,9 @@ try {
   assert.equal((await import(pathToFileURL(path('client.mjs')))).result, 42);
 
   put('edits.mts', [
-    '/* untouched */ export type Wrap<T> = { value: T };',
+    '/* untouched */',
+    '',
+    '/*! attached to the alias */ export type Wrap<T> = { value: T };',
     'export function id<T>(v: T): T { return v }',
     'const fn = (x: number, y?: number): number => x + (y ?? 0);',
     'export const a = fn(id<number>(40), 2) satisfies number;',
@@ -87,8 +92,93 @@ try {
   ].join('\n'));
   run(['edits.mts']);
   assert.ok(read('edits.mjs').includes('/* untouched */'));
+  assert.ok(!read('edits.mjs').includes('attached to the alias'));
   const exports = await import(pathToFileURL(path('edits.mjs')));
   assert.deepEqual([exports.a, exports.b, exports.c], [42, '/*:string*/', 9]);
+  put('ambient.mts', [
+    '/*! detached license */',
+    '',
+    '/*! attached to first declaration */',
+    'declare const erased: string;',
+    '',
+    '// attached to second declaration',
+    'declare function skipped(): void;',
+  ].join('\r\n'));
+  run(['ambient.mts']);
+  assert.match(read('ambient.mjs'), /^\/\*! detached license \*\/\nexport \{\};\n$/);
+
+  put('headers.mts', [
+    '/*! first line',
+    ' * detached header */',
+    '   ',
+    '/*! attached to value */',
+    'declare const value: number; // erased with value',
+    'export const start = 2; /*! retained trailing */',
+    '/** erased with contract */',
+    'export interface Contract { value: number } // erased with interface',
+    '/** erased with type */',
+    'export type Label = "light" | "dark"; // erased with alias',
+    '/*! retained with code */',
+    'export const finish = start + 1;',
+  ].join('\r\n'));
+  run(['--sourceMap', '--declaration', 'headers.mts']);
+  const header = read('headers.mjs');
+  assert.match(header, /detached header/);
+  assert.match(header, /retained trailing/);
+  assert.match(header, /retained with code/);
+  assert.doesNotMatch(header, /attached to value|erased with/);
+  const api = read('headers.d.mts');
+  assert.match(api, /export interface Contract \{ value: number \}/);
+  assert.match(api, /export type Label = "light" \| "dark";/);
+  assert.equal((await import(pathToFileURL(path('headers.mjs')))).finish, 3);
+
+  put('grouping.mts', [
+    'export let result = 0;',
+    '(function direct() { result += 1; } as any)();',
+    '(function build() { return { add(n: number) { result += n; } }; } as any)().add(2); // chain',
+    '(function apply(n: number) { result += n; } as any).call(null, 4);',
+    'export const total = (function read() { return result; } as any)();',
+    '(function plain() { result += 8; })();',
+  ].join('\n'));
+  run(['grouping.mts']);
+  const grouped = read('grouping.mjs');
+  assert.match(grouped, /function direct\(\).*}\s*\)\(\)/);
+  assert.match(grouped, /function build\(\).*}\s*\(\)\.add\(2\)\)\s*;\s*\/\/ chain/);
+  assert.match(grouped, /function apply\(n\).*}\s*\.call\(null, 4\)\)/);
+  assert.match(grouped, /function plain\(\).*}\s*\)\(\)/);
+  const grouping = await import(pathToFileURL(path('grouping.mjs')));
+  assert.deepEqual([grouping.total, grouping.result], [7, 15]);
+
+  // Removing a cast can remove its parentheses after an assignment.
+  // An arrow that returns an object must still return an expression.
+  put('asserted.mts', [
+    'export let seen = 0;',
+    'export function skip() {',
+    '  return',
+    '  ({ value: 1 } as { value: number }).value;',
+    '}',
+    'export function line() {',
+    '  return /* end',
+    '  */ ({ value: 2 } satisfies { value: number }).value;',
+    '}',
+    'export function read() {',
+    '  return ({ value: 3 } as const).value;',
+    '}',
+    '({ value: seen } = ({ value: 42 } as { value: number }));',
+    'export const value = ({ n: 1 } satisfies { n: number }).n;',
+    'export const payload = () => (({ value: seen } as any) as { value: number });',
+    'export const literal = () => ({ value: 2 } satisfies { value: number });',
+    'export function direct() { return ({ value: 3 } as const); }',
+    'export const nested = { field: ({ x: 4 } as { x: number }) };',
+  ].join('\n'));
+  run(['--noEmitOnError', 'asserted.mts']);
+  assert.match(read('asserted.mjs'), /seen \} = \{ value: 42 \}/);
+  const asserted = await import(pathToFileURL(path('asserted.mjs')));
+  assert.deepEqual([asserted.skip(), asserted.line(), asserted.read()], [undefined, undefined, 3]);
+  assert.deepEqual([asserted.seen, asserted.value, asserted.payload().value, asserted.literal().value,
+    asserted.direct().value, asserted.nested.field.x], [42, 1, 42, 2, 3, 4]);
+
+
   put('tsconfig.json', '{"files":["good.ts"]}');
   run(['good.ts'], 1, /TS5112/);
   run(['--ignoreConfig', '--noEmit', 'good.ts']);

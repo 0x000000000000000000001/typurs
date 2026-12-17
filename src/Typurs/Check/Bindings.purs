@@ -1,6 +1,6 @@
 module Typurs.Check.Bindings
   ( variableTypeErrors, ambientErrors, valueConflict, forInErrors, functionScoped
-  , classMemberErrors, propertyErrors, namedFieldErrors, mergedFieldErrors, fixedField, fieldLabel, mergeParameters, sameDeclarationType ) where
+  , classMemberErrors, bindProperties, memberKey, namedFieldErrors, mergedFieldErrors, fixedField, fieldLabel, mergeParameters, sameDeclarationType ) where
 
 import Prelude
 import Data.Array as A
@@ -9,7 +9,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Types
-import Typurs.Syntax (ClassDecl, Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
+import Typurs.Syntax (ClassDecl, Expr(..), Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
 
 functionScoped :: String -> Boolean
 functionScoped kind = kind == "var" || kind == "ambient-var" || kind == "parameter"
@@ -63,29 +63,62 @@ duplicates key conflict items
       Nothing -> state { seen = Map.insert k item state.seen }
       Just old -> state { errors = state.errors <> conflict old item }
 
-propertyErrors :: Array Property -> Array Diagnostic
-propertyErrors props
-  | A.length props < 2 = []
-  | otherwise = duplicates key conflict (A.filter fixed props)
+-- Syntax diagnostics stop at the first incompatible accessor. Binding
+-- still visits every declaration, including both halves of a valid pair.
+-- Keep unpaired duplicates separate so their bodies get checked too.
+bindProperties :: Array Property -> { pairs :: Map.Map Int Property, errors :: Array Diagnostic }
+bindProperties props
+  | A.length props < 2 = { pairs: Map.empty, errors: [] }
+  | otherwise =
+      let result = foldl add { seen: Map.empty, pairs: Map.empty, errors: [], grammar: true } props
+      in { pairs: result.pairs, errors: result.errors }
   where
   fixed p = case p.computed of
     TInfer -> true
     TUnique _ _ -> true
     TLiteral _ _ -> true
     _ -> false
-  key p = memberKey p.name p.computed
   label p = case p.computed of
     TUnique _ _ -> "[" <> p.name <> "]"
     _ -> p.name
-  conflict old p
-    | not old.method && not p.method = [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."]
-    | otherwise =
-        let mixed = old.method /= p.method
-            issue = if mixed then [diagnostic p.at 1119 "An object literal cannot have property and accessor with the same name."] else []
+  report p = duplicate p.at (label p)
+  add state p | Spread _ _ <- p.value = state
+  add state p | not (fixed p) = state
+  add state p =
+    let key = memberKey p.name p.computed
+        method = p.method && p.accessor == ""
+        getter = p.accessor == "get"
+        setter = p.accessor == "set"
+    in case Map.lookup key state.seen of
+      Nothing -> state { seen = Map.insert key
+        { method, getter, setter, reported: false, declarations: [p] } state.seen }
+      Just old ->
+        let access = getter || setter
+            wasAccessor = old.getter || old.setter
+            repeated = getter && old.getter || setter && old.setter
+            clash = method || old.method || repeated
+            mixed = method /= old.method || access /= wasAccessor
+            grammar
+              | not state.grammar || method && old.method = []
+              | repeated = [diagnostic p.at 1118 "An object literal cannot have multiple get/set accessors with the same name."]
+              | mixed = [diagnostic p.at 1119 "An object literal cannot have property and accessor with the same name."]
+              | not p.method = [diagnostic p.at 1117 "An object literal cannot have multiple properties with the same name."]
+              | otherwise = []
             prior = case p.computed of
-              TUnique _ _ | not mixed -> []
-              _ -> [duplicate old.at (label old)]
-        in prior <> issue <> [duplicate p.at (label p)]
+              _ | method && old.method && (not (inferred p.computed) || A.any (not <<< inferred <<< _.computed) old.declarations) -> []
+              _ | old.reported -> []
+              _ -> map report old.declarations
+            conflicts = if clash then A.snoc prior (report p) else []
+            pairs = case access && not clash && wasAccessor of
+              true | Just q <- A.find (\d -> d.accessor /= "") old.declarations ->
+                Map.insert q.at p (Map.insert p.at q state.pairs)
+              _ -> state.pairs
+            group = if clash then old { reported = true, method = old.method || method && wasAccessor }
+                    else old { declarations = A.cons p old.declarations
+                             , getter = getter || old.getter, setter = setter || old.setter }
+        in { seen: Map.insert key group state.seen, pairs
+           , grammar: state.grammar && not (repeated || mixed)
+           , errors: state.errors <> grammar <> conflicts }
 
 -- A dynamic key can denote a different property on every evaluation. Only
 -- literal names and unique symbols participate in declaration conflicts.
@@ -105,8 +138,15 @@ memberKey _ (TUnique at owner) = "symbol:" <> show at <> ":" <> owner
 memberKey name _ = "name:" <> name
 
 classMemberErrors :: Definitions -> ClassDecl -> Array Diagnostic
-classMemberErrors defs cls = duplicates key conflict (A.mapMaybe fixed cls.members) <> merged
+classMemberErrors defs cls =
+  let members = A.mapMaybe fixed cls.members
+  in duplicates key conflict members <> A.concatMap reserved members <> merged
   where
+  reserved m
+    | m.isStatic && m.name == "prototype" && m.access /= "private-id" =
+        (if m.method && m.accessor == "" then [duplicate m.at m.name] else []) <>
+          [diagnostic m.at 2699 ("Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function '" <> cls.name <> "'.")]
+    | otherwise = []
   fixed m
     | not (inferred m.indexKey) = Nothing
     | TQuery _ _ _ <- m.computed = case resolve defs m.computed of
@@ -141,11 +181,25 @@ classMemberErrors defs cls = duplicates key conflict (A.mapMaybe fixed cls.membe
             issue at = diagnostic at 2808 "A get accessor must be at least as accessible as the setter"
         in if rank getter.access < rank setter.access then [issue old.at, issue member.at] else []
     | old.method && member.method =
-        let problem pos = if member.name == "constructor" && not member.isStatic
-              then diagnostic pos 2392 "Multiple constructor implementations are not allowed."
-              else diagnostic pos 2393 "Duplicate function implementation."
-        in if cls.ambient || old.abstract && member.abstract then [] else [problem old.at, problem member.at]
+        let problem pos = diagnostic pos 2393 "Duplicate function implementation."
+        in if cls.ambient || Shape.isConstructor member || Shape.signatureOnly member then []
+           else if Shape.signatureOnly old then
+             -- The first declaration in an overloaded group has no body.
+             -- A second implementation invalidates the entire group.
+             let group = A.filter (Shape.sameMethod old) cls.members
+             in case A.filter (not <<< Shape.signatureOnly) group of
+               bodies | Just second <- A.index bodies 1, second.at == member.at -> map (problem <<< _.at) group
+               _ -> []
+           else [problem old.at, problem member.at]
     | old.method || member.method = [duplicate old.at old.name, duplicate member.at member.name]
+    | old.parameter >= 0 || member.parameter >= 0 =
+        let revise d = if old.parameter >= 0 && member.parameter >= 0 && d.code == 2717 then
+                diagnostic member.at 2403 ("Subsequent variable declarations must have the same type.  Variable '" <>
+                  member.name <> "' must be of type '" <> describeType old.ty <> "', but here has type '" <> describeType member.ty <> "'.")
+              else d
+            modifier at = diagnostic at 2687 ("All declarations of '" <> old.name <> "' must have identical modifiers.")
+            modifiers = if old.access /= member.access || old.readonly /= member.readonly then [modifier old.at, modifier member.at] else []
+        in modifiers <> map revise (memberConflict defs false old member)
     | otherwise = memberConflict defs false old member
 
 declarations :: Definitions -> Array Field -> Array { key :: String, field :: Field }
@@ -246,10 +300,33 @@ derive instance eqReference :: Eq Reference
 
 type Pair = { left :: Reference, right :: Reference, arguments :: Array Boolean }
 
+-- A type query and its instantiation share the same definitions on
+-- both sides of a redeclaration. Identical references can be compared
+-- before expanding a constructor and all of its inherited members.
+-- Ignore token offsets, but preserve qualified names, argument order
+-- and unique symbol identity. A miss still needs structural comparison.
+sameReference :: Type -> Type -> Boolean
+sameReference left right = case left, right of
+  TQuery _ x px, TQuery _ y py -> x == y && px == py
+  TNamed _ x xs, TNamed _ y ys -> x == y && args xs ys
+  TInstantiation x xs, TInstantiation y ys -> sameReference x y && args xs ys
+  TUnique i x, TUnique j y -> i == j && x == y
+  TString, TString -> true
+  TNumber, TNumber -> true
+  TBoolean, TBoolean -> true
+  TUnknown, TUnknown -> true
+  TAny, TAny -> true
+  TNever, TNever -> true
+  _, _ -> false
+  where
+  args xs ys = A.length xs == A.length ys && A.all identity (A.zipWith (\x y -> sameReference x.ty y.ty) xs ys)
+
 identical :: Definitions -> Int -> Array Pair -> Type -> Type -> Boolean
 identical defs depth seen left right
   | depth > 64 = false
   | otherwise = case left, right of
+      TInstantiation _ _, TInstantiation _ _ ->
+        sameReference left right || compareParts seen
       TNamed x lhs xs, TNamed y rhs ys ->
         -- A recursive edge can keep growing both arguments (e.g.
         -- Node<T[]>). Track which slots agree at each pair of source
@@ -274,14 +351,24 @@ identical defs depth seen left right
     let same = identical defs (depth + 1) path
         subset xs ys = A.all (\x -> A.any (same x) ys) xs
         members xs ys = subset xs ys && subset ys xs
+        -- Public fields compare structurally. A private or protected
+        -- field must also come from the same declaration. An override
+        -- retains its protected owner but has its own declaration site.
+        origin f g = case f.kind, g.kind of
+          ClassProperty x a _, ClassProperty y b _ ->
+            a == b && (a == "public" || x == y && f.at == g.at)
+          ClassProperty _ a _, _ -> a == "public"
+          _, ClassProperty _ b _ -> b == "public"
+          _, _ -> true
         -- Member order is insignificant except within an overload list.
         field xs ys i f =
           let prior = A.length (A.filter (sameField f) (A.take i xs))
           in case A.index (A.filter (sameField f) ys) prior of
-            Just g -> f.optional == g.optional && same (optional f.optional f.ty) (optional g.optional g.ty)
+            Just g -> origin f g && f.optional == g.optional && isReadonly f == isReadonly g &&
+              same (optional f.optional f.ty) (optional g.optional g.ty)
             _ -> false
     in case normalized defs left, normalized defs right of
-      TTuple a xs, TTuple b ys -> a == b && A.length xs == A.length ys && A.all identity (A.zipWith same xs ys)
+      TTuple a xs, TTuple b ys -> a.readonly == b.readonly && A.length xs == A.length ys && A.all identity (A.zipWith same xs ys)
       TReadonlyArray x, TReadonlyArray y -> same x y
       TArray x, TArray y -> same x y
       TPredicate _ n i a x, TPredicate _ m j b y ->
@@ -360,6 +447,8 @@ forInErrors defs at ty =
         TIndexed _ _ _ -> true
         TObject _ -> true
         TArray _ -> true
+        TReadonlyArray _ -> true
+        TTuple _ _ -> true
         TFunction _ _ _ -> true
         TIntersection _ -> true
         TNamed _ _ _ -> true

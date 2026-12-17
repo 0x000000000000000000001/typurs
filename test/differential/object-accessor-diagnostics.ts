@@ -1,0 +1,14 @@
+const empty = { get x() {} };
+const missing = { set x() {} };
+const extra = { get x(n: number) { return n; }, set y(a: string, b: string) {} };
+const incorrect = { set x(value: number): void {}, get y<T>() { return 1; } };
+const implicit = { set x(value) { return value; } };
+const optional = { set x(value?: string) {}, set y(...values: number[]) {} };
+const same = { get x() { return 1; }, get x() { return 2; } };
+const collision = { x: 1, set x(v: number) {} };
+const mismatch = { set x(n: number) {}, get x() { return "str"; } };
+const item = { get id() { return 1; }, get bad() { return this.unknown; } };
+item.id = 2;
+const wrong: string = item.id;
+const pair = { set title(v) { const n: number = v; }, get title() { return "hi"; } };
+const target: { x: number } = { get x() { return "bad"; } };

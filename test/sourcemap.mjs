@@ -80,24 +80,34 @@ try {
     '  value: number',
     '} = { value: extra(renamed) };',
     'enum Mode { Small, Large } const after: string = "after";',
+    'const objectFactory = () => ({ value: 12345 as number } as Data); const afterCast = objectFactory();',
+    'const projected = (afterCast as Data).value; const afterProjection = projected;',
     'export const ended = 22;' + '\u2028' + 'export const next = 33;',
     'export const template = `first',
     'second 😄 ${after}`;',
     '/*' + '😀'.repeat(650) + '*/ const final = 55;',
     'export { type Data, renamed as forwarded };',
   ].join('\r\n'));
-  put('src/plain.ts', 'const one: number = 42;\rconst two = 84;');
+  // The angle-bracket form is only valid in .ts. Preserve coverage for
+  // both generated parentheses and redundant groups that disappear.
+  put('src/plain.ts', [
+    'const one: number = 42;',
+    'const two = 84;',
+    'const factory = () => <{ id: number }>{ id: 987 }; const nextItem = factory();',
+    'const key = (<{ id: number }>nextItem).id; const tail = key;',
+  ].join('\r'));
   put('src/empty.ts', 'type Only = string;');
   const inputs = [primary, 'src/plain.ts', 'src/empty.ts', 'src/values.mts'];
   run(['--sourceMap', '--outDir', 'out', '--rootDir', 'src', ...inputs]);
   const js = verify(main, primary, [
     'import', 'extra', 'item', 'renamed', 'from', '"../values.mjs"', 'astral',
     '1234', 'payload', 'extra(renamed)', 'after', '"after"', 'ended', 'next',
-    'template', 'second', 'final', 'forwarded',
+    'template', 'second', 'final', 'forwarded', 'objectFactory', '12345', 'afterCast',
+    'projected', 'afterProjection',
   ]);
   assert.match(js, /import extra, \{ item as renamed \} from/);
   assert.doesNotMatch(js, /unused|Data|interface/);
-  verify('out/plain.js', 'src/plain.ts', ['one', '42', 'two', '84']);
+  verify('out/plain.js', 'src/plain.ts', ['one', '42', 'two', '84', '987', 'nextItem', 'tail']);
   verify('out/empty.js', 'src/empty.ts', []);
   verify('out/values.mjs', 'src/values.mts', ['item', '11', 'unused', 'extra', 'return']);
 

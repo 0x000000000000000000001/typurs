@@ -11,7 +11,17 @@ const aliases = Array.from({length: 24}, (_, i) =>
   `type Node${i + 2} = Node${i + 1} | Node${i};`
 ).join(' ');
 const graph = `type Node0 = string; type Node1 = number; ${aliases}`;
+const sequence = (length, item) => Array.from({length}, (_,i) => item(i)).join(', ');
+const records = length => sequence(length, i => `{ kind: ${i} as ${i} }`);
 const cases = [
+  ['const n = §<string>2; const m = §(3) as string;', 2352, 2352],
+  ['const a = §<string>(1 + 1); const b = §(1 + 2) as string;', 2352, 2352],
+  ['declare const x: number; const y = <const>§x; const z = §(x) as const;', 1355, 1355],
+  // The subtype budget is applied to distinct types after widening.
+  [`const rows = [${records(1001)}];`],
+  [`const rows = §[${records(1002)}];`, 2590],
+  [`const rows = [${sequence(1800, i => `{ kind: ${i} }`)}];`],
+  [`const list = [${sequence(2500, i => `${i} as ${i}`)}];`],
   ['const n: number = Math.max(1, Math.round(Math.PI), Math.min(42, -7));'],
   ['Math.max(1, 2, §"bad");', 2345],
   ['Math.§pow(2);', 2554],

@@ -1,0 +1,17 @@
+type Row = [number, boolean, ...string[]];
+declare const row: Row;
+const beyond: string = row[2147483647];
+const negative: number = row[-1];
+const fraction: string = row[0.5];
+const tooLarge: number = row[2147483648];
+const wrong: never = row[2147483647];
+const indexed: Row[1.5] = true;
+type Alpha = [1, [Alpha[0x1][0]]];
+type Beta = [1, [Beta[1.0][0]]];
+declare const pair: [number, string];
+const len: 2 = pair["length"];
+const lenWrong: 3 = pair["length"];
+const mapped = pair["map"](x => x);
+const bad = pair["missing"];
+declare const property: keyof [number, string];
+const value = pair[property];

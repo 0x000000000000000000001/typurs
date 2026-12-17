@@ -1,0 +1,131 @@
+{
+  "scope": "Synthetic --noEmit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "dependency chain",
+  "size": 32,
+  "modules": 35,
+  "file": "tsconfig.json",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "69b416f11fcb043220e8c4ddd6bbcda9155fe1c3cc471906a98b005a644bfb3d"
+  },
+  "minimal": {
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 111453,
+    "sha256": "47900164715e065bddaef6b0977ee60322278b14b66405ea7371e46b1ea14129",
+    "negativeDiagnostic": "main.ts(67,6) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy",
+        "--noLib",
+        "--project"
+      ],
+      "medianMs": 12.784479000000001,
+      "minMs": 12.329875,
+      "maxMs": 13.057208,
+      "samplesMs": [
+        12.851875,
+        12.788166,
+        13.057208,
+        12.577083,
+        12.780792,
+        12.67475,
+        12.492875,
+        12.329875,
+        12.832417,
+        12.842416
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy",
+        "--project"
+      ],
+      "medianMs": 12.533437500000002,
+      "minMs": 12.121042,
+      "maxMs": 12.914958,
+      "samplesMs": [
+        12.132125,
+        12.868875,
+        12.25275,
+        12.748041,
+        12.121042,
+        12.778084,
+        12.127625,
+        12.775,
+        12.318834,
+        12.914958
+      ]
+    }
+  },
+  "defaultLib": {
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 111212,
+    "sha256": "a57f1822770019266b2b058308f6cf9cb581038c7846eb6bff8ea170be20a7dd",
+    "negativeDiagnostic": "main.ts(67,6) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 24.8711245,
+      "minMs": 24.440792,
+      "maxMs": 25.290666,
+      "samplesMs": [
+        24.647417,
+        25.003334,
+        24.440792,
+        24.857541,
+        25.016417,
+        25.145375,
+        24.590792,
+        24.753167,
+        24.884708,
+        25.290666
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 12.748604,
+      "minMs": 12.091667,
+      "maxMs": 13.315125,
+      "samplesMs": [
+        12.14725,
+        13.305291,
+        12.200917,
+        13.315125,
+        12.091667,
+        13.166708,
+        12.100375,
+        13.101833,
+        12.395375,
+        13.271541
+      ]
+    }
+  }
+}

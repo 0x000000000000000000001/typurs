@@ -1,4 +1,4 @@
-module Typurs.Literal (unquote) where
+module Typurs.Literal (unquote, decode, synthesized) where
 
 import Prelude
 import Data.Array as A
@@ -60,3 +60,26 @@ decode units = loop 0 Nil
         'u' -> code (i + 2) 0 4 acc
         'x' -> code (i + 2) 0 2 acc
         c -> loop (i + 2) (Cons (escape c) acc)
+
+-- Synthesized JavaScript strings use uppercase UTF-16 escapes. Keep the
+-- original spelling for source tokens and the cooked text for type identity.
+synthesized :: String -> String
+synthesized value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape units)) <> "\""
+  where
+  units = CU.toCharArray value
+  hex n = CU.take 1 (CU.drop (mod n 16) "0123456789ABCDEF")
+  escape i c
+    | c == '"' || c == '\\' = ['\\', c]
+    | c == '\x0' =
+        let next = fromMaybe ' ' (A.index units (i + 1))
+        in if next >= '0' && next <= '9' then ['\\', 'x', '0', '0'] else ['\\', '0']
+    | c == '\x08' = ['\\', 'b']
+    | c == '\x0B' = ['\\', 'v']
+    | c == '\x0C' = ['\\', 'f']
+    | c == '\t' = ['\\', 't']
+    | c == '\n' = ['\\', 'n']
+    | c == '\r' = ['\\', 'r']
+    | c < ' ' || c > '\x7F' =
+        let n = toCharCode c
+        in CU.toCharArray ("\\u" <> hex (n / 4096) <> hex (n / 256) <> hex (n / 16) <> hex n)
+    | otherwise = [c]

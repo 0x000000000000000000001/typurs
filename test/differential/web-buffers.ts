@@ -1,0 +1,14 @@
+const encoder: TextEncoder = new TextEncoder();
+const out: Uint8Array<ArrayBuffer> = encoder.encode("hello");
+const written: TextEncoderEncodeIntoResult = encoder.encodeInto("hello", out);
+const size: number = written.read + written.written;
+const decoder: TextDecoder = new TextDecoder("utf-8", {fatal:true, ignoreBOM: false});
+const word: string = decoder.decode(out.subarray(0, size), { stream: true }) + decoder.decode();
+const api: Crypto = globalThis.crypto;
+const codes: Uint16Array = crypto.getRandomValues(new Uint16Array(8));
+const bytes: Uint8Array<ArrayBuffer> = window.crypto.getRandomValues(out);
+const pair: DataView = new Crypto().getRandomValues(new DataView(out.buffer));
+const tag: `${string}-${string}-${string}-${string}-${string}` = api.randomUUID();
+const unique: string = api.randomUUID();
+const all: ArrayBuffer = new ArrayBuffer(16);
+const value: string = decoder.decode(all);

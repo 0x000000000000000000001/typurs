@@ -1,0 +1,10 @@
+type Keep<O> = { [K in keyof O extends infer P ? P extends keyof O ? P extends "_private" ? never : P : never : never]: O[K] };
+type PickNames<O> = { [K in keyof O extends infer P ? P extends keyof O ? P extends string ? P : never : never : never]: O[K] };
+type Foreign<O> = { [K in "outside" extends infer P ? P extends string ? P : never : never]: O[K] };
+type Shadow<O> = { [K in keyof O extends infer P ? "missing" extends infer P ? P : never : never]: O[K] };
+type Invalid<O> = { [K in keyof O extends infer P ? {} : never]: O[K] };
+type Wrong<O> = { [K in keyof O extends infer K ? "changed" : never]: O[K] };
+declare const keys: Keep<{name: string; _private:number}>;
+const good: string = keys.name;
+const bad: number = keys.name;
+keys._private;

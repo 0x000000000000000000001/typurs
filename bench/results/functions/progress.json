@@ -1,0 +1,81 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6398d4b6b074b9f6c055f80f81ff41a6348d64fcd153e528af7241cc840416e9"
+  },
+  "gained": 539,
+  "lost": 0,
+  "transitions": {
+    "falseReject -> agreement": 209,
+    "differentDiagnostics -> agreement": 316,
+    "falseAccept -> agreement": 14
+  },
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {
+    "compiler/circularlyReferentialInterfaceAccessNoCrash.ts": [
+      "case.ts(11,19) TS4110",
+      "case.ts(2,12) TS4109",
+      "case.ts(9,16) TS4110"
+    ],
+    "compiler/coAndContraVariantInferences5.ts": [
+      "case.ts(13,9) TS2322"
+    ],
+    "compiler/conditionalDoesntLeakUninstantiatedTypeParameter.ts": [
+      "case.ts(8,7) TS2322"
+    ],
+    "compiler/controlFlowForFunctionLike1.ts": [
+      "case.ts(13,12) TS2345",
+      "case.ts(34,10) TS2345"
+    ],
+    "compiler/excessivelyLargeTupleSpread.ts": [
+      "case.ts(23,12) TS2799",
+      "case.ts(39,13) TS2800",
+      "case.ts(7,10) TS2799"
+    ],
+    "compiler/genericArrayExtenstions.ts": [
+      "case.ts(2,22) TS2420"
+    ],
+    "compiler/indexedAccessRelation.ts": [
+      "case.ts(17,25) TS2322"
+    ],
+    "compiler/inferentiallyTypingAnEmptyArray.ts": [
+      "case.ts(18,9) TS2339"
+    ],
+    "compiler/infiniteRecursionDestructuringLoop.ts": [
+      "case.ts(13,17) TS7022",
+      "case.ts(13,27) TS7022",
+      "case.ts(29,17) TS7022",
+      "case.ts(29,27) TS7022"
+    ],
+    "compiler/mappedTypeAsStringTemplate.ts": [
+      "case.ts(8,5) TS2741"
+    ],
+    "compiler/nestedRecursiveArraysOrObjectsError01.ts": [
+      "case.ts(11,9) TS2353"
+    ],
+    "compiler/relationComplexityError.ts": [
+      "case.ts(16,5) TS2859",
+      "case.ts(16,5) TS2859"
+    ],
+    "compiler/reverseMappedTypeContextualTypeNotCircular.ts": [
+      "case.ts(11,3) TS2322"
+    ],
+    "compiler/unionSubtypeReductionErrors.ts": [
+      "case.ts(5009,9) TS2590"
+    ],
+    "conformance/es2019/globalThisGlobalExportAsGlobal.ts": [
+      "case.ts(4,14) TS2661",
+      "case.ts(4,5) TS2666"
+    ],
+    "conformance/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts": [
+      "case.ts(45,25) TS2339"
+    ]
+  }
+}

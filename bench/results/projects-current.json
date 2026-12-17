@@ -1,0 +1,58 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext, bundler, legacy detection, normalized multi-file projects",
+  "inputs": "85fc6d6efbe9edc75f2c2396bf2a6688d296a545be5dfc170614c74477f601f3",
+  "units": 2066,
+  "eligible": 742,
+  "tested": 742,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
+  },
+  "stats": {
+    "validMatch": 267,
+    "errorMatch": 435,
+    "falseAccept": 0,
+    "falseReject": 0,
+    "differentDiagnostics": 40,
+    "failedRun": 0,
+    "failedReference": 0
+  },
+  "emission": {
+    "node": "v24.8.0",
+    "counts": {
+      "identical": 30,
+      "normalized": 234,
+      "different": 0,
+      "unparsedReference": 3,
+      "invalidJs": 0,
+      "failedEmit": 0,
+      "differentPaths": 0,
+      "noOutput": 0
+    },
+    "issues": [
+      {
+        "name": "conformance/importDefer/dynamicImportDefer.ts",
+        "category": "unparsedReference",
+        "file": "b.js",
+        "reason": "Unexpected identifier 'defer'",
+        "textComparison": "normalized"
+      },
+      {
+        "name": "conformance/importDefer/importDeferNamespace.ts",
+        "category": "unparsedReference",
+        "file": "b.js",
+        "reason": "Unexpected token '*'",
+        "textComparison": "normalized"
+      },
+      {
+        "name": "compiler/importDeferCallCommonJS.ts",
+        "category": "unparsedReference",
+        "file": "main.js",
+        "reason": "Unexpected identifier 'defer'",
+        "textComparison": "normalized"
+      }
+    ]
+  }
+}

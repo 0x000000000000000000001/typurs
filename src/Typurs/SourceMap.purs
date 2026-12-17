@@ -1,4 +1,4 @@
-module Typurs.SourceMap (mappings, document) where
+module Typurs.SourceMap (mappings, document, relativePath) where
 
 import Prelude
 import Data.Array as A

@@ -1,0 +1,10 @@
+RegExp();
+new RegExp(1);
+RegExp("a", false);
+RegExp("x").test(true);
+const x = new RegExp("a");
+x.flags = "gu";
+x.lastIndex = "foo";
+x.compile(3);
+const keys: PropertyKey = true;
+decodeURIComponent(4);

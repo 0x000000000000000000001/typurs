@@ -1,12 +1,14 @@
 module Typurs.Parser.Types
-  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyName, computedKey, publicKey, indexSignature ) where
+  ( parseType, qualifiedName, heritage, typeArguments, typeParameters, declarationParameters, parameters, parametersWith, ClassParameter, classParameters, bindingPattern, annotation, returnAnnotation, fields, propertyKey, propertyName, computedKey, publicKey, indexSignature ) where
 
 import Prelude
 import Data.Array as A
+import Data.Foldable (foldl)
 import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Literal (unquote)
+import Typurs.Pattern as Pattern
 import Typurs.Scanner as S
 import Typurs.Parser.Enum (decimal, parseNumber)
 import Typurs.Parser.Names as Names
@@ -38,7 +40,7 @@ typeParameters c = declarationParameters false true c
 declarationParameters :: Boolean -> Boolean -> Cursor -> Parsed (Array TypeParam)
 declarationParameters variance constAllowed c
   | token c /= "<" = done [] c
-  | peek c == ">" = done [] (problem 1098 "Type parameter list cannot be empty." c)
+  | peek c == ">" = done [] (next (next (issue 1098 "Type parameter list cannot be empty." c)))
   | otherwise = separated ">" parameter (next c)
   where
   parameter start =
@@ -81,7 +83,7 @@ typeArguments c
 -- Keep the position and spelling of a heritage name, even for keywords.
 heritage :: Cursor -> Parsed Type
 heritage c =
-  let ref = qualifiedName (token c) (name c)
+  let ref = qualifiedName (token c) (Names.reference c)
       args = typeArguments ref.rest
   in done (TNamed (index c) ref.node args.node) args.rest
 
@@ -122,7 +124,7 @@ sequenceOf separator build part start =
               target = if union then "a union" else "an intersection"
           in parsed { rest = issueAfter (index c - 1) code (label <> " type notation must be parenthesized when used in " <> target <> " type.") parsed.rest }
     in case parsed.node of
-      TObject [{ kind: ConstructKey }] | token c == "new" || token c == "abstract" -> problemAt true
+      TObject [{ kind: ConstructorTypeKey _ }] | token c == "new" || token c == "abstract" -> problemAt true
       TFunction _ _ _ | token c == "<" || token c == "(" && peek c /= "(" && peek c /= "<" -> problemAt false
       _ -> parsed
   loop acc c
@@ -137,11 +139,13 @@ primary c
   | token c == "readonly" =
       let t = primary (enter (next c))
           result = case t.node of
-            TTuple _ xs -> done (TTuple true xs) t.rest
+            TTuple info xs -> done (TTuple (info { readonly = true }) xs) t.rest
             TArray inner -> done (TNamed (index c) "ReadonlyArray" [{at: index c + 1, ty: inner}]) t.rest
             _ -> done t.node (issueAt (index c) 1354 "'readonly' type modifier is only permitted on array and tuple literal types." t.rest)
       in leave result
   | token c == "unique" && peek c == "symbol" = arrays (done (TUnique (index c) "") (next (next c)))
+  -- TS retains invalid escapes as raw text in a no-substitution literal
+  -- type. Spans of a template literal type are checked separately below.
   | kind c == "template" = arrays (done (TLiteral (token c) TString) (next c))
   | kind c == "templateHead" = arrays (templateType c)
   | token c == "infer" && kind (next c) == "identifier" =
@@ -150,7 +154,7 @@ primary c
           constraint = if token after == "extends" then unionType (next (enter after)) else done TInfer after
           bound = if token after == "extends" then leave constraint else constraint
       in arrays (done (TInference (index c) (token p) bound.node) bound.rest)
-  | token c == "import" && peek c == "(" = importedType false c
+  | token c == "import" && A.elem (peek c) ["(", "."] = importedType false c
   | token c == "typeof" && peek c == "import" = importedType true (next c)
   | token c == "typeof" =
       let root = next c
@@ -164,31 +168,32 @@ primary c
       let t = primary (enter (next c))
       in leave (done (TKeyOf t.node) t.rest)
   | token c == "[" =
-      let items = tupleItems (next (enter c))
-      in arrays (leave (done (TTuple false items.node) items.rest))
+      let items = tupleItems (index c) (next (enter c))
+      in arrays (leave (done (TTuple { at: index c, starts: items.node.starts, readonly: false } items.node.parts) items.rest))
   | token c == "-" && kind (next c) == "number" =
       arrays (done (TLiteral ("-" <> peek c) TNumber) (next (next c)))
   | token c == "{" = arrays (objectType (next c))
-  | token c == "abstract" && peek c == "new" = primary (next c)
-  | token c == "new" && (peek c == "(" || peek c == "<") =
-      let generics = typeParameters (next c)
-          ps = parameters generics.rest
+  | token c == "abstract" && peek c == "new" || token c == "new" && (peek c == "(" || peek c == "<") =
+      let abstract = token c == "abstract"
+          generics = typeParameters (if abstract then next (next c) else next c)
+          ps = signatureParameters generics.rest
           ret = parseType (expect "=>" ps.rest)
           ty = TFunction generics.node ps.node ret.node
-      in done (TObject [{ at: index c, kind: ConstructKey, numeric: false, optional: false, name: "", ty }]) ret.rest
+      in done (TObject [{ at: index c, kind: ConstructorTypeKey abstract, numeric: false, optional: false, name: "", ty }]) ret.rest
   | token c == "(" && (peek c == "{" || peek c == "[") =
       -- A parenthesized tuple/object type and a destructured parameter
       -- have the same prefix. Commit only after finding the arrow.
-      let ps = parameters c
+      let ps = signatureParameters c
       in if not (failed ps.rest) && token ps.rest == "=>" then
            let ret = returnType ps.node (next ps.rest)
            in done (TFunction [] ps.node ret.node) ret.rest
          else
            let t = parseType (next c)
            in arrays (done t.node (expect ")" t.rest))
-  | token c == "<" || token c == "(" && (peek c == ")" || peek c == "..." || token (next (next c)) == ":" || token (next (next c)) == "?") =
+  | token c == "<" || token c == "(" && (peek c == ")" || peek c == "..." || A.elem (token (next (next c))) [":", "?", ","] ||
+      kind (next c) == "identifier" && token (next (next c)) == ")" && token (next (next (next c))) == "=>") =
       let generics = typeParameters c
-          ps = parameters generics.rest
+          ps = signatureParameters generics.rest
           ret = returnType ps.node (expect "=>" ps.rest)
       in done (TFunction generics.node ps.node ret.node) ret.rest
   | token c == "(" =
@@ -197,7 +202,7 @@ primary c
   | kind c == "number" = arrays (done (TLiteral (token c) TNumber) (next c))
   | kind c == "string" = arrays (done (TLiteral (token c) TString) (next c))
   | kind c == "identifier" =
-      let ref = qualifiedName (token c) (next c)
+      let ref = qualifiedName (token c) (Names.reference c)
           args = typeArguments ref.rest
       in arrays (done (primitive (index c) ref.node args.node) args.rest)
   | otherwise = done TInfer (problem 1110 "Type expected." c)
@@ -205,26 +210,26 @@ primary c
 -- Keep delimiters in the raw chunks so declarations can reproduce
 -- source escapes and nested template literal types without requoting.
 templateType :: Cursor -> Parsed Type
-templateType start = loop [] (next start)
+templateType start = loop [] (nextChunk start)
   where
   loop acc pos =
     let value = parseType pos
         rest = value.rest
-        more = A.snoc acc { ty: value.node, tail: token rest }
+        more = A.snoc acc { headAt: index start, ty: value.node, tail: token rest }
     in if failed rest then done TInfer rest
        else case kind rest of
-         "templateTail" -> done (TTemplate (token start) more) (next rest)
-         "templateMiddle" -> loop more (next rest)
+         "templateTail" -> done (TTemplate (token start) more) (nextChunk rest)
+         "templateMiddle" -> loop more (nextChunk rest)
          _ -> done TInfer (problem 1005 "'}' expected." rest)
 
-tupleItems :: Cursor -> Parsed (Array Type)
-tupleItems = loop [] false false
+tupleItems :: Int -> Cursor -> Parsed { parts :: Array Type, starts :: Array Int }
+tupleItems open = loop [] [] false false
   where
   isRestArray (TArray _) = true
   isRestArray (TReadonlyArray _) = true
   isRestArray _ = false
-  loop acc optional variadic c
-    | failed c || eof c || token c == "]" = done acc (expect "]" c)
+  loop acc starts optional variadic c
+    | failed c || eof c || token c == "]" = done { parts: acc, starts } (expect "]" c)
     | otherwise =
         let spread = token c == "..."
             key = eat "..." c
@@ -241,18 +246,30 @@ tupleItems = loop [] false false
               | not opt && not spread && optional = issueAt (index key) 1257 "A required element cannot follow an optional element." after
               | otherwise = after
             slot = if not label && not opt && not spread then value.node
-                   else TSlot (index c) (if label then token key else "") opt spread value.node
+                   else TSlot { at: index c, start: open } (if label then token key else "") opt spread value.node
             more = A.snoc acc slot
-        in if token checked == "," then loop more (optional || opt) (variadic || (spread && isRestArray value.node)) (next checked)
-           else done more (expect "]" checked)
+            positions = A.snoc starts (index start)
+        in if token checked == "," then loop more positions (optional || opt) (variadic || (spread && isRestArray value.node)) (next checked)
+           else done { parts: more, starts: positions } (expect "]" checked)
 
 -- An import type creates a type-only dependency at its own position.
 -- It is part of the surrounding erasure span and never a runtime import.
 importedType :: Boolean -> Cursor -> Parsed Type
+-- Import types have no phase qualifier. Recover a dotted type name up
+-- to the call site so both missing delimiters are located precisely.
+importedType _ start | peek start == "." =
+  let dot = next start
+      key = next dot
+      end = (qualifiedName (token key) (name key)).rest
+      broken = expect "(" dot
+  in done TInfer (if failed end || token end == ")" then broken else recoverAt (index end) 1005 "')' expected." broken)
 importedType query start =
   let path = expect "(" (next start)
-      after = if kind path == "string" then expect ")" (next path)
-              else problem 1141 "String literal expected." path
+      literal = kind path == "string"
+      -- The argument is a type syntactically. Only a string literal
+      -- contributes a module dependency during checking.
+      after = if literal then expect ")" (next path)
+              else issueAt (index path) 1141 "String literal expected." (expect ")" (parseType path).rest)
       root = "import(" <> token path <> ")"
       dotted = token after == "."
       key = if dotted then next after else after
@@ -267,8 +284,13 @@ importedType query start =
             let part = next pos
             in more (A.snoc parts (token part)) (name part)
         | otherwise = typeQuery (TQuery (index key) local parts) pos
-  in if query then arrays (more [] (addQuery local rest))
-     else if not dotted then done TAny (issueAt (index start) 1340 "Module does not refer to a type, but is used as a type here." rest)
+  in if not literal then
+       let end = if dotted then (qualifiedName source (name key)).rest else after
+       in arrays (done TAny (typeArguments end).rest)
+     else if query then arrays (more [] (addQuery local rest))
+     else if not dotted then
+       let args = typeArguments rest
+       in arrays (done (TNamed (index start) root args.node) args.rest)
      else
        let ref = qualifiedName local rest
            args = typeArguments ref.rest
@@ -313,9 +335,19 @@ computedKey root =
       let ref = qualifiedName (token root) (addQuery (token root) (name root))
       in done (TQuery (index root) (token root) (A.drop 1 (split (Pattern ".") ref.node))) (expect "]" ref.rest)
 
--- Class and type members share the index signature grammar. Speculate
--- through contextual modifiers, committing only after "[name:" so a
--- normal property called "private" or a computed name stays untouched.
+-- The expression parser is supplied by the enclosing parser so a
+-- nested call or generic argument list consumes its own commas.
+parseInitializer :: Cursor -> Cursor
+parseInitializer c = (history c).signatureInitializer c
+
+-- Index signatures share their opening bracket with computed names.
+-- A question mark before a value starts a conditional expression.
+indexParameters :: Cursor -> Boolean
+indexParameters c =
+  token c == "..." || parameterModifier c ||
+    (kind c == "identifier" && (peek c == ":" || peek c == "," ||
+      (peek c == "?" && A.elem (peek (next c)) [":", ",", "]"])))
+
 type IndexSignature =
   { at :: Int, name :: String, key :: Type, ty :: Type
   , readonly :: Boolean, isStatic :: Boolean, override :: Boolean }
@@ -324,13 +356,47 @@ indexSignature :: Boolean -> Cursor -> Maybe (Parsed IndexSignature)
 indexSignature inClass start = scan false false false false start
   where
   scan readonly isStatic override reported c
-    | token c == "[" && token (next (next c)) == ":" =
-        let arg = next c
-            key = parseType (expect ":" (name arg))
-            after = expect "]" key.rest
-            value = if token after == ":" then parseType (next after)
-                    else done TInfer (if reported then after else issueAt (index start) 1021 "An index signature must have a type annotation." after)
-        in Just (done { at: index arg, name: token arg, key: key.node, ty: value.node, readonly, isStatic, override } value.rest)
+    | token c == "[" && peek c == "]" =
+        let after = next (next c)
+            value = annotation after
+            checked = issueAt (index start) 1096 "An index signature must have exactly one parameter." value.rest
+        in Just (done { at: index c, name: "", key: TInfer, ty: value.node, readonly, isStatic, override } checked)
+    | token c == "[" && indexParameters (next c) =
+        let first = next c
+            arg = skipModifiers first
+            id = eat "..." arg
+            rest = token arg == "..."
+            modified = index arg /= index first
+            optional = peek id == "?"
+            key = annotation (eat "?" (name id))
+            initialized = token key.rest == "="
+            end = parameterEnd first id key.rest
+            multiple = token end == "," && peek end /= "]"
+            trailing = token end == "," && peek end == "]"
+            after = if multiple then remaining (next end) else expect "]" (eat "," end)
+            missing = token after /= ":"
+            value = annotation after
+            checked
+              | reported = value.rest
+              | multiple = issueAt (index id) 1096 "An index signature must have exactly one parameter." value.rest
+              | rest = issueAt (index arg) 1017 "An index signature cannot have a rest parameter." value.rest
+              | modified = issueAt (index id) 1018 "An index signature parameter cannot have an accessibility modifier." value.rest
+              | optional = issueAt (index id + 1) 1019 "An index signature parameter cannot have a question mark." value.rest
+              | initialized = issueAt (index id) 1020 "An index signature parameter cannot have an initializer." value.rest
+              | TInfer <- key.node = issueAt (index id) 1022 "An index signature parameter must have a type annotation." value.rest
+              -- Classes infer unannotated fields before checking their
+              -- index signatures. Keep this location while it is available.
+              | missing && inClass && plausible key.node =
+                  issueAt (index start) 1021 "An index signature must have a type annotation." value.rest
+              | otherwise = value.rest
+            cursor = if trailing && not reported then
+                       issueAt (index end) 1025 "An index signature cannot have a trailing comma." checked else checked
+            malformed = rest || modified || optional || initialized || multiple || token (eat "?" (next id)) /= ":"
+            usable = not multiple && (not malformed || plausible key.node)
+            item = { at: index id, name: if usable then token id else "", key: key.node
+                   , ty: if missing && (reported || malformed) then TAny else value.node
+                   , readonly, isStatic, override }
+        in Just (done item cursor)
     | kind c == "identifier" && (peek c == "[" || kind (next c) == "identifier")
       && A.elem (token c)
         ["readonly", "static", "public", "private", "protected", "abstract", "override",
@@ -349,6 +415,33 @@ indexSignature inClass start = scan false false false false start
         in scan (readonly || word == "readonly") (isStatic || word == "static") (override || word == "override")
              (reported || invalid || duplicate || misplaced) (next checked)
     | otherwise = Nothing
+
+  -- A malformed parameter short-circuits key-type checks. Keep
+  -- signatures that can still contribute ordinary indexed accesses.
+  plausible = case _ of
+    TString -> true
+    TNumber -> true
+    TSymbol -> true
+    TTemplate _ _ -> true
+    TUnion keys -> A.all plausible keys
+    TNamed _ _ _ -> true
+    _ -> false
+  skipModifiers p = if parameterModifier p then skipModifiers (next p) else p
+  parameterEnd first id end =
+    let after
+          | token end == "=" = issueAt (index first) 2371
+              "A parameter initializer is only allowed in a function or constructor implementation." (parseInitializer (next end))
+          | token (eat "?" (next id)) /= ":" = issueAt (index first) 7006
+              ("Parameter '" <> token id <> "' implicitly has an 'any' type.") end
+          | otherwise = end
+    in if parameterModifier first then issueAt (index first) 2369
+         "A parameter property is only allowed in a constructor implementation." after else after
+  remaining first
+    | failed first || token first == "]" = expect "]" first
+    | otherwise =
+        let id = eat "..." (skipModifiers first)
+            after = parameterEnd first id (annotation (eat "?" (name id))).rest
+        in if token after == "," then remaining (next after) else expect "]" after
 
 -- A quoted "#key" is an ordinary property. Only the unquoted token
 -- declares a private identifier, and only a class may declare one.
@@ -377,13 +470,45 @@ objectType c =
            result = TMapped { at: index key, name: token key, keys: keys.node, rename: rename.node, renameAt: index keys.rest + 1, value: value.node
                             , readonly: ro.node, optional: opt.node }
        in done result (expect "}" (eat ";" value.rest))
-     else fields c
+     else typeFields false c
+
+-- Literal names are canonicalized in the parser. A computed reference
+-- still belongs to a distinct key space until its symbol is resolved.
+propertyKey :: FieldKind -> Maybe Boolean
+propertyKey = case _ of
+  NamedKey -> Just false
+  ReadonlyKey -> Just false
+  AccessorKey _ -> Just false
+  ComputedKey _ _ -> Just true
+  _ -> Nothing
 
 fields :: Cursor -> Parsed Type
-fields = loop []
+fields = typeFields true
+
+typeFields :: Boolean -> Cursor -> Parsed Type
+typeFields isInterface = loop false []
   where
-  loop acc c
-    | failed c || eof c || token c == "}" = done (TObject acc) (expect "}" c)
+  -- Paired accessors share a type even if the annotation comes second.
+  -- Defer implicit-any diagnostics until both halves are known.
+  incomplete f = case f.ty of
+    TInfer -> true
+    _ -> false
+  missing cursor f
+    | not (incomplete f) = cursor
+    | otherwise =
+        let message = "Property '" <> f.name <> "' implicitly has type 'any', because its "
+        in case f.kind of
+          ReadonlyKey -> issueAt f.at 7033 (message <> "get accessor lacks a return type annotation.") cursor
+          AccessorKey a ->
+            let after = issueAt f.at 7032 (message <> "set accessor lacks a parameter type annotation.") cursor
+                p = f.at + 2
+            in if a.getter then after else issueAt p 7006
+                 ("Parameter '" <> S.lexeme (stream cursor) p <> "' implicitly has an 'any' type.") after
+          _ -> cursor
+  loop pending acc c
+    | failed c || eof c || token c == "}" =
+        let checked = if pending then foldl missing c acc else c
+        in done (TObject acc) (expect "}" checked)
     | (token c == "get" || token c == "set") && token (next (next c)) == "(" &&
         A.elem (kind (next c)) ["identifier", "number", "string"] =
         let key = next c
@@ -404,23 +529,37 @@ fields = loop []
               | token ps.rest == ":" = issueAt (index key) 1095 "A 'set' accessor cannot have a return type annotation." parsed.rest
               | otherwise = parsed.rest
             item = { at: index key, numeric: kind key == "number", name: label, optional: false
-                   , kind: if getter then ReadonlyKey else NamedKey, ty: if getter then parsed.node else first }
+                   , kind: if getter then ReadonlyKey else AccessorKey { key: TInfer, write: first, getter: false }
+                   , ty: if getter then parsed.node else first }
             -- Match only the opposite accessor. Leave duplicate declarations
             -- for the ordinary duplicate-member check.
             counterpart f = f.name == label && S.lexeme (stream c) (f.at - 1) == (if getter then "set" else "get")
+            pair f =
+              let get = if getter then item else f
+                  set = if getter then f else item
+                  write = case set.ty of
+                    TInfer -> get.ty
+                    _ -> set.ty
+              in get { kind = AccessorKey { key: TInfer, write, getter: true }
+                     , ty = if incomplete get then write else get.ty
+                     , at = if incomplete get && incomplete set then set.at else get.at }
             result = case A.findIndex counterpart acc of
-              Just i -> fromMaybe acc (A.modifyAt i (\f -> if getter then item { kind = NamedKey } else f { kind = NamedKey }) acc)
+              Just i -> fromMaybe acc (A.modifyAt i pair acc)
               Nothing -> A.snoc acc item
-        in loop result (if token checked == "," then next checked else semi checked)
-    | token c == ";" = loop acc (next c)
+        in loop (pending || incomplete item) result (if token checked == "," then next checked else semi checked)
+    | token c == ";" = loop pending acc (next c)
     | Just sig <- indexSignature false c =
         let f = sig.node
             item = { at: f.at, numeric: false, kind: IndexKey f.readonly f.key, name: f.name, ty: f.ty, optional: false }
             after = if token sig.rest == "," then next sig.rest else semi sig.rest
-        in loop (A.snoc acc item) after
+        in loop pending (if f.name == "" then acc else A.snoc acc item) after
+    | A.elem (token c) ["public", "private", "protected", "abstract", "static", "override", "declare", "export", "async", "accessor"] &&
+      not (lineBreak (next c)) && (peek c == "[" || A.elem (kind (next c)) ["identifier", "number", "string"]) =
+        loop pending acc (next (issue 1070 ("'" <> token c <> "' modifier cannot appear on a type member.") c))
     | otherwise =
-        let p = if token c == "readonly" && not (lineBreak (next c)) && peek c /= ":" && peek c /= "?" then next c else c
-            parsed = member (publicKey p)
+        let p = if token c == "readonly" && not (lineBreak (next c)) &&
+                  (peek c == "[" || A.elem (kind (next c)) ["identifier", "number", "string"]) then next c else c
+            parsed = member acc c (publicKey p)
             item = case parsed.node.kind of
               ComputedKey _ key | index c /= index p -> parsed.node { kind = ComputedKey true key }
               NamedKey | index c /= index p -> parsed.node { kind = ReadonlyKey }
@@ -433,15 +572,15 @@ fields = loop []
             checked = if index c /= index p && readonlyMethod
               then issueAt (index c) 1024 "'readonly' modifier can only appear on a property declaration or index signature." after
               else after
-        in loop (A.snoc acc item) checked
-  member p
+        in loop pending (A.snoc acc item) checked
+  member acc start p
     | token p == "[" =
         let key = next p
             parsed = computedKey key
             after = parsed.rest
             args = eat "?" after
             fn = token args == "(" || token args == "<"
-            t = if fn then method args else parseType (expect ":" args)
+            t = if fn then method MethodKey start p after args else property acc label (propertyKey tag == Just true) p after args
             tag = case parsed.node of
               TQuery _ _ _ -> if fn then ComputedMethod parsed.node else ComputedKey false parsed.node
               _ -> if fn then MethodKey else NamedKey
@@ -456,16 +595,35 @@ fields = loop []
             a = if k == "string" || k == "number" then next p else name p
             b = eat "?" a
             fn = token b == "(" || token b == "<"
-            t = if fn then method b else parseType (expect ":" b)
+            t = if fn then method MethodKey start p a b else property acc (propertyName p) false p a b
         in done { at: index p, numeric: k == "number", kind: if fn then MethodKey else NamedKey
                 , name: propertyName p, ty: t.node, optional: token a == "?" } t.rest
+  -- Preserve the complete name (including quotes and computed brackets)
+  -- for diagnostics. A missing annotation does not end the member list.
+  spelling key after = S.slice (stream key) (S.start (stream key) (index key)) (S.end (stream key) (index after - 1))
+  property acc label computed key after c
+    | token c == ":" =
+        let value = parseType (next c)
+        in if token value.rest /= "=" || failed value.rest then value else
+             let first = next value.rest
+                 checked = if isInterface then issue 1246 "An interface property cannot have an initializer." first
+                           else issue 1247 "A type literal property cannot have an initializer." first
+             in done value.node (parseInitializer checked)
+    | A.any (\f -> f.name == label && propertyKey f.kind == Just computed) acc = done TAny c
+    | otherwise = done TAny (issueAt (index key) 7008
+        ("Member '" <> spelling key after <> "' implicitly has an 'any' type.") c)
   signature tag start p =
-    let t = method p
+    let t = method tag start start p p
     in done { at: index start, numeric: false, kind: tag, name: "", ty: t.node, optional: false } t.rest
-  method c =
+  method tag start key after c =
     let generics = typeParameters c
-        ps = parameters generics.rest
-        ret = returnType ps.node (expect ":" ps.rest)
+        ps = signatureParameters generics.rest
+        absent code label = done TAny (issueAt (index start) code
+          (label <> ", which lacks return-type annotation, implicitly has an 'any' return type.") ps.rest)
+        ret = if token ps.rest == ":" then returnType ps.node (next ps.rest) else case tag of
+          CallKey -> absent 7020 "Call signature"
+          ConstructKey -> absent 7013 "Construct signature"
+          _ -> absent 7010 ("'" <> spelling key after <> "'")
     in done (TFunction generics.node ps.node ret.node) ret.rest
 
 -- "is" is contextual and cannot be separated from the subject by a
@@ -521,29 +679,24 @@ bindingPattern expression storage c = case unit of
   slot cur = defaulted false cur
   -- Property names accept IdentifierName, whereas a shorthand or an
   -- explicit target must be an identifier accepted in binding position.
-  keyword word = A.elem word
-    [ "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete"
-    , "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if"
-    , "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw"
-    , "true", "try", "typeof", "var", "void", "while", "with" ]
   field cur =
     let spread = token cur == "..."
         missing target = done (Missing (index target)) (issue 1005 "':' expected." (next target))
         value = if spread then rest "}" cur
                 else if peek cur == ":" then
                   let target = next (next cur)
-                  in if keyword (token target) then missing (issue 1359 ("Identifier expected. '" <> token target <>
+                  in if Names.keyword (token target) then missing (issue 1359 ("Identifier expected. '" <> token target <>
                       "' is a reserved word that cannot be used here.") target)
                      else defaulted false target
-                else if keyword (token cur) || kind cur == "string" || kind cur == "number" then missing cur
+                else if Names.keyword (token cur) || kind cur == "string" || kind cur == "number" then missing cur
                 else defaulted false cur
-    in done { at: index cur, numeric: kind cur == "number", name: propertyName cur, computed: TInfer, method: false, value: value.node } value.rest
+    in done { at: index cur, numeric: kind cur == "number", name: propertyName cur, computed: TInfer, keyExpr: Nothing, accessor: "", method: false, value: value.node } value.rest
   defaulted spread cur =
     let lhs = bindingPattern expression storage cur
         eq = lhs.rest
     in if token eq /= "=" then lhs else
       let rhs = expression (next (if spread then issue 1186 "A rest element cannot have an initializer." eq else eq))
-      in done (Binary (index eq) "=" lhs.node rhs.node) rhs.rest
+      in done (Binary (index eq) (index eq + 1) "=" lhs.node rhs.node) rhs.rest
   rest close cur =
     let value = defaulted true (next cur)
         after = value.rest
@@ -552,17 +705,81 @@ bindingPattern expression storage c = case unit of
                   else after
     in done (Spread (index cur) value.node) checked
 
+-- Type signatures have no implementation body to infer parameter types.
+-- Ordinary parameters and paired accessors are checked with their context.
+signatureParameters :: Cursor -> Parsed (Array Param)
+signatureParameters c =
+  let ps = parameters c
+      binding cursor b = issueAt b.at 7031 ("Binding element '" <> b.name <> "' implicitly has an 'any' type.") cursor
+      inspect cursor p = case p.ty, p.pattern of
+        TInfer, Just pattern -> foldl binding cursor (Pattern.bindings pattern)
+        TInfer, _ | p.rest -> issueAt p.at 7019 ("Rest parameter '" <> p.name <> "' implicitly has an 'any[]' type.") cursor
+        TInfer, _ -> issueAt p.at 7006 ("Parameter '" <> p.name <> "' implicitly has an 'any' type.") cursor
+        _, _ -> cursor
+      annotate p = case p.ty of
+        TInfer -> p { ty = if p.rest then TArray TAny else TAny }
+        _ -> p
+      missing p = case p.ty of
+        TInfer -> true
+        _ -> false
+  in if A.any missing ps.node then done (map annotate ps.node) (foldl inspect ps.rest ps.node) else ps
+
 parameters :: Cursor -> Parsed (Array Param)
 parameters cursor = parametersWith (\c -> done (Missing (index c)) (unsupported "defaults in a signature" c)) cursor
 
 parametersWith :: (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array Param)
-parametersWith expression c = paramsIn false expression c
+parametersWith expression = parameterList plain
+  where
+  plain c
+    | parameterModifier c =
+        let p = classParameter false expression c
+        in done (p.node.param { at = index c }) (if p.node.start < 0 then p.rest else issueAt (index c) 2369 "A parameter property is only allowed in a constructor implementation." p.rest)
+    | otherwise = parameter false expression c
 
-classParameters :: (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array Param)
-classParameters expression c = paramsIn true expression c
+type ClassParameter =
+  { param :: Param, start :: Int, access :: String, readonly :: Boolean, override :: Boolean }
 
-paramsIn :: Boolean -> (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array Param)
-paramsIn inClass expression c =
+classParameters :: (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array ClassParameter)
+classParameters expression = parameterList (classParameter true expression)
+
+-- A modifier needs a following binding. In particular readonly and
+-- override remain valid parameter names when followed by ':' or '='.
+parameterModifier :: Cursor -> Boolean
+parameterModifier p =
+  A.elem (token p) ["public", "private", "protected", "readonly", "override", "static", "export", "declare", "abstract"] &&
+    (kind (next p) == "identifier" || A.elem (peek p) ["...", "{", "["])
+
+classParameter :: Boolean -> (Cursor -> Parsed Expr) -> Cursor -> Parsed ClassParameter
+classParameter inClass expression start = scan "" false false start
+  where
+  scan access ro override p
+    | parameterModifier p =
+        let word = token p
+            visibility = A.elem word ["public", "protected", "private"]
+            checked
+              | word == "abstract" = issue 1242 "'abstract' modifier can only appear on a class, method, or property declaration." p
+              | not visibility && word /= "readonly" && word /= "override" =
+                  issue 1090 ("'" <> word <> "' modifier cannot appear on a parameter.") p
+              | visibility && access /= "" = issue 1028 "Accessibility modifier already seen." p
+              | word == "readonly" && ro || word == "override" && override =
+                  issue 1030 ("'" <> word <> "' modifier already seen.") p
+              | word /= "readonly" && ro = issue 1029 ("'" <> word <> "' modifier must precede 'readonly' modifier.") p
+              | visibility && override = issue 1029 ("'" <> word <> "' modifier must precede 'override' modifier.") p
+              | otherwise = p
+        in scan (if visibility then word else access) (ro || word == "readonly") (override || word == "override") (next checked)
+    | otherwise =
+        let parsed = parameter inClass expression (erase start p)
+            first = if access == "" && not (ro || override) then -1 else index start
+            checked
+              | first < 0 = parsed.rest
+              | token p == "..." = issueAt first 1317 "A parameter property cannot be declared using a rest parameter." parsed.rest
+              | token p == "{" || token p == "[" = issueAt first 1187 "A parameter property may not be declared using a binding pattern." parsed.rest
+              | token p == "constructor" = issueAt (index p) 2398 "'constructor' cannot be used as a parameter property name." parsed.rest
+              | otherwise = parsed.rest
+        in done { param: parsed.node, start: first, access: if access == "" then "public" else access, readonly: ro, override } checked
+
+parameterList :: forall a. (Cursor -> Parsed a) -> Cursor -> Parsed (Array a)
+parameterList param c =
   let start = expect "(" c
   in if token start == "this" && not (failed start) then
        let receiver = param start
@@ -571,8 +788,9 @@ paramsIn inClass expression c =
            ps = separated ")" param (erase start after)
        in done (A.cons receiver.node ps.node) ps.rest
      else separated ")" param start
-  where
-  param p =
+
+parameter :: Boolean -> (Cursor -> Parsed Expr) -> Cursor -> Parsed Param
+parameter inClass expression p =
     let id = eat "..." p
         variadic = token p == "..."
         destructured = token id == "{" || token id == "["
@@ -591,5 +809,5 @@ paramsIn inClass expression c =
                | optional = issueAt (index p) 1015 "Parameter cannot have question mark and initializer." value.rest
                | variadic = issueAt (index id) 1048 "A rest parameter cannot have an initializer." value.rest
                | otherwise = value.rest
-             binding = Binary (index rest) "=" parsed.node value.node
+             binding = Binary (index rest) (index rest + 1) "=" parsed.node value.node
          in done (base { optional = not variadic, pattern = Just binding }) checked

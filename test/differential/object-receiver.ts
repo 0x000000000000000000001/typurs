@@ -1,0 +1,10 @@
+const target = { get count() { return this.count; } } as { count: number };
+const dynamic: any = { get count() { return this.count; } };
+const flexible = { get count() { return this.count; } } as any;
+const checked = { get count() { return this.count; } } satisfies { count: number };
+const unrelated = { get count() { return this.count; } } as unknown;
+const missing = { get count() { return this.start; }, start: 1 } as { count: number };
+const only = { get count() { return this.start; }, start: 1 } satisfies { count: number };
+const incorrect: { x: number } = { get x() { return this.x.toUpperCase(); } };
+const absent: { x: number } = { get x() { return this.notThere; }, extra: 1 };
+const duplicate: { x: number } = { get x() { return "bad"; }, extra: 1 };

@@ -1,12 +1,16 @@
-module Typurs.Check.Assertion (constant, asserted, writable) where
+module Typurs.Check.Assertion (constant, asserted, writable, deletable) where
 
 import Prelude
 import Data.Array as A
+import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
-import Typurs.Check.Bindings (propertyErrors)
+import Typurs.Check.AccessorCycles as AccessorCycles
 import Typurs.Check.ObjectKeys as ObjectKeys
+import Typurs.Check.Operators as Ops
+import Typurs.Check.ObjectMembers as ObjectMembers
 import Typurs.Check.Interpolation as Interpolation
+import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Relation (fieldsOf)
 import Typurs.Check.Scope (Context, Typed, ok)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
@@ -14,13 +18,16 @@ import Typurs.Check.Types
 import Typurs.Syntax (Expr(..), FieldKind(..), Type(..))
 
 asserted :: Expr -> Boolean
+-- An explicitly asserted singleton has a non-widening literal type,
+-- including in a mutable variable, object property or array element.
+asserted (Cast _ _ (TLiteral _ _)) = true
 asserted (Cast _ _ (TNamed _ "const" [])) = true
 asserted _ = false
 
 -- Const context descends through the syntax of a literal. It never makes
 -- an existing value referenced from that literal deeply immutable.
-constant :: Context -> (Expr -> Typed) -> Int -> Expr -> Typed
-constant env infer at expr =
+constant :: Context -> (Context -> Expr -> Typed) -> Int -> Expr -> Typed
+constant env evaluate at expr =
   let result = visit expr
       valid = case expr of
         Literal _ _ TString -> true
@@ -39,23 +46,35 @@ constant env infer at expr =
       error = diagnostic at 1355 "A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals."
   in if valid then result else result { errors = A.cons error result.errors }
   where
+  infer = evaluate env
   visit :: Expr -> Typed
   visit = case _ of
     Template _ template -> Interpolation.evaluate env infer true template
     ObjectLit _ raw ->
-      let keys = ObjectKeys.prepare env raw
-          props = keys.props
+      let keys = ObjectKeys.prepare env evaluate raw
+          members = ObjectMembers.prepare env evaluate TInfer keys.props
+          props = members.props
+          property p | p.accessor /= "" = ObjectMembers.accessor members.scope evaluate members.pairs p
           property p =
-            let value = visit p.value
-            in { field: { at: p.at, numeric: p.numeric, kind: ObjectKeys.kind p, name: p.name, optional: false, ty: value.ty }
+            let value = case p.value of
+                  Arrow _ _ _ _ spec _ | spec.dynamicThis -> evaluate members.scope (ObjectMembers.localValue p.value)
+                  _ -> visit p.value
+                kind = ObjectKeys.kind p
+                name = case kind of
+                  IndexKey _ _ -> ""
+                  _ -> p.name
+            in { field: { at: p.at, numeric: p.numeric, kind, name, optional: false, ty: value.ty }
                , errors: value.errors }
-          result = objectLiteral env.defs visit property props
-          readonly = copyReadonly true
+          result = objectLiteral env visit property props
+          readonly f = case f.kind of
+            AccessorKey _ -> f
+            _ -> copyReadonly true f
           ty = case result.ty of
             TObject fs -> TObject (map readonly fs)
             _ -> result.ty
-      in { ty, errors: keys.errors <> propertyErrors (A.filter (not <<< isSpread <<< _.value) props) <> result.errors }
-    ArrayLit _ xs ->
+          cycles = AccessorCycles.object env env.initializing TInfer members.pairs props
+      in { ty, errors: keys.errors <> members.errors <> cycles <> result.errors }
+    ArrayLit start xs ->
       let part = case _ of
             Spread _ value ->
               let result = visit value
@@ -68,9 +87,15 @@ constant env infer at expr =
               let result = visit x
               in { types: [result.ty], fixed: true, errors: result.errors }
           parts = map part xs
-          ts = A.concatMap _.types parts
-      in { ty: if A.all _.fixed parts then TTuple true ts else TReadonlyArray (union ts)
-         , errors: A.concatMap _.errors parts }
+          size n chunk
+            | n < 0 = n
+            | chunk.spread && tupleOverflow n chunk.length = -1
+            | otherwise = n + chunk.length
+          counts = A.zipWith (\e p -> { spread: isSpread e && p.fixed, length: A.length p.types }) xs parts
+          errors = A.concatMap _.errors parts
+      in if foldl size 0 counts < 0 then { ty: TAny, errors: A.snoc errors (expressionOverflow start) }
+         else let ts = A.concatMap _.types parts
+              in { ty: if A.all _.fixed parts then TTuple { at: start, starts: [], readonly: true } ts else TReadonlyArray (union ts), errors }
     Unary _ "-" (Literal _ raw TNumber) -> ok (TLiteral ("-" <> raw) TNumber)
     Unary _ "+" (Literal _ raw TNumber) -> ok (TLiteral raw TNumber)
     value -> infer value
@@ -109,32 +134,99 @@ genericIndex defs owner key = case resolve defs owner of
 
 -- Read-only properties are checked on writes only. A dynamic readonly
 -- array index points at the receiver; a known tuple slot is a named key.
-writable :: Context -> Maybe String -> Expr -> Int -> Int -> Type -> Type -> Typed -> Typed
-writable env member obj start at owner key result =
+type CheckProperty = Context -> Maybe String -> Expr -> Int -> Int -> Type -> Type -> Typed -> Typed
+
+writable :: CheckProperty
+writable = checkProperty true
+
+-- A delete tests the declared property's readonly flag, even on a
+-- namespace import. Only assignment/update checks the receiver binding.
+deletable :: CheckProperty
+deletable = checkProperty false
+
+checkProperty :: Boolean -> CheckProperty
+checkProperty assigning env member obj start at owner key result =
   let defs = env.defs
+      namespaceImport = assigning && case obj of
+        Identifier _ name | Just binding <- Map.lookup name env.values, binding.storage == "import" || binding.storage == "outer" ->
+          Qualified.namespaceImport defs name
+        _ -> false
       initializing field = case obj, field.kind of
         Identifier _ "this", ClassProperty cls _ _ -> env.constructorFn == env.fn && env.className == cls
         _, _ -> false
-      denied name = { ty: TAny, errors: A.snoc result.errors
-        (diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")) }
-      -- A writable declared member shadows even a readonly dictionary.
-      -- Use the same numeric-before-string lookup as reads.
-      restricted fs k = case k of
-        TUnion keys -> A.any (restricted fs) keys
-        TLiteral raw _ | isJust (fieldNamed (unquote raw) fs) -> false
-        _ -> case indexField (resolve defs) k fs of
-          Just {kind: IndexKey true _} -> true
-          _ -> false
-      readonlyIndex = result { errors = A.cons
-        (diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")) result.errors }
-  in case apparent defs owner, key of
-    t, TLiteral raw TString | isReadonlyArray t && unquote raw == "length" -> denied "length"
-    TTuple true ts, _ | Just i <- tuplePosition key, isJust (A.index ts i) -> denied (show i)
-    t, _ | isReadonlyArray t && indexAccepts TNumber key -> readonlyIndex
-    _, TLiteral raw _ | Just fs <- fieldsOf defs owner, Just field <- fieldNamed (unquote raw) fs, isReadonly field && not (initializing field) -> denied field.name
-    _, TUnique _ _ | Just fs <- fieldsOf defs owner, Just field <- indexField (resolve defs) key fs,
-                      ComputedKey true _ <- field.kind -> denied ("[" <> field.name <> "]")
-    _, _ | Just fs <- fieldsOf defs owner, restricted fs (resolve defs key) -> readonlyIndex
+      denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
+      readonlyIndex = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
+      writeType fs k = do
+        selected <- case k of
+          TLiteral raw _ -> fieldNamed (unquote raw) fs
+          _ -> indexField (resolve defs) k fs
+        case selected.kind of
+          AccessorKey a -> Just a.write
+          ClassProperty _ _ info | not (inferred info.write) -> Just info.write
+          _ -> Nothing
+      -- An array intersection can also declare named properties. A
+      -- mutable declaration in another constituent permits the write.
+      -- Plain object intersections keep the normal fieldsOf path.
+      arrayRestriction parts k =
+        let members = map (apparent defs) parts
+            name = case k of
+              TLiteral raw _ -> Just (unquote raw)
+              _ -> Nothing
+            array readonly
+              | name == Just "length" || indexAccepts TNumber k = Just readonly
+              | otherwise = Nothing
+            lookup = case _ of
+              TArray _ -> array false
+              TReadonlyArray _ -> array true
+              TObject fs -> case name of
+                Just n | Just field <- fieldNamed n fs -> Just (isReadonly field)
+                _ -> map isReadonly (indexField (resolve defs) k fs)
+              _ -> Nothing
+            restrictions = A.mapMaybe lookup members
+        in A.any isReadonlyArray members && not (A.null restrictions) && A.all identity restrictions
+      -- A write must be valid in every possible receiver. Preserve the
+      -- named slot even when a different member supplies only an index
+      -- signature. Intersections retain their ordinary merged fields.
+      indexed blocked = { name: Nothing, blocked }
+      named name blocked = { name: Just name, blocked }
+      combine a b = { name: if isJust a.name then a.name else b.name, blocked: a.blocked || b.blocked }
+      permission depth k ty
+        | depth >= 64 = indexed false
+        | otherwise = case apparent defs ty, k of
+            TUnion choices, _ -> foldl (\acc t -> combine acc (permission (depth + 1) k t)) (indexed false) choices
+            t@(TObject _), _ | Ops.enumIndex env obj t k -> indexed true
+            TIntersection parts, _ | arrayRestriction parts k -> case k of
+              TLiteral raw TString | not (indexAccepts TNumber k) -> named (unquote raw) true
+              _ -> indexed true
+            t, TLiteral raw TString | unquote raw == "length" && arrayLike t -> named "length" (isReadonlyArray t)
+            TTuple info ts, _ | Just i <- tuplePosition k, isJust (A.index ts i) -> named (show i) info.readonly
+            t, _ | isReadonlyArray t && indexAccepts TNumber k -> indexed true
+            _, _ -> case fieldsOf defs ty of
+              Just fs -> case k of
+                TLiteral raw _ | Just f <- fieldNamed (unquote raw) fs ->
+                  named f.name (namespaceImport || isReadonly f && not (initializing f))
+                _ -> case indexField (resolve defs) k fs of
+                  Just {kind: IndexKey ro _} -> indexed ro
+                  Just {kind: ComputedKey ro _, name} -> named ("[" <> name <> "]") ro
+                  _ -> indexed false
+              Nothing -> indexed false
+      arrayLike t = case t of
+        TTuple _ _ -> true
+        TArray _ -> true
+        TReadonlyArray _ -> true
+        _ -> false
+      restriction k = case permission 0 k owner of
+        { blocked: true, name: Just name } -> Just (denied name)
+        { blocked: true } -> Just readonlyIndex
+        _ -> Nothing
+      missing d = d.code == 2339 || d.code == 7053 || d.code == 2538
+      issues = if A.any missing result.errors then [] else case resolve defs key of
+        TUnion keys -> A.mapMaybe (restriction <<< resolve defs) keys
+        k -> A.fromFoldable (restriction k)
+  in case owner, key of
+    _, _ | not (A.null issues) ->
+      { ty: if A.any (\d -> d.code == 2540) issues then TAny else result.ty, errors: result.errors <> issues }
+    _, _ | Just fs <- fieldsOf defs owner, Just ty <- writeType fs (resolve defs key) -> result { ty = ty }
     _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
       Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }
       _, TNamed _ k [] | Just (Parameter _) <- Map.lookup k defs -> result { ty = TIndexed at owner key }

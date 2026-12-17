@@ -3,7 +3,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
   },
   "sources": {
     "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
@@ -25,6 +25,7 @@
   "command": "--noEmit --project tsconfig.json",
   "rounds": 5,
   "warmupRounds": 1,
+  "resolutionCache": true,
   "node": "v24.8.0",
   "host": [
     "darwin",
@@ -38,27 +39,27 @@
     "GOMAXPROCS": null
   },
   "tsc": {
-    "medianMs": 95.580542,
-    "minMs": 82.991833,
-    "maxMs": 101.789,
+    "medianMs": 93.065833,
+    "minMs": 87.855666,
+    "maxMs": 99.030834,
     "samplesMs": [
-      95.580542,
-      100.224125,
-      91.025208,
-      82.991833,
-      101.789
+      97.023667,
+      99.030834,
+      91.293333,
+      87.855666,
+      93.065833
     ]
   },
   "typurs": {
-    "medianMs": 4550.079792,
-    "minMs": 4331.027,
-    "maxMs": 4622.595333,
+    "medianMs": 1648.202041,
+    "minMs": 1637.155292,
+    "maxMs": 1662.867042,
     "samplesMs": [
-      4550.079792,
-      4393.758416,
-      4331.027,
-      4618.310917,
-      4622.595333
+      1643.7685,
+      1648.202041,
+      1637.155292,
+      1650.906416,
+      1662.867042
     ]
   }
 }

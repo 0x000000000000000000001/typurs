@@ -1,0 +1,81 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6398d4b6b074b9f6c055f80f81ff41a6348d64fcd153e528af7241cc840416e9"
+  },
+  "sources": {
+    "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
+    "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
+    "package.json": "5eb4b0a9299709745eaf3628a3d7cc207ed4878c21a9eeb4c05752a821dffcb9",
+    "package-lock.json": "d5ab7862684fe726866ae4cfa0514c5ad561be5d68a9bce42b55d1abcb91173a"
+  },
+  "dependencyFiles": 117,
+  "dependencySha256": "bd6b02aff018422de5f15189e627c46fd048bd67287211c9d901cc0beafc5b36",
+  "previous": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049",
+  "flags": [
+    "--ignoreConfig",
+    "--pretty",
+    "false",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--moduleResolution",
+    "nodenext",
+    "--target",
+    "es2022",
+    "--noUncheckedIndexedAccess",
+    "--experimentalDecorators",
+    "--skipLibCheck",
+    "--declaration",
+    "--rootDir",
+    "examples/web/src/Web"
+  ],
+  "files": [
+    "examples/web/src/Web/Qr.ts",
+    "examples/web/src/Web/Http.ts"
+  ],
+  "outputs": [
+    "Http.d.ts",
+    "Http.js",
+    "Qr.d.ts",
+    "Qr.js"
+  ],
+  "outputHashes": {
+    "tsc": "0aa68ea51d698b084da9aafb48a017c6632d2ca02ba1b734b918edbc8a0e9c50",
+    "typurs": "18e31425f25ec6229c484a04884ddad1d533c444022bae4af884dcc24b3dd312"
+  },
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "tool": "/usr/bin/time -l",
+  "peakResidentBytes": {
+    "typurs": [
+      118456320,
+      118456320,
+      118456320,
+      118456320,
+      118456320,
+      118456320
+    ],
+    "tsc": [
+      83361792,
+      83361792,
+      85295104,
+      82640896,
+      83132416,
+      83181568
+    ],
+    "previous": [
+      117030912,
+      117030912,
+      117014528,
+      117014528,
+      117014528,
+      117030912
+    ]
+  }
+}

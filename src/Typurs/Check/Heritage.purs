@@ -8,10 +8,10 @@ import Data.String (Pattern(..), split)
 import Data.Foldable (foldl)
 import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Typurs.Check.ClassShape (constructSignature)
+import Typurs.Check.ClassShape (constructSignature, baseConstructor, constructSignatures, mixinSignature, constructor)
 import Typurs.Check.Library as Library
-import Typurs.Check.Relation (assignableMember, fieldsOf)
-import Typurs.Check.Scope (Context, parentReference)
+import Typurs.Check.Relation (assignable, assignableMember, fieldsOf)
+import Typurs.Check.Scope (Context, lookupParent, parentReference)
 import Typurs.Check.Validation (KeyContext(..), typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.Syntax (ClassDecl, Diagnostic, Stmt(..), Type(..), FieldKind(..))
@@ -25,7 +25,11 @@ known :: Definitions -> Type -> Boolean
 known defs ty = case resolve defs ty of
   TObject _ -> true
   TArray _ -> true
+  TReadonlyArray _ -> true
+  TTuple _ _ -> true
   TFunction _ _ _ -> true
+  TNamed (-2) name [] | Just _ <- Library.wrapper name -> true
+  TNamed (-2) "Function" [] -> true
   TIntersection ts -> A.all (known defs) ts
   TAny -> true
   _ -> false
@@ -42,6 +46,7 @@ implementsErrors env ty = case ty of
   TNamed at name _
     | primitive name -> [ diagnostic at 2864 ("A class cannot implement a primitive type like '" <> name <> "'. It can only implement other named object types.") ]
     | A.elem name ["null", "true", "false"] -> [ diagnostic at 2500 "A class can only implement an identifier/qualified-name with optional type arguments." ]
+    | Map.member ("@namespace#" <> name) env.defs && not (Map.member name env.defs) -> typeErrors env.defs ty
     | valueOnly env name -> [ asType at name ]
     | not (known env.defs ty) -> [ diagnostic at 2422 "A class can only implement an object type or intersection of object types with statically known members." ]
   _ -> typeErrors env.defs ty
@@ -53,16 +58,23 @@ interfaceErrors env at name body
       Just (AliasBody _ merged first _ true) | first == at -> checkMerged merged
       _ -> []
   where
-  defs = env.defs
+  -- The implicit instance parameter is scoped to the interface's own
+  -- members, including index signatures and methods with type parameters.
+  defs = case Map.lookup name env.defs of
+    Just (AliasBody ps _ _ _ _) ->
+      let self = TNamed at name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) ps)
+      in Map.insert "this" (Parameter self) env.defs
+    _ -> env.defs
   local = case _ of
     TObject fs -> objectMemberErrors defs InterfaceKey fs
     TIntersection ts -> A.concatMap local ts
     base@(TNamed pos key _)
       | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
       | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
+      | Map.member ("@namespace#" <> key) defs && not (Map.member key defs) -> typeErrors defs base
       | valueOnly env key -> [ asType pos key ]
       | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
-    base -> typeErrors defs base
+    base -> typeErrors env.defs base
 
   -- A reopened interface can introduce more parents or override a member
   -- inherited by an earlier declaration. Evaluate all parents together.
@@ -83,6 +95,9 @@ interfaceErrors env at name body
         incompatible actual expected = (actual.optional && not expected.optional) || not (assignableMember defs actual.ty expected)
         add state base =
           let fields = fromMaybe [] (fieldsOf defs base)
+              -- Own call and construct signatures add overloads. They
+              -- never replace or constrain inherited signatures.
+              compareField acc field | isCall field || isConstruct field = acc
               compareField acc field = case A.find (sameField field) own of
                 Just actual -> acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
                 Nothing -> case A.find (sameField field <<< _.field) state.inherited of
@@ -112,7 +127,7 @@ classCycles env statements = case unit of
     | otherwise ->
       let edge table = case _ of
             Class cls | TNamed pos name _ <- cls.parent,
-                        Just parent <- parentReference env pos name,
+                        Just parent <- lookupParent false env cls.ambient pos name,
                         Just (TFunction _ _ (TNamed at owner _)) <- constructSignature parent.ty ->
               let local = fromMaybe owner (A.last (split (Pattern "#") owner))
               in Map.insert cls.at { name: cls.name, target: at, local } table
@@ -146,27 +161,78 @@ extendsErrors env cls = case cls.parent of
     | name == "null" -> []
     | A.elem name ["true", "false", "undefined"] -> [ diagnostic at 2507 ("Type '" <> name <> "' is not a constructor function type.") ]
     | primitive name -> [ diagnostic at 2863 ("A class cannot extend a primitive type like '" <> name <> "'. Classes can only extend constructable values.") ]
-    | otherwise -> case parentReference env at name of
+    | otherwise -> case parentReference env cls.ambient at name of
         Just binding ->
-          let issues = binding.errors
+          -- A declaration references the constructor's type without
+          -- evaluating its value at the declaration site.
+          let issues = if cls.ambient then A.filter (\d -> not (A.elem d.code [2448, 2449, 2450, 2454])) binding.errors
+                       else binding.errors
               notConstructor = [ diagnostic at 2507 ("Type '" <> describeType binding.ty <> "' is not a constructor function type.") ]
               defs = parameters env.defs cls.params
-          in issues <> case constructSignature binding.ty of
-            Just (TFunction names _ _) ->
+              actual = baseConstructor defs cls binding.ty
+              mixin = case resolve defs binding.ty of
+                TNamed _ key _ | Just (Parameter _) <- Map.lookup key defs -> true
+                _ -> false
+              validMixin = case constructSignatures actual, constructor cls of
+                [base], Nothing -> mixinSignature defs base
+                [base], Just own -> mixinSignature defs base && mixinSignature defs own.ty
+                _, _ -> false
+          in issues <> case constructSignature actual of
+            Just (TFunction names _ result) ->
               let table = Map.insert name (AliasBody names TAny at env.level false) defs
-                  access = case binding.ty of
-                    TObject fs | Just {kind: AbstractClass {access: "private"} _} <- A.find isClassKey fs ->
-                      [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
-                    TObject fs | Just {kind: ClassConstructor {access: "private"}} <- A.find isClassKey fs ->
-                      [diagnostic at 2675 ("Cannot extend a class '" <> name <> "'. Class constructor is marked as private.")]
+                  privateOwner f = case f.kind of
+                    AbstractClass info _ | info.access == "private" -> Just info.owner
+                    ClassConstructor info | info.access == "private" -> Just info.owner
+                    _ -> Nothing
+                  access = case actual of
+                    TObject fs | Just owner <- A.head (A.mapMaybe privateOwner fs) ->
+                      [diagnostic at 2675 ("Cannot extend a class '" <> fromMaybe owner (A.last (split (Pattern "#") owner)) <> "'. Class constructor is marked as private.")]
                     _ -> []
-              in access <> typeErrors table cls.parent
+                  instanceResult ns ty = substitute (instantiate ns (map _.ty args)) ty
+                  initial = instanceResult names result
+                  different (TFunction ns _ ty) =
+                    let other = instanceResult ns ty
+                    in not (sameType initial other || assignable defs initial other && assignable defs other initial)
+                  different _ = false
+                  overloads = case A.uncons (constructSignatures actual) of
+                    Just {tail} | not mixin && A.any different tail ->
+                      [diagnostic at 2510 "Base constructors must all have the same return type."]
+                    _ -> []
+                  -- Constructor signatures, unlike class declarations,
+                  -- report a missing instantiation at the base expression.
+                  classType = case actual of
+                    TObject fs -> A.any isClassKey fs
+                    _ -> false
+                  arguments = typeErrors table cls.parent
+                  shape depth t | depth >= 64 = true
+                  shape depth t = case apparent defs t of
+                    TNever -> false
+                    TUnknown -> false
+                    TNull -> false
+                    TUndefined -> false
+                    TString -> false
+                    TNumber -> false
+                    TBoolean -> false
+                    TSymbol -> false
+                    TVoid -> false
+                    TLiteral _ _ -> false
+                    TUnion _ -> false
+                    TIntersection ts -> A.all (shape (depth + 1)) ts
+                    _ -> true
+                  invalid
+                    | not (shape 0 initial) = [diagnostic at 2509 ("Base constructor return type '" <> describeType result <> "' is not an object type or intersection of object types with statically known members.")]
+                    | mixin && not validMixin = [diagnostic cls.at 2545 "A mixin class must have a constructor with a single rest parameter of type 'any[]'."]
+                    | otherwise = []
+              in if not classType && A.any (\d -> d.code == 2314 || d.code == 2315 || d.code == 2707) arguments then
+                   [diagnostic at 2508 "No base constructor has the specified number of type arguments."]
+                 else invalid <> access <> overloads <> arguments
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
             _ -> notConstructor
         Nothing -> case Map.lookup name env.defs of
           Just (AliasBody _ _ _ _ true) -> [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
           Just (AliasBody _ _ _ _ false) -> [ diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.") ]
-          _ -> case Library.global name >>= constructSignature of
-            Just _ -> typeErrors env.defs cls.parent
+          _ -> case Library.parent name >>= constructSignature of
+            Just _ | name == "Array" && A.null args -> []
+            Just _ -> typeErrors (parameters env.defs cls.params) cls.parent
             Nothing -> [ unknownName at name ]
   _ -> []

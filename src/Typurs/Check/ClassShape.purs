@@ -1,16 +1,35 @@
 module Typurs.Check.ClassShape
-  ( constructor, isConstructor, instanceMember, reference, abstractNames, protectedOwners, members, PrivateName, privateNames, instanceType, baseType, classValue, constructSignature, superParameters ) where
+  ( constructor, isConstructor, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, abstractNames, protectedOwners, members, PrivateName, privateNames, instanceType, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
 
 import Prelude
 import Data.Array as A
 import Data.String (joinWith)
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
-import Typurs.Check.Relation (fieldsOf)
-import Typurs.Check.Types (Definitions, fieldNamed, privateField, sameField, inferred, isConstruct, instantiate, substitute)
+import Typurs.Check.Relation (assignable, fieldsOf)
+import Typurs.Check.Types (Definitions, apparent, resolve, fieldNamed, privateField, sameField, sameType, inferred, isNamed, isConstruct, instantiate, substitute)
 import Typurs.Syntax (FieldKind(..), ClassDecl, ClassMember, ConstructorAccess, Expr(..), Field, Param, Stmt(..), Type(..))
 
 constructor :: ClassDecl -> Maybe ClassMember
-constructor cls = A.find isConstructor cls.members
+constructor cls = case A.find (\m -> isConstructor m && not (signatureOnly m)) cls.members of
+  Just m -> Just m
+  Nothing -> A.find isConstructor cls.members
+
+signatureOnly :: ClassMember -> Boolean
+signatureOnly m = case m.value of
+  Missing _ -> m.method && m.accessor == ""
+  _ -> false
+
+sameMethod :: ClassMember -> ClassMember -> Boolean
+sameMethod a b = a.method && b.method && a.accessor == "" && b.accessor == "" &&
+  a.isStatic == b.isStatic && a.name == b.name && (a.access == "private-id") == (b.access == "private-id")
+
+-- An implementation has a body to check, but contributes no additional
+-- callable signature when the method has explicit overloads.
+surfaceMembers :: ClassDecl -> Array ClassMember
+surfaceMembers cls =
+  let signatures = A.filter signatureOnly cls.members
+      visible m = not m.method || signatureOnly m || not (A.any (sameMethod m) signatures)
+  in if A.null signatures then cls.members else A.filter visible cls.members
 
 isConstructor :: ClassMember -> Boolean
 isConstructor m = not m.isStatic && m.method && m.accessor == "" && m.name == "constructor" && inferred m.computed
@@ -19,14 +38,14 @@ isConstructor m = not m.isStatic && m.method && m.accessor == "" && m.name == "c
 -- live on the prototype and remain available through super.
 instanceMember :: String -> Boolean -> ClassMember -> FieldKind
 instanceMember owner readonly m = ClassProperty owner m.access
-  { readonly, method: m.method, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic }
+  { readonly, method: m.method, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic, write: TInfer }
 
 reference :: ClassDecl -> Type
 reference cls = TNamed cls.at cls.name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) cls.params)
 
 -- Lexical lookup is independent of the receiver. A nested class can
 -- use an enclosing class's names until it declares the same identifier.
-type PrivateName = { owner :: String, name :: String, method :: Boolean, getter :: Boolean, readonly :: Boolean }
+type PrivateName = { owner :: String, name :: String, method :: Boolean, getter :: Boolean, setter :: Boolean, readonly :: Boolean }
 
 privateNames :: ClassDecl -> Array PrivateName
 privateNames cls = A.mapMaybe entry cls.members
@@ -34,9 +53,10 @@ privateNames cls = A.mapMaybe entry cls.members
   entry m
     | m.access /= "private-id" = Nothing
     | otherwise =
-        let getter = m.accessor == "get" && not (A.any (\s ->
-              s.access == m.access && s.name == m.name && s.accessor == "set") cls.members)
-        in Just { owner: cls.name, name: m.name, method: m.method && m.accessor == "", getter, readonly: m.readonly }
+        let paired kind = A.any (\s -> s.access == m.access && s.name == m.name && s.accessor == kind) cls.members
+            getter = m.accessor == "get" && not (paired "set")
+            setter = m.accessor == "set" && not (paired "get")
+        in Just { owner: cls.name, name: m.name, method: m.method && m.accessor == "", getter, setter, readonly: m.readonly }
 
 -- A non-async method without a return has a known result even while
 -- checking its own body. Nested functions cannot return from that body.
@@ -61,7 +81,7 @@ methodType m = case m.ty, m.value of
 -- lookup favors declared overrides. The checker validates them separately.
 members :: ClassDecl -> Boolean -> Array Field -> Array Field
 members cls static inherited =
-  let own = A.mapMaybe field cls.members
+  let own = A.mapMaybe field (surfaceMembers cls)
       field m
         | m.isStatic /= static || isConstructor m = Nothing
         | m.accessor == "set" && has "get" m = Nothing
@@ -76,40 +96,150 @@ members cls static inherited =
                   | not (inferred m.indexKey) = IndexKey m.readonly m.indexKey
                   | TQuery _ _ _ <- m.computed = ComputedKey readonly m.computed
                   | m.access == "public" && m.method && m.accessor == "" = MethodKey
-                  | otherwise = instanceMember origin readonly m
+                  | otherwise = case instanceMember origin readonly m of
+                      ClassProperty owner visibility info | m.accessor == "get"
+                        , Just { ty: TFunction _ [arg] _ } <- A.find (matches "set" m) cls.members ->
+                        ClassProperty owner visibility (info { write = arg.ty })
+                      member -> member
                 name = case m.computed of
                   TQuery _ root path -> joinWith "." (A.cons root path)
                   _ -> m.name
                 ty = case m.accessor, m.ty of
+                  "get", TFunction _ _ (TNamed _ "this" []) | not static -> reference cls
                   "get", TFunction _ _ result -> result
+                  _, TFunction names ps (TNamed _ "this" []) | not static -> TFunction names ps (reference cls)
                   "set", TFunction _ [param] _ -> param.ty
                   _, _ -> methodType m
             in Just {at: m.at, numeric: m.numeric, kind, name, ty, optional: m.optional}
-      has accessor key = A.any (\m -> m.name == key.name && (m.access == "private-id") == (key.access == "private-id") && m.isStatic == static && m.accessor == accessor) cls.members
-      keep f = not (isConstruct f) && not (static && privateField f) && isNothing (A.find (sameField f) own)
+      matches accessor key m = m.name == key.name && (m.access == "private-id") == (key.access == "private-id")
+        && m.isStatic == static && m.accessor == accessor
+      has accessor key = A.any (matches accessor key) cls.members
+      -- A constructor owns its prototype. Inheriting the base field
+      -- hides the instance type synthesized by fieldNamed, including
+      -- when a built-in or imported class supplied that field explicitly.
+      keep f = not (isConstruct f)
+        && not (static && (privateField f || f.name == "prototype" && isNamed f))
+        && isNothing (A.find (sameField f) own)
   in own <> A.filter keep inherited
 
 -- A value alias of a class has no corresponding type declaration. Its
 -- constructor's result identifies the instance type to inherit.
 baseType :: ClassDecl -> Type -> Type
 baseType cls value = case cls.parent, constructSignature value of
-  TNamed at _ args, Just (TFunction _ _ (TNamed _ name _)) -> TNamed at name args
-  TNamed _ _ args, Just (TFunction names _ result) -> substitute (instantiate names (map _.ty args)) result
+  TNamed at _ args, Just (TFunction names _ result) ->
+    case substitute (instantiate names (map _.ty args)) result of
+      TNamed _ name actual -> TNamed at name actual
+      ty -> ty
   _, _ -> cls.parent
 
 instanceType :: Definitions -> ClassDecl -> Type -> Type
-instanceType defs cls base = TObject (members cls false (fromMaybe [] (fieldsOf defs (baseType cls base))))
+instanceType defs cls base =
+  let parent = baseType cls base
+      shape = TObject (members cls false (fromMaybe [] (fieldsOf defs parent)))
+  in case parent of
+    TArray _ -> TIntersection [parent, shape]
+    TNamed _ "Function" [] | TNamed (-2) "Function" [] <- resolve defs parent -> TIntersection [parent, shape]
+    _ -> shape
+
+-- A mixin contributes its instance type to each ordinary construct
+-- signature. Preserve the latter's argument list and access restrictions.
+mixinSignature :: Definitions -> Type -> Boolean
+mixinSignature defs (TFunction [] [p] _) | p.rest && not p.optional = case resolve defs p.ty of
+  TAny -> true
+  TArray TAny -> true
+  TReadonlyArray TAny -> true
+  _ -> false
+mixinSignature _ _ = false
+
+-- An instance cannot satisfy two declarations of a private property
+-- with different origins. Inherited copies of the same declaration
+-- still describe one compatible property.
+mixedResult :: Definitions -> Array Type -> Type
+mixedResult defs parts =
+  let membersOf = A.concat (A.mapMaybe (fieldsOf defs) parts)
+      incompatible field = case field.kind of
+        ClassProperty owner "private" _ ->
+          let other f = sameField field f && case f.kind of
+                ClassProperty original "private" _ -> original /= owner
+                _ -> true
+          in A.any other membersOf
+        _ -> false
+  in if A.any incompatible membersOf then TNever else TIntersection parts
+
+constructorType :: Definitions -> Type -> Type
+constructorType defs value = case apparent defs value of
+  resolved@(TIntersection ts) ->
+    let group depth t
+          | depth >= 64 = []
+          | otherwise = case apparent defs t of
+              TIntersection parts -> A.concatMap (group (depth + 1)) parts
+              TObject fields -> fields
+              _ -> []
+        split = A.partition isConstruct (A.concatMap (group 0) ts)
+        -- Identical overloads contribute just the first declaration,
+        -- including its constructor visibility.
+        sameParam p q = p.rest == q.rest && p.optional == q.optional && sameType p.ty q.ty
+        identical a b = case a.ty, b.ty of
+          TFunction [] ps x, TFunction [] qs y ->
+            A.length ps == A.length qs && A.all identity (A.zipWith sameParam ps qs)
+              && sameType (resolve defs x) (resolve defs y) && assignable defs x y && assignable defs y x
+          _, _ -> false
+        unique = A.nubByEq identical split.yes
+        signatures = A.partition (mixinSignature defs <<< _.ty) unique
+        combine primary mixins = case primary.ty of
+          TFunction ns ps result ->
+            let returns f = case f.ty of
+                  TFunction _ _ ty -> Just ty
+                  _ -> Nothing
+            in primary { ty = TFunction ns ps (mixedResult defs (A.snoc (A.mapMaybe returns mixins) result)) }
+          _ -> primary
+        constructors = case signatures.no, A.uncons signatures.yes of
+          _, Nothing -> unique
+          [], Just {head, tail} | A.null tail -> [head]
+          [], Just {head, tail} -> [combine head tail]
+          ordinary, Just _ -> map (\f -> combine f signatures.yes) ordinary
+        -- Multiple inheritance paths often reach the same static member.
+        -- Copying every occurrence into each derived constructor would
+        -- multiply inherited aliases at every level of a diamond.
+        duplicate a b = a.at == b.at && a.optional == b.optional && sameField a b && sameType a.ty b.ty
+    in if A.null constructors then resolved else TObject (constructors <> A.nubByEq duplicate split.no)
+  other -> other
+
+-- Class heritage supplies a type argument list once, before a super
+-- call chooses an overload by its value arguments. If no signature
+-- matches, leave the original in place for the arity diagnostic.
+baseConstructor :: Definitions -> ClassDecl -> Type -> Type
+baseConstructor defs cls value = case constructorType defs value, cls.parent of
+  resolved@(TObject fs), TNamed _ _ args ->
+    let count = A.length args
+        applicable f = case f.ty of
+          TFunction ps _ _ -> count <= A.length ps && A.all (not <<< inferred <<< _.defaultType) (A.drop count ps)
+          _ -> false
+    in if A.any (\f -> isConstruct f && not (applicable f)) fs && A.any (\f -> isConstruct f && applicable f) fs
+       then TObject (A.filter (\f -> not (isConstruct f) || applicable f) fs)
+       else resolved
+  resolved, _ -> resolved
 
 constructSignature :: Type -> Maybe Type
 constructSignature (TObject fs) = map _.ty (A.find isConstruct fs)
 constructSignature _ = Nothing
 
-superParameters :: ClassDecl -> Type -> Array Param
-superParameters cls parentValue = case constructSignature parentValue, cls.parent of
-  Just (TFunction names ps _), TNamed _ _ args ->
-    let table = instantiate names (map _.ty args)
-    in map (\p -> p { ty = substitute table p.ty }) ps
-  _, _ -> []
+constructSignatures :: Type -> Array Type
+constructSignatures (TObject fs) = map _.ty (A.filter isConstruct fs)
+constructSignatures _ = []
+
+-- A derived class without a constructor inherits every construct
+-- signature. Instantiate the parent before substituting the child result.
+superParameters :: ClassDecl -> Type -> Array (Array Param)
+superParameters cls parentValue =
+  let apply t = case t, cls.parent of
+        TFunction names ps _, TNamed _ _ args ->
+          let table = instantiate names (map _.ty args)
+          in map (\p -> p { ty = substitute table p.ty }) ps
+        _, _ -> []
+  in case constructSignatures parentValue of
+    [] -> [[]]
+    signatures -> map apply signatures
 
 abstractNames :: Type -> Array String
 abstractNames (TObject fields) = case A.find isConstruct fields of
@@ -134,10 +264,12 @@ classValue cls parentValue =
   let inherited = case parentValue of
         TObject fs -> fs
         _ -> []
-      params = case constructor cls of
-        Just { ty: TFunction _ ps _ } -> ps
-        _ -> superParameters cls parentValue
-      signature = TFunction cls.params params (reference cls)
+      parameters m = case m.ty of
+        TFunction _ ps _ | isConstructor m -> Just ps
+        _ -> Nothing
+      signatures = case A.mapMaybe parameters (surfaceMembers cls) of
+        [] -> superParameters cls parentValue
+        ownParams -> ownParams
       concrete name = A.any (\m -> not m.isStatic && not m.abstract && inferred m.indexKey && m.name == name) cls.members
       pending = A.filter (not <<< concrete) (abstractNames parentValue)
       own = map _.name (A.filter _.abstract cls.members)
@@ -151,5 +283,6 @@ classValue cls parentValue =
         | cls.abstract = AbstractClass visibility (A.nub (pending <> own))
         | visibility.access /= "public" || not (A.null visibility.protectedOwners) = ClassConstructor visibility
         | otherwise = ClassKey
-      construct = {at: cls.at, numeric: false, kind, name: "", optional: false, ty: signature}
-  in TObject (A.cons construct (members cls true inherited))
+      instanceTy = reference cls
+      construct ps = {at: cls.at, numeric: false, kind, name: "", optional: false, ty: TFunction cls.params ps instanceTy}
+  in TObject (map construct signatures <> members cls true inherited)

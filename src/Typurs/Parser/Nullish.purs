@@ -31,6 +31,6 @@ coalescing start pos op left right rest =
         || (op == "??" && (inner == "||" || inner == "&&"))
       conflict at a b = issueAt at 5076 ("'" <> a <> "' and '" <> b <> "' operations cannot be mixed without parentheses.") rest
   in case left, right of
-    Binary _ inner _ _, _ | mixed inner && not (grouped start pos) -> conflict start inner op
-    _, Binary _ inner _ _ | mixed inner && not (grouped (pos + 1) (index rest)) -> conflict (pos + 1) op inner
+    Binary _ _ inner _ _, _ | mixed inner && not (grouped start pos) -> conflict start inner op
+    _, Binary _ _ inner _ _ | mixed inner && not (grouped (pos + 1) (index rest)) -> conflict (pos + 1) op inner
     _, _ -> rest

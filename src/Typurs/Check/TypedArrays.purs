@@ -6,7 +6,7 @@ import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Typurs.Check.Standard (field, fn, iterator, method, param, ref)
-import Typurs.Syntax (Type(..), TypeParam, FieldKind(..), Field, typeParam)
+import Typurs.Syntax (syntheticTuple, Type(..), TypeParam, FieldKind(..), Field, typeParam)
 
 -- Number-valued views share element operations. BigInt views have a
 -- different scalar type and must not be handled by these signatures.
@@ -18,7 +18,7 @@ constructors :: Array String
 constructors = ["ArrayBuffer", "SharedArrayBuffer", "DataView"] <> numeric
 
 names :: Array String
-names = [ "ArrayBufferLike", "ArrayBufferView", "BufferSource", "ArrayLike" ]
+names = [ "ArrayBufferLike", "ArrayBufferView", "BufferSource", "AllowSharedBufferSource", "ArrayLike" ]
   <> constructors <> map (_ <> "Constructor") constructors
 
 generic :: String -> Boolean
@@ -49,6 +49,7 @@ optional name ty = (field NamedKey name ty) { optional = true }
 definition :: String -> Type
 definition name = case name of
   "ArrayBufferLike" -> TUnion [buffer, ref "SharedArrayBuffer" []]
+  "AllowSharedBufferSource" -> TUnion [like, ref "ArrayBufferView" [like]]
   "BufferSource" -> TUnion [buffer, ref "ArrayBufferView" [buffer]]
   _ | name == "ArrayBuffer" || name == "SharedArrayBuffer" ->
     let common = [ readonly "byteLength" TNumber, readonly "maxByteLength" TNumber
@@ -139,8 +140,9 @@ numericMembers name backing =
      , method "reverse" [] [] self, method "toReversed" [] [] copy
      , method "sort" [] [fn [TNumber,TNumber] [] TNumber] self
      , method "toSorted" [] [fn [TNumber,TNumber] [] TNumber] copy, method "with" [TNumber,TNumber] [] copy
+     , method "toLocaleString" [] [TUnion [TString, TArray TString], ref "Intl.NumberFormatOptions" []] TString
      , method "valueOf" [] [] self, predicate "filter" copy, predicate "find" maybeNumber
      , predicate "findLast" maybeNumber, predicate "findIndex" TNumber, predicate "findLastIndex" TNumber
      , predicate "every" TBoolean, predicate "some" TBoolean
      , iterator "ArrayIterator" TNumber, method "values" [] [] (iter TNumber), method "keys" [] [] (iter TNumber)
-     , method "entries" [] [] (iter (TTuple false [TNumber,TNumber])) ] <> bytes
+     , method "entries" [] [] (iter (syntheticTuple false [TNumber,TNumber])) ] <> bytes

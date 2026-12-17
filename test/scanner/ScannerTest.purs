@@ -31,7 +31,10 @@ main = do
   check "hashbang and nested types" (S.lexeme tokens 0 == "class" && S.lexeme tokens 6 == ">" && S.lexeme tokens 7 == ">")
   check "private names and operators" (S.kind tokens 9 == "identifier" && S.lexeme tokens 9 == "#x" && S.lexeme tokens 12 == "?." && S.lexeme tokens 14 == "??=" && S.lexeme tokens 16 == "**")
   let escaped = S.scan "\\u0061 \\u{10400} x\\u200c"
-  check "escaped identifiers" (S.count escaped == 3 && S.lexeme escaped 1 == "\\u{10400}" && S.issueCode escaped == 0)
+  check "escaped identifiers" (S.count escaped == 3 && S.lexeme escaped 0 == "a" &&
+    S.lexeme escaped 1 == "𐐀" && S.lexeme escaped 2 == "x\x200c" && S.issueCode escaped == 0)
+  check "source span of escaped name" (S.escapedIdentifier escaped 1 &&
+    S.slice escaped (S.start escaped 1) (S.end escaped 1) == "\\u{10400}" && S.position escaped 2 == "1,18")
 
   let literals = S.scan "const rx = /[\\/]/gi; a / b; '\\''; `raw ${{ a: '}' }.a + `${b}`}!`"
   check "regex vs division" (S.kind literals 3 == "regex" && S.lexeme literals 6 == "/")
@@ -42,6 +45,17 @@ main = do
   invalid "/* no end" 1005 "1,10"
   invalid "/nothing" 1161 "1,1"
   invalid "`bad" 1160 "1,5"
+  invalid "'\\x0g'" 1125 "1,5"
+  invalid "'\\u000'" 1125 "1,7"
+  invalid "'\\u{}'" 1125 "1,5"
+  invalid "'\\u{110000}'" 1198 "1,5"
+  invalid "'\\u{abc'" 1199 "1,8"
+  invalid "00012" 1121 "1,1"
+  invalid "00019" 1489 "1,1"
+  invalid "'\\08'" 1487 "1,2"
+  invalid "'\\8'" 1488 "1,2"
+  check "octal escape suggestion" (S.issue (S.scan "'\\477'") == "Octal escape sequences are not allowed. Use the syntax '\\x27'.")
+  check "octal literal suggestion" (S.issue (S.scan "00012") == "Octal literals are not allowed. Use the syntax '0o12'.")
   invalid "1e+" 1124 "1,4"
   invalid "0x" 1125 "1,3"
   invalid "0b_" 6188 "1,3"

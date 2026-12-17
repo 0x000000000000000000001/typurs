@@ -1,4 +1,4 @@
-module Typurs.Parser.Names (binding, parameter, reference, typeName, declaration) where
+module Typurs.Parser.Names (binding, parameter, reference, typeName, declaration, keyword) where
 
 import Prelude
 import Data.String.CodeUnits as CU
@@ -6,6 +6,46 @@ import Typurs.Parser.Cursor (Cursor, history, issue, name, token)
 
 -- IdentifierName includes keywords in property position. Check only identifiers
 -- that introduce a binding or refer to one, never `obj.default` or `{ let: 1 }`.
+keyword :: String -> Boolean
+keyword word = case word of
+  "break" -> true
+  "case" -> true
+  "catch" -> true
+  "class" -> true
+  "const" -> true
+  "continue" -> true
+  "debugger" -> true
+  "default" -> true
+  "delete" -> true
+  "do" -> true
+  "else" -> true
+  "enum" -> true
+  "export" -> true
+  "extends" -> true
+  "false" -> true
+  "finally" -> true
+  "for" -> true
+  "function" -> true
+  "if" -> true
+  "import" -> true
+  "in" -> true
+  "instanceof" -> true
+  "new" -> true
+  "null" -> true
+  "return" -> true
+  "super" -> true
+  "switch" -> true
+  "this" -> true
+  "throw" -> true
+  "true" -> true
+  "try" -> true
+  "typeof" -> true
+  "var" -> true
+  "void" -> true
+  "while" -> true
+  "with" -> true
+  _ -> false
+
 reserved :: String -> Boolean
 reserved word = case word of
   "implements" -> true
@@ -34,11 +74,13 @@ predefined word = case word of
   _ -> false
 
 strict :: Boolean -> Boolean -> Cursor -> Cursor
-strict inClass writes c =
-  let word = token c
+strict inClassScope writes c =
+  let inClass = inClassScope || (history c).inClass
+      word = token c
       reason = if inClass then "Class definitions are automatically in strict mode."
                else "Modules are automatically in strict mode."
-  in if reserved word then issue (if inClass then 1213 else 1214)
+  in if (history c).declarationFile then c
+     else if reserved word then issue (if inClass then 1213 else 1214)
        ("Identifier expected. '" <> word <> "' is a reserved word in strict mode. " <> reason) c
      else if writes && (word == "eval" || word == "arguments") then
        issue (if inClass then 1210 else 1215) ("Invalid use of '" <> word <> "'. " <> reason) c
@@ -53,7 +95,7 @@ binding = name <<< strict false true
 parameter :: Boolean -> Cursor -> Cursor
 parameter inClass c
   | CU.take 1 (token c) == "#" = name (issue 18009 "Private identifiers cannot be used as parameters." c)
-  | otherwise = name (if (history c).declarationFile then c else strict inClass true c)
+  | otherwise = name (strict inClass true c)
 
 declaration :: String -> Cursor -> Cursor
 declaration _ c | CU.take 1 (token c) == "#" = name (issue 18029 "Private identifiers are not allowed in variable declarations." c)

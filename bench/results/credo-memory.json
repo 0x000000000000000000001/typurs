@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
   },
   "sources": {
     "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
@@ -12,7 +12,8 @@
   },
   "dependencyFiles": 117,
   "dependencySha256": "bd6b02aff018422de5f15189e627c46fd048bd67287211c9d901cc0beafc5b36",
-  "previous": "bc26585871b7ee0fda537b656bdb2d27076c44c53c30d70aba234dc630d57350",
+  "previous": "b440474b083bb1acd4976e4c221f5f2f13cdc13041f350a44a98167e354f2b10",
+  "previousOutputHash": "fddd1c7334e6148a61161d65f49ca79a1e81ad1b334574658848a1da2d73c853",
   "flags": [
     "--ignoreConfig",
     "--pretty",
@@ -43,7 +44,7 @@
   ],
   "outputHashes": {
     "tsc": "0aa68ea51d698b084da9aafb48a017c6632d2ca02ba1b734b918edbc8a0e9c50",
-    "typurs": "18e31425f25ec6229c484a04884ddad1d533c444022bae4af884dcc24b3dd312"
+    "typurs": "fddd1c7334e6148a61161d65f49ca79a1e81ad1b334574658848a1da2d73c853"
   },
   "host": [
     "darwin",
@@ -54,28 +55,28 @@
   "tool": "/usr/bin/time -l",
   "peakResidentBytes": {
     "typurs": [
-      117047296,
-      117014528,
-      117014528,
-      117014528,
-      117030912,
-      117014528
+      107282432,
+      107282432,
+      107282432,
+      107282432,
+      107282432,
+      107282432
     ],
     "tsc": [
-      83492864,
-      83378176,
-      83017728,
-      83165184,
-      83017728,
-      83443712
+      83902464,
+      84344832,
+      82755584,
+      82558976,
+      83443712,
+      83066880
     ],
     "previous": [
-      99713024,
-      99713024,
-      99713024,
-      99713024,
-      99713024,
-      99713024
+      87867392,
+      87867392,
+      87851008,
+      87867392,
+      87851008,
+      87867392
     ]
   }
 }

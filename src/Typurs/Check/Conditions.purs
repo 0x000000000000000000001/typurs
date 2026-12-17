@@ -22,6 +22,7 @@ constant env = case _ of
   Literal _ _ (TNamed _ "RegExp" _) -> Just true
   ObjectLit _ _ -> Just true
   ArrayLit _ _ -> Just true
+  ClassExpr _ _ -> Just true
   Arrow _ _ _ _ _ _ -> Just true
   Unary _ "void" _ -> Just false
   Unary _ "nonNull" value -> constant env value
@@ -101,29 +102,29 @@ outcome env = case _ of
   Unary _ "await" _ -> Sometimes
   Cast _ value _ -> outcome env value
   Satisfies _ value _ -> outcome env value
-  Binary _ "??" a b -> case outcome env a, outcome env b of
+  Binary _ _ "??" a b -> case outcome env a, outcome env b of
     Never, _ -> Never
     _, Never -> Never
     Always, Always -> Always
     _, _ -> Sometimes
-  Binary _ "=" _ value -> outcome env value
-  Binary _ op _ _ | op == "||" || op == "&&" -> Sometimes
+  Binary _ _ "=" _ value -> outcome env value
+  Binary _ _ op _ _ | op == "||" || op == "&&" -> Sometimes
   Conditional _ _ a b -> case outcome env a, outcome env b of
     Never, Never -> Never
     Always, Always -> Always
     _, _ -> Sometimes
   _ -> Never
 
-coalescing :: Context -> Expr -> Typed -> Typed
-coalescing env expr value =
+coalescing :: Context -> Int -> Expr -> Typed -> Typed
+coalescing env site expr value =
   let position = case _ of
         Cast _ x _ -> position x
         Satisfies _ x _ -> position x
         Unary _ "nonNull" x -> position x
-        Binary start _ _ _ -> start
+        Binary start _ _ _ _ -> start
         Conditional start _ _ _ -> start
         x -> first x
-      add code message = value { errors = A.snoc value.errors (diagnostic (position expr) code message) }
+      add code message = value { errors = A.snoc value.errors ((diagnostic (position expr) code message) { site = site }) }
   in case outcome env expr of
     Never -> add 2869 "Right operand of ?? is unreachable because the left operand is never nullish."
     Always -> add 2871 "This expression is always nullish."

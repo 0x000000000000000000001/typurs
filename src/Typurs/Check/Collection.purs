@@ -7,7 +7,7 @@ import Typurs.Check.Relation (assignable)
 import Typurs.Check.Scope (Typed)
 import Typurs.Check.Standard as Standard
 import Typurs.Check.Types
-import Typurs.Syntax (Expr(..), Type(..), TypeArg)
+import Typurs.Syntax (syntheticTuple, Expr(..), Type(..), TypeArg)
 
 -- Infer entry positions separately before contextual checking. Ordinary
 -- array inference would widen [["a", 1]] to (string | number)[][] and
@@ -18,7 +18,7 @@ signature defs evaluate explicit args original = case original, args of
     let isMap = kind == "Map"
         typeOf arg = (evaluate TInfer arg).ty
         incoming = case value of
-          ArrayLit _ _ -> Nothing
+          ArrayLit _ _ | isMap -> Nothing
           _ -> Just (apparent defs (typeOf value))
         pair ty = case apparent defs ty of
           TTuple _ [k, v] -> [slotType k, slotType v]
@@ -38,7 +38,7 @@ signature defs evaluate explicit args original = case original, args of
         candidates = if A.null explicit then infer else map _.ty explicit
         tuple = case candidates of
           [one] -> one
-          [k,v] -> TTuple true [k,v]
+          [k,v] -> syntheticTuple true [k,v]
           _ -> TUnknown
         iter = if isMap then "MapIterator" else "SetIterator"
         iterable = case incoming of

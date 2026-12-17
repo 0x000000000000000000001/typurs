@@ -7,14 +7,14 @@ import Data.Maybe (Maybe(..))
 import Typurs.Check.Relation (Use(..), assignable)
 import Typurs.Check.Scope (Context, Scope, Typed)
 import Typurs.Check.Scope as Scope
-import Typurs.Check.Spread (withoutUndefined)
-import Typurs.Check.Types (diagnostic, inferred, optional, resolve, widen)
+import Typurs.Check.Spread (isSpread, withoutUndefined)
+import Typurs.Check.Types (diagnostic, first, inferred, optional, resolve, union, widen)
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (Diagnostic, Expr(..), Param, Type(..))
+import Typurs.Syntax (Diagnostic, Expr(..), Param, Type(..), syntheticTuple)
 
 defaulted :: Param -> Boolean
 defaulted p = case p.pattern of
-  Just (Binary _ "=" _ _) -> true
+  Just (Binary _ _ "=" _ _) -> true
   _ -> false
 
 -- Initializers can read earlier parameters but have no access to the
@@ -41,7 +41,7 @@ initializerErrors ps p = visit
             | op == "await" = [diagnostic at 2524 "'await' expressions cannot be used in a parameter initializer."]
             | otherwise = []
       in issues <> visit x
-    Binary _ _ x y -> visit x <> visit y
+    Binary _ _ _ x y -> visit x <> visit y
     Conditional _ x y z -> visit x <> visit y <> visit z
     Template _ t -> A.concatMap visit t.values
     ObjectLit _ fs -> A.concatMap (visit <<< _.value) fs
@@ -60,31 +60,80 @@ initializerErrors ps p = visit
 -- The call signature can accept undefined even when the local binding
 -- cannot. Only trailing defaults allow omission at the call site.
 parameters :: (Context -> Use -> Int -> Type -> Expr -> Typed) ->
-  (Scope -> Param -> Scope) -> Context -> Array Param -> { scope :: Scope, params :: Array Param }
-parameters check bind env ps =
+  (Scope -> Param -> Scope) -> Context -> Array Param -> Array Param -> { scope :: Scope, params :: Array Param }
+parameters check bind env raw ps =
   let start = { env, errors: [] }
+      -- A fixed array pattern implies tuple arity even when its
+      -- individual bindings have no declared type. Keep the original
+      -- patterns for TS7031 and the local binding analysis.
+      implied (ArrayLit _ slots) | not (A.null slots) && A.all fixed slots =
+        syntheticTuple false (map implied slots)
+      implied _ = TAny
+      fixed (Binary _ _ "=" _ _) = false
+      fixed value = not (isSpread value)
+      publicShape p = case p.pattern, p.ty of
+        Just pattern@(ArrayLit _ _), TInfer | not p.rest -> p { ty = implied pattern }
+        _, _ -> p
       required p = not p.optional && not p.rest
+      -- A binding pattern gives a fresh array initializer positional
+      -- context. Only nested array patterns give their elements the same
+      -- context. An identifier bound to an array keeps its element union.
+      initializer scope lhs rhs = case lhs, rhs of
+        ArrayLit _ slots, ArrayLit _ values
+          | not (A.null slots || A.all isSpread slots || A.any isSpread values)
+          , A.length values >= A.length (A.takeWhile (not <<< isSpread) slots) ->
+            let item i value =
+                  let result = case A.index slots i of
+                        Just slot -> initializer scope slot value
+                        Nothing -> check scope Assignment (first value) TInfer value
+                  in case value of
+                    Cast _ _ _ -> result
+                    _ -> result { ty = widen result.ty }
+                parts = A.mapWithIndex item values
+            in { ty: syntheticTuple false (map _.ty parts), errors: A.concatMap _.errors parts }
+        _, _ -> check scope Assignment (first rhs) TInfer rhs
+      -- Defaults on the individual bindings widen their local values,
+      -- not the tuple exposed by a parameter initializer.
+      localDefaults scope pattern ty = case pattern, ty of
+        ArrayLit _ slots, TTuple info elements ->
+          let item i t = case A.index slots i of
+                Just (Binary _ _ "=" _ value) ->
+                  let fallback = check scope Assignment (first value) TInfer value
+                  in union [t, widen fallback.ty]
+                Just nested -> localDefaults scope nested t
+                _ -> t
+          in TTuple info (A.mapWithIndex item elements)
+        _, _ -> ty
       step state p = case p.pattern of
-        Just (Binary _ "=" lhs rhs) ->
+        Just (Binary _ _ "=" lhs rhs) ->
           let issues = initializerErrors ps p rhs
               blocked = A.any (\e -> e.code == 2372 || e.code == 2373) issues
               reserve current q = if q.at < p.at then current else
                 Scope.bind current q.at "parameter" q.name (if inferred q.ty then TAny else q.ty) true
               localScope = if blocked then foldl reserve state.scope.env ps else state.scope.env
-              checked = check localScope Assignment p.at p.ty rhs
+              initial = if inferred p.ty then initializer localScope lhs rhs
+                        else check localScope Assignment p.at p.ty rhs
+              -- An unannotated parameter can accept a wider initializer
+              -- if every contextual argument fits that wider type.
+              expand = case A.index raw (A.length state.params) of
+                Just written | inferred written.ty && not (inferred p.ty) ->
+                  not (assignable env.defs initial.ty p.ty) && assignable env.defs p.ty (widen initial.ty)
+                _ -> false
+              checked = if expand then check localScope Assignment p.at TInfer rhs else initial
               hidden d = A.any (\e -> e.at == d.at && (e.code == 2372 || e.code == 2373)) issues
-              input = if inferred p.ty then widen checked.ty else p.ty
+              input = if expand || inferred p.ty then widen checked.ty else p.ty
               local = if assignable env.defs TUndefined checked.ty then input else case resolve env.defs input of
                 TUnion ts -> withoutUndefined (TUnion ts)
                 _ -> input
               pattern = case lhs of
                 Identifier _ _ -> Nothing
                 _ -> Just lhs
-              scope = bind state.scope (p { pattern = pattern, ty = local, optional = false })
+              bound = if inferred p.ty then localDefaults localScope lhs local else local
+              scope = bind state.scope (p { pattern = pattern, ty = bound, optional = false })
               trailing = not (A.any (\q -> q.at > p.at && required q) ps)
               public = p { pattern = pattern, ty = optional (not trailing) input, optional = trailing }
           in { scope: scope { errors = scope.errors <> issues <> A.filter (not <<< hidden) checked.errors }
              , params: A.snoc state.params public }
-        _ -> { scope: bind state.scope p, params: A.snoc state.params p }
+        _ -> { scope: bind state.scope p, params: A.snoc state.params (publicShape p) }
   in if A.any defaulted ps then foldl step {scope: start, params: []} ps
-     else { scope: foldl bind start ps, params: ps }
+     else { scope: foldl bind start ps, params: map publicShape ps }

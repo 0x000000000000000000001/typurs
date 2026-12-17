@@ -72,7 +72,7 @@ try {
     ['{"compilerOptions":{"strict":false}}', /strict/],
     ['{"compilerOptions":{"target":"es5"}}', /target/],
     ['{"compilerOptions":{"declarationMap":true}}', /declarationMap/],
-    ['{"extends":"other.json"}', /extends/],
+    ['{"extends":"other.json"}', /TS6053.*other\.json/],
   ]) {
     write('tsconfig.json', cfg);
     run(['-p', project], base, diagnostic);

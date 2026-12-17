@@ -41,12 +41,13 @@ export function compilers({ script = false, noLib = false, project = false } = {
   const options = ['--noEmit'];
   if (!project) options.push('--ignoreConfig', '--pretty', 'false', '--strict',
     '--skipLibCheck', '--module', 'esnext', '--target', 'esnext');
-  options.push('--moduleDetection', script ? 'legacy' : 'force');
+  const detection = ['--moduleDetection', script ? 'legacy' : 'force'];
+  options.push(...detection);
   if (noLib) options.push('--noLib');
   if (project) options.push('--project');
   return {
     tsc: { path: tsc, args: options },
-    typurs: { path: typurs, args: project ? ['--noEmit', '--project'] : ['--noEmit'] },
+    typurs: { path: typurs, args: ['--noEmit', ...detection, ...(project ? ['--project'] : [])] },
   };
 }
 
@@ -60,15 +61,22 @@ export function check(compiler, cwd, file) {
   if (run.signal) throw new Error(`${compiler.path} on ${file}: ${run.signal}`);
   // tsc writes to stdout. Only the location and code are compared, independently
   // of wording, continuation lines, ordering and diagnostic output channel.
-  const text = (run.stdout + '\n' + run.stderr).trim();
+  const text = run.stdout + '\n' + run.stderr;
   const diagnostics = [];
   for (const line of text.split(/\r?\n/)) {
-    if (!line || /^\s/.test(line)) continue;
-    const match = /^(.+)\((\d+),(\d+)\): error TS(\d+):/.exec(line);
+    if (!line) continue;
+    const match = /^(.+)\((\d+),(\d+)\): (error|message|warning|suggestion) TS(\d+):/.exec(line);
+    if (!match && /^\s/.test(line)) continue;
+    const global = /^(error|message|warning|suggestion) TS(\d+):/.exec(line);
+    if (global) {
+      diagnostics.push(`<global> ${global[1]} TS${global[2]}`);
+      continue;
+    }
     if (!match) throw new Error(`${compiler.path} on ${file} emitted: ${line}`);
-    const [, name, row, column, code] = match;
+    const [, name, row, column, severity, code] = match;
     const source = relative(realpathSync(cwd), realpathSync(resolve(cwd, name)));
-    diagnostics.push(`${source}(${row},${column}) TS${code}`);
+    const prefix = severity === 'error' ? '' : severity + ' ';
+    diagnostics.push(`${source}(${row},${column}) ${prefix}TS${code}`);
   }
   return { ms, result: { status: run.status, diagnostics: diagnostics.sort() } };
 }

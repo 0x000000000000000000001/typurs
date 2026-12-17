@@ -1,0 +1,14 @@
+type Nullable = "x" | "y" | undefined;
+type Marked = Nullable & { readonly tag: 1 };
+declare const value: Marked;
+const plain: "x" | "y" = value;
+const text: string = value;
+const broad: string | null = value;
+const alt: "x" | "y" | null = value;
+let v: Nullable = value;
+v.tag;
+v.toUpperCase();
+declare const a: Nullable & { n: number };
+let b: Nullable = a;
+b.n;
+b.toUpperCase();

@@ -1,0 +1,11 @@
+const decoder = new TextDecoder();
+decoder.decode(123);
+decoder.fatal = true;
+new TextDecoder(23);
+new TextEncoder().encode(false);
+const text: string = new TextEncoder().encode();
+crypto.getRandomValues(new ArrayBuffer(16));
+crypto.getRandomValues([4]);
+crypto.getRandomValues(new Uint8Array(new SharedArrayBuffer(4)));
+crypto.randomUUID(1);
+const wrong: number = crypto.randomUUID();

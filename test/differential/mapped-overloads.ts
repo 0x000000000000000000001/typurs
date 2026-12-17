@@ -1,0 +1,14 @@
+type Project<T> = { [K in keyof T]: T[K] };
+declare const key: unique symbol;
+type Source = { x: string, [key]: number };
+type Dictionary = { [name: string]: number, "0": 2 };
+type Overloaded = { fn(i: string): string; fn(i: number): number };
+declare const sym: Project<Source>;
+declare const functions: Project<Overloaded>;
+declare const dict: Project<Dictionary>;
+const exact: 2 = dict["0"];
+const count: number = functions.fn(1);
+const result: string = functions.fn("s");
+const badSymbol: string = sym[key];
+const badProperty: number = sym.x;
+const badIndex: string = dict["unknown"];

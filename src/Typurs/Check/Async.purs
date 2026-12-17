@@ -46,6 +46,7 @@ constructor =
     , method "resolve" (TIntersection
         [ TFunction [] [] (promise TVoid)
         , TFunction generic [param "resolvedValue" (input t)] (promise awaited) ])
+    , method "withResolvers" (TFunction generic [] (TNamed (-2) "PromiseWithResolvers" [{ at: -1, ty: t }]))
     , method "reject" (TFunction [(typeParam (-1) "T") { defaultType = TNever }] [opt "reason" TAny] (promise t))
     , method "all" (array (TArray awaited))
     , method "race" (array awaited)
@@ -77,7 +78,7 @@ unwrap :: (Type -> Type) -> (Array Type -> Type) -> Int -> Int -> Type -> { ty :
 unwrap expand union at code = go 0 []
   where
   ok ty = { ty, errors: [] }
-  fail n message = { ty: if code == 0 then TNever else TAny, errors: [{ at, code: n, message }] }
+  fail n message = { ty: if code == 0 then TNever else TAny, errors: [{ at, site: -1, code: n, message }] }
   recursive = fail 1062 "Type is referenced directly or indirectly in the fulfillment callback of its own 'then' method."
   invalid = fail code (if code == 1320
     then "Type of 'await' operand must either be a valid promise or must not contain a callable 'then' member."

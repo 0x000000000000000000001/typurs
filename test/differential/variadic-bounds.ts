@@ -1,0 +1,12 @@
+type ListOfText<T extends string[]> = T;
+type Split<S extends string> = S extends `${infer Head}.${infer Tail}` ? [Head, ...Split<Tail>] : [S];
+type Columns<K extends string> = ListOfText<Split<K>>;
+type Suffix<T> = T extends [string, ...infer R] ? [0, ...R] : [];
+type Forward<T> = T extends (...args: infer P) => void ? [...P] : never;
+type Mix<T> = [...(T extends null ? [] : [T]), ...([number] | [string])];
+type ArrayView<T extends readonly unknown[]> = [...{ [K in keyof T]: T[K] }];
+type Invalid<T> = [...(T extends string ? [T] : number)];
+type Replaced<T extends number[]> = [...{ [K in keyof T as "id"]: T[K] }];
+type Open = [...string[], ...boolean[]];
+type BadTail<T> = T extends [boolean, ...infer R] ? ListOfText<R> : never;
+type BadKey<T> = {[K in keyof T]: K extends "key" ? T["notAKey"] : never};

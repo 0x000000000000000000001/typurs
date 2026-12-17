@@ -1,6 +1,7 @@
-module Typurs.Options (Options, options, help, version, moduleErrors, nodeMode, validModule, validResolution) where
+module Typurs.Options (Options, options, help, version, moduleErrors, nodeMode, validModule, validResolution, validDetection) where
 
 import Prelude
+import Typurs.Project.Paths as Paths
 import Data.Array as A
 import Data.Maybe (fromMaybe)
 import Data.String (Pattern(..), joinWith, split, toLower, trim)
@@ -29,6 +30,7 @@ help = joinWith "\n"
   , "  --strict           Use strict checking (default)"
   , "  --target esnext    Keep modern JavaScript syntax"
   , "  --module MODE      esnext, node16 or nodenext (ESM JavaScript emit only)"
+  , "  --moduleDetection MODE    auto, legacy or force"
   , "  --moduleResolution MODE   bundler, node16 or nodenext"
   , "  --types            Comma-separated list of type packages to include"
   , "  --typeRoots        Comma-separated directories of type packages"
@@ -38,11 +40,13 @@ help = joinWith "\n"
 
 type Options =
   { files :: Array String, outDir :: String, rootDir :: String, project :: String
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
-  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean
-  , moduleKind :: String, moduleResolution :: String
+  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean
+  , moduleKind :: String, moduleResolution :: String, moduleDetection :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
+  , rootDirs :: Array String, clearRootDirs :: Boolean
+  , mappings :: Array Paths.Rule, clearPaths :: Boolean, clearBaseUrl :: Boolean
   , typePackages :: Array String, typeRoots :: Array String, configFile :: String
   , typesSpecified :: Boolean, rootsSpecified :: Boolean
   , action :: String, error :: String, ignoreConfig :: Boolean
@@ -51,10 +55,12 @@ type Options =
 options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
-  , moduleKind: "", moduleResolution: "", skipLibCheck: false, skipLibSpecified: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
+  , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false, skipLibSpecified: false
+  , rootDirs: [], clearRootDirs: false
+  , mappings: [], clearPaths: false, clearBaseUrl: false
   , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
-  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, action: "", error: "", ignoreConfig: false }
+  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
     | i >= A.length args =
@@ -79,6 +85,9 @@ options args = loop 0
           "--declaration" -> again (opts { declaration = true })
           "-d" -> again (opts { declaration = true })
           "--emitdeclarationonly" -> again (opts { emitDeclarationOnly = true })
+          "--allowumdglobalaccess" ->
+            let enabled = opts { allowUmdGlobalAccess = value /= "false", umdSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
           "--nouncheckedindexedaccess" ->
             let enabled = opts { noUncheckedIndexedAccess = value /= "false", checkedIndexSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
@@ -89,6 +98,12 @@ options args = loop 0
           "--noemitonerror" -> again (opts { noEmitOnError = true })
           "--nocheck" -> again (opts { noCheck = true })
           "--strict" -> again opts
+          "--rootdirs" | value == "null" -> consume (opts { clearRootDirs = true })
+          "--rootdirs" -> opts { error = "TS6064: Option 'rootDirs' can only be specified in 'tsconfig.json' file or set to 'null' on command line." }
+          "--paths" | value == "null" -> consume (opts { clearPaths = true })
+          "--paths" -> opts { error = "TS6064: Option 'paths' can only be specified in 'tsconfig.json' file or set to 'null' on command line." }
+          "--baseurl" | value == "null" -> consume (opts { clearBaseUrl = true })
+          "--baseurl" -> opts { error = "TS5102: Option 'baseUrl' has been removed. Please remove it from your configuration." }
           "--types" -> consume (opts { typePackages = list, typesSpecified = true })
           "--typeroots" -> consume (opts { typeRoots = list, rootsSpecified = true })
           "--rootdir" -> consume (opts { rootDir = value })
@@ -99,6 +114,9 @@ options args = loop 0
           "--target" -> if A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] then consume opts else invalid
           "--module" | validModule (toLower value) || value == "" -> consume (opts { moduleKind = toLower value })
           "--module" -> invalid
+          "--moduledetection" | validDetection (toLower value) || value == "" || startsDash value ->
+            consume (opts { moduleDetection = toLower value })
+          "--moduledetection" -> opts { error = "TS6046: Argument for '--moduleDetection' option must be: 'auto', 'legacy', 'force'." }
           "--moduleresolution" | validResolution (toLower value) || value == "" -> consume (opts { moduleResolution = toLower value })
           "--moduleresolution" -> invalid
           "--skiplibcheck" ->
@@ -118,6 +136,9 @@ nodeMode mode = mode == "node16" || mode == "nodenext"
 
 validModule :: String -> Boolean
 validModule mode = mode == "esnext" || nodeMode mode
+
+validDetection :: String -> Boolean
+validDetection mode = A.elem mode ["auto", "legacy", "force"]
 
 validResolution :: String -> Boolean
 validResolution mode = mode == "bundler" || nodeMode mode

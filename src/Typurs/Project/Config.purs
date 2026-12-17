@@ -1,6 +1,7 @@
-module Typurs.Project.Config (Config, parse, defaults, overlay, decode) where
+module Typurs.Project.Config (Config, Reference, parse, defaults, overlay, decode) where
 
 import Prelude
+import Typurs.Project.Paths as Paths
 import Data.Array as A
 import Data.Char (fromCharCode, toCharCode)
 import Data.List (List(..))
@@ -8,17 +9,19 @@ import Data.List as L
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (toLower)
 import Data.String.CodeUnits as U
-import Typurs.Options (validModule, validResolution)
+import Typurs.Options (validModule, validResolution, validDetection)
 import Typurs.Scanner as S
 
 type Config =
   { files :: Array String, include :: Array String, exclude :: Array String
   , typePackages :: Array String, typeRoots :: Array String
-  , bases :: Array String, specified :: Array String
+  , bases :: Array Reference, rootDirs :: Array String, specified :: Array String
+  , mappings :: Array Paths.Entry, pathsBase :: String, optionSite :: Paths.Site, parseIssues :: Array Paths.Issue
+  , baseUrl :: String, baseUrlSite :: Paths.Site
   , hasFiles :: Boolean, hasInclude :: Boolean
   , outDir :: String, rootDir :: String
-  , moduleKind :: String, moduleResolution :: String, skipLibCheck :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean
+  , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -26,10 +29,12 @@ type Config =
 defaults :: Config
 defaults =
   { files: [], include: [], exclude: [], typePackages: [], typeRoots: []
-  , hasFiles: false, hasInclude: false, bases: [], specified: []
+  , hasFiles: false, hasInclude: false, bases: [], rootDirs: [], specified: []
+  , mappings: [], pathsBase: "", optionSite: { file: "", index: 0, position: "" }, parseIssues: []
+  , baseUrl: "", baseUrlSite: { file: "", index: 0, position: "" }
   , outDir: "", rootDir: ""
-  , moduleKind: "", moduleResolution: "", skipLibCheck: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, declaration: false, emitDeclarationOnly: false
+  , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
 
@@ -72,6 +77,46 @@ decode raw
     | c >= 'a' && c <= 'f' = toCharCode c - 87
     | otherwise = -1
 
+type Reference = { name :: String, site :: Paths.Site }
+
+-- The extends and rootDirs arrays can retain valid strings even when
+-- another element is malformed. Preserve the token for each diagnostic.
+references :: String -> S.Stream -> String -> Int ->
+  { refs :: Array Reference, issues :: Array Paths.Issue, next :: Int, error :: String }
+references file s key start =
+  let token = S.lexeme s
+      extending = key == "extends"
+      issue i shape =
+        { site: Paths.site file s i, code: 5024
+        , message: "Compiler option '" <> key <> "' requires a value of type " <> shape <> "." }
+      finish refs issues next = { refs: A.fromFoldable (L.reverse refs), issues: A.fromFoldable (L.reverse issues), next, error: "" }
+      -- The JSON converter drops nulls before indexing the original
+      -- array for errors. Keep the token indices, including nested values.
+      collect keys next =
+        let allKeys = A.fromFoldable (L.reverse keys)
+            values = A.filter (\i -> token i /= "null") allKeys
+            entry offset i =
+              let pos = fromMaybe i (A.index allKeys offset)
+              in case decode (token i) of
+                Just name -> { refs: [{ name, site: Paths.site file s pos }], issues: [] }
+                Nothing -> { refs: [], issues: [issue pos "string"] }
+            items = A.mapWithIndex entry values
+        in { refs: A.concatMap _.refs items, issues: A.concatMap _.issues items, next, error: "" }
+      read i keys
+        | token i == "]" = collect keys (i + 1)
+        | otherwise =
+            let after = Paths.skipValue s i
+            in case token after of
+              "," -> read (after + 1) (Cons i keys)
+              "]" -> collect (Cons i keys) (after + 1)
+              _ -> { refs: [], issues: [], next: after, error: "Expected ',' or ']'." }
+  in case token start of
+    "[" -> read (start + 1) Nil
+    "null" | not extending -> finish Nil Nil (start + 1)
+    raw | extending, Just name <- decode raw ->
+      finish (Cons { name, site: Paths.site file s start } Nil) Nil (start + 1)
+    _ -> finish Nil (Cons (issue start (if extending then "string or Array" else "Array")) Nil) (Paths.skipValue s start)
+
 type Paths = { values :: Array String, next :: Int, error :: String }
 
 paths :: S.Stream -> Int -> Array String -> Paths
@@ -100,6 +145,7 @@ option cfg key raw =
     "sourceMap" | bool -> cfg { sourceMap = flag }
     "noEmit" | bool -> cfg { noEmit = flag }
     "noEmitOnError" | bool -> cfg { noEmitOnError = flag }
+    "allowUmdGlobalAccess" | bool -> cfg { allowUmdGlobalAccess = flag }
     "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
@@ -107,6 +153,8 @@ option cfg key raw =
     "experimentalDecorators" | bool -> cfg
     "pretty" | raw == "false" -> cfg
     "module" | validModule (toLower value) -> cfg { moduleKind = toLower value }
+    "moduleDetection" | validDetection (toLower value) -> cfg { moduleDetection = toLower value }
+    "moduleDetection" -> cfg { error = "error TS6046: Argument for '--moduleDetection' option must be: 'auto', 'legacy', 'force'." }
     "moduleResolution" | validResolution (toLower value) -> cfg { moduleResolution = toLower value }
     "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg
     _ | raw == "false" && A.elem key ["declarationMap", "allowJs", "checkJs", "composite", "incremental"] -> cfg
@@ -119,7 +167,7 @@ parse file text =
      else if S.lexeme s 0 /= "{" then defaults { error = file <> " must contain a JSON object." }
      else fields file s 1 false defaults
 
--- Only compilerOptions can open a nested object in the supported grammar.
+-- The paths object consumes its own nested arrays before resuming here.
 -- The two states avoid building an intermediate JSON tree.
 fields :: String -> S.Stream -> Int -> Boolean -> Config -> Config
 fields file s i compiler cfg = case token of
@@ -130,6 +178,23 @@ fields file s i compiler cfg = case token of
   _ -> case decode token of
       Nothing -> failAt i "Expected a property in double quotes."
       Just key
+        | compiler && key == "rootDirs" || not compiler && key == "extends" ->
+            let result = references file s key (i + 2)
+                changed = if compiler then (mark key) { rootDirs = map _.name result.refs } else cfg { bases = result.refs }
+            in if result.error == "" then resume result.next compiler (changed { parseIssues = cfg.parseIssues <> result.issues })
+               else failAt result.next result.error
+        | compiler && key == "paths" ->
+            let result = Paths.parse decode file s (i + 2)
+                changed = (mark key) { mappings = result.entries, parseIssues = cfg.parseIssues <> result.issues }
+            in if result.syntax == "" then resume result.next true changed else failAt result.next result.syntax
+        | compiler && (key == "baseUrl" || key == "ignoreDeprecations") ->
+            let next url | key == "baseUrl" = (mark key) { baseUrl = url, baseUrlSite = Paths.site file s i }
+                next _ = cfg
+                issue = { site: Paths.site file s (i + 2), code: 5024, message: "Compiler option '" <> key <> "' requires a value of type string." }
+            in case decode value of
+              Just url -> resume (i + 3) true (next (if url == "" then "." else url))
+              Nothing | value == "null" -> resume (i + 3) true (next "")
+              _ -> resume (Paths.skipValue s (i + 2)) true ((next "") { parseIssues = A.snoc cfg.parseIssues issue })
         | compiler && (key == "types" || key == "typeRoots") ->
             if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
             else
@@ -139,20 +204,16 @@ fields file s i compiler cfg = case token of
               in if items.error /= "" then failAt items.next items.error
                  else resume items.next true changed
         | compiler -> resume (i + 3) true (option (mark key) key value)
-        | key == "compilerOptions" && value == "{" -> fields file s (i + 3) true cfg
+        | key == "compilerOptions" && value == "{" -> fields file s (i + 3) true (cfg { optionSite = Paths.site file s i })
         | key == "$schema" && S.kind s (i + 2) == "string" -> resume (i + 3) false cfg
         | key == "compileOnSave" && value == "false" -> resume (i + 3) false cfg
-        | key == "extends" && value /= "[" -> case decode value of
-            Just path -> resume (i + 3) false (cfg { bases = [path] })
-            Nothing -> failAt (i + 2) "Expected a path for 'extends'."
-        | key == "files" || key == "include" || key == "exclude" || key == "extends" ->
+        | key == "files" || key == "include" || key == "exclude" ->
             if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
             else
               let items = paths s (i + 3) []
                   changed = case key of
                     "files" -> cfg { files = items.values, hasFiles = true }
                     "include" -> cfg { include = items.values, hasInclude = true }
-                    "extends" -> cfg { bases = items.values }
                     _ -> (mark key) { exclude = items.values }
               in if items.error /= "" then failAt items.next items.error
                  else resume items.next false changed
@@ -180,13 +241,21 @@ overlay parent child =
      , hasFiles: child.hasFiles || parent.hasFiles
      , hasInclude: child.hasInclude || parent.hasInclude
      , typePackages: pick "types" child.typePackages parent.typePackages
+     , rootDirs: pick "rootDirs" child.rootDirs parent.rootDirs
      , typeRoots: pick "typeRoots" child.typeRoots parent.typeRoots
+     , mappings: pick "paths" child.mappings parent.mappings
+     , pathsBase: pick "paths" child.pathsBase parent.pathsBase
+     , optionSite: child.optionSite, parseIssues: A.nub (parent.parseIssues <> child.parseIssues)
+     , baseUrl: pick "baseUrl" child.baseUrl parent.baseUrl
+     , baseUrlSite: pick "baseUrl" child.baseUrlSite parent.baseUrlSite
      , outDir: pick "outDir" child.outDir parent.outDir
      , rootDir: pick "rootDir" child.rootDir parent.rootDir
      , moduleKind: pick "module" child.moduleKind parent.moduleKind
+     , moduleDetection: pick "moduleDetection" child.moduleDetection parent.moduleDetection
      , moduleResolution: pick "moduleResolution" child.moduleResolution parent.moduleResolution
      , skipLibCheck: pick "skipLibCheck" child.skipLibCheck parent.skipLibCheck
      , noEmit: pick "noEmit" child.noEmit parent.noEmit
+     , allowUmdGlobalAccess: pick "allowUmdGlobalAccess" child.allowUmdGlobalAccess parent.allowUmdGlobalAccess
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
      , noCheck: pick "noCheck" child.noCheck parent.noCheck
      , noEmitOnError: pick "noEmitOnError" child.noEmitOnError parent.noEmitOnError

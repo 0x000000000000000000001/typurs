@@ -1,0 +1,36 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "c36e2690d35a14bedfd5997b26cbb37c0652727be065a017f09ee53ad5853745"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "69b416f11fcb043220e8c4ddd6bbcda9155fe1c3cc471906a98b005a644bfb3d"
+  },
+  "gained": 114,
+  "lost": 0,
+  "transitions": {
+    "differentDiagnostics -> agreement": 58,
+    "falseReject -> agreement": 56
+  },
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {},
+  "emission": {
+    "fixed": [
+      "compiler/augmentedTypesModules4.ts",
+      "compiler/enumAssignmentCompat4.ts",
+      "compiler/enumWithQuotedElementName1.ts",
+      "compiler/es6ModuleEnumDeclaration.ts",
+      "compiler/nonUniformUnionNarrowing.ts",
+      "conformance/internalModules/DeclarationMerging/ModuleAndEnumWithSameNameAndCommonRoot.ts",
+      "conformance/types/primitives/number/validNumberAssignments.ts"
+    ],
+    "regressions": [],
+    "newDifferences": [],
+    "noLongerEmitted": [],
+    "changed": []
+  }
+}

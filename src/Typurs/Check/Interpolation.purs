@@ -59,19 +59,14 @@ evaluate env infer precise template = case template.literal of
         part expr =
           let checked = value expr
               t = resolve env.defs checked.ty
-              issues = if isSymbol t then [diagnostic (first expr) 2731
+              issues = if includesSymbol env.defs t then [diagnostic (first expr) 2731
                 "Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'."] else []
           in { ty: normalize t, errors: checked.errors <> issues, fold: fresh env expr t }
         parts = map part template.values
-        slots = A.zipWith (\item tail -> { ty: item.ty, tail }) parts template.tails
+        slots = A.zipWith (\item tail -> { headAt: -1, ty: item.ty, tail }) parts template.tails
         ty = if precise || A.all _.fold parts then compact (Template.reduce identity template.head slots) else TString
     in { ty, errors: A.concatMap _.errors parts }
   where
-  isSymbol = case _ of
-    TSymbol -> true
-    TUnique _ _ -> true
-    TUnion ts -> A.any isSymbol ts
-    _ -> false
   normalize = case _ of
     TLiteral raw TNumber | Just n <- parseNumber raw -> TLiteral (decimal n) TNumber
     TUnion ts -> union (map normalize ts)

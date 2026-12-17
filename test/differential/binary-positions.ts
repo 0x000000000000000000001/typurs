@@ -1,0 +1,18 @@
+declare let text: string, value: number, test: boolean, unknownValue: unknown;
+declare let left: number | null, right: string | undefined;
+const multiply = (text) * (text);
+const shift = value >>> ((text));
+const mask = (text) | (value);
+const combine = (test) & (test);
+value ^= (text);
+test |= (test);
+const mixed = (left) / (right);
+const missing = (null) + (unknownValue);
+const empty = value + (undefined);
++(unknownValue);
+-(null);
+++(left);
+(right)--;
+++(void 0);
+(unknownValue) in (text);
+(text) instanceof (text);

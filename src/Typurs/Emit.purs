@@ -7,7 +7,9 @@ import Data.Array as A
 import Data.Set as Set
 import Data.Maybe (Maybe(..))
 import Data.String (joinWith)
+import Typurs.Checker (Binding)
 import Typurs.Parser.Cursor (Cursor, Dependency, Span, Specifier, stream, history)
+import Typurs.Parser.Modules (modulePath, specifierText)
 import Typurs.NamespaceEmit as NamespaceEmit
 import Typurs.References (referencedImports)
 import Typurs.Scanner as S
@@ -16,13 +18,23 @@ import Typurs.Syntax (Stmt)
 
 -- Both streams are in descending source order. Copy each retained span once,
 -- keeping comments, literal spelling and trivia between runtime tokens.
-emit :: Boolean -> Boolean -> Array Stmt -> Cursor -> { text :: String, mappings :: String }
-emit node wantMap body c =
+emit :: Boolean -> Boolean -> NamespaceEmit.Table -> Array Binding -> Array Stmt -> Cursor -> { text :: String, mappings :: String }
+emit node wantMap external bindings body c =
   let deps = (history c).imports
       imports = case deps of
         Nil -> Nil
-        _ -> map (importEdit node s (referencedImports (history c) body)) (List.filter (\dep -> not dep.bare && not dep.forward) deps)
-  in loop (S.end s (S.count s)) (NamespaceEmit.edits s body (history c).namespaces (history c).edits) imports Nil Nil
+        _ ->
+          let used = referencedImports (history c) body
+              -- An exported local value can share its spelling with an
+              -- imported type. An erased default assignment also leaves
+              -- a read in the AST. Neither needs a runtime import.
+              retainValue acc b
+                | b.typeOnly || not (Set.member b.name used) = acc
+                | otherwise = Set.insert b.name acc
+              -- Without semantic linking (--noCheck), syntax is all we have.
+              live = if A.null bindings then used else A.foldl retainValue Set.empty bindings
+          in map (importEdit node s live) (List.filter (\dep -> not dep.bare && not dep.forward) deps)
+  in loop (S.end s (S.count s)) (NamespaceEmit.edits external s body (history c)) imports Nil Nil
   where
   s = stream c
   loop high edits imports parts changes = case edits, imports of
@@ -44,10 +56,10 @@ importEdit node s used d =
       hi = S.end s d.last
       live = A.filter (\n -> not n.typeOnly && Set.member n.local used) d.names
       text
-        | A.null live = ""
+        | A.null live || S.lexeme s d.first == "declare" || S.lexeme s (d.first + 1) == "declare" = ""
         | [spec] <- live, spec.source == "=" = if node then requireCall s d spec.local else ""
         | A.length live == A.length d.names = S.slice s lo hi
-        | otherwise = "import " <> importClause live <> " from " <> S.lexeme s d.at <> ";"
+        | otherwise = "import " <> importClause s d live <> " from " <> modulePath s d.at d.last <> ";"
   in { lo, hi, text }
 
 -- Node ESM import assignments must use require resolution even when
@@ -65,13 +77,16 @@ requireCall s dep local =
 
 -- Keep a default binding separate from named imports. This preserves the
 -- source order and spelling of retained tokens when eliding type names.
-importClause :: Array Specifier -> String
-importClause live =
-  let render n = if n.source == n.local then n.local else n.source <> " as " <> n.local
+importClause :: S.Stream -> Dependency -> Array Specifier -> String
+importClause s d live =
+  let render = specifierText s
       named = A.filter (not <<< _.defaultImport) live
+      -- The trailing comma belongs to the whole named list. Dropping
+      -- its last binding does not remove a comma after the closing item.
+      trailing = S.lexeme s (d.at - 2) == "}" && S.lexeme s (d.at - 3) == ","
       group = case named of
         [n] | n.source == "*" -> "* as " <> n.local
-        _ -> "{ " <> joinWith ", " (map render named) <> " }"
+        _ -> "{ " <> joinWith ", " (map render named) <> (if trailing then ", }" else " }")
   in case A.find _.defaultImport live of
     Just item -> if A.null named then item.local else item.local <> ", " <> group
     Nothing -> group

@@ -1,0 +1,22 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext, bundler, legacy detection, normalized multi-file projects",
+  "inputs": "85fc6d6efbe9edc75f2c2396bf2a6688d296a545be5dfc170614c74477f601f3",
+  "units": 2066,
+  "eligible": 742,
+  "tested": 742,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "235d6363348b9d4f655cfc2cc3cc7810d2af955d8e172c487043c2a5f2c5284e"
+  },
+  "stats": {
+    "validMatch": 203,
+    "errorMatch": 270,
+    "falseAccept": 11,
+    "falseReject": 64,
+    "differentDiagnostics": 194,
+    "failedRun": 0,
+    "failedReference": 0
+  }
+}

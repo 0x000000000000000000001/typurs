@@ -33,7 +33,13 @@ pub fn resolvePath(base: &str, name: &str) -> String {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                result.pop();
+                // Keep leading ".." segments of relative inputs. The
+                // filesystem root is the only boundary that absorbs them.
+                if result.file_name().is_some() {
+                    result.pop();
+                } else if !result.has_root() {
+                    result.push("..");
+                }
             }
             other => result.push(other),
         }

@@ -1,0 +1,149 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext module, normalized target, single-file sources",
+  "eligible": 4923,
+  "tested": 4923,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "c36e2690d35a14bedfd5997b26cbb37c0652727be065a017f09ee53ad5853745"
+  },
+  "stats": {
+    "validMatch": 1420,
+    "errorMatch": 1850,
+    "falseAccept": 0,
+    "falseReject": 431,
+    "differentDiagnostics": 1222,
+    "failedRun": 0,
+    "failedReference": 0
+  },
+  "emission": {
+    "node": "v24.8.0",
+    "counts": {
+      "identical": 40,
+      "normalized": 1351,
+      "different": 29,
+      "unparsedReference": 0,
+      "invalidJs": 0,
+      "failedEmit": 0
+    },
+    "issues": [
+      {
+        "name": "compiler/comparisonOfPartialDeepAndIndexedAccessTerminatesWithoutError.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/expressions/superCalls/superCalls.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/arrowFunctionWithObjectLiteralBody5.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/unionExcessPropsWithPartialMember.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/commentOnAmbientVariable1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleWithRecursiveReference.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/augmentedTypesModules4.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedModuleDeclarationCodeGen5.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/primitives/number/validNumberAssignments.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/recursiveCloduleReference.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithEnumMemberConflict.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithMemberInterfaceConflict.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/superAccessCastedCall.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/controlFlow/controlFlowForInStatement2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleEnumDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/enumWithQuotedElementName1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/stringLiteral/stringLiteralCheckedInIf01.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/castFunctionExpressionShouldBeParenthesized.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/expressions/typeGuards/typeGuardsInFunctionAndModuleBlock.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/DeclarationMerging/ModuleAndEnumWithSameNameAndCommonRoot.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/nonUniformUnionNarrowing.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/classVarianceCircularity.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/literal/stringLiteralsAssertionsInEqualityComparisons01.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/indirectGlobalSymbolPartOfObjectType.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/unaryPlus.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/enumAssignmentCompat4.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/arrowFunctionWithObjectLiteralBody6.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/castParentheses.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithModuleChildren.ts",
+        "category": "different"
+      }
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-module Typurs.Package (Mode(..), Package, readPackage) where
+module Typurs.Package (Mode(..), Package, readPackage, readConfigPackage) where
 
 import Prelude
 import Data.Array as A
@@ -8,6 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), Replacement(..), replaceAll, split)
 import Data.String.CodeUnits as U
 import Effect (Effect)
+import Typurs.Package.Version as Version
 import Typurs.Project.Config (decode)
 import Typurs.Scanner as S
 import Typurs.System as IO
@@ -20,15 +21,23 @@ derive instance eqMode :: Eq Mode
 
 -- Nothing allows legacy lookup. Just [] means the exports map hides the path.
 type Package =
-  { types :: String, main :: String, exports :: Maybe (Array String)
+  { types :: String, tsconfig :: String, main :: String, exports :: Maybe (Array String)
   , name :: String, imports :: Array String, esm :: Boolean, present :: Boolean }
 type Entry = { key :: String, at :: Int }
 
 readPackage :: Mode -> String -> String -> Effect Package
-readPackage mode directory subpath = do
+readPackage = inspect false
+
+-- Config resolution always uses the CommonJS condition set, even when
+-- the resulting compiler options select ESM for application imports.
+readConfigPackage :: String -> String -> Effect Package
+readConfigPackage = inspect true NodeRequire
+
+inspect :: Boolean -> Mode -> String -> String -> Effect Package
+inspect config mode directory subpath = do
   input <- IO.readText (directory <> "/package.json")
   if input.error /= "" then pure
-    { types: "", main: "", exports: Nothing, name: "", imports: [], esm: false, present: false }
+    { types: "", tsconfig: "", main: "", exports: Nothing, name: "", imports: [], esm: false, present: false }
   else do
     let s = S.scan input.text
         fields = if S.issueCode s == 0 && S.lexeme s 0 == "{" then entries s 0 else []
@@ -43,6 +52,7 @@ readPackage mode directory subpath = do
           Just e | U.take 1 subpath == "#" -> mapped mode s e.at subpath
           _ -> []
     pure { types: if typings == "" then string "types" else typings, main: string "main"
+         , tsconfig: if config then string "tsconfig" else ""
          , name: string "name", exports, imports, esm: string "type" == "module", present: true }
 
 -- Inspect only direct children, with the project scanner and JSON string
@@ -116,6 +126,7 @@ targets mode internal s depth wildcard at
         _ -> []
   where
   active key = key == "types" || key == "default" ||
+    (U.take 6 key == "types@" && Version.matches (U.drop 6 key)) ||
     (key == "node" && mode /= Bundler) ||
     (key == "import" && mode /= NodeRequire) || (key == "require" && mode == NodeRequire)
   descend e = targets mode internal s (depth + 1) wildcard e.at

@@ -73,6 +73,9 @@ const MULTI_WORKLOADS = [
 ];
 
 const SINGLE_WORKLOADS = [
+  { file: "filtered-512", label: "512 fields (conditional filter)" },
+  { file: "indexed-96", label: "96 records (indexed reads)" },
+  { file: "mapped-2500", label: "2,500 mapped properties" },
   { file: "single-1000", label: "1 file, 1k points (check)" },
   { file: "single-5000", label: "1 file, 5k points (check)" },
   { file: "single-20000", label: "1 file, 20k points (check)" },
@@ -99,27 +102,37 @@ const ratioRows = [...allData]
     bold: false,
   }));
 
+// Keep space for the label after the longest bar. A slower run can
+// exceed the original scale, so widen the axis in whole tick intervals.
+function axis(rows, step, minimumIntervals) {
+  const peak = Math.max(...rows.map(row => row.value));
+  if (!Number.isFinite(peak) || peak <= 0) throw new Error("Invalid benchmark median");
+  while (peak > 12 * step * 0.88) step *= 2;
+  const intervals = Math.max(minimumIntervals, Math.ceil(peak / (step * 0.88)));
+  const ticks = Array.from({ length: intervals + 1 }, (_, i) => Number((step * i).toFixed(1)));
+  return { maxVal: ticks.at(-1), ticks };
+}
+
 const CHARTS = [
   {
     id: "bench-multimodule",
-    ariaLabel: "Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)",
+    ariaLabel: `Sum of median times for ${multiData.length} multi-module workloads, typurs and TypeScript 7 (lower is better)`,
     unit: "ms",
-    caption: "5 multi-module workloads",
-    maxVal: 250,
-    ticks: [0, 50, 100, 150, 200, 250],
+    title: "Sum of medians",
+    caption: `${multiData.length} workloads · minimal globals`,
+    ...axis(multiRows, 50, 5),
     plotLeft: 224,
     rows: multiRows,
   },
   {
     id: "bench-ratio-ts7",
-    ariaLabel: "Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)",
+    ariaLabel: `Elapsed time relative to TypeScript 7 across ${ratioRows.length} workloads (lower is better)`,
     unit: "x",
-    title: "Ratio /TS 7",
+    title: "Time relative to TypeScript 7",
     refValue: 1,
     refLabel: "1× TS 7",
-    caption: "8 workloads · --noLib",
-    maxVal: 1.8,
-    ticks: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8],
+    caption: `${ratioRows.length} workloads · minimal globals`,
+    ...axis(ratioRows, 0.5, 5),
     plotLeft: 224,
     rows: ratioRows,
   },
@@ -127,13 +140,9 @@ const CHARTS = [
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-function assignColor(v, minVal, maxVal, isLog = false) {
+function assignColor(v, minVal, maxVal) {
   if (maxVal <= minVal || maxVal <= 0) return "green";
-  const span = (maxVal - minVal) / maxVal;
-  const t =
-    isLog && minVal > 0 && v > 0
-      ? ((Math.log10(v) - Math.log10(minVal)) / (Math.log10(maxVal) - Math.log10(minVal))) * span
-      : (v - minVal) / maxVal;
+  const t = (v - minVal) / maxVal;
   if (t < 0.2) return "green";
   if (t < 0.4) return "lime";
   if (t < 0.6) return "yellow";
@@ -146,9 +155,17 @@ function renderSvg(chart, mode) {
   const isRatio = chart.unit === "x";
   const minVal = Math.min(...chart.rows.map((r) => r.value));
   const maxVal = Math.max(...chart.rows.map((r) => r.value));
+  // Keep the meaning of the ratio colors stable when a workload is added.
+  // A rounded tie on the chart gets the same neutral color from either side.
+  const ratioColor = (value) => {
+    const ratio = Number(value.toFixed(2));
+    if (ratio === 1) return "yellow";
+    if (ratio < 1) return ratio < 0.8 ? "green" : "lime";
+    return ratio > 1.25 ? "red" : "orange";
+  };
   const coloredRows = chart.rows.map((r) => ({
     ...r,
-    color: assignColor(r.value, minVal, maxVal, Boolean(chart.isLog)),
+    color: isRatio ? ratioColor(r.value) : assignColor(r.value, minVal, maxVal),
   }));
   const width = 860;
   const padTop = chart.title ? 36 : 22;

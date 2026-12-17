@@ -114,3 +114,101 @@ pub fn Typurs_Parallel_tryParallel(f: Func1<Value, Value>, items: Value) -> Valu
         )
     })))
 }
+
+// Resolution is a pure function of two immutable roots. A Weak keeps the
+// allocation address unique without keeping the map or the AST alive.
+// Rc::get_mut cannot reuse an allocation while a weak key points to it.
+// Each worker owns its entries. No pointers leave this thread.
+mod resolutions {
+    use purust_core::Func2;
+    use std::cell::RefCell;
+    use std::rc::{Rc, Weak};
+    use Purs_Data_Map_Internal::Map;
+    use Purs_Typurs_Syntax::Type;
+
+    type Resolve = fn(Rc<Map>, Rc<Type>) -> Rc<Type>;
+    const CAPACITY: usize = 8;
+    struct Entry {
+        defs: Weak<Map>,
+        input: Weak<Type>,
+        compute: Resolve,
+        result: Rc<Type>,
+    }
+
+    thread_local! {
+        static RECENT: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+        static ENABLED: bool = std::env::var("TYPURS_RESOLUTION_CACHE").as_deref() != Ok("0");
+    }
+
+    pub fn clear() {
+        RECENT.with(|entries| entries.borrow_mut().clear());
+    }
+
+    pub fn resolve(
+        defs: Rc<Map>,
+        input: Rc<Type>,
+        compute: Func2<Rc<Map>, Rc<Type>, Rc<Type>>,
+    ) -> Rc<Type> {
+        // A closure might capture a different scope on each call.
+        let resolve = match compute {
+            Func2::Static(f) if ENABLED.with(|yes| *yes) => f,
+            other => return other.invoke(defs, input),
+        };
+        let found = RECENT.with(|entries| {
+            let mut entries = entries.borrow_mut();
+            let index = entries.iter().position(|entry| {
+                entry.input.as_ptr() == Rc::as_ptr(&input)
+                    && entry.defs.as_ptr() == Rc::as_ptr(&defs)
+                    && std::ptr::fn_addr_eq(entry.compute, resolve)
+            })?;
+            entries[..=index].rotate_right(1);
+            Some(entries[0].result.clone())
+        });
+        if let Some(value) = found {
+            return value;
+        }
+
+        // Resolution can re-enter this function. Do not retain a borrow
+        // across the call, or publish a partially resolved type.
+        let scope = Rc::downgrade(&defs);
+        let node = Rc::downgrade(&input);
+        let result = resolve(defs, input);
+        if scope.strong_count() > 0 && node.strong_count() > 0 {
+            RECENT.with(|entries| {
+                let mut entries = entries.borrow_mut();
+                if entries.len() == CAPACITY {
+                    entries.pop();
+                }
+                entries.insert(
+                    0,
+                    Entry {
+                        defs: scope,
+                        input: node,
+                        compute: resolve,
+                        result: result.clone(),
+                    },
+                );
+            });
+        }
+        result
+    }
+}
+
+pub fn Typurs_Parallel_clearResolutions() -> Value {
+    Value::Func1(Func1::Static(|_| {
+        resolutions::clear();
+        Value::Unit
+    }))
+}
+
+pub fn Typurs_Parallel_reuseResolution(
+    defs: Rc<Purs_Data_Map_Internal::Map>,
+    input: Rc<Purs_Typurs_Syntax::Type>,
+    compute: purust_core::Func2<
+        Rc<Purs_Data_Map_Internal::Map>,
+        Rc<Purs_Typurs_Syntax::Type>,
+        Rc<Purs_Typurs_Syntax::Type>,
+    >,
+) -> Rc<Purs_Typurs_Syntax::Type> {
+    resolutions::resolve(defs, input, compute)
+}

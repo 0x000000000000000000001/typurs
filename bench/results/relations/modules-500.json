@@ -1,0 +1,131 @@
+{
+  "scope": "Synthetic --noEmit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "independent reports",
+  "size": 20,
+  "modules": 500,
+  "file": "tsconfig.json",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "c36e2690d35a14bedfd5997b26cbb37c0652727be065a017f09ee53ad5853745"
+  },
+  "minimal": {
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 1035367,
+    "sha256": "2ca13f1e8cdec4037c1ef5e01e76be0c89d94d623364f99b4886aa1b96252e57",
+    "negativeDiagnostic": "src/reports/part499.ts(41,49) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy",
+        "--noLib",
+        "--project"
+      ],
+      "medianMs": 37.589125,
+      "minMs": 36.447125,
+      "maxMs": 39.034916,
+      "samplesMs": [
+        37.330291,
+        37.635291,
+        36.447125,
+        37.669167,
+        39.034916,
+        38.169208,
+        37.140541,
+        37.184584,
+        37.542959,
+        37.636083
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "legacy",
+        "--project"
+      ],
+      "medianMs": 26.125979,
+      "minMs": 24.699083,
+      "maxMs": 27.734541,
+      "samplesMs": [
+        24.699083,
+        27.734541,
+        26.776459,
+        26.604583,
+        25.377959,
+        24.883208,
+        25.766417,
+        26.856708,
+        26.376958,
+        25.875
+      ]
+    }
+  },
+  "defaultLib": {
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 1035139,
+    "sha256": "fb736a6f8c9dc02f0bb03c547bd9337744a297b3c1fa35b9c6c3ea5c3604cc63",
+    "negativeDiagnostic": "src/reports/part499.ts(41,49) TS2345",
+    "tsc": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 49.8062085,
+      "minMs": 48.35475,
+      "maxMs": 52.634042,
+      "samplesMs": [
+        52.634042,
+        51.617584,
+        48.35475,
+        49.073625,
+        49.920875,
+        49.691542,
+        49.582209,
+        49.463333,
+        50.636833,
+        50.110667
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--noEmit",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 25.4781245,
+      "minMs": 24.780333,
+      "maxMs": 27.282083,
+      "samplesMs": [
+        25.182833,
+        26.997417,
+        25.521833,
+        27.282083,
+        24.780333,
+        25.895708,
+        25.434416,
+        26.615959,
+        25.069292,
+        25.047666
+      ]
+    }
+  }
+}

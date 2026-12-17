@@ -8,6 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String.CodeUnits as CU
 import Typurs.Check.Relation (assignable)
+import Typurs.Check.FieldWrites (Writes)
 import Typurs.Check.Types (Definitions, diagnostic, inferred, unquote)
 import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
 
@@ -38,9 +39,9 @@ merge a b =
      , callsSuper: a.callsSuper || b.callsSuper, errors: a.errors <> b.errors
      , reads: Set.union a.reads b.reads }
 
-analyze :: Definitions -> ClassDecl -> Maybe ClassMember -> Array Stmt -> Analysis
-analyze defs cls constructor body =
-  let required m = not cls.ambient && not m.isStatic && not m.method && not m.declared &&
+analyze :: Definitions -> ClassDecl -> Maybe ClassMember -> Array Stmt -> Writes -> Analysis
+analyze defs cls constructor body writes =
+  let required m = m.parameter < 0 && not cls.ambient && not m.isStatic && not m.method && not m.declared &&
         not m.abstract && inferred m.indexKey && not m.optional && not m.definite &&
         missing m.value && not (assignable defs TUndefined m.ty)
       pending = Set.fromFoldable (map _.at (A.filter required cls.members))
@@ -50,21 +51,42 @@ analyze defs cls constructor body =
         _ -> case constructor of
           Just { value: Arrow _ _ _ _ _ _ } -> true
           _ -> false
-      end = foldl statement (start { pending = pending, beforeSuper = derived }) body
+      -- Defaults run before a derived constructor can call super().
+      -- A deferred arrow or nested class has its own execution point.
+      defaults = case constructor of
+        Just { value: Arrow _ _ ps _ _ _ } ->
+          let checkDefault p = case p.pattern of
+                Just (Binary _ _ "=" _ rhs) ->
+                  let prop = A.find (\m -> m.parameter >= 0 && m.at == p.at) cls.members
+                      result = expression (map site prop) (start { beforeSuper = derived }) rhs
+                      add d = if d.code == 17011 then [diagnostic d.at 2336 "'super' cannot be referenced in constructor arguments.", d] else [d]
+                  in A.concatMap add result.errors
+                _ -> []
+          in A.concatMap checkDefault ps
+        _ -> []
+      end = foldl (statement Nothing) (start { pending = pending, beforeSuper = derived }) body
+      static b =
+        let source = Just { at: b.at, parameter: -1, isStatic: true }
+        in (foldl (statement source) start b.body).errors
       requiredCall = case constructor of
         Just m | derived && not end.callsSuper ->
           [diagnostic m.at 2377 "Constructors for derived classes must contain a 'super' call."]
         _ -> []
       remaining = if end.exits then end.returned else Set.union end.pending end.returned
       field acc m
+        | missing m.value, Just entry <- Map.lookup m.at writes =
+            let add known source = Set.union known (expression (Just (site m)) start source.value).reads
+                reads = foldl add (foldl add Set.empty (Map.values entry.sources)) (Map.values entry.elements)
+            in if Set.isEmpty reads then acc else acc { dependencies = Map.insert m.at (Set.toUnfoldable reads) acc.dependencies }
         | m.method || missing m.value = acc
         | otherwise =
-            let result = expression (Just m) start m.value
+            let result = expression (Just (site m)) start m.value
                 deps = if Set.isEmpty result.reads then acc.dependencies
                        else Map.insert m.at (Set.toUnfoldable result.reads) acc.dependencies
             in acc { errors = acc.errors <> result.errors, dependencies = deps }
-  in foldl field { pending: remaining, errors: requiredCall <> end.errors, dependencies: Map.empty } cls.members
+  in foldl field { pending: remaining, errors: defaults <> requiredCall <> end.errors <> A.concatMap static cls.staticBlocks, dependencies: Map.empty } cls.members
   where
+  site m = { at: m.at, parameter: m.parameter, isStatic: m.isStatic }
   missing (Missing _) = true
   missing _ = false
   receiver = case _ of
@@ -91,9 +113,13 @@ analyze defs cls constructor body =
               ("Abstract property '" <> name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.") else []
             label = "Property '" <> name <> "' is used before "
         in case source of
+          Just current | current.parameter >= 0 ->
+            let errors = if current.at == target.at && inferred target.ty && not write then problem 7022
+                  ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.") else []
+            in state { errors = state.errors <> map (\d -> d { at = current.parameter }) errors }
           Just current ->
-            let early = dot && not target.optional &&
-                  (target.at >= current.at || missing target.value && not target.definite)
+            let early = dot && not write && (target.parameter >= 0 || not target.optional &&
+                  (target.at >= current.at || missing target.value && not target.definite && not current.isStatic))
                 errors = if early then problem 2729 (label <> "its initialization.") else []
                 reads = if not write && inferred target.ty then Set.insert target.at state.reads else state.reads
             in state { reads = reads, errors = state.errors <> abstract <> errors }
@@ -120,12 +146,12 @@ analyze defs cls constructor body =
         issue at 17011 "'super' must be called before accessing a property of 'super' in the constructor of a derived class."
       Member at obj name -> access source false true at obj name (visit state obj)
       Index _ obj key -> member false obj key (visit (visit state obj) key)
-      Binary _ "=" (Member at obj name) rhs -> access source true true at obj name (visit (visit state obj) rhs)
-      Binary _ "=" (Index _ obj key) rhs -> member true obj key (visit (visit (visit state obj) key) rhs)
-      Binary _ op a b | op == "&&" || op == "||" || op == "??" ->
+      Binary _ _ "=" (Member at obj name) rhs -> access source true true at obj name (visit (visit state obj) rhs)
+      Binary _ _ "=" (Index _ obj key) rhs -> member true obj key (visit (visit (visit state obj) key) rhs)
+      Binary _ _ op a b | op == "&&" || op == "||" || op == "??" ->
         let left = visit state a
         in merge left (visit (left { errors = [] }) b)
-      Binary _ _ a b -> visit (visit state a) b
+      Binary _ _ _ a b -> visit (visit state a) b
       Conditional _ condition yes no ->
         let base = visit state condition
         in merge (visit base yes) (visit (base { errors = [] }) no)
@@ -135,6 +161,8 @@ analyze defs cls constructor body =
       ObjectLit _ props -> foldl (\s prop -> visit s prop.value) state props
       Template _ template -> many state template.values
       ArrayLit _ items -> many state items
+      Unary at "await" x | Just {isStatic: true} <- source ->
+        visit (issue at 18037 "'await' expression cannot be used inside a class static block.") x
       Unary _ _ x -> visit state x
       Cast _ x _ -> visit state x
       Satisfies _ x _ -> visit state x
@@ -143,18 +171,21 @@ analyze defs cls constructor body =
       Spread _ x -> visit state x
       _ -> state
 
-  statement state stmt =
-    let visit = expression Nothing
-        block = foldl statement
+  statement source state stmt =
+    let visit = expression source
+        block = foldl (statement source)
     in case stmt of
       Expression value -> visit state value
       Var _ _ _ _ value -> visit state value
       Destructure _ _ _ value -> visit state value
       Block body' -> block state body'
       Throw value -> (visit state value) { exits = true }
-      Return _ value ->
+      Return at value ->
         let done = visit state value
-        in done { exits = true, returned = Set.union done.returned done.pending }
+            errors = case source of
+              Just _ -> A.snoc done.errors (diagnostic at 18041 "A 'return' statement cannot be used inside a class static block.")
+              _ -> done.errors
+        in done { exits = true, returned = Set.union done.returned done.pending, errors = errors }
       If {expr: condition} yes no ->
         let branch = visit state condition
             a = block branch yes
@@ -179,7 +210,7 @@ analyze defs cls constructor body =
               Just h -> merge tried (block (state { errors = [] }) h.body)
               Nothing -> tried
         in block caught cleanup
-      Labelled _ _ nested -> statement state nested
+      Labelled _ _ nested -> statement source state nested
       _ -> state
 
 type Result = { item :: ClassMember, errors :: Array Diagnostic }
@@ -207,7 +238,7 @@ inferFields cls analysis evaluate
                     result = evaluate refreshed m
                     cycle = diagnostic at 7022 ("'" <> m.name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")
                     entry = if Set.member at next.circular then
-                        result { item = m { ty = TAny }, errors = A.cons cycle result.errors }
+                        result { item = m { ty = TAny }, errors = A.cons cycle (A.filter (\d -> d.code /= 7008 || d.at /= at) result.errors) }
                       else result
                 in next { results = Map.insert at entry next.results }
             | otherwise = state

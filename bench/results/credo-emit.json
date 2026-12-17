@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
   },
   "sources": {
     "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
@@ -21,7 +21,7 @@
   },
   "outputHashes": {
     "tsc": "2694c53282b2bbcedc9e32644490730c2c435b37e18cc536f2c5333e9e6aa606",
-    "typurs": "edd2cb5511b9a7e067e2d333d1ef3c0d11ba7a092380155680e373da93c113b7"
+    "typurs": "df95fb4634a63eb42cda6f7de1deb0799ed49230acfb8f9bd9b42a561c1c52d2"
   },
   "files": {
     "examples/web/src/Web/Http.js": {

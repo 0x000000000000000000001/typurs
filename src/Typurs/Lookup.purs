@@ -15,6 +15,7 @@ type Table a = Ref.Ref (Map.Map String a)
 type Location = { path :: String, base :: String, directory :: Boolean }
 type Cache =
   { files :: Table (Maybe String)
+  , mappings :: Table (Maybe { path :: String, configured :: Boolean })
   , scopes :: Table (Maybe String)
   , packages :: Table Package
   , paths :: Table String
@@ -24,11 +25,12 @@ type Cache =
 create :: Effect Cache
 create = do
   files <- Ref.new Map.empty
+  mappings <- Ref.new Map.empty
   scopes <- Ref.new Map.empty
   packages <- Ref.new Map.empty
   paths <- Ref.new Map.empty
   locations <- Ref.new Map.empty
-  pure { files, scopes, packages, paths, locations }
+  pure { files, mappings, scopes, packages, paths, locations }
 
 memo :: forall a. Table a -> String -> Effect a -> Effect a
 memo ref key fetch = do

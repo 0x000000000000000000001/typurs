@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compilers, check } from './reference.mjs';
 
-const fixtures = ['visibility', 'exports', 'expressions', 'iteration', 'async'];
+const fixtures = ['visibility', 'exports', 'expressions', 'iteration', 'async', 'object-accessors', 'assertion-groups'];
 const pair = compilers();
 const scratch = mkdtempSync(join(tmpdir(), 'typurs-emit-'));
 try {

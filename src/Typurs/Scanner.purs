@@ -1,10 +1,17 @@
 module Typurs.Scanner
-  ( Stream, scan, scanProgram, count, lexeme, kind, start, end, position, lineStart, slice, hasLineBreak
+  ( Stream, scan, scanProgram, scanSource, templateErrors, count, lexeme, escapedIdentifier, kind, start, end, position, lineStart, slice, hasLineBreak
   , issue, issueAt, issueCode, positionAt
-  , regexAt, unitAt, codePoint, identifierCode, digit, hexValue, hexEscape
+  , declarationRange, white, regexAt, unitAt, codePoint, identifierCode, digit, hexValue, hexEscape
   ) where
 
 import Prelude
+import Data.Int (hexadecimal, toStringAs)
+import Data.List (List(..))
+import Data.List as List
+import Data.Maybe (Maybe(..))
+import Data.String.CodeUnits as CU
+import Typurs.Literal as Literal
+import Typurs.Syntax (Diagnostic)
 
 -- Offsets count UTF-16 code units. Token indices exclude trivia, and index
 -- (count s) is a zero-width EOF token, even in an empty source file.
@@ -32,12 +39,20 @@ foreign import unicodeIdentifier :: Int -> Boolean -> Boolean
 position :: Stream -> Int -> String
 position s i = positionAt s (start s i)
 
+-- Keep the span in the original spelling, including both halves of a
+-- surrogate pair. Names in the symbol table use the decoded spelling.
+escapedIdentifier :: Stream -> Int -> Boolean
+escapedIdentifier s i = tokenTag s i == 10
+
 lexeme :: Stream -> Int -> String
-lexeme s i = slice s (start s i) (end s i)
+lexeme s i =
+  let raw = slice s (start s i) (end s i)
+  in if escapedIdentifier s i then Literal.decode (CU.toCharArray raw) else raw
 
 kind :: Stream -> Int -> String
 kind s i = case tokenTag s i of
   1 -> "identifier"
+  10 -> "identifier"
   2 -> "number"
   3 -> "string"
   4 -> "template"
@@ -52,80 +67,112 @@ issueAt :: Stream -> Int
 issueAt = count
 
 issue :: Stream -> String
-issue s = case issueCode s of
+issue s = message s (start s (count s)) (issueCode s)
+
+message :: Stream -> Int -> Int -> String
+message s at = case _ of
   1002 -> "Unterminated string literal."
   1005 -> "'*/' expected."
+  1121 -> "Octal literals are not allowed. Use the syntax '0o" <> octalText s at <> "'."
   1124 -> "Digit expected."
   1125 -> "Hexadecimal digit expected."
   1127 -> "Invalid character."
   1160 -> "Unterminated template literal."
   1161 -> "Unterminated regular expression literal."
+  1198 -> "An extended Unicode escape value must be between 0x0 and 0x10FFFF inclusive."
+  1199 -> "Unterminated Unicode escape sequence."
   1177 -> "Binary digit expected."
   1178 -> "Octal digit expected."
   1351 -> "An identifier or keyword cannot immediately follow a numeric literal."
   1352 -> "A bigint literal cannot use exponential notation."
   1353 -> "A bigint literal must be an integer."
+  1487 -> "Octal escape sequences are not allowed. Use the syntax '\\x" <>
+    CU.takeRight 2 ("0" <> toStringAs hexadecimal (octalEscape s (at + 1))) <> "'."
+  1488 -> "Escape sequence '" <> slice s at (at + 2) <> "' is not allowed."
   1489 -> "Decimals with leading zeros are not allowed."
   6188 -> "Numeric separators are not allowed here."
   6189 -> "Multiple consecutive numeric separators are not permitted."
   _ -> ""
 
 scan :: String -> Stream
-scan text = tokenize (fromText text) 0 (-2) Top
+scan text = (tokenize (fromText text) 0 (-2) Top false Nil).stream
 
 scanProgram :: String -> Stream
-scanProgram text = tokenize (fromText text) 0 (-1) Top
+scanProgram text = (tokenize (fromText text) 0 (-1) Top false Nil).stream
+
+-- Configs and stand-alone scans stop at the first fault. Source files
+-- retain absolute UTF-16 offsets and resume at the next literal boundary.
+type Scanned = { stream :: Stream, errors :: List Diagnostic }
+
+scanSource :: String -> Scanned
+scanSource text = tokenize (fromText text) 0 (-1) Top true Nil
+
+report :: Stream -> Int -> Int -> List Diagnostic -> List Diagnostic
+report s at code = Cons { at, code, site: -1, message: message s at code }
 
 -- Depth -2 preserves whole templates, -1 scans ordinary source, and >= 0
 -- counts unmatched object/block braces inside the current substitution.
 -- Push one context only for nested templates that have substitutions.
-tokenize :: Stream -> Int -> Int -> Context -> Stream
-tokenize s i depth outer
-  | i >= size s = s
+tokenize :: Stream -> Int -> Int -> Context -> Boolean -> List Diagnostic -> Scanned
+tokenize s i depth outer recover errors
+  | i >= size s = { stream: s, errors }
   | otherwise =
       let c = unitAt s i
           next = unitAt s (i + 1)
-      in if white c then tokenize s (i + 1) depth outer
+      in if white c then tokenize s (i + 1) depth outer recover errors
          else if c == '/' && next == '/' || i == 0 && c == '#' && next == '!' then
-           tokenize s (lineEnd s (i + 2)) depth outer
+           tokenize s (lineEnd s (i + 2)) depth outer recover errors
          else if c == '/' && next == '*' then
            let j = blockEnd s (i + 2)
-           in if j < 0 then stopAt s (size s) 1005 else tokenize s j depth outer
+           in if j < 0 then { stream: stopAt s (size s) 1005, errors } else tokenize s j depth outer recover errors
          else if c == '"' || c == '\'' then
            let j = quotedEnd s (i + 1) c
-           in if j < 0 then stopAt s (-j) 1002 else tokenize (appendToken s i j 3) j depth outer
+           in if j.error == 0 then tokenize (appendToken s i j.at 3) j.at depth outer recover errors
+              else if not recover then { stream: stopAt s j.at j.error, errors }
+              else
+                let rest = recoverQuote s c j errors
+                in tokenize (appendToken s i rest.at 3) rest.at depth outer recover rest.errors
          else if c == '`' && depth == -2 then
            let j = templateEnd s (i + 1) 0 Top
-           in if j < 0 then stopAt s (size s) 1160 else tokenize (appendToken s i j 4) j depth outer
+           in if j < 0 then { stream: stopAt s (size s) 1160, errors } else tokenize (appendToken s i j 4) j depth outer recover errors
          else if c == '`' || c == '}' && depth == 0 then
            let stop = templateChunk s (i + 1)
-           in if stop == 0 then stopAt s (size s) 1160
+           in if stop == 0 then { stream: stopAt s (size s) 1160, errors }
               else if stop < 0 then
                 let j = -stop
                     tag = if c == '`' then 7 else 8
                     stack = if c == '`' && depth >= 0 then Nested depth outer else outer
-                in tokenize (appendToken s i j tag) j 0 stack
-              else if c == '`' then tokenize (appendToken s i stop 4) stop depth outer
+                in tokenize (appendToken s i j tag) j 0 stack recover errors
+              else if c == '`' then tokenize (appendToken s i stop 4) stop depth outer recover errors
               else case outer of
-                Top -> tokenize (appendToken s i stop 9) stop (-1) Top
-                Nested previous rest -> tokenize (appendToken s i stop 9) stop previous rest
+                Top -> tokenize (appendToken s i stop 9) stop (-1) Top recover errors
+                Nested previous rest -> tokenize (appendToken s i stop 9) stop previous rest recover errors
          else if c == '/' && beginsRegex s then
            let j = regexEnd s (i + 1) false
-           in if j < 0 then stopAt s i 1161 else tokenize (appendToken (markRegex s) i j 5) j depth outer
+           in if j < 0 then { stream: stopAt s i 1161, errors } else tokenize (appendToken (markRegex s) i j 5) j depth outer recover errors
          else if digit c || c == '.' && digit next then
            let n = numeric s i
-           in if n.error /= 0 then stopAt s n.at n.error else tokenize (appendToken s i n.at 2) n.at depth outer
+           in case n.errors of
+             Nil -> tokenize (appendToken s i n.at 2) n.at depth outer recover errors
+             _ | recover -> tokenize (appendToken s i n.at 2) n.at depth outer recover (n.errors <> errors)
+             Cons first rest ->
+               let problem = case List.last rest of
+                     Just last -> last
+                     Nothing -> first
+               in { stream: stopAt s problem.at problem.code, errors }
          else if idStart s i || c == '#' && idStart s (i + 1) then
-           let j = idEnd s (if c == '#' then i + 1 else i)
-           in tokenize (appendToken s i j 1) j depth outer
+           let prefix = idPrefix s (if c == '#' then i + 1 else i)
+               j = idSuffix s prefix
+               tag = if j == prefix then 1 else 10
+           in tokenize (appendToken s i j tag) j depth outer recover errors
          else if punct c then
            let j = i + opWidth s i c next
                nesting = if depth < 0 then depth
                          else if c == '{' then depth + 1
                          else if c == '}' then depth - 1
                          else depth
-           in tokenize (appendToken s i j 6) j nesting outer
-         else stopAt s i 1127
+           in tokenize (appendToken s i j 6) j nesting outer recover errors
+         else { stream: stopAt s i 1127, errors }
 
 newline :: Char -> Boolean
 newline c = c == '\n' || c == '\r' || c == '\x2028' || c == '\x2029'
@@ -148,6 +195,42 @@ blockEnd s i
   | unitAt s i == '*' && unitAt s (i + 1) == '/' = i + 2
   | otherwise = blockEnd s (i + 1)
 
+-- A declaration owns its same-line trailing comments and leading
+-- comments starting on their own line. At the start of the file the
+-- first group separated by a blank line is a detached file header.
+declarationRange :: Stream -> Int -> Int -> { lo :: Int, hi :: Int }
+declarationRange s first last =
+  let before = if first == 0 then 0 else end s (first - 1)
+      after = end s last
+      left = start s first
+      right = start s (last + 1)
+      comment i
+        | unitAt s i /= '/' = i
+        | unitAt s (i + 1) == '/' = lineEnd s (i + 2)
+        | unitAt s (i + 1) == '*' = blockEnd s (i + 2)
+        | otherwise = i
+      skipLine i = if unitAt s i == '\r' && unitAt s (i + 1) == '\n' then i + 2 else i + 1
+      leading i lines group
+        | i >= left = if lines >= 2 && first == 0 then left else group
+        | newline (unitAt s i) = leading (skipLine i) (lines + 1) group
+        | white (unitAt s i) = leading (i + 1) lines group
+        | i == 0 && unitAt s i == '#' = leading (lineEnd s i) 0 group
+        | otherwise =
+            let stop = comment i
+            in if stop <= i then left
+               else if first /= 0 then
+                 if lines == 0 then leading stop 0 group else i
+               else if group < left && lines >= 2 then i
+               else leading stop 0 (min group i)
+      trailing i lastComment
+        | i >= right || newline (unitAt s i) = lastComment
+        | white (unitAt s i) = trailing (i + 1) lastComment
+        | otherwise =
+            let stop = comment i
+            in if stop > i then trailing stop stop else lastComment
+  in { lo: if left - before < 2 then left else leading before 0 left
+     , hi: if right - after < 2 then after else trailing after after }
+
 digit :: Char -> Boolean
 digit c = c >= '0' && c <= '9'
 
@@ -166,18 +249,27 @@ idStart s i =
   in asciiStart c || c >= '\x80' && identifierCode (codePoint s i) true ||
      c == '\\' && idEscape s i true > i
 
-idEnd :: Stream -> Int -> Int
-idEnd s i =
+-- Scan the ordinary prefix only once. An invalid escape is left
+-- untouched for the next token, just like any other delimiter.
+idPrefix :: Stream -> Int -> Int
+idPrefix s i =
   let c = unitAt s i
-  in if asciiStart c || digit c then idEnd s (i + 1)
+  in if asciiStart c || digit c then idPrefix s (i + 1)
      else if c >= '\x80' then
        let cp = codePoint s i
-       in if identifierCode cp false then idEnd s (i + if cp > 65535 then 2 else 1)
+       in if identifierCode cp false then idPrefix s (i + if cp > 65535 then 2 else 1)
           else i
-     else if c == '\\' then
-       let j = idEscape s i false
-       in if j > i then idEnd s j else i
      else i
+
+idSuffix :: Stream -> Int -> Int
+idSuffix s i
+  | unitAt s i == '\\' =
+      let j = idEscape s i false
+      in if j > i then idSuffix s (idPrefix s j) else i
+  | otherwise = i
+
+idEnd :: Stream -> Int -> Int
+idEnd s i = idSuffix s (idPrefix s i)
 
 idEscape :: Stream -> Int -> Boolean -> Int
 idEscape s i first
@@ -223,20 +315,30 @@ hexValue c = case c of
   'F' -> 15
   _ -> 16
 
-type Numeric = { at :: Int, error :: Int }
+type ScanEnd = { at :: Int, error :: Int }
 
-digits :: Stream -> Int -> Int -> Int -> Numeric
-digits s i radix begin =
+type LiteralEnd = { at :: Int, errors :: List Diagnostic }
+
+octalText :: Stream -> Int -> String
+octalText s begin =
+  let skip i = if unitAt s i == '0' && digit (unitAt s (i + 1)) then skip (i + 1) else i
+      finish i = if digit (unitAt s i) then finish (i + 1) else i
+  in slice s (skip begin) (finish begin)
+
+-- Leading separators are each misplaced. Once a digit was read, the
+-- second separator of a run (and each subsequent one) is consecutive.
+digits :: Stream -> Int -> Int -> Int -> List Diagnostic -> LiteralEnd
+digits s i radix begin errors =
   let c = unitAt s i
-  in if hexValue c < radix then digits s (i + 1) radix begin
-     else if c == '_' then
-       if i == begin then { at: i, error: 6188 }
-       else if unitAt s (i + 1) == '_' then { at: i + 1, error: 6189 }
-       else if hexValue (unitAt s (i + 1)) >= radix then { at: i, error: 6188 }
-       else digits s (i + 2) radix begin
-     else { at: i, error: 0 }
+  in if hexValue c < radix then digits s (i + 1) radix begin errors
+     else if c /= '_' then { at: i, errors }
+     else if i == begin then digits s (i + 1) radix (begin + 1) (report s i 6188 errors)
+     else if unitAt s (i - 1) == '_' then digits s (i + 1) radix begin (report s i 6189 errors)
+     else if unitAt s (i + 1) /= '_' && hexValue (unitAt s (i + 1)) >= radix then
+       digits s (i + 1) radix begin (report s i 6188 errors)
+     else digits s (i + 1) radix begin errors
 
-numeric :: Stream -> Int -> Numeric
+numeric :: Stream -> Int -> LiteralEnd
 numeric s i =
   let first = unitAt s i
       next = unitAt s (i + 1)
@@ -245,46 +347,146 @@ numeric s i =
               else if next == 'b' || next == 'B' then 2
               else if next == 'o' || next == 'O' then 8
               else 10
-      begin = if radix == 10 then i else i + 2
-      whole = digits s begin radix begin
-  in if first == '0' && next == '_' then { at: i + 1, error: 6188 }
-     else if first == '0' && digit next then { at: i, error: 1489 }
-     else if whole.error /= 0 then whole
-     else if radix /= 10 && whole.at == begin then
-       { at: begin, error: if radix == 2 then 1177 else if radix == 8 then 1178 else 1125 }
-     else if radix /= 10 then suffix s i whole.at false false
+  in if first == '0' && digit next then legacy (i + 1) true
+     else if radix /= 10 then
+       let whole = digits s (i + 2) radix (i + 2) Nil
+       in if noDigits (i + 2) whole.at then
+            { at: whole.at, errors: report s whole.at (if radix == 2 then 1177 else if radix == 8 then 1178 else 1125) whole.errors }
+          else boundary (if unitAt s whole.at == 'n' then whole.at + 1 else whole.at) whole.errors
      else
-       let decimal = unitAt s whole.at == '.'
-           fraction = if decimal then digits s (whole.at + 1) 10 (whole.at + 1) else whole
-           e = unitAt s fraction.at
-       in if fraction.error /= 0 then fraction
-          else if e == 'e' || e == 'E' then
-            let sign = unitAt s (fraction.at + 1)
-                exp = fraction.at + if sign == '+' || sign == '-' then 2 else 1
-                power = digits s exp 10 exp
-            in if power.error /= 0 then power
-               else if power.at == exp then { at: exp, error: 1124 }
-               else suffix s i power.at decimal true
-          else suffix s i fraction.at decimal false
+       let initial = if first == '0' && next == '_' && (digit (unitAt s (i + 2)) || unitAt s (i + 2) == '_')
+                     then report s (i + 1) 6188 Nil else Nil
+           whole = digits s i 10 i initial
+       in decimal whole.at false whole.errors
+  where
+  noDigits begin stop
+    | begin == stop = true
+    | unitAt s begin == '_' = noDigits (begin + 1) stop
+    | otherwise = false
 
-suffix :: Stream -> Int -> Int -> Boolean -> Boolean -> Numeric
-suffix s begin i fractional exponential
-  | unitAt s i == 'n' && exponential = { at: begin, error: 1352 }
-  | unitAt s i == 'n' && fractional = { at: begin, error: 1353 }
+  -- A legacy octal consumes just the integer digits. A leading-zero
+  -- decimal (containing 8 or 9) can still have a fraction or exponent.
+  legacy j octal
+    | digit (unitAt s j) = legacy (j + 1) (octal && unitAt s j <= '7')
+    | octal = boundary j (report s i 1121 Nil)
+    | otherwise = decimal j true (report s i 1489 Nil)
+
+  decimal j leading errors =
+    let fractional = unitAt s j == '.'
+        fraction = if fractional then digits s (j + 1) 10 (j + 1) errors else { at: j, errors }
+        e = unitAt s fraction.at
+    in if e == 'e' || e == 'E' then
+         let sign = unitAt s (fraction.at + 1)
+             exp = fraction.at + if sign == '+' || sign == '-' then 2 else 1
+             power = digits s exp 10 exp fraction.errors
+             missing = noDigits exp power.at
+             es = if missing then report s power.at 1124 power.errors else power.errors
+         in suffix power.at fractional true leading missing es
+       else suffix fraction.at fractional false leading false fraction.errors
+
+  suffix j fractional exponential leading missing errors
+    | leading = boundary j errors
+    | otherwise =
+        let bigint = unitAt s j == 'n'
+            at = if bigint then j + 1 else j
+            es | bigint && exponential = report s i 1352 errors
+               | bigint && fractional = report s i 1353 errors
+               | otherwise = errors
+        in if unitAt s at == '\\' && idStart s at then boundary at es
+           else if idStart s at then { at, errors: if missing then es else report s at 1351 es }
+           else if bigint then boundary at es
+           else { at, errors: es }
+
+  -- Radix integers stop before an adjacent identifier. In an expression
+  -- that identifier may still be a binary operator or a type assertion.
+  adjacentName at
+    | not (idStart s at) = false
+    | otherwise = case slice s at (idEnd s at) of
+        "as" -> false
+        "satisfies" -> false
+        "in" -> false
+        "instanceof" -> false
+        "of" -> false
+        _ -> true
+
+  boundary at errors
+    | digit (unitAt s at) || adjacentName at || unitAt s at == '.' && digit (unitAt s (at + 1)) =
+        let previous = count s - 1
+            comma = case lexeme s previous of
+              "=" -> true
+              "," -> true
+              "[" -> true
+              "(" -> true
+              _ -> false
+            message' = if comma then "',' expected." else "';' expected."
+        in { at, errors: Cons { at, site: -1, code: 1005, message: message' } errors }
+    | otherwise = { at, errors }
+
+-- Annex B octal escapes have at most three digits, and a third digit
+-- is consumed only if the resulting value still fits into one byte.
+octalEscape :: Stream -> Int -> Int
+octalEscape s begin = loop begin 0
+  where
+  loop i n =
+    let d = hexValue (unitAt s i)
+    in if i < begin + 3 && n < 32 && d < 8 then loop (i + 1) (8 * n + d) else n
+
+recoverQuote :: Stream -> Char -> ScanEnd -> List Diagnostic -> LiteralEnd
+recoverQuote s quote result errors
+  | result.error == 0 = { at: result.at, errors }
+  | result.error == 1002 = { at: result.at, errors: quoteError s result.at 1002 errors }
+  | result.error == 1198 =
+      -- Overflow stops accumulation before the end of the escape.
+      -- A missing closing brace is an independent fault at its end.
+      let finish i = if hexValue (unitAt s i) < 16 then finish (i + 1) else i
+          stop = finish result.at
+          es = quoteError s result.at 1198 errors
+      in if unitAt s stop == '}' then recoverQuote s quote (quotedEnd s (stop + 1) quote) es
+         else recoverQuote s quote { at: stop, error: 1199 } es
   | otherwise =
-      let at = if unitAt s i == 'n' then i + 1 else i
-      in { at, error: if idStart s at then 1351 else 0 }
+      let after = if result.error == 1487 || result.error == 1488 then result.at + 2 else result.at
+      in recoverQuote s quote (quotedEnd s after quote) (quoteError s result.at result.error errors)
 
-quotedEnd :: Stream -> Int -> Char -> Int
+-- TypeScript keeps the first lexical error at each offset. The next
+-- escape may start exactly where a truncated hex escape failed.
+quoteError :: Stream -> Int -> Int -> List Diagnostic -> List Diagnostic
+quoteError s at code errors = case errors of
+  Cons previous _ | previous.at == at -> errors
+  _ -> report s at code errors
+
+-- Only the parser knows whether a template has a tag. Substitutions
+-- are lexed independently, even when their enclosing chunks are raw.
+templateErrors :: Stream -> Int -> List Diagnostic
+templateErrors s token =
+  let begin = start s token + 1
+      result = quotedEnd s begin '`'
+  in if result.error == 0 then Nil else (recoverQuote s '`' result Nil).errors
+
+quotedEnd :: Stream -> Int -> Char -> ScanEnd
 quotedEnd s i quote =
   let c = unitAt s i
-  in if i >= size s then -(size s)
-     else if c == quote then i + 1
-     else if c == '\n' || c == '\r' then -i
-     else if c == '\\' then
-       if unitAt s (i + 1) == '\r' && unitAt s (i + 2) == '\n' then quotedEnd s (i + 3) quote
-       else quotedEnd s (i + 2) quote
-     else quotedEnd s (i + 1) quote
+  in if i >= size s then { at: size s, error: 1002 }
+     else if c == quote then { at: i + 1, error: 0 }
+     else if quote == '`' && c == '$' && unitAt s (i + 1) == '{' then { at: i + 2, error: 0 }
+     else if quote /= '`' && (c == '\n' || c == '\r') then { at: i, error: 1002 }
+     else if c /= '\\' then quotedEnd s (i + 1) quote
+     else case unitAt s (i + 1) of
+       '\r' | unitAt s (i + 2) == '\n' -> quotedEnd s (i + 3) quote
+       'u' | unitAt s (i + 2) == '{' ->
+         let first = i + 3
+             digits = hexEscape s first (size s) 0
+         in if digits.at == first then { at: first, error: 1125 }
+            else if digits.value > 1114111 then { at: first, error: 1198 }
+            else if unitAt s digits.at /= '}' then { at: digits.at, error: 1199 }
+            else quotedEnd s (digits.at + 1) quote
+       escape | escape == 'u' || escape == 'x' ->
+         let limit = i + if escape == 'u' then 6 else 4
+             digits = hexEscape s (i + 2) limit 0
+         in if digits.at < limit then { at: digits.at, error: 1125 }
+            else quotedEnd s limit quote
+       escape | escape == '8' || escape == '9' -> { at: i, error: 1488 }
+       escape | digit escape && (escape /= '0' || digit (unitAt s (i + 2))) -> { at: i, error: 1487 }
+       _ -> quotedEnd s (i + 2) quote
 
 -- Positive offsets end at a closing backtick. A negative offset follows
 -- a substitution opener. Zero is reserved for an unterminated raw chunk.
@@ -318,7 +520,9 @@ templateEnd s i braces outer
          else if c == '}' then templateEnd s (i + 1) (braces - 1) outer
          else if c == '{' then templateEnd s (i + 1) (braces + 1) outer
          else if c == '`' then templateEnd s (i + 1) 0 (Nested braces outer)
-         else if c == '"' || c == '\'' then templateEnd s (quotedEnd s (i + 1) c) braces outer
+         else if c == '"' || c == '\'' then
+           let quoted = quotedEnd s (i + 1) c
+           in if quoted.error == 0 then templateEnd s quoted.at braces outer else -1
          else if c == '/' && next == '*' then templateEnd s (blockEnd s (i + 2)) braces outer
          else if c == '/' && next == '/' then templateEnd s (lineEnd s (i + 2)) braces outer
          else templateEnd s (i + 1) braces outer

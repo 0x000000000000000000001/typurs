@@ -1,5 +1,5 @@
 module Typurs.Check.Generators
-  ( consuming, signature, Evidence, suspend, collect, inferredType ) where
+  ( consuming, sourceElement, iterableHint, signature, Evidence, suspend, collect, inferredType ) where
 
 import Prelude
 import Data.Array as A
@@ -40,81 +40,160 @@ combine defs parts
       , returned: union (map _.returned parts)
       , input: foldl (meet defs) TUnknown (map _.input parts) }
 
+type Protocol = { types :: Channels, errors :: Array Diagnostic }
+
 -- Prefer the symbol method when a type is both iterable and an iterator.
 -- A standalone next method suffices for a generator's declared return type,
 -- but yield* and consumers must be able to acquire the iterator.
-protocol :: Definitions -> Boolean -> Boolean -> Type -> Maybe Channels
-protocol defs async annotation ty =
+protocol :: Definitions -> Boolean -> Boolean -> Int -> Type -> Maybe Protocol
+protocol defs async annotation at ty =
   let expand = resolve defs
-      builtin t = Just { yielded: t, returned: TUndefined, input: TUnknown }
+      valid types = { types, errors: [] }
+      builtin t = Just (valid { yielded: t, returned: TUndefined, input: TUnknown })
       method f = case expand f.ty of
         TFunction _ ps result | not f.optional && required ps == 0 -> Just result
+        TAny -> Just TAny
         _ -> Nothing
       resultValue finished value = case expand value of
         TObject fs ->
           let done = case fieldNamed "done" fs of
                 Just {ty: TLiteral "true" TBoolean} -> true
                 _ -> false
-          in if done == finished then map _.ty (fieldNamed "value" fs) else Nothing
+          in if done == finished then map (\f -> optional f.optional f.ty) (fieldNamed "value" fs) else Nothing
+        TAny -> Just TAny
         _ -> Nothing
-      next members = do
+      -- A sync iterator used by for-await still returns synchronous
+      -- IteratorResults. Only a genuine async iterator awaits next().
+      methodResult asynchronous name output =
+        let adopted = if asynchronous then Async.unwrap expand union at 1320 output else ok output
+            prefix = "The type returned by the '" <> name <> "()' method of an "
+            issue = if asynchronous then diagnostic at 2547
+                      (prefix <> "async iterator must be a promise for a type with a 'value' property.")
+                    else diagnostic at 2490 (prefix <> "iterator must have a 'value' property.")
+        in if not (A.null adopted.errors) then {types: unknown, errors: adopted.errors}
+           else case adopted.ty of
+          TNamed _ "IteratorResult" args -> valid (Iterators.channels "IteratorResult" (map _.ty args))
+          _ ->
+            let parts = case expand adopted.ty of
+                  TUnion ts -> ts
+                  other -> [other]
+                object t = case expand t of
+                  TObject _ -> true
+                  TAny -> true
+                  _ -> false
+                items = A.mapMaybe (resultValue false) parts
+                finishes = A.mapMaybe (resultValue true) parts
+            in if not (A.all object parts) || A.null items && A.null finishes then { types: unknown, errors: [issue] }
+               else valid {yielded: union items, returned: union finishes, input: TUnknown}
+      -- An iterator's optional return/throw methods may yield values too.
+      -- Invalid methods do not hide errors in the next() value.
+      additional asynchronous members acc name = case fieldNamed name members of
+        Nothing -> acc
+        Just field -> case expand field.ty of
+          TAny -> acc
+          TFunction _ _ output ->
+            let extra = methodResult asynchronous name output
+                types = acc.types
+            in { types: types { yielded = union [types.yielded, extra.types.yielded]
+                             , returned = union [types.returned, extra.types.returned] }
+               , errors: acc.errors <> extra.errors }
+          _ -> acc { errors = A.snoc acc.errors (diagnostic at 2767
+                 ("The '" <> name <> "' property of an iterator must be a method.")) }
+      next asynchronous members = do
         step <- fieldNamed "next" members
         case expand step.ty of
+          TAny -> Just (valid unknown)
           TFunction _ ps output | not step.optional ->
-            let result = if async then (Async.unwrap expand union 0 0 output).ty else output
+            let result = methodResult asynchronous "next" output
                 input = case A.head ps of
                   Just { rest: true, ty: TUnion [TTuple _ [], TTuple _ [t]] } -> t
                   Just p -> optional p.optional p.ty
                   _ -> TUnknown
-            in case result of
-              TNamed _ "IteratorResult" args ->
-                Just ((Iterators.channels "IteratorResult" (map _.ty args)) { input = input })
-              _ ->
-                let parts = case expand result of
-                      TUnion ts -> ts
-                      other -> [other]
-                    items = A.mapMaybe (resultValue false) parts
-                    finishes = A.mapMaybe (resultValue true) parts
-                in if A.null items && A.null finishes then Nothing
-                   else Just {yielded: union items, returned: union finishes, input}
+                base = result { types = result.types { input = input } }
+            in Just (foldl (additional asynchronous members) base ["return", "throw"])
           _ -> Nothing
-      get fs key = do
-        iterator <- indexField expand key fs >>= method
+      get fs asynchronous = do
+        iterator <- indexField expand (if asynchronous then Iterators.asyncKey else Iterators.key) fs >>= method
         case iterator of
           TNamed pos name args | (pos == -2 || not (Map.member name defs)) &&
             (Iterators.generic name || name == "MapIterator" || name == "SetIterator") ->
-            Just (Iterators.channels name (map _.ty args))
-          _ -> fieldsOf defs iterator >>= next
-      fields fs = case get fs (if async then Iterators.asyncKey else Iterators.key) of
+            Just (valid (Iterators.channels name (map _.ty args)))
+          _ | isAny (expand iterator) -> Just (valid unknown)
+          _ -> fieldsOf defs iterator >>= next asynchronous
+      fields fs = case get fs async of
         Just result -> Just result
-        Nothing | async && not annotation -> get fs Iterators.key
-        Nothing | annotation -> next fs
+        Nothing | async && not annotation -> get fs false
+        Nothing | annotation -> next async fs
         _ -> Nothing
+      -- A value implementing two iterable interfaces yields an item
+      -- satisfying both. Non-iterable components add no item constraint.
+      common a b = case expand a, expand b of
+        TObject _, TObject _ -> intersect defs [a,b]
+        _, _ -> meet defs a b
+      overlap acc part =
+        let left = acc.types
+            right = part.types
+        in { types: { yielded: common left.yielded right.yielded, returned: common left.returned right.returned
+                    , input: union [left.input, right.input] }
+           , errors: acc.errors <> part.errors }
   in case widen (apparent defs ty) of
-    TAny -> Just (unknown { input = TAny })
+    TAny -> Just (valid (unknown { input = TAny }))
     TArray t -> builtin t
     TReadonlyArray t -> builtin t
     TTuple _ ts -> builtin (tupleElement ts)
     TString -> builtin TString
     TObject fs -> fields fs
     TUnion ts ->
-      let parts = A.mapMaybe (protocol defs async annotation) ts
-      in if annotation || A.length parts == A.length ts then combine defs parts else Nothing
-    TIntersection ts -> case fieldsOf defs ty of
-      Just fs -> fields fs
-      _ -> A.findMap (protocol defs async annotation) ts
+      let parts = A.mapMaybe (protocol defs async annotation at) ts
+      in if annotation || A.length parts == A.length ts then
+           map (\types -> { types, errors: A.concatMap _.errors parts }) (combine defs (map _.types parts))
+         else Nothing
+    TIntersection _ | annotation, Just fs <- fieldsOf defs ty -> fields fs
+    TIntersection ts -> case A.uncons (A.mapMaybe (protocol defs async annotation at) ts) of
+      Just {head, tail} -> Just (foldl overlap head tail)
+      Nothing -> fieldsOf defs ty >>= fields
     _ -> Nothing
+
+-- An iterable arm contributes its yield type as a contextual hint for
+-- a fresh array. The array still has to satisfy the complete target.
+iterableHint :: Definitions -> Type -> Maybe Type
+iterableHint defs target =
+  let element (TNamed pos "Iterable" args)
+        | pos == -2 || not (Map.member "Iterable" defs) = map _.ty (A.head args)
+      element _ = Nothing
+  in case target of
+    TUnion choices -> case A.mapMaybe element choices of
+      [] -> Nothing
+      items -> Just (union items)
+    _ -> element target
+
+-- Iterator.from and flatMap also accept a bare next() method without
+-- a Symbol.iterator. This supplies inference evidence only. Applicability
+-- still checks the full argument, including its next() input type.
+sourceElement :: Definitions -> Type -> Maybe Type
+sourceElement defs ty
+  | isAny ty = Nothing
+  | otherwise = do
+      result <- protocol defs false true (-1) ty
+      if not (A.null result.errors) then Nothing else
+        Just (case result.types.yielded of
+          -- A bare next() producing only a completed result still
+          -- contributes its value. Keep never from an empty collection
+          -- or an explicitly declared Iterator<never, R>.
+          TNever | TObject fs <- resolve defs ty
+            , Just {ty: TFunction _ _ (TObject _)} <- fieldNamed "next" fs -> result.types.returned
+          t -> t)
 
 -- For-await and async delegation adopt the values produced by sync
 -- iterators as well. The argument sent to next() is never awaited.
 iterate :: Definitions -> Boolean -> Int -> Type -> { types :: Channels, errors :: Array Diagnostic }
-iterate defs async at ty = case protocol defs async false ty of
-  Just types | async ->
+iterate defs async at ty = case protocol defs async false at ty of
+  Just {types, errors} | async ->
     let unwrap = Async.unwrap (resolve defs) union at 1320
         item = unwrap types.yielded
         result = unwrap types.returned
-    in { types: types { yielded = item.ty, returned = result.ty }, errors: item.errors <> result.errors }
-  Just types -> { types, errors: [] }
+    in { types: types { yielded = item.ty, returned = result.ty }, errors: errors <> item.errors <> result.errors }
+  Just result -> result
   Nothing ->
     let requirement = if async then "'[Symbol.asyncIterator]()' method that returns an async iterator."
                       else "'[Symbol.iterator]()' method that returns an iterator."
@@ -137,11 +216,11 @@ signature :: Definitions -> Boolean -> Int -> Type -> Type ->
 signature defs async at result target =
   let explicit = not (inferred result)
       context t = case resolve defs t of
-        TFunction _ _ r -> protocol defs async true r
+        TFunction _ _ r -> map _.types (protocol defs async true at r)
         TUnion ts -> combine defs (A.mapMaybe context ts)
         _ -> Nothing
       fallback = {yielded: TInfer, returned: TInfer, input: TInfer}
-      types = if explicit then fromMaybe unknown (protocol defs async true result)
+      types = if explicit then fromMaybe unknown (map _.types (protocol defs async true at result))
               else fromMaybe fallback (context target)
       errors = if not explicit then [] else case resolve defs result of
         TVoid -> [diagnostic at 2505 "A generator cannot have a 'void' type annotation."]
@@ -228,13 +307,15 @@ collect check env stmt =
         Unary at op x | op == "yield" || op == "yield*" ->
           A.cons (suspend check env target true at op x).evidence (walk x)
         Unary _ _ x -> walk x
-        Binary _ "=" lhs rhs -> walk lhs <> visit (infer lhs) rhs
-        Binary _ _ x y -> walk x <> walk y
+        Binary _ _ "=" lhs rhs -> walk lhs <> visit (infer lhs) rhs
+        Binary _ _ _ x y -> walk x <> walk y
         Conditional _ test yes no -> walk test <> visit target yes <> visit target no
         Cast _ e ty -> visit ty e
         Satisfies _ e ty -> visit ty e
         Template _ t -> A.concatMap walk t.values
-        ObjectLit _ fields -> A.concatMap (walk <<< _.value) fields
+        ObjectLit _ fields -> A.concatMap (\p -> case p.keyExpr of
+          Just key -> walk key <> walk p.value
+          Nothing -> walk p.value) fields
         ArrayLit _ values -> A.concatMap walk values
         Spread _ x -> walk x
         Chain _ _ x -> walk x

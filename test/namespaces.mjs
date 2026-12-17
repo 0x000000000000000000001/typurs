@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +36,43 @@ function sample(source, codes, mode) {
 }
 
 try {
+  const api = `declare namespace Api {
+    class Builder<T> { value: T }
+    class Other<T> { name: T }
+    type Item<T> = { value: T };
+  }`;
+  const requests = `type Wrapped<T> = Api.Item<T>;
+    interface Build<T extends typeof Api.Builder<Wrapped<T>>> { a: T }
+    interface Build<T extends typeof Api.Builder<Wrapped<T>>> { b: T }
+    interface Same { load: typeof Api.Builder<Api.Item<string>> }
+    interface Same { load: typeof Api.Builder<Wrapped<string>> }
+    interface Broken { load: typeof Api.Builder<Wrapped<string>> }
+    interface Broken { load: typeof Api.Builder<Wrapped<number>> }
+    interface Change { load: typeof Api.Builder<string> }
+    interface Change { load: typeof Api.Other<string> }
+    declare const Klass: typeof Api.Builder<number>;
+    const n: number = new Klass().value;
+    const s: string = new Klass().value;`;
+  for (const order of [[api, requests], [requests, api]]) {
+    sample(order.join('\n'), [2717, 2717, 2322]);
+  }
+
+  put('dotted.mts', [
+    'export namespace Outer.Top.Leaf { export const n = 1; }',
+    'export namespace Block { export namespace Nested.Inner { export const n = 2; } }',
+  ].join('\n'));
+  for (const [binary, dir] of [[cli, 'dotted'], [reference, 'ref-dotted']]) {
+    if (!binary) continue;
+    run(binary, ['--outDir', dir, 'dotted.mts']);
+    const file = join(cwd, dir, 'dotted.mjs');
+    const js = readFileSync(file, 'utf8');
+    for (const expected of ['var Top;', 'var Leaf;', 'let Nested;', 'let Inner;']) {
+      assert.ok(js.includes(expected), js);
+    }
+    const { Outer, Block } = await import(pathToFileURL(file));
+    assert.equal(Outer.Top.Leaf.n, 1);
+    assert.equal(Block.Nested.Inner.n, 2);
+  }
   put('node_modules/factory/package.json', '{"name":"factory","main":"./index.cjs","types":"./index.d.cts"}');
   put('node_modules/factory/index.cjs', 'module.exports = Object.assign(x => x, { version:42 });');
   put('node_modules/factory/index.d.cts', `
@@ -183,6 +221,59 @@ const bad: number = m.payload.name;
     if (reference) assert.deepEqual(actual, run(reference, args, [2322]));
   }
 
+  // Erased declarations leave the namespace responsible for its binding.
+  put('merged.mts', `
+declare class Source {}
+namespace Source { export const a = 1; }
+namespace Source { export const b = 2; }
+namespace Before { export const n = 3; }
+declare function Before(): void;
+export declare function Lookup(value: number): number;
+export declare function Lookup(value: string): string;
+export namespace Lookup { export const tag = 4; }
+export declare class External {}
+export namespace External { export const tag = 5; }
+export namespace Container {
+  export declare class Widget {}
+  export namespace Widget { export const tag = 6; }
+  export declare function build(): string;
+  export namespace build { export const tag = 7; }
+}
+export function local(x: number): number;
+export function local(x: string): string;
+export function local(x: any) { return x; }
+export namespace local { export const tag = 8; }
+export class Actual { static base = 1; }
+export namespace Actual { export const tag = 9; }
+export const total = Source.a + Source.b + Before.n;
+`);
+  put('missing.mts', `
+declare var Legacy: any;
+namespace Legacy { export const n = 1; }
+function missing(): void;
+namespace missing { export const n = 2; }
+export const result = Legacy.n + missing.n;
+`);
+  check('missing.mts', [2300, 2300, 2391]);
+  for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'merged.mts']);
+    const js = readFileSync(join(cwd,dir,'merged.mjs'), 'utf8');
+    assert.equal(js.match(/\bvar Source;/g)?.length, 1);
+    assert.doesNotMatch(js, /\bdeclare\b|\bvar (?:local|Actual);/);
+    const api = await import(pathToFileURL(join(cwd,dir,'merged.mjs')));
+    assert.equal(api.total, 6);
+    assert.equal(api.Lookup.tag, 4);
+    assert.equal(api.External.tag, 5);
+    assert.equal(api.Container.Widget.tag, 6);
+    assert.equal(api.Container.build.tag, 7);
+    assert.equal(api.local(api.local.tag), 8);
+    assert.equal(api.Actual.base + api.Actual.tag, 10);
+    run(bin, ['--outDir',dir,'--noCheck','missing.mts']);
+    const missing = await import(pathToFileURL(join(cwd,dir,'missing.mjs')));
+    assert.equal(missing.result, 3);
+  }
+
   // Generated declarations must retain both sides of the merged symbol.
   put('own.cts', `
 interface Private { key:string }
@@ -234,6 +325,73 @@ const bad:number = consume.parse("x").key;`, [2322]);
   for (const bin of [cli, reference].filter(Boolean)) {
     run(bin, ['--noEmit', '--skipLibCheck', 'grammar.d.mts']);
   }
+  // A reopening reserves fresh names for shadowing values only. A
+  // nested reference, an erased interface and a property keep Shelf.
+  put('names.mts', `const Shelf_1 = 9;
+export namespace Shelf {
+  export const amount = 5;
+  export namespace Item { export const value = Shelf.amount; }
+}
+export namespace Shelf {
+  export function add(Shelf: number) { return amount + Shelf; }
+}
+export namespace Shelf {
+  export namespace Nested {
+    const Shelf = 11;
+    export const sum = amount + Shelf;
+  }
+}
+export namespace Shelf {
+  interface Shelf {}
+  enum Codes { Shelf }
+  export const copy = { Shelf: amount, code: Codes.Shelf };
+}
+export namespace Shelf {
+  export const read = ({ value: Shelf }: { value: number }) => amount + Shelf + Shelf_1;
+}
+`);
+  for (const [dir, bin] of [['names', cli], ['names-ref', reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir', dir, 'names.mts']);
+    const file = join(cwd, dir, 'names.mjs');
+    const js = readFileSync(file, 'utf8');
+    assert.deepEqual(Array.from(js.matchAll(/\(function \((Shelf(?:_\d+)?)\)/g), m => m[1]),
+      ['Shelf', 'Shelf_2', 'Shelf_3', 'Shelf', 'Shelf_4']);
+    const { Shelf } = await import(pathToFileURL(file));
+    assert.equal(Shelf.Item.value, 5);
+    assert.equal(Shelf.add(2), 7);
+    assert.equal(Shelf.Nested.sum, 16);
+    assert.deepEqual(Shelf.copy, { Shelf: 5, code: 0 });
+    assert.equal(Shelf.read({ value: 4 }), 18);
+  }
+
+  // Reopening a namespace must not read an uninitialized export.
+  put('meter.mts', `export let reads = 0;
+export namespace Meter { export const base = 2; }
+(Object as any).defineProperty(Meter, "value", { get() { ++reads; return 7; } });
+export namespace Meter {
+  export var value: number;
+  export var guard = 0
+  export let omitted: number;
+  (guard++, guard++)
+  export var head: number, first = base, gap: [number, number], second = first + 3, tail: string;
+  export let a: number, b: number, [third] = [second + 1], c: string, d: boolean
+  export let left: boolean, right: number
+  export function read() { return value; }
+}
+`);
+  for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'meter.mts']);
+    const meter = await import(pathToFileURL(join(cwd,dir,'meter.mjs')));
+    assert.equal(meter.reads, 0);
+    assert.equal(meter.Meter.read(), 7);
+    assert.equal(meter.reads, 1);
+    assert.equal(meter.Meter.guard, 2);
+    assert.equal(meter.Meter.third, 6);
+    const js = readFileSync(join(cwd,dir,'meter.mjs'), 'utf8');
+    assert.doesNotMatch(js, /\bMeter\.(?:omitted|head|gap|tail|a|b|c|d|left|right)\b/);
+  }
   // Only runtime references in this namespace keep the helper import alive.
   // An exported variable is shared by the originating block, later
   // reopenings, and direct assignments through the namespace value.
@@ -268,6 +426,19 @@ export namespace Extract {
   export const [first, second] = [1,2], x = first;
   export function increment() { return ++a; }
 }
+export namespace Collide {
+  export let Collide = 2;
+  const Collide_1 = 3;
+  export const sum = Collide + Collide_1;
+}
+export namespace Capture {
+  export const field = 1;
+  export function read(Capture: number) { return field + Capture; }
+}
+export namespace Outer {
+  export let n = 1;
+  export namespace Outer { export const k = n + 1; }
+}
 export namespace Empty { export interface T { s: string; } }
 `);
   for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
@@ -278,7 +449,11 @@ export namespace Empty { export interface T { s: string; } }
     const types = readFileSync(join(cwd,dir,'catalog.d.mts'), 'utf8');
     assert.match(types, /interface Hidden/);
     assert.doesNotMatch(types, /interface Unused|counter \+=/);
-    const {Catalog: api, build, Box, Job, Extract} = await import(pathToFileURL(join(cwd,dir,'catalog.mjs')));
+    const {Catalog: api, build, Box, Job, Extract, Collide, Capture, Outer} = await import(pathToFileURL(join(cwd,dir,'catalog.mjs')));
+    assert.match(js, /function \(Catalog\)/);
+    assert.equal(Collide.sum, 5);
+    assert.equal(Capture.read(4), 5);
+    assert.equal(Outer.Outer.k, 2);
     assert.equal(api.hidden, undefined);
     assert.equal(api.Key[3], 'B');
     assert.equal(api.Child.start, 1);
@@ -307,6 +482,43 @@ const call: string = build(build.flag) + Box.sum + Job.next;
 type Hidden = Catalog.Hidden;
 Catalog.hidden;`, [2322,2322,2694,2339]);
   }
+  // A private enum with the same spelling stays local. A receiver renamed
+  // to avoid a shadow still updates the shared public object in place.
+  put('codes.mts', `export namespace Registry {
+  enum Code { Hidden = "hidden" }
+  export const local = Code.Hidden;
+}
+export namespace Registry {
+  const Registry = 40;
+  export enum Code { Ready = 1 }
+  export const count = Registry;
+}
+const old = Registry.Code;
+export namespace Registry {
+  export enum Code { Busy = 2, Idle = "idle" }
+  export const earlier = Code.Ready;
+}
+type Key = Registry.Code;
+const key: Key = Registry.Code.Busy;
+const idle: Registry.Code.Idle = Registry.Code.Idle;
+export const same = old === Registry.Code;`);
+  for (const [dir, bin] of [['runtime',cli],['oracle',reference]]) {
+    if (!bin) continue;
+    run(bin, ['--outDir',dir,'codes.mts']);
+    const {Registry: api, same} = await import(pathToFileURL(join(cwd,dir,'codes.mjs')));
+    assert.equal(same, true);
+    assert.deepEqual([api.local, api.count, api.earlier], ['hidden', 40, 1]);
+    assert.deepEqual({...api.Code}, {1:'Ready', 2:'Busy', Ready:1, Busy:2, Idle:'idle'});
+  }
+  sample(`namespace Port { export enum Mode { Idle=1 } }
+namespace Port { export enum Mode { Run=2 } }
+const typo: Port.Mode = Port.Mode.Missing;
+const wrong: Port.Mode.Run = Port.Mode.Idle;`, [2339,2322]);
+  sample(`namespace Port { export enum Mode { Idle } }
+namespace Port { export enum Mode { Run } }
+namespace Bus { const tag=1; export enum Kind { Data=1 } }
+namespace Bus { export enum Kind { Data=2 } }`, [2432,2300,2300]);
+
   sample(`namespace A {
   const hidden = 1;
   type Local = number;
@@ -329,6 +541,45 @@ namespace Mixed { export const right = 2; }
 namespace Illegal { const local = 1; export {local}; }
 function f() { namespace Local { export const x = 1; } }
 module Legacy { export const a = 1; }`, [2434,2395,2395,1194,1235,1540]);
+  // Scripts share the namespace object, including live writes, even
+  // when a function was emitted before the exporting declaration.
+  put('source.ts', `namespace Counter {
+    export let next = 4;
+    export function twice(n: number) { return n * 2; }
+    export class Label { value = 5; }
+    export namespace Details { export const tag = 3; }
+    export namespace Other.Inner { export const label = 5; }
+  }`);
+  put('reader.ts', `const label = 10; namespace Counter {
+    export function advance(Counter: number) {
+      const current = { next };
+      return twice(current.next) + Counter + next++ + new Label().value;
+    }
+    export function local(next: number) { return next; }
+    namespace Other { export namespace Inner { export function read() { return label; } } }
+    export const privateRead = Other.Inner.read;
+  }
+  namespace Counter.Details { export function read() { return tag + next; } }`);
+  for (const [dir, bin] of [['scripts', cli], ['expected-scripts', reference]]) {
+    if (!bin) continue;
+    for (const files of [['reader.ts', 'source.ts'], ['source.ts', 'reader.ts']]) {
+      for (const mode of [[], ['--noCheck']]) {
+        run(bin, ['--moduleDetection', 'legacy', '--outDir', dir, ...mode, ...files], [], 'esnext');
+        const context = {};
+        for (const file of files) {
+          const js = readFileSync(join(cwd, dir, file.replace(/\.ts$/, '.js')), 'utf8');
+          runInNewContext(js, context);
+        }
+        const { Counter } = context;
+        assert.equal(Counter.advance(2), 19);
+        assert.equal(Counter.next, 5);
+        assert.equal(Counter.local(7), 7);
+        assert.equal(Counter.privateRead(), 10);
+        assert.equal(Counter.Details.read(), 8);
+      }
+    }
+  }
+
   // TS7 diagnoses the legacy spelling but still lowers it in emit-only
   // mode. An ordinary identifier before an operator remains an expression.
   sample('let module = "key"; module in {};', []);

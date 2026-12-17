@@ -1,4 +1,4 @@
-module Typurs.Directives (Reference, references, resolveTypes, resolvePathReference) where
+module Typurs.Directives (Reference, references, declarationText, resolveTypes, resolvePathReference) where
 
 import Prelude
 import Data.Array as A
@@ -9,7 +9,8 @@ import Data.String (Pattern(..), joinWith, split, toLower)
 import Data.String.CodeUnits as CU
 import Effect (Effect)
 import Typurs.Literal (unquote)
-import Typurs.ModuleResolution (fileMode, isJavaScript, resolveFile)
+import Typurs.SourceMap (relativePath)
+import Typurs.ModuleResolution (fileMode, isDeclaration, isJavaScript, resolveFile)
 import Typurs.Options (Options)
 import Typurs.Project (resolvePath)
 import Typurs.Scanner as S
@@ -18,7 +19,7 @@ import Typurs.Lookup as Lookup
 
 -- The scanner strips all trivia. Only the leading trivia of a source file
 -- can introduce references. Keep code-unit offsets for the path diagnostics.
-type Reference = { kind :: String, name :: String, at :: Int }
+type Reference = { kind :: String, name :: String, at :: Int, preserve :: Boolean, mode :: String }
 
 references :: S.Stream -> Array Reference
 references s = scan Nil 0
@@ -46,13 +47,41 @@ references s = scan Nil 0
   directive start last =
     let line = S.scan (S.slice s (start + 3) last)
         word i = toLower (S.lexeme line i)
+        attribute name i
+          | i >= S.count line = ""
+          | word i == name && word (i + 1) == "=" = unquote (S.lexeme line (i + 2))
+          | otherwise = attribute name (i + 1)
+        mode i
+          | i >= S.count line = ""
+          | word i == "resolution" && word (i + 1) == "-" && word (i + 2) == "mode" = attribute "mode" (i + 2)
+          | otherwise = mode (i + 1)
         find i
-          | i >= S.count line = Just { kind: "invalid", name: "", at: start }
+          | i >= S.count line = Just { kind: "invalid", name: "", at: start, preserve: false, mode: "" }
           | A.elem (word i) ["path", "types", "lib"] && word (i + 1) == "=" && S.kind line (i + 2) == "string" =
-              Just { kind: word i, name: unquote (S.lexeme line (i + 2)), at: start + 4 + S.start line (i + 2) }
+              Just { kind: word i, name: unquote (S.lexeme line (i + 2)), at: start + 4 + S.start line (i + 2)
+                   , preserve: attribute "preserve" 2 == "true", mode: if word i == "types" then mode 2 else "" }
           | word i == "no" && word (i + 1) == "-" && word (i + 2) == "default" = Nothing
           | otherwise = find (i + 1)
     in if word 0 == "<" && word 1 == "reference" then find 2 else Nothing
+
+-- Declaration inputs remain in place. A referenced source file follows
+-- its own declaration output, relative to the importing declaration.
+declarationText :: String -> (String -> String) -> Array Reference -> String -> String
+declarationText _ _ [] body = body
+declarationText output destination refs body =
+  let parts = split (Pattern "/")
+      directory = A.dropEnd 1 (parts output)
+      name r = if r.kind /= "path" then r.name else
+        relativePath directory (parts (if isDeclaration r.name then r.name else destination r.name))
+      line r =
+        let mode = if A.elem r.mode ["import", "require"] then " resolution-mode=" <> show r.mode else ""
+        in "/// <reference " <> r.kind <> "=" <> show (name r) <> mode <> " preserve=\"true\" />\n"
+      group kind = map line (A.filter (\r -> r.kind == kind) refs)
+      header = joinWith "" (A.concatMap group ["path", "types", "lib"])
+  in if CU.take 2 body == "#!" then case CU.indexOf (Pattern "\n") body of
+       Just i -> CU.take (i + 1) body <> header <> CU.drop (i + 1) body
+       Nothing -> body <> "\n" <> header
+     else header <> body
 
 resolvePathReference :: String -> String -> Effect (Maybe String)
 resolvePathReference parent name =

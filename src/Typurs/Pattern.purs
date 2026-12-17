@@ -12,5 +12,5 @@ bindings = case _ of
   ObjectLit _ fs -> A.concatMap (bindings <<< _.value) fs
   ArrayLit _ xs -> A.concatMap bindings xs
   Spread _ x -> bindings x
-  Binary _ "=" x _ -> bindings x
+  Binary _ _ "=" x _ -> bindings x
   _ -> []

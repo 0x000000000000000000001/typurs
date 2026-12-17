@@ -1,0 +1,641 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext module, normalized target, single-file sources",
+  "eligible": 4923,
+  "tested": 4923,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6398d4b6b074b9f6c055f80f81ff41a6348d64fcd153e528af7241cc840416e9"
+  },
+  "stats": {
+    "validMatch": 1398,
+    "errorMatch": 1811,
+    "falseAccept": 16,
+    "falseReject": 453,
+    "differentDiagnostics": 1245,
+    "failedRun": 0,
+    "failedReference": 0
+  },
+  "emission": {
+    "node": "v24.8.0",
+    "counts": {
+      "identical": 0,
+      "normalized": 1246,
+      "different": 152,
+      "unparsedReference": 0,
+      "invalidJs": 0,
+      "failedEmit": 0
+    },
+    "issues": [
+      {
+        "name": "compiler/fatArrowSelf.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/contextualTyping35.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/testContainerList.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/externalModules/asiPreventsParsingAsAmbientExternalModule02.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/constructorArgs.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithMemberVariable.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assign1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/exportDeclarations/ExportVariableWithInaccessibleTypeInTypeAnnotation.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/functionTypeArgumentArrayAssignment.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/extBaseClass1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability5.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleFunctionDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/parameterPropertyReferencingOtherParameter.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/comparisonOfPartialDeepAndIndexedAccessTerminatesWithoutError.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/innerFunc.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/expressions/superCalls/superCalls.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/contextualTyping40.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/exportDeclarations/ExportClassWhichExtendsInterfaceWithInaccessibleType.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/moduleDeclarations/asiPreventsParsingAsNamespace03.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/visSyntax.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/typeGuardOnContainerTypeNoHang.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/localTypes/localTypes2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleAcrossModuleDefinitions.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/indexer2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/letKeepNamesOfTopLevelItems.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/arrowFunctionWithObjectLiteralBody5.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleNoEmit.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/heritageClauseTypeReferenceTypes.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/accessOverriddenBaseClassMember1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/emitSuperCallBeforeEmitParameterPropertyDeclaration1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/genericWithIndexerOfTypeParameterType1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithModuleReopening.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithCallSignatures.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/getAccessorWithImpliedReturnTypeAndFunctionClassMerge.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/recursivelySpecializedConstructorDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/unionExcessPropsWithPartialMember.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/commentOnAmbientVariable1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/async/es6/asyncAwait_es6.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/typeParameters/typeArgumentLists/constraintSatisfactionWithEmptyObject.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/structural1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleWithRecursiveReference.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/augmentedTypesModules4.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/recursiveClassInstantiationsWithDefaultConstructors.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleClassDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/typeParameters/typeArgumentLists/wrappedAndRecursiveConstraints.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/genericTypeWithCallableMembers.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/exportDeclarations/ExportModuleWithAccessibleTypesOnItsExportedMembers.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/emitSuperCallBeforeEmitParameterPropertyDeclaration1ES6.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedNamespaceDeclarationMemberReferences.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/nameCollisionWithBlockScopedVariable1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleCodeGenTest3.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedModuleDeclarationCodeGen5.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability9.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/privacyFunc.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability10.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/unexportedInstanceClassVariables.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability3.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/primitives/number/validNumberAssignments.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/multiModuleClodule1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/recursiveCloduleReference.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/inferentialTypingUsingApparentType3.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/genericInstanceOf.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/commentInNamespaceDeclarationWithIdentifierPathName.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/instanceAndStaticDeclarations1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability8.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleWithPriorUninstantiatedModule.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithEnumMemberConflict.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithMemberInterfaceConflict.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/exportDeclarations/ExportObjectLiteralAndObjectTypeLiteralWithAccessibleTypesInMemberTypeAnnotations.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/moduleDeclarations/nestedModules.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/superAccessCastedCall.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/doubleUnderscoreEnumEmit.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedDeclarations4.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/duplicateAnonymousInners1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/controlFlow/controlFlowForInStatement2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability7.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/funduleOfFunctionWithoutReturnTypeAnnotation.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleEnumDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/enumWithQuotedElementName1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/stringLiteral/stringLiteralCheckedInIf01.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/es6/Symbols/symbolProperty50.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/castFunctionExpressionShouldBeParenthesized.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/exportDeclarations/ExportVariableWithAccessibleTypeInTypeAnnotation.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/expressions/typeGuards/typeGuardsInFunctionAndModuleBlock.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/localTypes/localTypes3.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/DeclarationMerging/ModuleAndEnumWithSameNameAndCommonRoot.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/global.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/anonterface.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleLet.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedModuleDeclarationWithSharedExportedVar.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/nonUniformUnionNarrowing.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/superAccessInFatArrow1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleModuleDeclaration.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/narrowingOrderIndependent.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/genericClasses4.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/nestedSelf.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleVariableStatement.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/emitSuperCallBeforeEmitPropertyDeclarationAndParameterPropertyDeclaration1.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/DeclarationMerging/EnumAndModuleWithSameNameAndCommonRoot.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleTest1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleMerge.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/classDeclarationMergedInModuleWithContinuation.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/namespaces2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/circularTypeofWithFunctionModule.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/compoundVarDecl1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleScopingBug.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/emitSuperCallBeforeEmitPropertyDeclarationAndParameterPropertyDeclaration1ES6.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/classVarianceCircularity.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/classExtendingQualifiedName2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/es6ModuleConst.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/es6/Symbols/symbolProperty51.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/types/literal/stringLiteralsAssertionsInEqualityComparisons01.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/promiseChaining.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/nestedModulePrivateAccess.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/indirectGlobalSymbolPartOfObjectType.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/separate1-2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/typeConstraintsWithConstructSignatures.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/unaryPlus.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/functionMergedWithModule.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/expressions/identifiers/scopeResolutionIdentifiers.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/DeclarationMerging/ClassAndModuleThatMergeWithStaticVariableAndNonExportedVarThatShareAName.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/assignmentCompatability6.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/classes/classExpression.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/superCallWithCommentEmit01.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/enumAssignmentCompat4.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/es6/yieldExpressions/generatorOverloads5.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/parameterPropertyInConstructorWithPrologues.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/augmentedTypesModules3b.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/moduleDeclarations/asiPreventsParsingAsNamespace05.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithMemberClassConflict.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/duplicateAnonymousModuleClasses.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/circularControlFlowNarrowingWithCurrentElement01.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/parameterPropertyInitializerInInitializers.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/arrowFunctionWithObjectLiteralBody6.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/cloduleAndTypeParameters.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/badOverloadError.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/internalModules/DeclarationMerging/ClassAndModuleThatMergeWithStaticFunctionAndNonExportedFunctionThatShareAName.ts",
+        "category": "different"
+      },
+      {
+        "name": "conformance/classes/members/classTypes/genericSetterInClassType.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/castParentheses.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithPrivateMember.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleIdentifiers.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/specializationOfExportedClass.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/avoidCycleWithVoidExpressionReturnedFromArrow.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/moduleWithTryStatement1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/arrowFunctionInExpressionStatement2.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/mergedDeclarations1.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/privacyGloClass.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionSuperAndPropertyNameAsConstuctorParameter.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/collisionCodeGenModuleWithModuleChildren.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/reboundBaseClassSymbol.ts",
+        "category": "different"
+      },
+      {
+        "name": "compiler/innerBoundLambdaEmit.ts",
+        "category": "different"
+      }
+    ]
+  }
+}

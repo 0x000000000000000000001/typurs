@@ -21,18 +21,18 @@ Think compiling PureScript to Rust has to be slower than hand-written, optimized
 
 ## Performance (WIP)
 
-Built with [purust](https://github.com/0x000000000000000000001/purust), typurs beats TypeScript 7 on our synthetic projects with independent modules and minimal libraries.
+Built with [purust](https://github.com/0x000000000000000000001/purust), typurs beats TypeScript 7 on our synthetic benchmark for checking and emitting independent modules with minimal libraries.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=0fb31914">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=d179bfd0">
-  <img alt="Multi-module workloads total elapsed time: typurs (PureScript to Rust) vs TypeScript 7 (Go) across 5 workloads (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=d179bfd0">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=9a6222b8">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=4923489c">
+  <img alt="Sum of median times for five multi-module workloads, typurs and TypeScript 7 (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=4923489c">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=c59efc0e">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=11c83b95">
-  <img alt="Elapsed time ratio vs TypeScript 7 across 8 workloads: typurs vs 1x TypeScript 7 baseline (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=11c83b95">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=85ac67b5">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=d9f4a607">
+  <img alt="Elapsed time relative to TypeScript 7 across eleven workloads (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=d9f4a607">
 </picture>
 
 <sub>[Full results](bench/RESULTS.md) · [Credo Web with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)</sub>

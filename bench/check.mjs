@@ -7,22 +7,25 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compilers, check, revision } from '../tools/reference.mjs';
 import { projectFiles, writeInputs } from '../tools/project.mjs';
-import { chainFiles, workload } from './workload.mjs';
+import { chainFiles, filteredFile, indexedFile, mappedFile, workload } from './workload.mjs';
 
 const size = Number(process.argv[2] ?? 1000);
 const rounds = Number(process.argv[3] ?? 10);
 const modules = Number(process.argv[4] ?? 0);
 const emit = process.argv[5] === '--emit';
 const chain = process.argv[5] === '--chain';
-if (process.argv.length > 5 && ((!emit && !chain) || !modules || process.argv.length > 6)) {
-  throw new Error('Use --emit or --chain after a project module count');
+const filtered = process.argv[5] === '--filtered';
+const indexed = process.argv[5] === '--indexed';
+const mapped = indexed || filtered || process.argv[5] === '--mapped';
+if (process.argv.length > 5 && (process.argv.length > 6 || (mapped ? modules !== 0 : (!emit && !chain) || !modules))) {
+  throw new Error('Use --emit or --chain for projects, or --mapped, --filtered or --indexed after a zero module count');
 }
 if (!Number.isSafeInteger(rounds) || rounds < 3) throw new Error('At least 3 rounds required');
 if (!Number.isSafeInteger(modules) || modules < 0 || modules === 1) {
   throw new Error('Use 0 for a single file or at least 2 report modules');
 }
 const scratch = mkdtempSync(join(tmpdir(), 'typurs-bench-'));
-const file = modules ? 'tsconfig.json' : 'points.ts';
+const file = modules ? 'tsconfig.json' : mapped ? 'fields.ts' : 'points.ts';
 function expectedFiles(minimal) {
   const files = ['main.js', 'model.js'];
   if (minimal) files.push('globals.js');
@@ -64,12 +67,13 @@ async function validateOutputs(dir, files, outputHashes) {
 async function measure(minimal) {
   const dir = join(scratch, minimal ? 'minimal' : 'default');
   const pair = compilers({ script: minimal, noLib: minimal, project: Boolean(modules) });
+  const source = indexed ? indexedFile : filtered ? filteredFile : mapped ? mappedFile : workload;
   const inputs = bad => chain ? chainFiles(modules, size, minimal, bad)
     : modules ? projectFiles(modules, size, minimal, bad)
-    : { [file]: workload(size, minimal, bad) };
+    : { [file]: source(size, minimal, bad) };
 
-  // The final call receives an incompatible argument in the negative input. Refuse to
-  // report timings if a compiler skips checking it or emits extra errors.
+  // Refuse to report timings unless both compilers agree on the deliberate
+  // error in the last argument or the last property of the target.
   const inputsForRun = bad => {
     const files = inputs(bad);
     if (emit) files['package.json'] = '{"type":"module"}';
@@ -79,7 +83,7 @@ async function measure(minimal) {
   const expected = check(pair.tsc, dir, file).result;
   assert.equal(expected.status, 2);
   assert.equal(expected.diagnostics.length, 1);
-  assert.match(expected.diagnostics[0], / TS2345$/);
+  assert.match(expected.diagnostics[0], mapped ? / TS2322$/ : / TS2345$/);
   assert.deepEqual(check(pair.typurs, dir, file).result, expected);
 
   const clean = inputsForRun(false);
@@ -109,7 +113,8 @@ async function measure(minimal) {
   return {
     outputs: emit ? await validateOutputs(dir, files, outputHashes) : undefined,
     description: minimal
-      ? 'Ten empty global interfaces. TypeScript uses --noLib.'
+      ? indexed ? 'Ten global interfaces including the numeric Array index. TypeScript uses --noLib.'
+        : 'Ten empty global interfaces. TypeScript uses --noLib.'
       : 'Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.',
     bytes: Object.values(clean).reduce((n, text) => n + Buffer.byteLength(text), 0),
     sha256: sha256(modules ? JSON.stringify(clean) : clean[file]), negativeDiagnostic: expected.diagnostics[0],
@@ -123,8 +128,9 @@ try {
   const binaries = () => ({ tsc: sha256(readFileSync(tsc.path)), typurs: sha256(readFileSync(typurs.path)) });
   const report = {
     scope: `Synthetic ${emit ? 'check and emit' : '--noEmit'} subset, fresh processes, warm file cache. No compiler-wide speed claim.`,
-    shape: chain ? 'dependency chain' : modules ? 'independent reports' : 'single file',
+    shape: indexed ? 'indexed payloads' : filtered ? 'filtered properties' : mapped ? 'mapped properties' : chain ? 'dependency chain' : modules ? 'independent reports' : 'single file',
     size, modules, file, rounds, warmupRounds: 1, revision, node: process.version,
+    resolutionCache: process.env.TYPURS_RESOLUTION_CACHE !== '0',
     host: [process.platform, release(), process.arch, cpus()[0]?.model],
     parallelism: { available: availableParallelism(), TYPURS_JOBS: process.env.TYPURS_JOBS ?? null,
       GOMAXPROCS: process.env.GOMAXPROCS ?? null },

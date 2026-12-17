@@ -39,7 +39,7 @@ report :: Int -> Int -> String -> Errors -> Errors
 report at code message errors = case errors of
   -- A malformed escape can leave the next atom at the same error position.
   Cons previous _ | previous.at == at -> errors
-  _ -> Cons { at, code, message } errors
+  _ -> Cons { at, site: -1, code, message } errors
 
 expected :: Int -> String -> Errors -> Errors
 expected i what = report i 1005 ("'" <> what <> "' expected.")

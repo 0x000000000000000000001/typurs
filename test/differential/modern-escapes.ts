@@ -1,0 +1,11 @@
+const octal: number = 0o52;
+const binary: number = 0B1_01;
+const group: number = 1_003.2_5e+0_1;
+const chars = "\0\xff\u00ff\u{10ffff}\\888";
+const template = `\\9\0${chars}\\u{}`;
+declare function tag(raw: TemplateStringsArray, ...values: unknown[]): string;
+const raw = tag`\1\8\9\x\u{110000}${tag`\01`}\u{}${0o77}\08`;
+const escaped: string = String.raw`\777\9\0\x_\u{_}`;
+type Key = `\\0${string}\x00`;
+const member = 0b1in [0, 1];
+const mask = 0o77as number;

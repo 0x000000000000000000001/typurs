@@ -1,0 +1,15 @@
+type Left = [n: number, ...xs: string[]];
+type Right = [flag: boolean, ...ys: string[]];
+type ErrorPair = [...Left, ...Right];
+type Joined<A extends unknown[], B extends unknown[]> = [...A, ...B];
+type Merge = Joined<Left, Right>;
+const row: Merge = [1, "x", false];
+type Optional = [n?: number];
+type Must = [...Optional, boolean];
+const wrong: Must["length"] = 1;
+const ok: Must = [undefined, true];
+const needNumber: number = ok[0];
+type Wrap<T> = [T];
+type Mixed = [...Wrap<number>, ...Wrap<string>, ...Wrap<number>];
+const distinct: Mixed = [1, "two", 3];
+const invalid: Mixed = [1, 2, 3];

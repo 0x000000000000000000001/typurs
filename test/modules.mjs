@@ -30,6 +30,24 @@ function check(file, error) {
   if (reference) run(reference, [...opts, '--noEmit', file], error);
 }
 try {
+  // Empty exports disappear when another declaration marks the module.
+  // Otherwise the emitter restores a single marker after the runtime code.
+  put('value.ts', 'export {}; const n = 1; export {}; export const number = n;');
+  put('marker.ts', 'export {} from "./value.js"; const props = { export: "yes", import: 1 }; props.export;');
+  put('dynamic.ts', 'export {}; declare const file: string; const later = () => import(file);');
+  put('meta.ts', 'export {}; const url = import.meta.url;');
+  for (const [binary, dir] of [[cli, 'markers'], [reference, 'ref-markers']]) {
+    if (!binary) continue;
+    const flags = [...opts, '--moduleDetection', 'force', '--outDir', dir];
+    run(binary, [...flags, 'value.ts', 'marker.ts']);
+    run(binary, [...flags, 'dynamic.ts', 'meta.ts']);
+    assert.doesNotMatch(read(dir + '/value.js'), /export\s*\{/);
+    for (const file of ['marker', 'dynamic', 'meta']) {
+      const js = read(dir + '/' + file + '.js');
+      assert.equal(js.match(/export\s*\{/g)?.length, 1, js);
+      assert.match(js, /export\s*\{\s*\};\s*$/);
+    }
+  }
   put('source.mts', [
     'interface Private { value: number }',
     'export interface Box extends Private {}',
@@ -67,6 +85,56 @@ try {
   check('bad.mts', /TS2614/);
   put('bad.mts', 'import missing from "./main.mjs";');
   check('bad.mts', /TS1192/);
+  put('query-default.mts', [
+    'import read from "./source.mjs";',
+    'import * as source from "./source.mjs";',
+    'const alias: typeof source.default = read;',
+    'export { default as forwarded } from "./source.mjs";',
+  ].join('\n'));
+  check('query-default.mts');
+  // The declaration emitter can place the base namespace after the
+  // subclass. Neither consumers nor type-only defaults evaluate a read.
+  put('model-source.mts', [
+    'export namespace Model { export class Base { protected id = 1; } }',
+    'export class Row extends Model.Base { getId() { return this.id; } }',
+    'export type View = { readonly value: number } | { value: number };',
+    'export default Item;',
+    'export interface Item { id: number }',
+  ].join('\n'));
+  run(cli, ['-d', '--outDir', 'published', 'model-source.mts']);
+  assert.doesNotMatch(read('published/model-source.mjs'), /export default Item/);
+  put('model-reader.mts', [
+    'import Item, { Row, Model, View } from "./published/model-source.mjs";',
+    'const row: Model.Base = new Row();',
+    'const item: Item = { id: new Row().getId() };',
+    'declare const view: View;',
+    'const value: number = view.value;',
+  ].join('\n'));
+  run(cli, ['--noEmit', 'model-reader.mts']);
+  if (reference) run(reference, [...opts.filter(flag => flag !== '--skipLibCheck'), '--noEmit', 'model-reader.mts']);
+  put('model-write.mts', [
+    'import { View } from "./published/model-source.mjs";',
+    'declare const view: View;',
+    'view.value = 2;',
+  ].join('\n'));
+  check('model-write.mts', /TS2540/);
+  put('early-default.mts', 'export default state; var state = 1;');
+  check('early-default.mts', /TS2454/);
+  put('forward-binding.mts', 'export { state as default }; const state = 1;');
+  check('forward-binding.mts');
+  put('holder.mts', 'export default class<T> { constructor(public value: T) {} next() { return this; } again(): this { return this; } }');
+  put('base.mts', 'export default abstract class { abstract id(): number; }');
+  run(cli, ['-d', '--outDir', 'anonymous', 'holder.mts', 'base.mts']);
+  put('anonymous-use.mts', [
+    'import Holder from "./anonymous/holder.mjs";',
+    'import Base from "./anonymous/base.mjs";',
+    'class Derived extends Base { id() { return 1; } }',
+    'const slot: Holder<number> = new Holder(new Derived().id());',
+    'const value: number = slot.next().again().value;',
+  ].join('\n'));
+  check('anonymous-use.mts');
+  put('anonymous-error.mts', 'import Base from "./base.mjs"; new Base();');
+  check('anonymous-error.mts', /TS2511/);
   // A type query captures a value in its declaring module, even when it
   // is private or imported solely for its type. Verify both module graphs.
   put('config.mts', [
@@ -170,6 +238,23 @@ try {
       put('cycle.mts', prefix + mismatch);
       check('cycle.mts', /TS2322/);
     }
+  }
+  // The alias has no local name for Left. Its inferred signature must
+  // survive a second declaration writer and both downstream type checkers.
+  put('provider.mts', 'import type { Left } from "./left.mjs"; export function first(x: Left<number>) { return x.id; }');
+  put('alias.mts', 'import { first as get } from "./provider.mjs"; export const alias = get;');
+  put('indirect.mts', 'import { alias } from "./alias.mjs"; export const copy = alias;');
+  for (const bin of [cli, reference].filter(Boolean)) {
+    const dir = bin === cli ? 'alias-local' : 'alias-ref';
+    run(bin, [...opts, '--declaration', '--emitDeclarationOnly', '--outDir', dir, 'provider.mts', 'alias.mts', 'indirect.mts']);
+    if (bin === cli) assert.match(read(dir + '/alias.d.mts'), /alias: typeof get;/);
+    put(dir + '/left.d.mts', read('left.d.mts'));
+    put(dir + '/right.d.mts', read('right.d.mts'));
+    const text = 'import { read } from "./left.mjs"; import { copy } from "./' + dir + '/indirect.mjs";';
+    put('accept.mts', text + ' const ok: number = copy(read());');
+    put('refuse.mts', text + ' const bad: string = copy(read());');
+    check('accept.mts');
+    check('refuse.mts', /TS2322/);
   }
   put('inline.mts', [
     'export type Params = import("./config.mjs").Configuration;',

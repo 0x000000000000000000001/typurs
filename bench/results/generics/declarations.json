@@ -1,0 +1,733 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "b440474b083bb1acd4976e4c221f5f2f13cdc13041f350a44a98167e354f2b10"
+  },
+  "eligible": 578,
+  "tested": 578,
+  "counts": {
+    "bothRejected": 352,
+    "referenceRejected": 0,
+    "typursRejected": 60,
+    "invalidReference": 0,
+    "invalidDeclaration": 0,
+    "markerOnly": 87,
+    "identical": 10,
+    "normalized": 35,
+    "emptyExport": 7,
+    "different": 27,
+    "failedRun": 0
+  },
+  "issues": [
+    {
+      "name": "compiler/returnTypeInferenceContextualParameterTypesInGenerator1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(56,18) TS7006"
+      ]
+    },
+    {
+      "name": "compiler/controlFlowNoCircularity.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/typeInferenceLiteralUnion.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(31,5) TS2322",
+        "case.ts(36,1) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/typeofThisInMethodSignature.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004"
+      ]
+    },
+    {
+      "name": "conformance/enums/enumMerging.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(27,18) TS90001"
+      ]
+    },
+    {
+      "name": "compiler/conditionalContextualReturnSubstitutionCache.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(11,13) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/voidReturnIndexUnionInference.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypeAsClauseRecursiveNoCrash1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(10,37) TS2344",
+        "case.ts(10,37) TS2536",
+        "case.ts(37,7) TS2536",
+        "case.ts(38,37) TS2344",
+        "case.ts(38,37) TS2536",
+        "case.ts(9,7) TS2536"
+      ]
+    },
+    {
+      "name": "compiler/discriminantPropertyCheck.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(158,1) TS90001"
+      ]
+    },
+    {
+      "name": "compiler/subclassWithPolymorphicThisIsAssignable.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(4,18) TS2304"
+      ]
+    },
+    {
+      "name": "compiler/conditionalTypeDiscriminatingLargeUnionRegularTypeFetchingSpeedReasonable.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/indexedAccessTypeConstraints.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(29,35) TS2345",
+        "case.ts(29,9) TS2322",
+        "case.ts(36,5) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/comparisonOfPartialDeepAndIndexedAccessTerminatesWithoutError.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/mixinIntersectionIsValidbaseType.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(15,48) TS2507",
+        "case.ts(23,39) TS2507"
+      ]
+    },
+    {
+      "name": "compiler/infiniteConstraints2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(14,3) TS2538"
+      ]
+    },
+    {
+      "name": "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(25,7) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/narrowingPastLastAssignmentInModule.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/returnTypeInferenceNotTooBroad.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/typeRelationships/assignmentCompatibility/intersectionIncludingPropFromGlobalAugmentation.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/defaultNamedExportWithType2.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/divideAndConquerIntersections.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(19,9) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/typeGuardNarrowsIndexedAccessOfKnownProperty1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(28,31) TS7053",
+        "case.ts(28,50) TS7053",
+        "case.ts(29,36) TS2339",
+        "case.ts(29,44) TS7053",
+        "case.ts(30,41) TS7053",
+        "case.ts(30,57) TS2339",
+        "case.ts(35,31) TS7053",
+        "case.ts(35,69) TS7053",
+        "case.ts(36,105) TS2339",
+        "case.ts(36,34) TS7053",
+        "case.ts(37,65) TS2339",
+        "case.ts(37,74) TS7053",
+        "case.ts(62,17) TS2322",
+        "case.ts(65,17) TS2322",
+        "case.ts(71,17) TS2322",
+        "case.ts(74,17) TS2322",
+        "case.ts(80,5) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/templateExpressionAsPossiblyDiscriminantValue.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(23,13) TS7006"
+      ]
+    },
+    {
+      "name": "compiler/classFunctionMerging.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(13,11) TS2348"
+      ]
+    },
+    {
+      "name": "compiler/inferTypeConstraintInstantiationCircularity.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(31,80) TS1338",
+        "case.ts(44,30) TS2536",
+        "case.ts(46,29) TS2536",
+        "case.ts(61,32) TS2536",
+        "case.ts(63,31) TS2536"
+      ]
+    },
+    {
+      "name": "compiler/exportDefaultAsyncFunction.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/circularlySimplifyingConditionalTypesNoCrash.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(9,100) TS2536",
+        "case.ts(9,127) TS2536",
+        "case.ts(9,75) TS2536"
+      ]
+    },
+    {
+      "name": "compiler/localTypeParameterInferencePriority.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(20,60) TS2344",
+        "case.ts(21,60) TS2344",
+        "case.ts(21,7) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/comparableRelationBidirectional.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(31,19) TS2352"
+      ]
+    },
+    {
+      "name": "compiler/noAsConstNameLookup.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/arrayDestructuringInSwitch1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(10,51) TS2345",
+        "case.ts(13,26) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/contextualTypeCaching.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/literal/literalTypeWidening.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(116,23) TS7053",
+        "case.ts(126,31) TS2345",
+        "case.ts(130,7) TS2322",
+        "case.ts(144,7) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/unionWithIndexSignature.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/noSubtypeReduction.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(20,21) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/genericIndexedAccessMethodIntersectionCanBeAccessed.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(18,37) TS2352"
+      ]
+    },
+    {
+      "name": "compiler/narrowingUnionWithBang.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(18,32) TS2339",
+        "case.ts(20,32) TS2339",
+        "case.ts(37,31) TS2339",
+        "case.ts(39,31) TS2339",
+        "case.ts(57,30) TS2339",
+        "case.ts(59,29) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/taggedTemplatesInDifferentScopes.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/intersectionTypeNormalization.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(66,12) TS90001"
+      ]
+    },
+    {
+      "name": "conformance/es6/templates/taggedTemplatesWithTypeArguments1.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/instantiateContextualTypes.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(117,35) TS2345",
+        "case.ts(117,36) TS7006",
+        "case.ts(119,38) TS7006",
+        "case.ts(14,23) TS2304",
+        "case.ts(158,3) TS2322",
+        "case.ts(163,3) TS2322",
+        "case.ts(176,5) TS2322",
+        "case.ts(186,20) TS2345",
+        "case.ts(63,7) TS2322",
+        "case.ts(64,7) TS2322",
+        "case.ts(68,5) TS2345"
+      ]
+    },
+    {
+      "name": "conformance/controlFlow/dependentDestructuredVariablesWithExport.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/recursiveTypeInference.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(102,3) TS2322",
+        "case.ts(103,7) TS2322",
+        "case.ts(107,24) TS2344",
+        "case.ts(112,3) TS2322",
+        "case.ts(113,7) TS2322",
+        "case.ts(118,3) TS2322",
+        "case.ts(119,7) TS2322",
+        "case.ts(123,28) TS2344",
+        "case.ts(128,3) TS2322",
+        "case.ts(130,23) TS2345",
+        "case.ts(133,32) TS2344",
+        "case.ts(137,3) TS2322",
+        "case.ts(142,27) TS2345",
+        "case.ts(143,29) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/uniqueSymbolAssignmentOnGlobalAugmentationSuceeds.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,5) TS7053"
+      ]
+    },
+    {
+      "name": "compiler/conditionalTypeRelaxingConstraintAssignability.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/ramdaToolsNoInfinite.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(101,9) TS2538",
+        "case.ts(114,46) TS2344",
+        "case.ts(117,66) TS2304",
+        "case.ts(118,23) TS2304",
+        "case.ts(119,41) TS2304",
+        "case.ts(26,9) TS2538",
+        "case.ts(43,9) TS2538",
+        "case.ts(63,9) TS2538",
+        "case.ts(69,31) TS2536",
+        "case.ts(72,9) TS2538",
+        "case.ts(92,9) TS2536",
+        "case.ts(93,24) TS2536",
+        "case.ts(97,27) TS2344",
+        "case.ts(98,40) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/classPropInitializationInferenceWithElementAccess.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(11,5) TS7008",
+        "case.ts(7,5) TS7008",
+        "case.ts(8,5) TS7008",
+        "case.ts(9,5) TS7008"
+      ]
+    },
+    {
+      "name": "compiler/ambientModuleWithTemplateLiterals.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(13,22) TS1254",
+        "case.ts(14,22) TS1254"
+      ]
+    },
+    {
+      "name": "compiler/es6ModuleLet.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(25,7) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/mixinOverMappedTypeNoCrash.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(16,40) TS2507",
+        "case.ts(18,19) TS2556",
+        "case.ts(21,5) TS2741"
+      ]
+    },
+    {
+      "name": "compiler/recursiveTypeAliasWithSpreadConditionalReturnNotCircular.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(24,33) TS2554",
+        "case.ts(25,33) TS2554",
+        "case.ts(26,33) TS2554",
+        "case.ts(4,63) TS2574",
+        "case.ts(6,63) TS2574",
+        "case.ts(8,63) TS2574"
+      ]
+    },
+    {
+      "name": "compiler/contextuallyTypedByDiscriminableUnion2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(51,13) TS7006"
+      ]
+    },
+    {
+      "name": "compiler/es6ModuleVariableStatement.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/mappedTypeTupleConstraintAssignability.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(15,103) TS2344",
+        "case.ts(43,41) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/noIterationTypeErrorsInCFA.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/underscoreMapFirst.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(46,33) TS2345"
+      ]
+    },
+    {
+      "name": "conformance/generators/generatorYieldContextualType.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(11,13) TS2345",
+        "case.ts(115,9) TS2322",
+        "case.ts(26,51) TS2538",
+        "case.ts(5,13) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/defaultNamedExportWithType1.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/es6ModuleConst.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/indirectGlobalSymbolPartOfObjectType.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/cachedContextualTypes.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(22,13) TS7006",
+        "case.ts(6,126) TS2304"
+      ]
+    },
+    {
+      "name": "compiler/crossProductUnionIntersectionRepeatedPropDeclarationsNoOOM1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(340,9) TS2536",
+        "case.ts(353,24) TS2344",
+        "case.ts(353,24) TS2536",
+        "case.ts(360,44) TS2538",
+        "case.ts(416,3) TS2344",
+        "case.ts(418,25) TS2344",
+        "case.ts(418,49) TS2339",
+        "case.ts(426,40) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/inferenceAndHKTs.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(16,31) TS2339",
+        "case.ts(24,22) TS2304"
+      ]
+    },
+    {
+      "name": "compiler/jsdocAugmentsAliasExtends.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(11,48) TS2507"
+      ]
+    },
+    {
+      "name": "compiler/subtypeReductionUnionConstraints.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/switchCaseNarrowsMatchingClausesEvenWhenNonMatchingClausesExist.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignatures.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(21,18) TS2430",
+        "case.ts(37,12) TS2416",
+        "case.ts(41,12) TS2416",
+        "case.ts(45,12) TS2416",
+        "case.ts(49,12) TS2416",
+        "case.ts(53,12) TS2416",
+        "case.ts(57,12) TS2416",
+        "case.ts(61,12) TS2416",
+        "case.ts(65,12) TS2416",
+        "case.ts(69,12) TS2416",
+        "case.ts(73,12) TS2416",
+        "case.ts(77,12) TS2416",
+        "case.ts(81,12) TS2416",
+        "case.ts(85,12) TS2416"
+      ]
+    },
+    {
+      "name": "compiler/coAndContraVariantInferences8.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,4) TS2339",
+        "case.ts(13,4) TS2339"
+      ]
+    },
+    {
+      "name": "conformance/classes/mixinWithBaseDependingOnSelfNoCrash1.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/expandoFunctionContextualTypesJSDocInTs.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(6,5) TS2339"
+      ]
+    },
+    {
+      "name": "conformance/controlFlow/controlFlowAliasing2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(23,23) TS2339",
+        "case.ts(29,23) TS2339",
+        "case.ts(35,15) TS2339",
+        "case.ts(43,23) TS2339",
+        "case.ts(49,23) TS2339",
+        "case.ts(55,15) TS2339",
+        "case.ts(62,23) TS2339",
+        "case.ts(68,23) TS2339",
+        "case.ts(74,15) TS2339",
+        "case.ts(81,23) TS2339",
+        "case.ts(87,23) TS2339",
+        "case.ts(93,15) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/indexedAccessAndNullableNarrowing.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(31,11) TS2304"
+      ]
+    },
+    {
+      "name": "compiler/callOfConditionalTypeWithConcreteBranches.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(17,21) TS2536",
+        "case.ts(17,39) TS2536",
+        "case.ts(18,15) TS2536",
+        "case.ts(26,3) TS2349",
+        "case.ts(26,7) TS7006",
+        "case.ts(35,59) TS2304",
+        "case.ts(40,19) TS2304",
+        "case.ts(6,3) TS2349"
+      ]
+    },
+    {
+      "name": "compiler/noCrashOnThisTypeUsage.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/typeRelationships/typeInference/unionAndIntersectionInference3.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(96,1) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/indexedAccessRetainsIndexSignature.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(3,68) TS2536"
+      ]
+    },
+    {
+      "name": "compiler/inferConditionalConstraintMappedMember.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(4,80) TS1338",
+        "case.ts(5,7) TS2304"
+      ]
+    },
+    {
+      "name": "compiler/es6ModuleConstEnumDeclaration.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(2,8) TS90001"
+      ]
+    },
+    {
+      "name": "conformance/es6/classDeclaration/exportDefaultClassWithStaticPropertyAssignmentsInES6.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(2,22) TS1003"
+      ]
+    },
+    {
+      "name": "compiler/enumMemberReduction.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/crashInGetTextOfComputedPropertyName.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(11,17) TS1005"
+      ]
+    },
+    {
+      "name": "compiler/strictModeWordInExportDeclaration.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/genericCallInferenceUsingThisTypeNoInvalidCacheReuseAfterMappedTypeApplication1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(32,54) TS2536",
+        "case.ts(40,19) TS2304",
+        "case.ts(40,27) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/noCircularitySelfReferentialGetter2.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/literal/stringMappingReduction.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/typeGuardNarrowsIndexedAccessOfKnownProperty7.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(9,5) TS2564"
+      ]
+    },
+    {
+      "name": "compiler/recursiveConditionalCrash3.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(117,19) TS2344",
+        "case.ts(147,27) TS2344",
+        "case.ts(69,72) TS2536",
+        "case.ts(88,22) TS2536",
+        "case.ts(99,52) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/spreadTupleAccessedByTypeParameter.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/nonInferrableTypePropagation2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(34,27) TS2769",
+        "case.ts(34,41) TS18046"
+      ]
+    },
+    {
+      "name": "compiler/intersectionConstraintReduction.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(20,57) TS2537",
+        "case.ts(32,23) TS2322",
+        "case.ts(38,51) TS2344",
+        "case.ts(40,26) TS2322",
+        "case.ts(6,15) TS2344",
+        "case.ts(9,15) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/reverseMappedTypeInferenceSameSource1.ts",
+      "category": "emptyExport"
+    },
+    {
+      "name": "compiler/coAndContraVariantInferences7.ts",
+      "category": "emptyExport"
+    }
+  ]
+}

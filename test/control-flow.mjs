@@ -35,6 +35,10 @@ async function execute(bin, dir) {
   assert.doesNotMatch(js, /catch\s*\([^)]*:/);
   assert.doesNotMatch(js, /import[^;]*shadow/);
   const ns = await import(pathToFileURL(output));
+  assert.deepEqual(ns.iterate(), [6, 11, "ab", 9, 3]);
+  assert.equal(await ns.asyncPairs(), 10);
+  assert.deepEqual(ns.gather([2, 4], true), ["start", 2, 4, "end"]);
+  assert.deepEqual(ns.gather([], false), ["end"]);
   assert.deepEqual([ns.choose(null), ns.choose(0), ns.choose(1)], [2, 1, 0]);
   assert.deepEqual([ns.run(4), ns.run('abc'), ns.run(null)], [11, 12, 1]);
   assert.deepEqual([ns.route(1), ns.route(2), ns.route(3)], ['small', 'small', 'large']);
@@ -45,6 +49,35 @@ try {
   put('step.mts', 'export const step = 1; export const shadow = 999; export const first = 1;');
   put('main.mts', `
     import { step, shadow, first } from "./step.mjs";
+    export function iterate() {
+      debugger;
+      let total = 0;
+      for (let i: number = 0, end: number = 3; i < end; i++, end--) total += i + end;
+      const records: [string, number][] = [["a", 5], ["b", 6]];
+      const target = { value: 0 };
+      let label: string, count: number;
+      let names = "";
+      let sum = 0;
+      for ([label, count] of records) { names += label; sum += count; }
+      for (target.value of [7,9]) {}
+      let nested = 0;
+      for (const { data: [value], ...rest } of [{data:[1], delta:2}]) nested += value + rest.delta;
+      if (false) debugger;
+      return [total, sum, names, target.value, nested];
+    }
+    export function gather(input: number[], labeled: boolean) {
+      const values = [];
+      for (const n of input) values[values.length] = n;
+      if (labeled) values.unshift("start");
+      values.push("end");
+      return values;
+    }
+    export async function asyncPairs() {
+      const pairs: [number, number][] = [[1, 2], [3, 4]];
+      let total = 0;
+      for await (const [a, b] of pairs) total += a + b;
+      return total;
+    }
     export function choose(value: number | null): number {
       let calls = 0;
       function fallback() { calls++; return 2; }
@@ -247,6 +280,131 @@ try {
     declare function accept(input: Item): void;
     accept({ type: \`\${"a"}\`, cb: v => { v.toUpperCase(); } });
   `, []);
+  // The flow limit applies when the next reference needs the accumulated
+  // mutations. An explicit type avoids the evolving-array chain entirely.
+  check('const xs = [];\n' + 'xs.push(1);\n'.repeat(2000), []);
+  check('const xs = [];\n' + 'xs.push(1);\n'.repeat(2000) + 'xs;', [2563]);
+  check('const xs = [];\n' + 'xs[0] = 1;\n'.repeat(2001), [2563]);
+  check('const xs: number[] = [];\n' + 'xs.push(1);\n'.repeat(2001), []);
+  check(`
+    type Info = { label: string } & { id: number };
+    type Result = { error?: never, value: string } | { error: Info, value?: never };
+    function unwrap(r: Result): string {
+      if (r.error) throw r.error;
+      return r.value;
+    }
+    function branded(text: (string & { brand: 1 }) | undefined) {
+      if (!text) { const onlyAbsent: undefined = text; }
+    }
+  `, [2322]);
+
+  check(`
+    type Entry = { label: string; size: number };
+    declare function partial(x: unknown): x is Partial<Entry>;
+    declare function table(x: unknown): x is Record<string, unknown>;
+    function read(x: {} | undefined) {
+      if (partial(x)) {
+        const label: string | undefined = x.label;
+        const size: number = x.size;
+      } else {
+        const absent: undefined = x;
+      }
+      if (table(x)) { const value: unknown = x["key"]; }
+    }
+  `, [2322, 2322]);
+
+  check(`
+    interface Left { left: number }
+    interface Right { right: number }
+    declare const left: { new(): Left } & { tag: string };
+    declare const mixed: { new(n: number): Left } & { new(s: string): Right };
+    declare const custom: { new(): Left } & { prototype: Right };
+    function inspect(x: Left | Right) {
+      if (x instanceof left) { x.left; x.right; } else { x.right; }
+      if (x instanceof mixed) { x.left; x.right; }
+      if (x instanceof custom) { x.right; x.left; }
+    }
+  `, [2339, 2339, 2339, 2339]);
+
+  check(`
+    type Message = { tag: "id"; id: number } | { tag: "text"; text: string };
+    const key = "tag";
+    function visit<T extends Message>(x: T) {
+      if (x[key] === "id") {
+        const original: T = x;
+        const { tag, ...payload } = x;
+        const id: number = x.id;
+        payload.id;
+        x.text;
+      } else {
+        const { text } = x;
+        const fresh: T = { tag: "text", text };
+      }
+    }
+    function dynamic(x: Message, k: "tag") {
+      if (x[k] === "id") x.id;
+      if (x["tag"] === "text") x.text;
+    }
+    function write(x: { active: boolean }) {
+      if (x["active"] === false) x["active"] = true;
+    }
+  `, [2339, 2339, 2322, 2339]);
+
+  // Testing a property's primitive type does not by itself identify
+  // which object supplied that property.
+  check(`
+    type Reply = { value: string; label: string } | { value: number; count: number };
+    function generic<T extends Reply>(x: T) {
+      if (typeof x.value === "string") return x.label;
+      if (typeof x.value === "number") return x.count;
+    }
+    function indexed(x: Reply) {
+      if (typeof x["value"] === "string") return x.label;
+      if (x["value"] === 123) return x.count;
+    }
+    type Choice = { type: string; label: string } | { type: false; count: number };
+    function choose<T extends Choice>(x: T) {
+      if (typeof x.type === "string") return x.label;
+      if (x["type"] === false) return x.count;
+    }
+    type Pending<T> = { type: T; label: string } | { type: false; count: number };
+    function unresolved<T extends string>(x: Pending<T>) {
+      if (typeof x["type"] === "string") return x.label;
+      if (x["type"] === false) return x.count;
+    }
+  `, [2339, 2339, 2339, 2339, 2339, 2339]);
+
+  check(`
+    type First = { first: string };
+    type Second = { second: number };
+    declare const broad: { new(): First; prototype: unknown };
+    declare const either: { new(): First; prototype: First | Second };
+    function inspect(x: First | Second) {
+      if (!(x instanceof broad)) { const impossible: never = x; }
+      if (!(x instanceof either)) { const impossible: never = x; }
+    }
+  `, [2322, 2322]);
+
+  check(`
+    type Text = { kind: "text"; value: string; label: string };
+    type Count = { kind: "count"; value: number; count: number };
+    function explicit<T extends Text | Count>(x: T & Text) {
+      const copy = { ...x };
+      const { kind, ...rest } = x;
+      const label: string = copy.label;
+      const value: string = rest.value;
+      copy.count;
+      rest.count;
+    }
+    function narrowed<T extends Text | Count>(x: T) {
+      if (x.kind !== "text") return;
+      const copy = { ...x };
+      const { kind, ...rest } = x;
+      copy.label;
+      const value: string = rest.value;
+    }
+  `, [2339, 2339, 2339, 2322]);
+
   check('try {}', [1472]);
   check('switch (1) { case : break; }', [1109]);
   check('switch (1) { case 1 break; }', [1005]);

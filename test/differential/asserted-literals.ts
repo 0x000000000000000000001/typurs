@@ -1,0 +1,12 @@
+export const object = { key: "left" as "left", n: 1 as 1, pair: [1,2] as const, item: { flag: true as true } };
+export const list = [{ k: "red" as "red" }, { k: "blue" as "blue" }];
+export const nums = [1 as 1, 2 as 2];
+export const plain = [{ k: "red" }, { k: "blue" }];
+export const keys = [ {k: "red" as const},{k: "blue" as const} ];
+export const nested = [[1 as 1],[2 as 2]];
+const a: 'left' = object.key;
+const b: 1 = object.n;
+const c: 'red' | 'blue' = list[0].k;
+const d: 1 | 2 = nums[0];
+const e: 1 | 2 = nested[0][0];
+const f: true = object.item.flag;

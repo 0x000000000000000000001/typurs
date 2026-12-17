@@ -1,0 +1,41 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "768b9a8aeff299bd8e33a3f59dcfe366f51664f4714481586ffe2aadb8947049"
+  },
+  "args": [
+    "--noEmit",
+    "--ignoreConfig",
+    "--pretty",
+    "false",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--target",
+    "es2022",
+    "--noUncheckedIndexedAccess",
+    "--experimentalDecorators",
+    "--skipLibCheck"
+  ],
+  "source": "2e3f49ed8c1c3ed66d736f078f64ec72dc48fd66712503f43de8b9b328f1c047",
+  "lock": "d5ab7862684fe726866ae4cfa0514c5ad561be5d68a9bce42b55d1abcb91173a",
+  "diagnostics": {
+    "tsc": [
+      "credo.mts(14,7) TS2322",
+      "credo.mts(19,7) TS2322",
+      "credo.mts(28,7) TS2322",
+      "credo.mts(29,7) TS2322",
+      "credo.mts(32,25) TS2339",
+      "credo.mts(33,28) TS2339"
+    ],
+    "typurs": [
+      "credo.mts(14,7) TS2322",
+      "credo.mts(19,7) TS2322",
+      "credo.mts(28,7) TS2322",
+      "credo.mts(29,7) TS2322",
+      "credo.mts(32,25) TS2339",
+      "credo.mts(33,28) TS2339"
+    ]
+  }
+}

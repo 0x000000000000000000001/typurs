@@ -1,7 +1,8 @@
-module Typurs.Parser.EnumConstant (EnumValue(..), initializer, decimal, parseNumber, literal) where
+module Typurs.Parser.EnumConstant (module Values, initializer, operator, decimal, parseNumber, literal) where
 
 import Prelude
 import Data.Array as A
+import Data.Tuple (Tuple(..))
 import Data.Char (toCharCode)
 import Data.Foldable (foldl)
 import Data.Int (toNumber, trunc)
@@ -12,15 +13,14 @@ import Data.Number as Number
 import Data.String (Pattern(..), Replacement(..), replaceAll, toLower)
 import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
+import Typurs.Parser.Cursor (EnumValue(..)) as Values
 import Typurs.Parser.Cursor
-  ( Cursor(..), Parsed, done, enter, eof, expect, failed, history, index, issue
-  , kind, leave, next, peek, problem, stream, token, unsupported
+  ( Cursor(..), EnumValue(..), EnumEntry, Parsed, done, enter, eof, expect, failed, history, index, issue
+  , kind, leave, next, nextChunk, peek, problem, stream, token, unsupported
   )
 import Typurs.Scanner as S
 
-data EnumValue = Numeric Number | Text String
-
-type Scope = { owner :: String, current :: String, values :: Map.Map String EnumValue }
+type Scope = { scope :: Int, owner :: String, current :: String, values :: Map.Map String EnumEntry }
 
 decimal :: Number -> String
 decimal n | n == 0.0 = "0"
@@ -214,7 +214,8 @@ prefix scope c = case token c of
   raw | kind c == "number" -> case parseNumber raw of
     Nothing -> invalid (unsupported "this numeric enum initializer" c)
     Just n -> done (Numeric n) (next c)
-  raw | kind c == "string" || kind c == "template" -> done (Text (unquote raw)) (next c)
+  raw | kind c == "string" -> done (Text (unquote raw)) (next c)
+  raw | kind c == "template" -> done (Text (unquote raw)) (nextChunk c)
   _ | kind c == "templateHead" -> template scope c
   raw | A.elem raw ["null", "true", "false"] && A.elem (peek c) [",", "}"] ->
     let ty = if raw == "null" then "null" else "boolean"
@@ -230,9 +231,9 @@ template scope start = piece "" start
         raw = CU.dropRight (if tail then 1 else 2) (CU.drop 1 (token c))
         literalPart = unquote ("\"" <> raw <> "\"")
     in if exceedsLimit acc literalPart then tooLarge c
-       else if tail then done (Text (acc <> literalPart)) (next c)
+       else if tail then done (Text (acc <> literalPart)) (nextChunk c)
        else
-         let sub = expression scope 1 (next c)
+         let sub = expression scope 1 (nextChunk c)
          in if failed sub.rest then sub
             else if kind sub.rest == "templateMiddle" || kind sub.rest == "templateTail" then
               let value = asText sub.node
@@ -243,13 +244,34 @@ template scope start = piece "" start
 
 reference :: Scope -> Cursor -> Parsed EnumValue
 reference scope c =
-  let qualified = token c == scope.owner && (peek c == "." || peek c == "[")
-      item = next (next c)
+  let owner path cursor
+        | token cursor == scope.owner && (peek cursor == "." || peek cursor == "[")
+        , path == "" || path == (history c).namespacePath = Just cursor
+        | kind cursor == "identifier" && peek cursor == "." && path /= (history c).namespacePath =
+            owner (path <> token cursor <> ".") (next (next cursor))
+        | otherwise = Nothing
+      outer = owner "" c
+      qualified = case outer of
+        Just _ -> true
+        Nothing -> false
+      access = case outer of
+        Just base -> next base
+        Nothing -> next c
+      item = next access
+      -- Earlier enum declarations in this lexical scope and imported
+      -- enum objects are safe to fold. Never execute arbitrary getters.
+      peer = case Map.lookup (Tuple scope.scope (token c)) (history c).enumGroups of
+        Just group -> Just group
+        Nothing | scope.scope == 0 -> Map.lookup (Tuple (-2) (token c)) (history c).enumGroups
+        _ -> Nothing
+      peerMember group key after = case Map.lookup key group.values of
+        Just result -> done result.value after
+        Nothing -> invalid (problem 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> token c <> "'.") item)
       lookup key after = case Map.lookup key scope.values of
-        Just result -> done result after
+        Just result -> done result.value after
         Nothing | key == scope.current ->
           invalid (problem 2565 ("Property '" <> key <> "' is used before being assigned.") c)
-        Nothing | declaredLater key after ->
+        Nothing | declaredLater scope.owner key after ->
           invalid (problem 2651 "A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums." c)
         Nothing | qualified -> invalid (problem 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> scope.owner <> "'.") item)
         -- Both compilers serialize non-finite numeric values this way.
@@ -257,15 +279,31 @@ reference scope c =
         Nothing | (history c).declarationFile && key == "Infinity" -> done (Numeric Number.infinity) after
         Nothing | (history c).declarationFile && key == "NaN" -> done (Numeric Number.nan) after
         Nothing -> invalid (unsupported "nonconstant enum initializers" c)
-  in if qualified && peek c == "." && kind item == "identifier" then lookup (token item) (next item)
-     else if qualified && peek c == "[" && kind item == "string" then
+  in if qualified && token access == "." && kind item == "identifier" then lookup (token item) (next item)
+     else if qualified && token access == "[" && kind item == "string" then
        lookup (unquote (token item)) (expect "]" (next item))
-     else lookup (token c) (next c)
+     else case peer of
+       Just group | token access == "." && kind item == "identifier" ->
+         peerMember group (token item) (next item)
+       Just group | token access == "[" && kind item == "string" ->
+         peerMember group (unquote (token item)) (expect "]" (next item))
+       _ -> lookup (token c) (next c)
 
--- Look ahead only for an unresolved name. A supported initializer has
--- no comma operators or nested declarations.
-declaredLater :: String -> Cursor -> Boolean
-declaredLater key c
-  | eof c || token c == "}" = false
-  | token c == "," && unquote (peek c) == key = true
-  | otherwise = declaredLater key (next c)
+-- Look ahead only for an unresolved name. A later declaration in
+-- the same lexical block contributes names but cannot supply a value.
+declaredLater :: String -> String -> Cursor -> Boolean
+declaredLater owner key = members
+  where
+  members c
+    | eof c = false
+    | token c == "}" = search 0 (next c)
+    | token c == "," && unquote (peek c) == key = true
+    | otherwise = members (next c)
+  search depth c
+    | eof c = false
+    | token c == "}" = depth > 0 && search (depth - 1) (next c)
+    | token c == "{" = search (depth + 1) (next c)
+    | depth == 0 && token c == "enum" && peek c == owner =
+        let open = next (next c)
+        in token open == "{" && (unquote (peek open) == key || members (next open))
+    | otherwise = search depth (next c)

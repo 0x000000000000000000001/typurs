@@ -1,17 +1,19 @@
-module Typurs.Check.Optional (chain, receiver, write, binary, discarded) where
+module Typurs.Check.Optional (chain, receiver, remove, write, numeric, binary, compound, discarded) where
 
 import Prelude
 import Data.Array as A
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
+import Data.String.CodeUnits as CU
+import Typurs.Check.Assertion as Assertion
 import Typurs.Check.Calls (invoke)
 import Typurs.Check.Operators as Ops
-import Typurs.Check.Relation (Use(..), assignable)
-import Typurs.Check.Scope (Context, Typed, invalid, narrow, ok)
+import Typurs.Check.Relation (Use(..), assignable, mismatch)
+import Typurs.Check.Scope (Context, Typed, guarded, invalid, narrow, ok)
 import Typurs.Check.Types
-import Typurs.Syntax (Diagnostic, Expr(..), Type(..))
+import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Type(..))
 
 type Eval = Context -> Use -> Int -> Type -> Expr -> Typed
-type Step = { env :: Context, result :: Typed, skipped :: Boolean }
+type Step = { env :: Context, result :: Typed, receiver :: Type, skipped :: Boolean }
 
 -- Keep the skipped branch distinct from a property whose declared type
 -- includes undefined. Only the latter is observable inside the same chain.
@@ -35,13 +37,15 @@ path = case _ of
 -- Parentheses finish a chain, so a following ordinary property access
 -- observes the undefined from its skipped branch just like a stored value.
 requiredValue :: Context -> Boolean -> Expr -> Typed -> Typed
-requiredValue env invoke obj value =
+requiredValue env invoke obj = requiredValueAt env invoke (first obj) obj
+
+requiredValueAt :: Context -> Boolean -> Int -> Expr -> Typed -> Typed
+requiredValueAt env invoke at obj value =
   let parts = split env.defs value.ty
       both = parts.nullable && parts.undef
-      at = first obj
       what = if both then "'null' or 'undefined'" else if parts.nullable then "'null'" else "'undefined'"
       suffix = " is possibly " <> what <> "."
-      error = case path obj of
+      error = case if at == first obj then path obj else Nothing of
         Just name -> diagnostic at (if both then 18049 else if parts.nullable then 18047 else 18048) ("'" <> name <> "'" <> suffix)
         Nothing -> diagnostic at (if both then 2533 else if parts.nullable then 2531 else 2532) ("Object" <> suffix)
       callError = diagnostic at (if both then 2723 else if parts.nullable then 2721 else 2722)
@@ -57,11 +61,14 @@ receiver env invoke obj value = case obj of
 
 chain :: Eval -> Context -> Expr -> Typed
 chain check env expr =
-  let end = visit expr
+  let end = chainStep check env expr
       skip = case expr of
         Unary _ "nonNull" _ -> false
         _ -> end.skipped
   in end.result { ty = optional skip end.result.ty }
+
+chainStep :: Eval -> Context -> Expr -> Step
+chainStep check env = visit
   where
   visit :: Expr -> Step
   visit = case _ of
@@ -71,32 +78,93 @@ chain check env expr =
           result = case apparent env.defs parts.ty of
             TUnknown -> state.result { ty = TObject [] }
             _ -> state.result { ty = parts.ty }
-      in { env: narrow state.env owner true, result, skipped: state.skipped || parts.nullable || parts.undef }
+      in { env: narrow state.env (Binary 0 0 "!=" owner (Literal 0 "null" TNull)) true, result, receiver: state.receiver, skipped: state.skipped || parts.nullable || parts.undef }
     Member at obj name ->
       let state = visit obj
           value = requiredValue state.env false obj state.result
           result = case value.ty of
             TNever -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
-            _ -> Ops.member state.env env.noUncheckedIndexedAccess at obj value.ty name
-      in state { result = result { errors = value.errors <> result.errors } }
+            _ -> guarded state.env (Member at obj name) (Ops.member state.env env.noUncheckedIndexedAccess at obj value.ty name)
+      in state { receiver = value.ty, result = result { errors = value.errors <> result.errors } }
     Index at obj key ->
       let state = visit obj
           value = requiredValue state.env false obj state.result
           index = check state.env Assignment 0 TInfer key
           result = case value.ty of
             TNever -> ok TNever
-            _ -> Ops.index state.env env.noUncheckedIndexedAccess at obj key value.ty index.ty
-      in state { result = result { errors = value.errors <> index.errors <> result.errors } }
+            _ -> guarded state.env (Index at obj key) (Ops.index state.env env.noUncheckedIndexedAccess at obj key value.ty index.ty)
+      in state { receiver = value.ty, result = result { errors = value.errors <> index.errors <> result.errors } }
     Call at callee types args ->
       let state = visit callee
           fn = requiredValue state.env true callee state.result
           arg target e = check state.env Argument (first e) target e
-          result = invoke env.defs arg at callee fn types args
-      in state { result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
+          result = invoke TInfer env.defs arg at callee state.receiver fn types args
+      in state { receiver = TVoid, result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
     Unary _ "nonNull" inner ->
       let state = visit inner
       in state { result = state.result { ty = Ops.unary env.defs "nonNull" state.result.ty } }
-    root -> { env, result: check env Assignment 0 TInfer root, skipped: false }
+    root -> { env, receiver: TVoid, result: check env Assignment 0 TInfer root, skipped: false }
+
+-- Delete checks the property on the branch that executes, not the
+-- undefined result of skipping an optional chain. An index signature
+-- permits removing a key unless the index itself is readonly.
+remove :: Eval -> Context -> Int -> Expr -> Typed
+remove check env keyword operand =
+  let target = case operand of
+        Chain _ _ value -> value
+        _ -> operand
+      at = case target of
+        Unary _ "nonNull" value -> first value
+        _ -> first target
+      issue code = diagnostic at code
+      access obj member keyExpr index =
+        let state = chainStep check env obj
+            owner = requiredValue state.env false obj state.result
+            keyAt = first keyExpr
+            key = apparent defs index.ty
+            result = case member of
+              Just name -> Ops.member state.env false keyAt obj owner.ty name
+              Nothing -> Ops.index state.env false at obj keyExpr owner.ty index.ty
+            checked = Assertion.deletable state.env member obj at keyAt owner.ty key result
+            private = case member of
+              Just name | CU.take 1 name == "#" ->
+                [issue 18011 "The operand of a 'delete' operator cannot be a private identifier."]
+              _ -> []
+            readonly = [issue 2704 "The operand of a 'delete' operator cannot be a read-only property."]
+            declared = case apparent defs owner.ty, key of
+              TObject fs, TLiteral raw _ | isJust (fieldNamed (unquote raw) fs) -> true
+              TObject fs, _ | Just {kind: IndexKey _ _} <- indexField (resolve defs) key fs -> false
+              TTuple _ ts, _ | Just i <- tuplePosition key -> isJust (A.index ts i)
+              _, TLiteral _ TString | indexAccepts TNumber key -> false
+              _, TLiteral _ TString -> true
+              _, TUnique _ _ -> true
+              _, _ -> false
+            optionalMember = case apparent defs result.ty of
+              TNever -> true
+              ty -> assignable defs TUndefined ty
+            problems
+              | A.any (\d -> d.code == 2540) checked.errors = readonly
+              | not (A.null checked.errors) = checked.errors
+              | declared && not optionalMember = [issue 2790 "The operand of a 'delete' operator must be optional."]
+              | otherwise = []
+        in owner.errors <> index.errors <> private <> problems
+      defs = env.defs
+      invalidName = case target of
+        Identifier _ name -> name /= "this" && name /= "super"
+        Literal _ _ TUndefined -> true
+        _ -> false
+      errors = case target of
+        Member pos obj name -> access obj (Just name) (Literal pos (show name) TString) (ok (TLiteral (show name) TString))
+        Index _ obj key -> access obj Nothing key (check env Assignment 0 TInfer key)
+        _ ->
+          let strict = if invalidName && at == keyword + 1 then
+                [issue 1102 "'delete' cannot be called on an identifier in strict mode."] else []
+              read = case target of
+                Identifier _ "this" -> []
+                _ -> (check env Assignment 0 TInfer operand).errors
+          in strict <> read <>
+            [issue 2703 "The operand of a 'delete' operator must be a property reference."]
+  in { ty: TBoolean, errors }
 
 write :: Context -> String -> Expr -> Typed -> Typed
 write env op lhs value =
@@ -107,25 +175,60 @@ write env op lhs value =
   in if update && not (assignable env.defs result.ty TNumber) then result
      else { ty: TAny, errors: A.snoc result.errors error }
 
-binary :: Context -> Int -> String -> Expr -> Typed -> Expr -> Typed -> Typed
-binary env start op a left b right =
-  let guarded (Chain _ _ _) = true
-      guarded _ = false
-      needsValue = (guarded a || guarded b) && case op of
-        "+" -> not (assignable env.defs left.ty TString || assignable env.defs right.ty TString)
-        _ -> A.elem op ["-", "*", "**", "/", "%", "&", "|", "^", "<", ">", "<=", ">="]
-      operand expr value
-        | op == "in" = case expr of
-            Literal _ _ TNull -> value
-            Literal _ _ TUndefined -> value
-            Identifier _ "undefined" -> value
-            _ -> requiredValue env false expr value
-        | needsValue = receiver env false expr value
+-- Arithmetic and ordering require a value even outside optional chains.
+-- Report the offending operand and continue checking the non-null part,
+-- without adding an arithmetic error for that same nullish constituent.
+numeric :: Context -> Int -> Expr -> Typed -> Typed
+numeric env at expr value =
+  let bad code message = { ty: TAny, errors: A.snoc value.errors (diagnostic at code message) }
+      checked _ =
+        let result = requiredValueAt env false at expr value
+        in case result.ty of
+          TNever -> result { ty = TAny }
+          _ -> result
+  in case value.ty of
+    TNumber -> value
+    TString -> value
+    TBoolean -> value
+    TLiteral _ _ -> value
+    _ -> case apparent env.defs value.ty of
+      TUnknown -> case if at == first expr then path expr else Nothing of
+        Just name -> bad 18046 ("'" <> name <> "' is of type 'unknown'.")
+        Nothing -> bad 2571 "Object is of type 'unknown'."
+      TNull | Literal pos _ TNull <- expr, pos == at -> bad 18050 "The value 'null' cannot be used here."
+      TUndefined | Literal pos _ TUndefined <- expr, pos == at -> bad 18050 "The value 'undefined' cannot be used here."
+      TNull -> checked unit
+      TUndefined -> checked unit
+      TUnion _ -> checked unit
+      _ -> value
+
+binary :: Context -> Int -> Int -> String -> Expr -> Typed -> Expr -> Typed -> Typed
+binary env = binaryWith env Nothing
+
+compound :: Context -> Type -> Int -> Int -> String -> Expr -> Typed -> Expr -> Typed -> Typed
+compound env target = binaryWith env (Just target)
+
+binaryWith :: Context -> Maybe Type -> Int -> Int -> String -> Expr -> Typed -> Expr -> Typed -> Typed
+binaryWith env target start rightAt raw a left b right =
+  let op = if isJust target then CU.dropRight 1 raw else raw
+      concatenates = case op of
+        "+" -> assignable env.defs left.ty TString || assignable env.defs right.ty TString
+        _ -> false
+      needsValue = case op of
+        "+" -> not concatenates
+        _ -> A.elem op ["-", "*", "**", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "<", ">", "<=", ">="]
+      operand at expr value
+        | op == "in" || needsValue = numeric env at expr value
         | otherwise = value
-      x = operand a left
-      y = operand b right
-      result = Ops.binary env.defs start op a x.ty b y.ty
-  in result { errors = x.errors <> y.errors <> result.errors }
+      x = operand start a left
+      y = operand rightAt b right
+      result = Ops.binary env.defs start rightAt raw a x.ty b y.ty
+      -- A failed arithmetic operation only produced a recovery type.
+      -- Only a successful operation needs a separate assignment check.
+      errors = case target of
+        Just dest | A.null result.errors -> mismatch env.defs Assignment (first a) result.ty dest
+        _ -> []
+  in result { errors = x.errors <> y.errors <> result.errors <> errors }
 
 discarded :: Expr -> Array Diagnostic -> Array Diagnostic
 discarded (Chain _ _ (Call _ _ _ _)) errors =

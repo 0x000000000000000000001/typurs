@@ -1,0 +1,21 @@
+interface Pair<T,U> { one: T; two: U }
+type Test = Pair<'a', Test['one']>;
+type Nested = Pair<'a', [Nested['one']]>;
+type A = [1,A[0]];
+type B = [1,B[0]][];
+type C = [1,C[number][0]][];
+type D = [[1,D[0][0]]];
+type E = [E, E];
+type F = [1, { a: F[0] }];
+type G = [1, G['length']];
+type H = Pair<'a', H>;
+type I = Pair<'a', I['two']>;
+type J = Pair<'a', J['one'][]>;
+type K = Pair<'a', { a: K['one'] }>;
+type L = [1,L[0][]];
+type M = [M[0]];
+type N = N[0][];
+type O = Array<O[0]>;
+type P = ReadonlyArray<P[number]>;
+type R = [keyof R];
+type S = { field: S['field'] };

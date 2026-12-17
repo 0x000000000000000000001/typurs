@@ -2,7 +2,7 @@ module Typurs.Declarations (declarations, declarationsFor) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (foldl)
+import Data.Foldable (any, foldl, foldr)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
@@ -10,27 +10,37 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
-import Typurs.Checker (Binding)
+import Typurs.Literal as Literal
+import Typurs.ExportNames as Exposed
+import Typurs.Checker (Binding, defaultName)
+import Typurs.Check.Types as Types
+import Typurs.Check.Expando as Expando
+import Typurs.Parser.Names as ParserNames
 import Typurs.Check.Web as Web
+import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Defaults as Defaults
 import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Library as Library
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypedArrays as TypedArrays
-import Typurs.Check.Types (enumName, fieldNamed, inferred, inferences, isClassKey, isCall, substitute)
+import Typurs.Check.Types (Definition(..), enumName, fieldNamed, inferred, inferences, instantiate, isClassKey, isCall, sameType, substitute, indexAccepts, isNamed, union)
+import Typurs.DeclarationNames as Names
 import Typurs.Exports (clauseText)
-import Typurs.Parser.Cursor (Cursor, Dependency, Namespace(..), Span, history)
+import Typurs.Parser.Cursor (Cursor, Dependency, Namespace(..), Span, history, staticDependency)
 import Typurs.Scanner as S
-import Typurs.Parser.Modules (resolutionMode)
+import Typurs.Parser.Modules (hasAttributes, modulePath, specifierText, typePhase)
 import Typurs.Pattern as Pattern
-import Typurs.Syntax (FieldKind(..), TypeParam, ClassDecl, ClassMember, Param, Stmt(..), Type(..))
+import Typurs.Syntax (Expr(..), Field, FieldKind(..), TypeArg, TypeParam, ClassDecl, ClassMember, Param, Stmt(..), Type(..))
 
 type Result = { text :: String, error :: String }
 
 -- Track referenced names while printing. This retains private types needed
 -- by public signatures without leaking unrelated implementation details.
 type Piece = { text :: String, refs :: Array String, error :: String }
-type Item = { name :: String, piece :: Piece }
+type Item = { name :: String, assignment :: Boolean, meaning :: Exposed.Meaning, piece :: Piece }
+
+isExported :: Exposed.Table -> Item -> Boolean
+isExported table item = Exposed.allows table item.name item.meaning
 
 plain :: String -> Piece
 plain text = { text, refs: [], error: "" }
@@ -51,12 +61,12 @@ combine delimiter parts =
          Just p -> p.error
      }
 
-parameters :: Array String -> Array TypeParam -> Piece
-parameters outer ps =
+parameters :: Names.Context -> Array String -> Array TypeParam -> Piece
+parameters context outer ps =
   let bound = map _.name ps <> outer
       clause prefix t = case t of
         TInfer -> plain ""
-        _ -> wrap prefix "" (typeText bound t)
+        _ -> wrap prefix "" (typeText context bound t)
       emitParam p = combine ""
         [ plain (if p.modifier == "" then p.name else p.modifier <> " " <> p.name), clause " extends " p.constraint, clause " = " p.defaultType ]
   in if A.null ps then plain "" else wrap "<" ">" (combine ", " (map emitParam ps))
@@ -79,24 +89,165 @@ property name =
   let scanned = S.scan name
   in if S.count scanned == 1 && S.kind scanned 0 == "identifier" && S.lexeme scanned 0 == name
         && CU.take 1 name /= "#" then plain name
-     else if CU.contains (Pattern "\\") name then reject "escaped inferred property name"
-     else plain (show name)
+     else plain (Literal.synthesized name)
 
-signature :: Array String -> Array TypeParam -> Array Param -> Piece
-signature bound names params =
-  let param p = wrap ((if p.rest then "..." else "") <> p.name <> optional p.optional <> ": ") "" (typeText (map _.name names <> bound) p.ty)
-  in combine "" [parameters bound names, wrap "(" ")" (combine ", " (map param params))]
+signature :: Names.Context -> Array String -> Array TypeParam -> Array Param -> Piece
+signature context bound names params =
+  let param p = wrap ((if p.rest then "..." else "") <> p.name <> optional p.optional <> ": ") "" (typeText context (map _.name names <> bound) p.ty)
+  in combine "" [parameters context bound names, wrap "(" ")" (combine ", " (map param params))]
 
-typeText :: Array String -> Type -> Piece
-typeText bound ty =
-  let render = typeText bound
+-- Multiple computed keys can denote the same property. Emit one index
+-- per domain and include each value observable through that index,
+-- including the values of compatible statically named properties.
+indexFields :: Array Field -> Array Field
+indexFields fields
+  | not (A.any indexDomain fields) = fields
+  | otherwise =
+      let grouped = A.partition indexDomain fields
+          same a b = case a.kind, b.kind of
+            IndexKey _ k, IndexKey _ k' -> sameType k k'
+            _, _ -> false
+          merge f = case f.kind of
+            IndexKey _ k ->
+              let covered other = case other.kind of
+                    IndexKey _ key -> indexAccepts k key
+                    ComputedKey _ key -> indexAccepts k key
+                    _ | other.numeric -> indexAccepts k TNumber
+                    _ | isNamed other -> indexAccepts k (TLiteral (show other.name) TString)
+                    _ -> false
+                  values = map _.ty (A.filter covered fields)
+              in f { ty = union values }
+            _ -> f
+      in map merge (A.nubByEq same grouped.yes) <> grouped.no
+
+indexDomain :: Field -> Boolean
+indexDomain f = f.name == "" && case f.kind of
+  IndexKey _ TString -> true
+  IndexKey _ TNumber -> true
+  IndexKey _ TSymbol -> true
+  _ -> false
+
+-- A mapped or distributive alias needs its own parameter binder. Copy
+-- that structural definition into the consuming module under a private
+-- spelling instead of substituting a union or indexed access into it.
+-- Nominal types, hidden values and unsupported shapes remain errors.
+privateAlias :: Names.Context -> String -> Maybe { label :: String, params :: Array TypeParam, body :: Type }
+privateAlias context name =
+  let allowed (TMapped _) = true
+      allowed (TConditional _ _ _ _ _) = true
+      allowed (TNamed _ base _) = A.elem base ["Record", "Pick", "Omit", "Exclude", "Extract", "Partial", "Required", "Readonly"]
+      allowed _ = false
+  in case Map.lookup name context.shared of
+    Just (AliasBody params body _ _ false) | allowed body -> do
+      -- The module's own edge order and the declaration's source
+      -- order are independent of root order and worker scheduling.
+      let locate edge = A.findIndex (\b -> b.name == name) edge.surface.definitions
+      owner <- A.findIndex (\edge -> locate edge /= Nothing) context.edges
+      edge <- A.index context.edges owner
+      index <- locate edge
+      let label = "__typurs_" <> show owner <> "_" <> show index
+          imported source = A.any (\spec -> spec.local == label) source.dep.names
+      if Set.member label context.shadowed || Map.member label context.shared || A.any imported context.edges then Nothing
+      else Just { label, params, body }
+    _ -> Nothing
+
+-- Replacing a naked type parameter by an expression such as keyof O
+-- suppresses distribution. Introduce a fresh inferred parameter, then
+-- constrain it to the original input so that an indexed read stays legal.
+-- Recursive references continue to use a named private helper.
+inlineConditional :: Names.Context -> Array String -> String ->
+  { label :: String, params :: Array TypeParam, body :: Type } -> Array TypeArg -> Maybe Type
+inlineConditional context bound name entry args = case entry.body of
+  TConditional _ (TNamed _ key []) test yes no
+    | not (A.elem name bound), A.length entry.params == A.length args
+    , Just i <- A.findIndex (\p -> p.name == key) entry.params
+    , Just arg <- A.index args i ->
+      let original = Types.render entry.body
+          used = original <> joinWith " " (map (Types.render <<< _.ty) args)
+          -- A naked parameter already distributes. Reuse it directly
+          -- when that substitution would not capture an inferred name.
+          naked = case arg.ty of
+            TNamed _ n [] | A.elem n bound -> Just n
+            _ -> Nothing
+          captures = map _.name (inferences test)
+          collision p a = (p.name /= key || naked /= Nothing)
+            && A.any (\n -> CU.contains (Pattern n) (Types.render a.ty)) captures
+          fresh n =
+            let id = if n == 0 then "T" else "T_" <> show n
+            in if A.elem id bound || Set.member id context.shadowed || CU.contains (Pattern id) used
+                 then fresh (n + 1) else id
+          variable = case naked of
+            Just n -> n
+            Nothing -> fresh 0
+          ref = TNamed (-1) variable []
+          table = Map.insert key ref (instantiate entry.params (map _.ty args))
+          -- Substitute in the branches without rebinding the checked name.
+          substituted = substitute table (TConditional "" TInfer test yes no)
+      in case substituted of
+        _ | CU.contains (Pattern name) original || A.any identity (A.zipWith collision entry.params args) -> Nothing
+        TConditional _ _ condition positive negative ->
+          let body = TConditional "" ref condition positive negative
+              guard = TConditional "" ref arg.ty body TNever
+          in Just (case naked of
+            Just _ -> body
+            Nothing -> TConditional "" arg.ty (TInference (-1) variable TInfer) guard TNever)
+        _ -> Nothing
+  _ -> Nothing
+
+-- An indexed access such as A[number] must stay conditional when it
+-- instantiates a homomorphic map. Bind the input with infer so the alias
+-- can keep referring to private types and to itself.
+mappedProjection :: Names.Context -> Array String -> String ->
+  { label :: String, params :: Array TypeParam, body :: Type } -> Array TypeArg -> Maybe Type
+mappedProjection context bound name entry args = case entry.params, args, entry.body of
+  [p], [arg], TMapped m
+    | TIndexed _ _ _ <- arg.ty
+    , TKeyOf (TNamed _ source []) <- m.keys, source == p.name
+    , not (A.elem name bound) ->
+      let constraint = substitute (Map.singleton p.name arg.ty) p.constraint
+          -- A self-referential constraint now mentions the outer argument.
+          -- Its names must remain visible in the scope of the infer binder.
+          used = if inferred constraint then [] else (typeText context hidden constraint).refs
+          fresh n | A.elem n bound || A.elem n used = fresh (n <> "_")
+                  | otherwise = n
+          input = fresh (entry.label <> "_input")
+          capture = TInference p.at input constraint
+          result = TNamed (-1) name [arg { ty = TNamed p.at input [] }]
+          -- A constraint from the defining module must not refer to a
+          -- same-named parameter in the consuming signature.
+          hidden = A.cons name (A.filter (\n -> CU.take 1 n == "#") bound)
+          collision n = A.elem n bound
+      in if not (inferred p.constraint) && A.any collision (typeText context (A.cons p.name hidden) p.constraint).refs
+            then Nothing
+            else Just (TConditional "" arg.ty capture result TNever)
+  _, _, _ -> Nothing
+
+typeText :: Names.Context -> Array String -> Type -> Piece
+typeText context bound ty =
+  let render = typeText context bound
+      external query name =
+        let visible = if CU.take 1 name /= "#" then name
+                      else fromMaybe name (Names.resolve context bound query name)
+        in reference bound visible visible
+      queryName name path =
+        let base = external true name
+        in case path of
+          [] | base.error /= "", Just value <- Names.expand context true name -> render value
+          _ -> wrap "typeof " (joinWith "" (map ("." <> _) path)) base
       member prefix names ps result = combine ""
-        [ prefix, signature bound names ps, plain ": ", typeText (map _.name ps <> map _.name names <> bound) result, plain ";" ]
+        [ prefix, signature context bound names ps, plain ": ", typeText context (map _.name ps <> map _.name names <> bound) result, plain ";" ]
       keyName f
         | not f.numeric = property f.name
         | CU.take 1 f.name == "-" = plain ("[" <> f.name <> "]")
         | otherwise = plain f.name
       field f = case f.kind, f.ty of
+        AccessorKey a, _ ->
+          let key = if inferred a.key then keyName f else
+                let root = fromMaybe f.name (A.head (split (Pattern ".") f.name))
+                in wrap "[" "]" (reference bound root f.name)
+          in if a.getter && not (sameType f.ty a.write) then combine ""
+               [plain "get ", key, plain "(): ", render f.ty, plain "; set ", key, plain "(value: ", render a.write, plain ");"]
+             else combine "" [key, plain (optional f.optional <> ": "), render f.ty, plain ";"]
         ComputedMethod (TQuery _ root path), TFunction names ps result ->
           member (wrap "[" ("]" <> optional f.optional) (reference bound root (joinWith "." (A.cons root path)))) names ps result
         ComputedKey ro (TQuery _ root path), _ -> combine ""
@@ -108,17 +259,22 @@ typeText bound ty =
                          plain ("]" <> optional f.optional <> ": "), render f.ty, plain ";"]
         CallKey, TFunction names ps result -> member (plain "") names ps result
         ConstructKey, TFunction names ps result -> member (plain "new ") names ps result
+        ClassKey, TFunction names ps result -> member (plain "new ") names ps result
+        ClassProperty _ access _, _ | access /= "public" -> reject "a class expression has a private or protected property"
+        ClassProperty _ _ info, _ | info.readonly -> combine ""
+          [ plain "readonly ", keyName f, plain (optional f.optional <> ": "), render f.ty, plain ";" ]
         MethodKey, TFunction names ps result -> member (wrap "" (optional f.optional) (keyName f)) names ps result
         ReadonlyKey, _ -> combine ""
           [ plain "readonly ", keyName f, plain (optional f.optional <> ": "), render f.ty, plain ";" ]
         IndexKey ro key, _ -> combine ""
-          [ plain ((if ro then "readonly [" else "[") <> f.name <> ": "), render key, plain "]: ", render f.ty, plain ";" ]
+          [ plain ((if ro then "readonly [" else "[") <> (if f.name == "" then "x" else f.name) <> ": "), render key, plain "]: ", render f.ty, plain ";" ]
         _, _ -> combine ""
           [ keyName f, plain (optional f.optional <> ": "), render f.ty, plain ";" ]
   in case ty of
     TInfer -> reject "a required type could not be inferred"
     TAny -> plain "any"
     TUnknown -> plain "unknown"
+    TNonNullUnknown -> plain "{}"
     TNever -> plain "never"
     TVoid -> plain "void"
     TString -> plain "string"
@@ -133,22 +289,32 @@ typeText bound ty =
     TLiteral literal _ -> plain literal
     TEnumMember owner key _ _ ->
       let prop = property key
-      in if prop.text == key then reference bound owner (owner <> "." <> key)
-         else combine "" [reference bound owner ("(typeof " <> owner <> ")["), prop, plain "]"]
+      in if prop.text == key then wrap "" ("." <> key) (external false owner)
+         else combine "" [wrap "(" ")[" (queryName owner []), prop, plain "]"]
     TNamed _ name args ->
-      let base = reference bound name name
-      in if A.null args then base
-         else combine "" [base, wrap "<" ">" (combine ", " (map (render <<< _.ty) args))]
+      let base = external false name
+          apply target = if A.null args then target else
+            combine "" [target, wrap "<" ">" (combine ", " (map (render <<< _.ty) args))]
+      in case args of
+        [] | base.error /= "", Just value <- Names.expand context false name -> render value
+        _ | base.error /= "", Just entry <- privateAlias context name, not (A.elem entry.label bound) ->
+          let expansion = case entry.body of
+                TMapped _ -> mappedProjection context bound name entry args
+                _ -> inlineConditional context bound name entry args
+          in case expansion of
+            Just expanded -> typeText context (A.cons name bound) expanded
+            Nothing -> apply { text: entry.label, refs: [name], error: "" }
+        _ -> apply base
     TInstantiation v args -> combine "" [render v, wrap "<" ">" (combine ", " (map (render <<< _.ty) args))]
-    TQuery _ root path -> reference bound root ("typeof " <> joinWith "." (A.cons root path))
+    TQuery _ root path -> queryName root path
     TConditional _ t constraint yes no ->
       let names = map _.name (inferences constraint)
       in wrap "(" ")" (combine "" [render t, plain " extends ", render constraint, plain " ? ",
-           typeText (names <> bound) yes, plain " : ", render no])
+           typeText context (names <> bound) yes, plain " : ", render no])
     TInference _ name TInfer -> plain ("infer " <> name)
     TInference _ name constraint -> wrap ("infer " <> name <> " extends ") "" (render constraint)
     TMapped m ->
-      let inner = typeText (A.cons m.name bound)
+      let inner = typeText context (A.cons m.name bound)
           ro = if m.readonly == "" then "" else m.readonly <> " "
           rename = case m.rename of
             TInfer -> plain ""
@@ -159,72 +325,97 @@ typeText bound ty =
       let subject = (if assertion then "asserts " else "") <> name
       in case target of
         TInfer -> plain subject
-        _ -> wrap (subject <> " is ") "" (typeText (A.cons "this" bound) target)
+        _ -> wrap (subject <> " is ") "" (typeText context (A.cons "this" bound) target)
     TKeyOf base -> wrap "keyof " "" (render base)
     TIndexed _ base key -> combine "" [wrap "(" ")" (render base), wrap "[" "]" (render key)]
     TSlot _ name opt spread t ->
       let label = if name == "" then "" else name <> optional opt <> ": "
       in wrap ((if spread then "..." else "") <> label) (if name == "" then optional opt else "") (render t)
-    TTuple ro xs -> wrap (if ro then "readonly [" else "[") "]" (combine ", " (map render xs))
+    TTupleOverflow -> reject "tuple type too large to represent"
+    TTuple { readonly: ro } xs -> wrap (if ro then "readonly [" else "[") "]" (combine ", " (map render xs))
     TReadonlyArray t -> wrap "ReadonlyArray<" ">" (render t)
     TArray element -> wrap "(" ")[]" (render element)
     TUnion [] -> plain "never"
     TUnion ts -> wrap "(" ")" (combine " | " (map render ts))
     TIntersection [] -> reject "empty intersection"
     TIntersection ts -> wrap "(" ")" (combine " & " (map render ts))
+    TObject [{ kind: ConstructorTypeKey abstract, ty: TFunction names ps result }] ->
+      wrap (if abstract then "(abstract new " else "(new ") ")" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
     TObject fs -> case map _.ty (A.find isClassKey fs), enumName fs of
-      Just (TFunction _ _ (TNamed _ name _)), _ -> reference bound name ("typeof " <> name)
+      Just (TFunction _ _ (TNamed _ name _)), _ -> queryName name []
+      Just (TFunction _ _ (TObject _)), _ | Just {kind: ClassKey} <- A.find isClassKey fs ->
+        wrap "{ " " }" (combine " " (map field (indexFields fs)))
       Just _, _ -> reject "a constructor signature has no named class"
-      _, Just name -> reference bound name ("typeof " <> name)
-      _, _ -> wrap "{ " " }" (combine " " (map field fs))
+      _, Just name -> queryName name []
+      _, _ -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
     TFunction names ps ret -> wrap "(" ")" (combine " => "
-      [signature bound names ps, typeText (map _.name ps <> map _.name names <> bound) ret])
+      [signature context bound names ps, typeText context (map _.name ps <> map _.name names <> bound) ret])
 
-functionText :: String -> Type -> Piece
-functionText name ty = case ty of
+functionText :: Names.Context -> String -> Type -> Piece
+functionText context name ty = case ty of
   TFunction names ps ret ->
-    wrap ("declare function " <> name) ";" (combine ": " [signature [] names ps, typeText (map _.name ps <> map _.name names) ret])
-  TObject fields | Just call <- A.find isCall fields -> functionText name call.ty
+    wrap (if name == "default" then "default function " else "declare function " <> name) ";" (combine ": " [signature context [] names ps, typeText context (map _.name ps <> map _.name names) ret])
+  TObject fields | Just call <- A.find isCall fields -> functionText context name call.ty
   _ -> reject "missing function signature"
 
-enumText :: String -> Type -> Piece
-enumText name ty = case ty of
+enumText :: Boolean -> String -> Type -> Piece
+enumText constant name ty = case ty of
   TUnion members ->
     let field = case _ of
           TEnumMember _ key raw _ -> wrap "" (" = " <> raw) (property key)
           _ -> reject "invalid enum member"
-    in wrap ("declare enum " <> name <> " { ") " }" (combine ", " (map field members))
+    in wrap ("declare " <> (if constant then "const " else "") <> "enum " <> name <> " { ") " }" (combine ", " (map field members))
   _ -> reject "invalid enum declaration"
 
-classText :: S.Stream -> Map.Map String Type -> Map.Map String Type -> ClassDecl -> Piece
-classText s instances values c =
-  let header = wrap ((if c.abstract then "declare abstract class " else "declare class ") <> c.name) "" (parameters [] c.params)
-      bound = map _.name c.params
+classText :: Names.Context -> S.Stream -> Map.Map String Type -> Map.Map String Type -> ClassDecl -> Piece
+classText context s instances values c =
+  let kind = if c.abstract then "abstract class" else "class"
+      prefix = if c.name == "default" then "default " <> kind else "declare " <> kind <> " " <> c.name
+      header = wrap prefix "" (parameters context [] c.params)
+      bound = A.cons "this" (map _.name c.params)
       parent = case c.parent of
         TInfer -> plain ""
-        base -> wrap " extends " "" (typeText bound base)
+        base -> wrap " extends " "" (typeText context bound base)
       contracts = if A.null c.implements then plain ""
-                  else wrap " implements " "" (combine ", " (map (typeText bound) c.implements))
+                  else wrap " implements " "" (combine ", " (map (typeText context bound) c.implements))
       -- The checker exposes instance members on the type binding and
       -- static members on the constructor binding. Keep declaration order.
       lookupField m fields = if inferred m.computed then fieldNamed m.name fields
                              else A.find (\f -> f.at == m.at) fields
-      checked m | not (inferred m.indexKey) = m
+      checked m | not (inferred m.indexKey) || Shape.signatureOnly m = m
+      checked m | Shape.isConstructor m = case Map.lookup c.name values >>= Shape.constructSignature of
+        Just (TFunction _ ps _) -> m { ty = TFunction [] ps TInfer }
+        _ -> m
       checked m =
         case Map.lookup c.name (if m.isStatic then values else instances) of
           Just (TObject fields) -> case lookupField m fields of
             Just f | m.accessor == "get" -> m { ty = TFunction [] [] f.ty }
-            Just _ | m.accessor == "set" -> m
-            Just f -> m { ty = f.ty }
+            Just f | m.accessor == "set" -> case m.ty of
+              TFunction names [p] result | inferred p.ty -> m { ty = TFunction names [p { ty = f.ty }] result }
+              _ -> m
+            Just f -> m { ty = signatureType m f.ty }
             Nothing -> m
           _ -> m
-      parts = A.partition (\m -> m.access == "private-id") c.members
+      -- A public method may return the receiver, whose concrete class
+      -- name is unavailable to a consumer of an anonymous export.
+      signatureType m ty = case m.ty, ty of
+        TFunction _ _ (TNamed _ "this" []), TFunction names ps _ | not m.isStatic ->
+          TFunction names ps (TNamed m.at "this" [])
+        TFunction _ _ TInfer, TFunction names ps result
+          | not m.isStatic, sameType result (Shape.reference c)
+          , Arrow _ _ _ _ _ statements <- m.value
+          , Just (Return _ (Identifier _ "this")) <- A.last statements ->
+              TFunction names ps (TNamed m.at "this" [])
+        _, _ -> ty
+      visible = A.partition (\m -> m.parameter >= 0) (Shape.surfaceMembers c)
+      parts = A.partition (\m -> m.access == "private-id") (visible.yes <> visible.no)
       brand = if A.null parts.yes then [] else [plain "    #private;"]
-      body = combine "\n" (brand <> map (classMember s bound <<< checked) parts.no)
-  in combine "" [header, parent, contracts, wrap " {\n" "\n}" body]
+      body = combine "\n" (brand <> map (classMember context s bound <<< checked) parts.no)
+  in if c.name == "default" && A.elem "default" body.refs then reject "an anonymous class has no local name"
+     else combine "" [header, parent, contracts, wrap " {\n" "\n}" body]
 
-classMember :: S.Stream -> Array String -> ClassMember -> Piece
-classMember s bound m =
+classMember :: Names.Context -> S.Stream -> Array String -> ClassMember -> Piece
+classMember context s bound m =
   let visibility = if m.access == "public" then "" else m.access <> " "
       modifier = if m.accessor /= "" then m.accessor <> " " else if m.readonly then "readonly " else ""
       common = "    " <> visibility <> (if m.isStatic then "static " else "") <> (if m.abstract then "abstract " else "")
@@ -235,53 +426,82 @@ classMember s bound m =
       prefix = wrap (common <> modifier) (optional m.optional) key
   in case m.ty of
     _ | not (inferred m.indexKey) ->
-      combine "" [plain (common <> modifier <> "[" <> m.name <> ": "), typeText bound m.indexKey, plain "]: ", typeText bound m.ty, plain ";"]
+      combine "" [plain (common <> modifier <> "[" <> m.name <> ": "), typeText context bound m.indexKey, plain "]: ", typeText context bound m.ty, plain ";"]
     _ | m.access == "private" && m.name /= "constructor" -> wrap common ";" key
     TFunction names ps ret | m.method ->
-      let args = signature bound names ps
+      let args = signature context bound names ps
           result = if m.accessor == "set" || m.name == "constructor" && not m.isStatic then args
-                   else combine ": " [args, typeText (map _.name names <> bound) ret]
+                   else combine ": " [args, typeText context (map _.name names <> bound) ret]
       in combine "" [prefix, wrap "" ";" result]
-    _ -> combine "" [prefix, wrap ": " ";" (typeText bound m.ty)]
+    _ -> combine "" [prefix, wrap ": " ";" (typeText context bound m.ty)]
 
 -- Whole erased aliases preserve the source spelling of readonly/optional
 -- properties, method signatures and heritage clauses. The AST supplies edges.
-aliasText :: S.Stream -> Map.Map Int Span -> Int -> Array TypeParam -> Type -> Piece
-aliasText s spans at params ty =
+aliasText :: Names.Context -> S.Stream -> Map.Map Int Span -> Int -> Array TypeParam -> Type -> Piece
+aliasText context s spans at params ty =
   let start = if S.lexeme s (at - 2) == "declare" then at - 2 else at - 1
       lo = case S.lexeme s (start - 1) of
         "export" -> start - 1
         "default" -> start - 2
         _ -> start
-      rendered = combine "" [parameters [] params, typeText (map _.name params) ty]
+      bound = if S.lexeme s (at - 1) == "interface" then A.cons "this" (map _.name params) else map _.name params
+      rendered = combine "" [parameters context [] params, typeText context bound ty]
   in case Map.lookup (S.start s lo) spans of
     Just span -> rendered { text = S.slice s (S.start s (at - 1)) span.hi }
     Nothing -> reject "missing type declaration source range"
 
-describe :: S.Stream -> Map.Map Int Span -> Map.Map String Type -> Map.Map String Type -> Stmt -> Maybe Item
-describe s spans instances types stmt =
+describe :: Names.Context -> S.Stream -> Map.Map Int Span -> Map.Map String Type -> Map.Map String Type -> Stmt -> Maybe Item
+describe context s spans instances types stmt =
   let inferred name = fromMaybe TInfer (Map.lookup name types)
-      item name piece = Just {name, piece}
+      meaning = case stmt of
+        Alias at _ _ _ _ | S.lexeme s (at - 1) /= "enum" -> Exposed.TypeName
+        Function _ _ _ _ _ _ _ -> Exposed.ValueName
+        Var _ _ _ _ _ -> Exposed.ValueName
+        _ -> Exposed.Both
+      item name piece = Just {name, meaning, piece, assignment: false}
   in case stmt of
-    Alias at name params ty _ ->
-      item name (if S.lexeme s (at - 1) == "enum" then enumText name ty else aliasText s spans at params ty)
-    Class cls -> item cls.name (classText s instances types cls)
+    ImportAlias a -> item a.name (reference [] a.root ("import " <> a.name <> " = " <> a.target <> ";"))
+    Alias at name params { ty } _ ->
+      item name (if S.lexeme s (at - 1) == "enum" then enumText (S.lexeme s (at - 2) == "const") name ty else aliasText context s spans at params ty)
+    Class cls -> item cls.name (classText context s instances types cls)
     Function _ name names ps result _ _ ->
       let ty = case result of
             TInfer -> inferred name
             _ | A.any Defaults.defaulted ps -> inferred name
             _ -> TFunction names ps result
-      in item name (functionText name ty)
+      in item name (functionText context name ty)
+    -- A default assignment can denote a type, a value, a namespace
+    -- or a combination of the three. Keep the qualified symbol and
+    -- retain its declaring namespace through the dependency graph.
+    Var at _ "default" _ term@(Member _ _ _)
+      | Just path <- defaultName at term, Map.member "default" instances || Map.member "@namespace#default" instances ->
+        let piece = reference [] path ("export default " <> path <> ";")
+        in Just { name: "default", meaning, piece, assignment: true }
     Var at storage name annotation _ ->
       let word = if CU.take 7 storage == "ambient" then S.lexeme s (at - 1) else storage
           ty = case annotation of
             TInfer -> inferred name
             _ -> annotation
       in case word of
+        _ | name == "default", TFunction _ _ _ <- ty -> item name (functionText context name ty)
+        _ | name == "default" || name == "=" ->
+          let fresh candidate = if Map.member candidate types || Map.member candidate instances then fresh (candidate <> "_1") else candidate
+              local = fresh "_default"
+              piece = wrap ("declare const " <> local <> ": ") (";\nexport " <> name <> " " <> local <> ";") (typeText context [] ty)
+          in Just { name, meaning, piece, assignment: true }
         "enum" -> Nothing
-        "function" -> item name (functionText name ty)
-        _ -> item name (wrap ("declare " <> word <> " " <> name <> ": ") ";" (typeText [] ty))
+        "const-enum" -> Nothing
+        "function" -> item name (functionText context name ty)
+        _ -> item name (wrap ("declare " <> word <> " " <> name <> ": ") ";" (typeText context [] ty))
     _ -> Nothing
+
+-- A public name is not a request for all private declarations of the
+-- same spelling. Start reachability at public signatures and at symbols
+-- named by export clauses, which can retain both sides of a declaration.
+dependencies :: Exposed.Table -> Array Item -> List String -> Set.Set String
+dependencies table items aliases =
+  let add roots item = if isExported table item then foldl (flip Cons) roots item.piece.refs else roots
+  in reachable items (foldl add aliases items)
 
 -- Build the closure with a worklist, so recursive and mutually recursive
 -- declarations are retained once, in source order. Merge interface edges.
@@ -296,15 +516,16 @@ reachable items roots = loop Set.empty roots
         let deps = fromMaybe [] (Map.lookup n graph)
         in loop (Set.insert n seen) (foldl (flip Cons) rest deps)
 
-importText :: S.Stream -> Set.Set String -> Dependency -> Maybe String
-importText s needed dep =
+importText :: S.Stream -> Set.Set Int -> Set.Set String -> Dependency -> Maybe String
+importText s augmenting needed dep =
   let names = A.filter (\n -> Set.member n.local needed) dep.names
-      attributed = resolutionMode s dep.at /= ""
-      spec n = (if n.typeOnly && not attributed then "type " else "") <> n.source <>
-        (if n.source == n.local then "" else " as " <> n.local)
-      path = if attributed then S.slice s (S.start s dep.at) (S.end s dep.last) else S.lexeme s dep.at <> ";"
+      typeClause = hasAttributes s dep.at dep.last && typePhase s (dep.first + 1)
+      spec n = (if n.typeOnly && not typeClause then "type " else "") <> specifierText s n
+      path = modulePath s dep.at dep.last <> ";"
   in if dep.forward then Nothing
-     else if dep.bare then Just ("import " <> path)
+     -- A reference to an augmenting module must remain reachable even
+     -- when every binding was used exclusively by the implementation.
+     else if dep.bare || A.null names && Set.member dep.at augmenting then Just ("import " <> path)
      else if A.null names then Nothing
      else if S.lexeme s (dep.at - 1) == "(" then Just (S.slice s (S.start s dep.first) (S.end s dep.last))
      else case A.find (\n -> n.source == "*") names of
@@ -314,7 +535,14 @@ importText s needed dep =
                Just d -> d.local <> ", "
                _ -> ""
          in Just ("import " <> prefix <> defaultName <> "* as " <> item.local <> " from " <> path)
-       Nothing -> Just ((if attributed then "import type { " else "import { ") <> joinWith ", " (map spec names) <> " } from " <> path)
+       Nothing | [item] <- names, item.defaultImport ->
+         Just ((if item.typeOnly then "import type " else "import ") <> item.local <> " from " <> path)
+       Nothing ->
+         let defaultName = case A.find _.defaultImport names of
+               Just item -> item.local <> ", "
+               Nothing -> ""
+             rest = A.filter (not <<< _.defaultImport) names
+         in Just ((if typeClause then "import type " else "import ") <> defaultName <> "{ " <> joinWith ", " (map spec rest) <> " } from " <> path)
 
 hasModuleMarker :: S.Stream -> Int -> Boolean
 hasModuleMarker s i
@@ -323,97 +551,242 @@ hasModuleMarker s i
   | otherwise = hasModuleMarker s (i + 1)
 
 declarations :: S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
-declarations = declarationsFor false Map.empty
+declarations = declarationsFor Names.empty Set.empty false [] [] Map.empty
 
 -- The checker qualifies namespace-local aliases when they escape their
 -- block. A public type has a spellable name in the surrounding module.
-describeBlock :: S.Stream -> Map.Map Int Span -> Array Binding -> Array Stmt -> Array Item
-describeBlock s spans bindings body =
+describeBlock :: Names.Context -> Set.Set String -> S.Stream -> Map.Map Int Span -> Map.Map Int (Array Binding) ->
+  Array Binding -> Array Stmt -> Array Item
+describeBlock context imported s spans snapshots bindings body =
   let restore table b = case b.ty of
         TNamed _ hidden [] | b.typeOnly && CU.take 10 hidden == "#namespace" && CU.take 1 b.name /= "#" ->
           Map.insert hidden (TNamed (-1) b.name []) table
         _ -> table
       names = foldl restore Map.empty bindings
-      collect only m b = if b.typeOnly == only then Map.insert b.name (substitute names b.ty) m else m
+      -- A private enum in an emitted namespace is named locally. Using
+      -- its qualified name here would lose the dependency on the local
+      -- declaration and might resolve to a public enum in another block.
+      enumNames table = case _ of
+        Alias _ name _ { ty: TUnion members } _
+          | Just (TEnumMember owner _ _ _) <- A.head members, owner /= name ->
+            Map.insert owner name table
+        _ -> table
+      enums = foldl enumNames Map.empty body
+      localEnum ty = case ty of
+        TEnumMember owner key raw base | Just name <- Map.lookup owner enums ->
+          TEnumMember name key raw base
+        TNamed pos owner [] | Just name <- Map.lookup owner enums -> TNamed pos name []
+        TObject fields | Just owner <- enumName fields, Map.member owner enums ->
+          TObject (map (\f -> f { ty = localEnum f.ty }) fields)
+        _ -> ty
+      collect only m b = if b.typeOnly == only then Map.insert b.name (localEnum (substitute names b.ty)) m else m
       types = foldl (collect false) Map.empty bindings
       instances = foldl (collect true) Map.empty bindings
-      one = describe s spans instances types
+      one = describe context s spans instances types
+      signatures = Set.fromFoldable (A.mapMaybe (case _ of
+        Function _ name _ _ _ spec _ | spec.overload -> Just name
+        _ -> Nothing) body)
+      importedPath :: Expr -> Maybe { pos :: Int, name :: String, path :: Array String }
+      importedPath = case _ of
+        Identifier pos name | Set.member name imported -> Just { pos, name, path: [] }
+        Member _ owner key -> map (\v -> v { path = A.snoc v.path key }) (importedPath owner)
+        _ -> Nothing
+      aliasable = case _ of
+        TFunction _ _ _ -> true
+        TQuery _ _ _ -> true
+        _ -> false
+      -- A declaration cannot put a call in an extends clause. Give the
+      -- evaluated constructor a private name, retaining the expression's
+      -- referenced types through the ordinary dependency graph.
+      fresh name
+        | Set.member name imported || Map.member name types || Map.member name instances = fresh (name <> "_1")
+        | otherwise = name
       all = case _ of
+        Class cls | Just _ <- cls.baseExpression, TNamed pos _ args <- cls.parent
+                  , Just [base] <- Map.lookup cls.at snapshots ->
+          let name = fresh ((if cls.name == "default" then "_default" else cls.name) <> "_base")
+              piece = wrap ("declare const " <> name <> ": ") ";" (typeText context [] base.ty)
+              helper = { name, piece, assignment: false, meaning: Exposed.ValueName }
+              derived = cls { parent = TNamed pos name args }
+          in A.cons helper (A.fromFoldable (one (Class derived)))
+        -- An imported callable or query may mention private types from
+        -- another module. A const alias can name the original value,
+        -- including through a namespace import, with a type query.
+        Var at "const" name TInfer value
+          | Just source <- importedPath value, Just ty <- Map.lookup name types, aliasable ty ->
+            A.fromFoldable (one (Var at "const" name (TQuery source.pos source.name source.path) (Missing source.pos)))
+        Function _ name _ _ _ spec _ | not spec.overload && Set.member name signatures -> []
         Destructure storage pattern _ value ->
           A.mapMaybe (\b -> one (Var b.at storage b.name TInfer value)) (Pattern.bindings pattern)
         stmt -> A.fromFoldable (one stmt)
-  in A.concatMap all body
+      -- Function declarations carry added properties through a merged
+      -- namespace. A const callable already prints its full object type.
+      declared name = A.any (case _ of
+        Function _ n _ _ _ _ _ -> n == name
+        Var _ "ambient-fn" n _ _ -> n == name
+        _ -> false) body
+      expando stmt = do
+        site <- Expando.assignment stmt
+        fields <- case Map.lookup site.owner types of
+          Just (TObject fs) | A.any isCall fs && declared site.owner -> Just fs
+          _ -> Nothing
+        field <- fieldNamed site.key fields
+        if field.at /= site.at then Nothing else
+          let label = (property site.key).text
+              alias source =
+                let suffix = if label == source then "" else " as " <> label
+                in reference [] source ("export { " <> source <> suffix <> " };")
+              member = case site.value, field.ty of
+                Identifier _ source, TFunction _ _ _ -> alias source
+                Identifier _ source, TObject fs | A.any isClassKey fs || A.any isCall fs -> alias source
+                _, _ | label == site.key && not (ParserNames.keyword site.key) ->
+                  wrap ("export var " <> label <> ": ") ";" (typeText context [] field.ty)
+                _, _ -> wrap "var _member: " ("; export { _member as " <> label <> " };") (typeText context [] field.ty)
+              piece = wrap ("declare namespace " <> site.owner <> " { ") " }" member
+          in Just { name: site.owner, assignment: false, meaning: Exposed.ValueName, piece }
+  in A.concatMap all body <> A.mapMaybe expando body
 
 -- Ambient source can be reused verbatim. Runtime blocks require a fresh
 -- declaration body with inferred signatures and no executable statements.
 -- Retain referenced private types under an explicit export list so an
 -- unexported helper cannot become public through ambient default exports.
-namespaceItems :: S.Stream -> Map.Map Int Span -> Map.Map Int (Array Binding) ->
+namespaceItems :: Names.Context -> Maybe String -> S.Stream -> Map.Map Int Span -> Map.Map Int (Array Binding) ->
   Set.Set String -> List Namespace -> Array Item
-namespaceItems s spans snapshots visible spaces =
+namespaceItems context ancestor s spans snapshots visible spaces =
   let entries = A.fromFoldable (List.reverse spaces)
-      include table (Namespace n) = Map.insertWith Set.union n.name (Set.fromFoldable n.exports) table
+      include table (Namespace n) = Map.insertWith Set.union n.name (Set.fromFoldable (map _.name n.exports)) table
       groups = foldl include Map.empty entries
       ambient n =
         let start = if n.name == "@global" then n.at else n.at - 1
-            text = "declare " <> S.slice s (S.start s start) (S.end s n.last)
+            ending = if n.open < 0 && S.lexeme s n.last /= ";" then ";" else ""
+            text = "declare " <> S.slice s (S.start s start) (S.end s n.last) <> ending
             candidate i = Set.member (S.lexeme s i) visible && S.lexeme s (i - 1) /= "."
             refs = map (S.lexeme s) (A.filter candidate (A.range (n.at + 2) n.last))
         in { text, refs, error: "" }
-      render (Namespace n) | n.ambient = { name: n.name, piece: ambient n }
+      render (Namespace n) | n.ambient = { name: n.name, assignment: false, meaning: Exposed.Both, piece: ambient n }
       render (Namespace n) =
         let bindings = fromMaybe [] (Map.lookup n.at snapshots)
-            ordinary = describeBlock s spans bindings n.body
+            scope = context { shadowed = Set.union context.shadowed (Set.fromFoldable (map _.name bindings)) }
+            path = map (\p -> p <> n.name <> ".") ancestor
+            ordinary = describeBlock scope Set.empty s spans snapshots bindings n.body
             locals = Set.fromFoldable (map _.name ordinary <> map (\(Namespace child) -> child.name) (A.fromFoldable n.children))
-            nested = namespaceItems s spans snapshots (Set.union locals visible) n.children
+            nested = namespaceItems scope path s spans snapshots (Set.union locals visible) n.children
             items = ordinary <> nested
-            exported = Set.fromFoldable n.exports
+            exported = Exposed.index n.exports
             names = Set.union locals (fromMaybe Set.empty (Map.lookup n.name groups))
-            needed = reachable items n.exports
+            needed = dependencies exported items Nil
             inside item =
               let content = item.piece
                   text = if CU.take 8 content.text == "declare " then CU.drop 8 content.text else content.text
-                  prefix = if Set.member item.name exported then "export " else ""
-              in content { text = prefix <> text, refs = A.filter (\r -> not (Set.member r names)) content.refs }
-            retained = A.filter (\item -> Set.member item.name needed) items
-            private = A.any (\item -> not (Set.member item.name exported)) retained
+                  prefix = if isExported exported item then "export " else ""
+              in content { text = prefix <> text, refs = A.filter (\r -> not (Set.member r names || case path of
+                    Just root -> Map.member (root <> r) context.shared
+                    Nothing -> false)) content.refs }
+            retained = A.filter (\item -> isExported exported item || Set.member item.name needed) items
+            private = A.any (\item -> not (isExported exported item)) retained
             members = map inside retained <> (if private then [plain "export {};"] else [])
             piece = wrap ("declare namespace " <> n.name <> " {\n") "\n}" (combine "\n" members)
-        in { name: n.name, piece }
+        in { name: n.name, assignment: false, meaning: Exposed.Both, piece }
   in map render entries
 
-declarationsFor :: Boolean -> Map.Map Int (Array Binding) -> S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
-declarationsFor forceModule snapshots s cursor statements bindings =
+-- Follow hidden dependencies once, including private constraints on the
+-- mapped type's parameters. The ordinary reachability pass below still
+-- drops any declaration unreachable from a public signature.
+privateItems :: Names.Context -> Array Item -> Array Item
+privateItems context items = collect Set.empty Nil (foldl enqueue Set.empty items)
+  where
+  -- A signature may repeat the same dependency in many places. Queue
+  -- each qualified name once, including references from constraints.
+  enqueue pending item = foldl add pending item.piece.refs
+  add pending name
+    | CU.take 1 name == "#" = Set.insert name pending
+    | otherwise = pending
+  collect seen result pending = case Set.findMin pending of
+    Nothing -> A.fromFoldable (List.reverse result)
+    Just name ->
+      let rest = Set.delete name pending
+          visited = Set.insert name seen
+      in if Set.member name seen then collect seen result rest else case privateAlias context name of
+        Nothing -> collect visited result rest
+        Just entry ->
+          let rendered = combine "" [plain ("type " <> entry.label), parameters context [] entry.params, plain " = ",
+                typeText context (map _.name entry.params) entry.body, plain ";"]
+              -- A built-in in the original definition must not resolve
+              -- to a same-named local declaration in the consumer.
+              piece = if A.any (flip Set.member context.shadowed) rendered.refs then
+                        reject "a private alias depends on a shadowed name" else rendered
+              item = { name, piece, assignment: false, meaning: Exposed.TypeName }
+          in collect visited (Cons item result) (enqueue rest item)
+
+declarationsFor :: Names.Context -> Set.Set Int -> Boolean -> Array Binding -> Array Binding -> Map.Map Int (Array Binding) -> S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
+declarationsFor context augmenting forceModule ambientValues importedValues snapshots s cursor statements bindings =
   let h = history cursor
-      exported = Set.fromFoldable h.exports
+      exported = Exposed.index h.exports
       clauses = A.fromFoldable (List.reverse h.clauses)
-      roots = foldl (\acc clause -> if clause.from >= 0 then acc else foldl (\rest spec -> Cons spec.source rest) acc clause.names) h.exports clauses
-      external = forceModule || not (A.null clauses) || not (Set.isEmpty exported) || not (List.null h.imports) || hasModuleMarker s 0
+      roots = foldl (\acc clause -> if clause.from >= 0 then acc else foldl (\rest spec -> Cons spec.source rest) acc clause.names) Nil clauses
+      external = forceModule || not (A.null clauses) || not (Map.isEmpty exported) || any (staticDependency s) h.imports || hasModuleMarker s 0
       spans = foldl (\m e -> Map.insert e.lo e m) Map.empty h.edits
-      ordinary = describeBlock s spans bindings statements
+      -- Inferred enum members use the declaring symbol internally.
+      -- At a module boundary only its locally imported alias is visible.
+      remember table b = case b.ty of
+        TObject fields | not b.typeOnly && CU.take 1 b.name /= "@"
+          , Just owner <- enumName fields, owner /= b.name, CU.take 1 owner /= "#" ->
+            Map.insert owner b.name table
+        _ -> table
+      names = foldl remember Map.empty importedValues
+      restore ty = case ty of
+        TEnumMember owner key raw base | Just name <- Map.lookup owner names -> TEnumMember name key raw base
+        TUnion items -> TUnion (map restore items)
+        TFunction params args result -> TFunction params args (restore result)
+        TArray element -> TArray (restore element)
+        _ -> ty
+      exposed = if Map.isEmpty names then bindings else map (\b -> b { ty = restore b.ty }) bindings
+      ordinary = describeBlock context (Set.fromFoldable (imported <> map _.name ambientValues)) s spans snapshots exposed statements
       imported = A.concatMap (\d -> map _.local d.names) (A.fromFoldable h.imports)
       spaceDecls = A.fromFoldable (List.reverse h.namespaces)
       visible = if A.null spaceDecls then Set.empty else
         Set.fromFoldable (imported <> map _.name ordinary <> map (\(Namespace n) -> n.name) spaceDecls)
-      spaces = namespaceItems s spans snapshots visible h.namespaces
-      items = ordinary <> spaces
-      needed = if external then reachable items (Cons "@global" roots) else Set.fromFoldable (map _.name items)
-      included = A.filter (\item -> Set.member item.name needed) items
-      available = Set.fromFoldable (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "InstanceType", "Partial", "Required", "Pick", "Omit"
-        , "Readonly", "Exclude", "Extract", "NonNullable", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
-        , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch"] <> imported <> map _.name items)
+      spaces = namespaceItems context (if external then Nothing else Just "") s spans snapshots visible h.namespaces
+      declared = ordinary <> spaces
+      items = if not external || A.null context.edges then declared else privateItems context declared <> declared
+      -- A quoted declaration inside an external module augments its target
+      -- even when the file exports no local binding.
+      retain (Namespace n) acc = if CU.take 8 n.name == "@module#" then Cons n.name acc else acc
+      needed = if external then dependencies exported items (foldr retain (Cons "@global" roots) h.namespaces) else Set.fromFoldable (map _.name items)
+      included = A.filter (\item -> isExported exported item || Set.member item.name needed) items
+      available = Set.fromFoldable (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "InstanceType", "Parameters", "ConstructorParameters", "Partial", "Required", "Pick", "Omit"
+        , "Readonly", "Exclude", "Extract", "NonNullable", "NoInfer", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
+        , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch", "globalThis", "Intl"] <> imported <> map _.name items <> map _.name ambientValues)
+      -- A public signature may refer to an ambient interface supplied by
+      -- another file. Imported private types have internal qualified names
+      -- and cannot be written into a declaration without a public alias.
+      globalName n = CU.take 1 n /= "#" && Map.member n context.shared
       validate item =
         if item.piece.error /= "" then item
-        else case A.find (\n -> not (Set.member n available || Library.owner n)) item.piece.refs of
+        else case A.find (\n -> not (Set.member n available || Library.owner n || globalName n)) item.piece.refs of
           Just n -> item { piece = reject ("type '" <> n <> "' is not visible at module scope") }
           Nothing -> item
       failed = A.find (\item -> item.piece.error /= "") (map validate included)
-      imports = A.mapMaybe (importText s needed) (A.fromFoldable (List.reverse h.imports))
-      line item = (if Set.member item.name exported then "export " else "") <> item.piece.text
-      clauseLine clause = if clause.from >= 0 && resolutionMode s clause.from /= ""
-                          then S.slice s (S.start s clause.first) (S.end s clause.last)
-                          else clauseText s clause
-      ending = if external && not (A.any (\c -> c.from == -3) clauses) then ["export {};"] else []
+      imports = A.mapMaybe (importText s augmenting needed) (A.fromFoldable (List.reverse h.imports))
+      line item = (if isExported exported item && not item.assignment then "export " else "") <> item.piece.text
+      -- A default assignment to a local identifier is itself a scope
+      -- marker. A named default class or function has a different span.
+      assignment clause = case clause.names of
+        [spec] -> clause.from == -2 && spec.at == clause.first + 2
+        _ -> false
+      includedClause clause = case clause.names of
+        [{ source: "=" }] | clause.from == -3 -> false
+        _ -> clause.from /= -4
+      clauseLine clause
+        | assignment clause, [spec] <- clause.names = "export default " <> spec.source <> ";"
+        | clause.from >= 0 && hasAttributes s clause.from clause.last = S.slice s (S.start s clause.first) (S.end s clause.last)
+        | otherwise = clauseText s clause
+      -- An explicit export list prevents retained local declarations from
+      -- becoming public in a declaration file. A file with only direct
+      -- exports needs no extra marker. Empty modules still need one.
+      private = A.any (\item -> not (isExported exported item)) included
+      marker = A.null included || private
+      ending = if external && marker && not (A.any (\c -> c.from == -3 || assignment c) clauses) then ["export {};"] else []
   in case failed of
     Just item -> { text: "", error: "Cannot emit declaration for '" <> item.name <> "': " <> item.piece.error <> "." }
-    Nothing -> { text: joinWith "\n" (imports <> map line included <> map clauseLine (A.filter (\c -> c.from /= -4) clauses) <> ending) <> "\n", error: "" }
+    Nothing -> { text: joinWith "\n" (imports <> map line included <> map clauseLine (A.filter includedClause clauses) <> ending) <> "\n", error: "" }
