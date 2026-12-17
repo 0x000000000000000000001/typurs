@@ -2,7 +2,8 @@ module Typurs.Compiler (compile) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (any, find, foldM)
+import Data.Foldable (any, find, foldM, foldl)
+import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List as List
 import Data.Map as Map
 import Data.Set as Set
@@ -46,6 +47,42 @@ data ModuleInfo = Invalid | SyntaxFailure | Script | Delayed | Checked Surface
 type Syntax = Parsed (Array Stmt)
 type Graph = Map.Map String { output :: Output, info :: ModuleInfo, syntax :: Maybe Syntax }
 type Outputs = Map.Map String Output
+
+-- Top-level script constructors share one value namespace. Keep file keys
+-- with the declaration offsets since offsets alone are only unique locally.
+scriptCycles :: Graph -> Cycles.Problems
+scriptCycles graph =
+  let collect key existing entry = case entry.info, entry.syntax of
+        Script, Just tree ->
+          let add acc = case _ of
+                Class cls ->
+                  let edge = case cls.parent of
+                        TNamed _ target _ -> Just { key, at: cls.at, target }
+                        _ -> Nothing
+                  in Map.insertWith (\_ _ -> Nothing) cls.name edge acc
+                _ -> acc
+          in A.foldl add existing tree.node
+        _, _ -> existing
+      edges = Map.mapMaybe identity (foldlWithIndex collect Map.empty graph)
+      report issues name = case Map.lookup name edges of
+        Just step ->
+          let msg = "'" <> name <> "' is referenced directly or indirectly in its own base expression."
+          in Map.insertWith (<>) step.key [{ at: step.at, site: -1, code: 2506, message: msg }] issues
+        _ -> issues
+      follow path active acc name = case Map.lookup name edges of
+        Just step
+          | Set.member name acc.seen -> acc
+          | Set.member name active ->
+              let cycle = List.Cons name (List.takeWhile (_ /= name) path)
+                  foreignFile n = case Map.lookup n edges of
+                    Just other -> other.key /= step.key
+                    _ -> false
+              in if any foreignFile cycle then acc { issues = foldl report acc.issues cycle } else acc
+          | otherwise ->
+              let next = follow (List.Cons name path) (Set.insert name active) acc step.target
+              in next { seen = Set.insert name next.seen }
+        _ -> acc
+  in (foldl (follow List.Nil Set.empty) { seen: Set.empty, issues: Map.empty } (Map.keys edges)).issues
 
 -- A negative budget allows the serial traversal to discover any number of
 -- modules. Reserve a worker slot before recursion so deep chains are bounded.
@@ -124,14 +161,15 @@ buildGraph opts files = do
   -- exports. A chain of inferred exports may need additional passes
   -- before every edge sees the same type, regardless of root order.
   let roots = A.partition isDeclaration files
-      marked = (Set.toUnfoldable first.deferred :: Array String)
+      circular = if opts.noCheck || Map.isEmpty first.scripts.sites then Map.empty else scriptCycles first.graph
+      marked = (Set.toUnfoldable (Set.union first.deferred (Map.keys circular)) :: Array String)
       omit g k = Map.delete k g
       -- A nested augmentation may acquire its target or a type from a
       -- later reopening of the enclosing module. Importers after the
       -- first contribution may not have been marked for a retry.
       retained = if not (A.null marked) && Map.any (Map.any _.nested) first.registry then Map.empty
                  else A.foldl omit first.graph marked
-      problems = Cycles.diagnose first.inference
+      problems = Map.unionWith (<>) circular (Cycles.diagnose first.inference)
       changed before after key = case Map.lookup key before, Map.lookup key after of
         Just { info: Checked x }, Just { info: Checked y } -> not (Cycles.same x y)
         _, _ -> false
@@ -198,7 +236,7 @@ buildGraph opts files = do
                       msg = output.file <> "(1,1): error TS90002: Cyclic module inference did not converge."
                   in entry { output = output { errors = A.snoc output.errors msg } }
             pure (next { graph = Map.update (Just <<< fail) key next.graph })
-  if Set.isEmpty first.deferred then pure first else retry 7 first
+  if A.null marked then pure first else retry 7 first
 
 compile :: Options -> Effect Batch
 compile opts = compileProject opts <* clearResolutions
@@ -613,13 +651,24 @@ loadUsing trees opts external stack cache file = do
                 interfaces = if script && not declarationFile && not (Map.isEmpty cache.seed) then
                                Script.merged key p.node imports.cache.fragments shared else localImports.localTypes
                 kinds = Map.union (Script.visible imports.cache.scripts imports.bindings) umd.kinds
+                -- A recursive constructor has no usable inherited shape. Keep
+                -- the derived-class rules and the original tree for emission.
+                -- Preserve local edges so forward references still produce TS2449.
+                localClass name (Class cls) = cls.name == name
+                localClass _ _ = false
+                recoverBase = case _ of
+                  Class cls | TNamed _ target _ <- cls.parent,
+                              A.any (\d -> d.code == 2506 && d.at == cls.at) problems,
+                              not (A.any (localClass target) p.node) -> Class (cls { parent = TAny })
+                  stmt -> stmt
+                body = if not isScript || A.null problems then p.node else map recoverBase p.node
                 check
                   | skipCheck = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
                   | A.null p.node && List.null spaces.local = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
                   | skipLib && privateModule && not script = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
                   | not script && not wantTypes && not (history p.rest).hasAliases && privateModule && Map.isEmpty known && A.null visible && List.null spaces.local = { diagnostics: checker (history p.rest).queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
                   | otherwise = Namespaces.checkWithGlobals (if isScript then key else "") interfaces (if isScript then signatures else Map.empty)
-                      { kinds, correlations: imports.cache.scripts.correlations } imports.cache.scripts.members pass localScope queries opts.noUncheckedIndexedAccess visible p.node extra.local
+                      { kinds, correlations: imports.cache.scripts.correlations } imports.cache.scripts.members pass localScope queries opts.noUncheckedIndexedAccess visible body extra.local
                 globals = if script then check.bindings <> extra.names else extra.names
                 shareExports = script && not opts.noEmit && not (List.null extra.local)
                 globalExports = (history p.rest).globals
@@ -765,9 +814,11 @@ loadUsing trees opts external stack cache file = do
                 -- A retry starts with an empty deferred set. If an inferred
                 -- cycle changes, its non-cyclic importers will be revisited
                 -- as well. Keep their syntax in the next seed until stable.
+                isClass (Class _) = true
+                isClass _ = false
                 saved
                   | cache.remaining >= 0 = Nothing
-                  | Map.isEmpty cache.seed = if declarationFile || Set.member key deferred then Just p else Nothing
+                  | Map.isEmpty cache.seed = if declarationFile || Set.member key deferred || isScript && A.any isClass p.node then Just p else Nothing
                   | Set.isEmpty cache.cycles = Nothing
                   | otherwise = Just p
             pure (imports.cache { inference = inference, shared = installed.defs, fragments = installed.parts, ambient = ambient, ambientValues = ambientValues, scripts = validated, umd = updatedUmd, deferred = deferred, graph = Map.insert key { output, info, syntax: saved } imports.cache.graph })

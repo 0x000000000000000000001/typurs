@@ -737,7 +737,7 @@ statementWithInitializer initializer incoming stmt =
                else if (case checked.ty of
                     TUnique _ _ -> true
                     _ -> false) then TSymbol
-               else if storage == "const" || Scope.asserted value then checked.ty
+               else if storage == "const" || Scope.fixedArgument env value then checked.ty
                else if isAny checked.ty && not (A.null checked.errors) then TInfer
                else case checked.ty of
                  TNull -> TAny
@@ -746,6 +746,7 @@ statementWithInitializer initializer incoming stmt =
                  -- Inferred mutable members are widened on object creation.
                  -- A surviving singleton property carries a literal constraint.
                  TLiteral _ _ | Member _ _ _ <- value -> checked.ty
+                 TLiteral _ _ | Index _ _ _ <- value -> checked.ty
                  _ -> widen checked.ty
           -- Repeated var declarations share their first declaration.
           -- Later declarations still undergo the ordinary type comparison.
@@ -759,8 +760,11 @@ statementWithInitializer initializer incoming stmt =
           issues = typeErrors env.defs annotation <> checked.errors <> implicit <> circular
           decl = if fixedBinding env storage annotation value then { env, errors: [] }
                  else
-                   let fresh = storage == "const" && inferred annotation && Interpolation.freshBinding env value ty
-                   in Scope.declareVariable (not (inferred annotation)) fresh env at storage name ty (present || definite value || storage == "ambient-var")
+                   let origin = case ty of
+                         TLiteral _ _ | not (inferred annotation) || Scope.fixedArgument env value -> Scope.FixedLiteral
+                         _ | storage == "const" && inferred annotation && Interpolation.fresh env value ty -> Scope.FreshLiteral
+                         _ -> Scope.InferredLiteral
+                   in Scope.declareVariable (not (inferred annotation)) origin env at storage name ty (present || definite value || storage == "ambient-var")
           scope = case env.cycle of
             Just cycle | inferred annotation ->
               decl.env { cycle = Just (Recursion.initializer (bindingAt env) at name value cycle) }
@@ -816,7 +820,7 @@ statementWithInitializer initializer incoming stmt =
             Call _ _ _ _ | inferred env.result, Nothing <- env.generator -> testValue (readScope value) value
             _ -> check (readScope value) Assignment at env.result value
           recur = Recursion.returns (bindingAt env) env.cycle value checked.ty
-          keep = Scope.asserted value || (not (inferred env.returnHint) && not (assignable env.defs (widen recur.ty) env.returnHint))
+          keep = Scope.fixedArgument env value || (not (inferred env.returnHint) && not (assignable env.defs (widen recur.ty) env.returnHint))
       in flow { errors = append (checked.errors <> recur.errors), returns = A.snoc flow.returns { ty: recur.ty, keep }, exits = true }
     -- An export assignment can refer to an interface or type alias,
     -- which the export resolver erases. Only runtime bindings are read.
@@ -1937,7 +1941,7 @@ checkReceiver env use at target receiver expr =
                   _ -> check scope Assignment p.at expected value
                 ty = case use of
                   Satisfaction -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
-                  _ | inferred expected -> if Scope.asserted p.value then checked.ty else widen checked.ty
+                  _ | inferred expected -> if Scope.fixedArgument scope p.value then checked.ty else widen checked.ty
                   -- A contextual type guides a fresh object's inference.
                   -- Preserve its own members and discriminants when a
                   -- generic parameter captures this literal.
@@ -2062,7 +2066,7 @@ checkReceiver env use at target receiver expr =
             | otherwise = check (beforeWrite env changes (first e)) Assignment (first e) expected e
           results = map item values
           elementOf e r
-            | Scope.asserted e = r.ty
+            | Scope.fixedArgument env e = r.ty
             | TLiteral _ _ <- r.ty, not (inferred hint), not (assignable env.defs (widen r.ty) hint) = r.ty
             | otherwise = widen r.ty
           element
@@ -2530,7 +2534,20 @@ expression env context expr =
             Index _ obj key | Just array <- Evolving.receiver env obj, index <- eval key
                             , assignable env.defs index.ty TNumber -> { ty: TUnknown, errors: array.errors <> index.errors }
             _ -> writable env "=" lhs
-          result = check env Assignment (first lhs) left.ty rhs
+          -- Arithmetic and shifts produce a primitive result. TypeScript
+          -- checks such a write to a variable against its base type, even
+          -- if the right operand does not read that variable. Properties
+          -- and ordinary assignments keep their declared write type.
+          destination = case lhs, rhs of
+            Identifier _ _, Binary _ _ op _ _
+              | A.elem op ["+", "-", "*", "/", "%", "**", "<<", ">>", ">>>"] ->
+                case resolve env.defs left.ty of
+                  TUnion choices -> union (map widen choices)
+                  t@(TLiteral _ _) -> widen t
+                  t@(TEnumMember _ _ _ _) -> widen t
+                  _ -> left.ty
+            _, _ -> left.ty
+          result = check env Assignment (first lhs) destination rhs
           -- A relation overflow is attached to the expression as well
           -- as the target of an assignment. The CLI reports both starts.
           overflow = map (\d -> d { site = first rhs })

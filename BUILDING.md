@@ -152,6 +152,10 @@ and [measurements](bench/RESULTS.md).
   [Scripts](test/script-projects.mjs) share global values and interfaces.
   Ambient function overloads contributed by several scripts are visible
   inside their declaring files and to consumers.
+  When a [function and namespace](test/script-expando.mjs) share a name,
+  the checker combines exported members with properties assigned to the
+  function. It also detects [inheritance cycles](test/class-script-cycles.mjs)
+  across scripts for top-level classes with directly named bases.
   Modules reuse the merged global bindings until a script or augmentation
   changes them. A script being checked again excludes its own previous
   bindings.
@@ -263,6 +267,9 @@ and [measurements](bench/RESULTS.md).
   assertions in direct arguments, local constants and rest tuples. If
   several arguments supply the same type parameter, an ordinary literal
   can still widen the result to its primitive type.
+  [Read and write tests](test/generics.mjs) compare inferred types through
+  overloads, tuples and emitted declarations. [Assignment tests](test/differential/literal-writes.ts)
+  distinguish copying a literal from assigning an arithmetic result.
   [Structural tests](test/relation-probes.mjs) exercise conditional
   inference, receiver types, overloaded members and recursive aliases.
   [Escaped identifiers](test/unicode-identifiers.mjs) use decoded names

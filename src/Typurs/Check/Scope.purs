@@ -32,6 +32,11 @@ import Typurs.Syntax (Field, NamespaceAlias, ClassDecl, Diagnostic, Param, TypeP
 
 data ArrayState = Ordinary | Growing Int (Map.Map String Type) | Replaced | Incomplete
 
+-- A singleton inferred from a call can widen even though a template
+-- interpolation will not fold it. Keep an explicit literal annotation
+-- or assertion distinct from both of these cases.
+data LiteralOrigin = InferredLiteral | FreshLiteral | FixedLiteral
+
 type Binding =
   { at :: Int
   , ty :: Type
@@ -39,7 +44,7 @@ type Binding =
   , level :: Int
   , fn :: Int
   , explicit :: Boolean
-  , freshLiteral :: Boolean
+  , origin :: LiteralOrigin
   , arrayState :: ArrayState
   , assigned :: Boolean
   , declared :: Type
@@ -97,6 +102,12 @@ asserted (Cast _ _ (TLiteral _ _)) = true
 asserted (Cast _ _ (TNamed _ "const" [])) = true
 asserted _ = false
 
+fixedArgument :: Context -> Expr -> Boolean
+fixedArgument env (Identifier _ name) = case Map.lookup name env.values of
+  Just { declared: TLiteral _ _, origin: FixedLiteral } -> true
+  _ -> false
+fixedArgument _ expr = asserted expr
+
 type Typed = { ty :: Type, errors :: Array Diagnostic }
 
 ok :: Type -> Typed
@@ -120,10 +131,10 @@ put env name binding =
   in env { values = Map.insert name binding env.values, defs = defs }
 
 bind :: Context -> Int -> String -> String -> Type -> Boolean -> Context
-bind = declareBinding true false
+bind = declareBinding true FixedLiteral
 
-declareBinding :: Boolean -> Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Context
-declareBinding explicit freshLiteral env at storage name ty assigned =
+declareBinding :: Boolean -> LiteralOrigin -> Context -> Int -> String -> String -> Type -> Boolean -> Context
+declareBinding explicit origin env at storage name ty assigned =
   let local = env.fn > 0 && explicit && (storage == "const" || storage == "let" || storage == "function")
       lookup n = case Map.lookup n env.values of
         Just b | local && b.fn > 0 && not (inferred b.declared) -> Just b.declared
@@ -137,7 +148,7 @@ declareBinding explicit freshLiteral env at storage name ty assigned =
         TFunction _ _ _ | not (Set.isEmpty env.queries) -> captureQueries lookup ty
         TObject fs | local && not (Set.isEmpty env.queries) -> TObject (map closeMember fs)
         _ -> ty
-  in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, freshLiteral, arrayState: Ordinary, assigned, level: env.level, fn: env.fn }
+  in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, origin, arrayState: Ordinary, assigned, level: env.level, fn: env.fn }
 
 -- Remember the small subset of values with flow facts. Entering a
 -- closure or crossing a loop edge can invalidate these facts.
@@ -763,10 +774,10 @@ carryVars outer inner definite = foldVars carry outer
     _, _ -> ctx
 
 variable :: Context -> Int -> String -> String -> Type -> Boolean -> Scope
-variable = declareVariable true false
+variable = declareVariable true FixedLiteral
 
-declareVariable :: Boolean -> Boolean -> Context -> Int -> String -> String -> Type -> Boolean -> Scope
-declareVariable explicit freshLiteral env at storage name ty assigned
+declareVariable :: Boolean -> LiteralOrigin -> Context -> Int -> String -> String -> Type -> Boolean -> Scope
+declareVariable explicit origin env at storage name ty assigned
   | storage == "var" || storage == "ambient-var" = case Map.lookup name env.values of
       Just b | b.fn == env.fn && functionScoped b.storage ->
         let first = b.at == at
@@ -774,13 +785,13 @@ declareVariable explicit freshLiteral env at storage name ty assigned
             conflicts = if first then [] else variableTypeErrors env.defs at name b.declared ty
             errors = if A.null conflicts || (A.null (typeErrors env.defs b.declared) && A.null (typeErrors env.defs ty))
                      then conflicts else []
-            current = if first then b { declared = ty, ty = ty, explicit = explicit } else b
+            current = if first then b { declared = ty, ty = ty, explicit = explicit, origin = origin } else b
             value = current { assigned = assigned || b.assigned }
         in { errors, env: put env name value }
       Just b | b.fn == env.fn && b.level > env.fnLevel && (b.storage == "let" || b.storage == "const") ->
         { env, errors: [diagnostic at 2481 ("Cannot initialize outer scoped variable '" <> name <> "' in the same scope as block scoped declaration '" <> name <> "'.")] }
       _ -> { env, errors: [] }
-  | otherwise = { env: declareBinding explicit freshLiteral env at storage name ty assigned, errors: [] }
+  | otherwise = { env: declareBinding explicit origin env at storage name ty assigned, errors: [] }
 
 -- TypeScript's flow checker limits a reference to 2000 nested flow
 -- steps. Each mutation of an evolving array takes one step when the

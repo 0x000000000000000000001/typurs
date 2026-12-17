@@ -73,7 +73,7 @@ independentSpaces = go Set.empty
 checkIn :: String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkIn source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
   Nil ->
-    let result = bodyWithGlobals globals interfacesByName signatures enclosing pass Map.empty shared queries strict imports body
+    let result = bodyWithGlobals globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body
     in { bindings: result.bindings, diagnostics: result.diagnostics, members: result.members, snapshots: result.bases, correlations: result.correlations }
   _ ->
     let forward = bodyWithGlobals globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
@@ -277,9 +277,29 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
               current = if A.null previous then parent.bindings else map combineParent parent.bindings
           in imports <> current <> first.locals
         scopes = foldl (visit false visible) empty entries
-        final = bodyWithGlobals globals interfacesByName signatures enclosing pass scopes.values shared queries strict (imports <> scopes.locals) body
+        final = bodyWithGlobals globals interfacesByName signatures enclosing pass (withPeers scopes.values) shared queries strict (imports <> scopes.locals) body
     in { diagnostics: scopes.diagnostics <> final.diagnostics, bindings: final.bindings <> scopes.locals
        , members: Map.union final.members scopes.members, snapshots: Map.union final.bases scopes.snapshots, correlations: final.correlations }
+
+  where
+  -- Hoisting a script function replaces the imported namespace value.
+  -- Reattach its exported members just as for a local reopening. Token
+  -- positions in the other script cannot identify local expando writes.
+  withPeers spaces
+    | source == "" || prefix /= "" || A.null previous || Map.isEmpty members = spaces
+    | otherwise = foldl attach spaces body
+  attach spaces (Function _ name _ _ _ _ _)
+    | Map.member name members
+    , Just peer <- A.find (\b -> not b.typeOnly && b.name == name) previous
+    , TObject fields <- peer.ty =
+        let local = case Map.lookup name spaces of
+              Just part -> part.fields
+              Nothing -> []
+            external f = isNamed f && Map.member (name <> "." <> f.name) members &&
+              not (A.any (\g -> g.name == f.name) local)
+            extra = map (\f -> f { at = -1 }) (A.filter external fields)
+        in if A.null extra then spaces else Map.insert name { fields: local <> extra, active: true } spaces
+  attach spaces _ = spaces
 
 -- Preserve declaration kind when publishing globals. Only interfaces
 -- contribute fields to a declaration of the same name in another file.

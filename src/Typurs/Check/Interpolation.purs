@@ -1,4 +1,4 @@
-module Typurs.Check.Interpolation (evaluate, freshBinding, contextual, stringConstraint) where
+module Typurs.Check.Interpolation (evaluate, fresh, contextual, stringConstraint) where
 
 import Prelude
 import Data.Array as A
@@ -7,7 +7,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), Replacement(..), replaceAll)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Scope (Context, Typed, ok)
+import Typurs.Check.Scope (Context, LiteralOrigin(..), Typed, ok)
 import Typurs.Check.Template as Template
 import Typurs.Check.Types
 import Typurs.Literal (unquote)
@@ -16,17 +16,16 @@ import Typurs.Syntax (Expr(..), Type(..), TemplateExpression)
 
 -- Plain interpolations fold fresh string and numeric literals. A literal
 -- retained by a type annotation or assertion instead needs a literal context.
-freshBinding :: Context -> Expr -> Type -> Boolean
-freshBinding env value ty = case ty of
+fresh :: Context -> Expr -> Type -> Boolean
+fresh env value ty = case ty of
   TLiteral _ TString -> source
   TLiteral _ TNumber -> source
-  TLiteral _ TBoolean -> source
   TEnumMember _ _ _ _ -> source
   _ -> false
   where
   source = case value of
     Identifier _ name -> case Map.lookup name env.values of
-      Just b -> b.freshLiteral
+      Just { origin: FreshLiteral } -> true
       _ -> false
     Literal _ _ _ -> true
     Template _ _ -> true
@@ -57,16 +56,12 @@ evaluate env infer precise template = case template.literal of
     let value expr = case expr of
           Template _ nested | precise -> evaluate env infer true nested
           _ -> infer expr
-        -- Boolean literals widen in generic inference but are not folded
-        -- by a plain template interpolation.
-        foldable _ (TLiteral _ TBoolean) = false
-        foldable expr t = freshBinding env expr t
         part expr =
           let checked = value expr
               t = resolve env.defs checked.ty
               issues = if includesSymbol env.defs t then [diagnostic (first expr) 2731
                 "Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'."] else []
-          in { ty: normalize t, errors: checked.errors <> issues, fold: foldable expr t }
+          in { ty: normalize t, errors: checked.errors <> issues, fold: fresh env expr t }
         parts = map part template.values
         slots = A.zipWith (\item tail -> { headAt: -1, ty: item.ty, tail }) parts template.tails
         ty = if precise || A.all _.fold parts then compact (Template.reduce identity template.head slots) else TString

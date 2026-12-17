@@ -193,7 +193,14 @@ validateWith extra defs state batch
                   Just pending -> Comments.finish pending found
                   Nothing -> map _.text found
                 out = item.output
-            in if A.null messages then item else item { output = out { errors = out.errors <> messages } }
+            -- A declaration and its augmentation can both report the
+            -- same conflict. Apply suppression directives first, then
+            -- omit identical diagnostics already attached to this file.
+            in if A.null messages then item
+               else
+                 let seen = Set.fromFoldable out.errors
+                     fresh = A.filter (\msg -> not (Set.member msg seen)) messages
+                 in item { output = out { errors = out.errors <> fresh } }
       in map attach batch
   where
   validateTarget owner issues current = case current.base of

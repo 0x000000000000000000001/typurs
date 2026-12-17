@@ -292,6 +292,66 @@ try {
     assert.deepEqual(issues.map(([row]) => row), [7, 8, 9, 10, 13, 14, 15]);
     if (reference) assert.deepEqual(issues, run(reference, [...ref, 'check-arrays.mts'], 2));
   }
+  // Compare fresh and fixed evidence under the same type parameters.
+  // Read and write the result so widening and over-narrowing both fail.
+  const matrix = [
+    'declare function id<T>(v: T): T;',
+    'declare function box<T>(v: T): { value: T };',
+    'declare function overload<T>(v: T, n: number): { value: T };',
+    'declare function overload<T>(v: T, s: string): { value: T };',
+    'declare function pair<T>(x: T, y: T): { value: T };',
+    'declare function rest<T>(...xs: T[]): { value: T };',
+    'declare function tuple<T extends unknown[]>(...args: T): T;',
+    'declare const condition: boolean;',
+  ];
+  const expected = [];
+  for (const [literal, other, primitive] of [['"x"', '"y"', 'string'], ['1', '2', 'number'], ['true', 'false', 'boolean']]) {
+    const fixed = [literal + ' as const', literal + ' as ' + literal];
+    const ordinary = [literal, 'id(' + literal + ')', 'condition ? ' + literal + ' : ' + literal, literal + ' satisfies ' + primitive];
+    for (const expr of [...fixed, ...ordinary]) {
+      for (const call of ['box(v).value', 'overload(v, 1).value', 'pair(v, v).value', 'rest(v, v).value', 'tuple(v)[0]']) {
+        matrix.push('function check' + matrix.length + '() {', '  const v = ' + expr + ';',
+          '  const result = ' + call + ';', '  const exact: ' + literal + ' = result;',
+          '  ' + call + ' = ' + other + ';', '}');
+        expected.push(matrix.length - (fixed.includes(expr) ? 1 : 2));
+      }
+    }
+  }
+  writeFileSync(join(cwd, 'evidence.mts'), matrix.join('\n'));
+  const diagnostics = run(cli, [...ref, 'evidence.mts'], 2);
+  assert.deepEqual(diagnostics.map(([row, , code]) => [row, code]), expected.map(row => [row, 2322]));
+  if (reference) assert.deepEqual(diagnostics, run(reference, [...ref, 'evidence.mts'], 2));
+  // Preserve asserted literals through re-exported values and tuple slots.
+  // An ordinary identity call can still contribute a widening literal.
+  writeFileSync(join(cwd, 'literals.mts'), [
+    'declare function wrap<T>(item: T): { value: T };',
+    'declare function set<T>(...items: T[]): { value: T };',
+    'declare function tuple<T extends unknown[]>(...args: T): T;',
+    'declare function id<T>(value: T): T;',
+    'const fixed = 1 as const;',
+    'const ordinary = id(1);',
+    'export const item = wrap(fixed);',
+    'export const keys = set("id" as const, "name" as const);',
+    'export const slots = tuple(fixed, 2, true as true);',
+    'export const plain = wrap(ordinary);',
+  ].join('\n'));
+  run(cli, ['-d', '--emitDeclarationOnly', '--outDir', 'lib', 'literals.mts']);
+  for (const file of ['literals', 'lib/literals']) {
+    writeFileSync(join(cwd, 'literal-user.mts'), [
+      `import { item, keys, slots, plain } from "./${file}.mjs";`,
+      'const ok: 1 = item.value;',
+      'const fields: "id" | "name" = keys.value;',
+      'const exact: [1, number, true] = slots;',
+      'plain.value = 2;',
+      'item.value = 2;',
+      'const bad: "id" = keys.value;',
+      'const widened: 2 = slots[1];',
+      'const other: 1 = plain.value;',
+    ].join('\n'));
+    const issues = run(cli, [...ref, 'literal-user.mts'], 2);
+    assert.deepEqual(issues.map(([row]) => row), [6, 7, 8, 9]);
+    if (reference) assert.deepEqual(issues, run(reference, [...ref, 'literal-user.mts'], 2));
+  }
   // A union of guards can narrow a forwarded argument only when both
   // signatures test the same position. Parameter names may differ.
   writeFileSync(join(cwd, 'guards.mts'), [

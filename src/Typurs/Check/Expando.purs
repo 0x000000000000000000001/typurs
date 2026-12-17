@@ -26,14 +26,22 @@ assignment _ = Nothing
 -- the replacement of the provisional signature with the checked one.
 restore :: Array Stmt -> String -> Array Field -> Context -> Context
 restore statements owner fields env = case Map.lookup owner env.values of
-  Just b | TFunction _ _ _ <- b.ty ->
+  Just b | Just current <- callable b.ty ->
     let keep f = case assignment f of
           Just site | site.owner == owner -> A.find (\field -> field.at == site.at) fields
           _ -> Nothing
         extra = A.mapMaybe keep statements
-        ty = TObject (A.cons (signature b.ty) extra)
+        ty = TObject (current <> extra)
     in if A.null extra then env else put env owner (b { ty = ty, declared = ty })
   _ -> env
+
+-- A checked function may already carry members of a merged namespace.
+-- Preserve those fields when restoring writes before the declaration.
+callable :: Type -> Maybe (Array Field)
+callable ty = case ty of
+  TFunction _ _ _ -> Just [signature ty]
+  TObject fields | A.any isCall fields -> Just fields
+  _ -> Nothing
 
 signature :: Type -> Field
 signature ty = { at: -1, numeric: false, kind: CallKey, name: "", ty, optional: false }
@@ -111,7 +119,3 @@ extend infer statements env site = case Map.lookup site.owner env.values of
       Var at "const" _ TInfer (Arrow _ _ _ _ _ _) -> at == b.at
       _ -> false) statements
     _ -> false
-  callable ty = case ty of
-    TFunction _ _ _ -> Just [signature ty]
-    TObject fields | A.any isCall fields -> Just fields
-    _ -> Nothing

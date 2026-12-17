@@ -34,3 +34,20 @@ const badReversed: 1 | 2 = reversed.value;
 const badInferred: true = wrap(inferred).value;
 const badChoice: 1 = select(true);
 const badBoth: true = both[0];
+
+// An ordinary identity call, conditional or satisfies expression can
+// preserve a singleton temporarily without making it non-widening.
+declare function identity<T>(value: T): T;
+declare const condition: boolean;
+const fromCall = identity("x");
+const fromChoice = condition ? "x" : "x";
+const checked = "x" satisfies string;
+const fixedAlias = fixed;
+let flexible = wrap(fromCall).value;
+flexible = "other";
+let elements = tuple(fromChoice, checked);
+elements = ["other", "other"];
+const kept: 2 = wrap(fixedAlias).value;
+const badCall: "x" = wrap(fromCall).value;
+const badCondition: "x" = wrap(fromChoice).value;
+const badChecked: "x" = wrap(checked).value;

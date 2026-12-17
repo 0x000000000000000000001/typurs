@@ -13,7 +13,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
 import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, intersect, mismatch)
-import Typurs.Check.Scope (Context, Typed, asserted)
+import Typurs.Check.Scope (Context, Typed, fixedArgument)
 import Typurs.Check.Structural (inferSignature)
 import Typurs.Check.UnionSignatures as UnionSignatures
 import Typurs.Check.Validation (argumentErrors, typeErrors)
@@ -433,12 +433,6 @@ inferenceParams ps count = case A.last ps of
 -- A type parameter can have several direct arguments. Keep their union
 -- only when all direct evidence is non-widening. A plain argument can
 -- still supply the common primitive type.
-fixedArgument :: Context -> Expr -> Boolean
-fixedArgument env (Identifier _ name) = case Map.lookup name env.values of
-  Just b | TLiteral _ _ <- b.declared -> not b.freshLiteral
-  _ -> false
-fixedArgument _ expr = asserted expr
-
 assertedParameters :: Context -> Array Param -> Array Expr -> Array TypeParam -> Array String
 assertedParameters env ps args names
   | A.any (fixedArgument env) args =

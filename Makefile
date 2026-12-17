@@ -91,6 +91,8 @@ test: typecheck build
 	node test/standard-api.mjs
 	node test/binder-context.mjs
 	node test/project-bindings.mjs
+	node test/class-script-cycles.mjs
+	node test/script-expando.mjs
 	node test/relation-probes.mjs
 	node test/functions.mjs
 	node test/overloads.mjs
@@ -183,6 +185,8 @@ compare: build reference
 	node test/standard-api.mjs tools/.cache/tsc
 	node test/binder-context.mjs tools/.cache/tsc
 	node test/project-bindings.mjs tools/.cache/tsc
+	node test/class-script-cycles.mjs tools/.cache/tsc
+	node test/script-expando.mjs tools/.cache/tsc
 	node test/relation-probes.mjs tools/.cache/tsc
 	node test/functions.mjs tools/.cache/tsc
 	node test/overloads.mjs tools/.cache/tsc

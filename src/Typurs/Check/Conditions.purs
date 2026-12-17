@@ -84,13 +84,16 @@ known env expr body value =
             TObject fs -> map _.ty (fieldNamed key fs)
             _ -> Nothing
         _ -> Nothing
-      enumReference owner member = case expr of
-        Member _ (Identifier _ name) key -> name == owner && key == member
-        Member _ path key | key == member, Just t <- namespaceValue path
+      -- The condition of a short-circuit expression may have the type
+      -- of a different member of the same enum. Match the declaration,
+      -- while keeping the diagnostic on the tested expression.
+      enumReference owner = case expr of
+        Member _ (Identifier _ name) _ -> name == owner
+        Member _ path _ | Just t <- namespaceValue path
           , TObject fs <- resolve env.defs t -> enumName fs == Just owner
         _ -> false
   in case resolve env.defs value.ty of
-    TEnumMember owner member raw base | enumReference owner member ->
+    TEnumMember owner _ raw base | enumReference owner ->
       let truth = case base of
             TNumber -> parseNumber raw /= Just 0.0
             _ -> unquote raw /= ""
