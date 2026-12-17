@@ -11,10 +11,11 @@ import Typurs.Check.Relation (Use(..), mismatch)
 import Typurs.Check.Scope (Context, Scope, Typed, aliasTag, assignedType, beforeDeclaration, guarded, invalid, ok, refined, variable)
 import Typurs.Check.Spread (isSpread, copiedFields, withoutUndefined)
 import Typurs.Check.Generators as Generators
+import Typurs.Check.Operators as Ops
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (syntheticTuple, Diagnostic, Property, Expr(..), Type(..))
+import Typurs.Syntax (syntheticTuple, Diagnostic, Property, Expr(..), FieldKind(..), Type(..))
 
 type Check = Context -> Use -> Int -> Type -> Expr -> Typed
 
@@ -35,6 +36,7 @@ related writes env pattern source = case resolve env.defs source of
         literal t = case resolve env.defs t of
           TLiteral _ _ -> true
           TEnumMember _ _ _ _ -> true
+          TUnion parts -> not (A.null parts) && A.all literal parts
           _ -> false
         add acc tag = if A.all literal tag.types then Map.insert tag.name { tag, siblings: columns } acc else acc
     in if A.length columns < 2 then env else env { correlations = foldl add env.correlations columns }
@@ -148,6 +150,19 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
     let result = bind state.env target ty fallback
     in result { errors = state.errors <> result.errors }
 
+  -- Nested patterns evaluate their fallback before computing a key.
+  -- Publish writes from unconditional subexpressions in evaluation
+  -- order, without traversing callbacks or conditional branches.
+  effects ctx expr = case expr of
+    Cast _ inner _ -> effects ctx inner
+    ArrayLit _ xs -> foldl effects ctx xs
+    ObjectLit _ ps -> foldl (\acc p -> effects (foldl effects acc p.keyExpr) p.value) ctx ps
+    Binary _ _ "," a b -> effects (effects ctx a) b
+    Binary _ _ "=" (Identifier at name) _ | Just b <- Map.lookup name ctx.values
+      , not (beforeDeclaration ctx at b), actual <- infer ctx expr, A.null actual.errors ->
+        refined ctx name (b { assigned = true, ty = assignedType defs b.declared actual })
+    _ -> ctx
+
   visit :: Scope -> Expr -> Type -> Expr -> Scope
   visit state target ty source = case target of
     Binary _ _ "=" lhs rhs | assigning && simple lhs ->
@@ -164,7 +179,8 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
               else case fallback.ty of
                 TUndefined -> ty
                 _ -> present
-      in visit (state { errors = state.errors <> fallback.errors }) lhs t source
+          next = if assigning && A.null fallback.errors then effects state.env rhs else state.env
+      in visit { env: next, errors: state.errors <> fallback.errors } lhs t source
     ObjectLit _ props ->
       let names = map _.name (A.filter (not <<< isSpread <<< _.value) props)
           fresh = freshElement && first pattern == first target || case source of
@@ -177,9 +193,34 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                   p.name <> "' does not exist in type '{ " <> joinWith " " (map (\n -> n <> ": any;") names) <> " }'."))
                 Nothing -> state
             _ -> state
-          member acc pair =
-            let p = pair.prop
-                key = TLiteral (show p.name) TString
+          member before pair =
+            let original = pair.prop
+                expr = case original.computed of
+                  TQuery at name path -> Just (foldl (Member at) (Identifier at name) path)
+                  _ -> original.keyExpr
+                computed = map (infer before.env) expr
+                keyed = case expr, computed of
+                  Just e, Just result ->
+                    { env: if A.null result.errors then effects before.env e else before.env
+                    , errors: before.errors <> result.errors }
+                  _, _ -> before
+                key = case computed of
+                  Just result -> apparent defs result.ty
+                  _ -> TLiteral (show original.name) TString
+                p = case key of
+                  TLiteral raw _ -> original { name = unquote raw }
+                  _ -> original
+                -- Projecting the field type alone bypasses class visibility.
+                -- Use the ordinary member check for restricted properties.
+                restricted t = case apparent defs t of
+                  TObject fs | Just {kind: ClassProperty _ visibility _} <- fieldNamed p.name fs ->
+                    visibility == "private" || visibility == "protected"
+                  TUnion arms -> A.any restricted arms
+                  _ -> false
+                acc = if restricted ty then
+                    let access = Ops.member keyed.env false p.at source ty p.name
+                    in keyed { errors = keyed.errors <> access.errors }
+                  else keyed
                 child = case source of
                   ObjectLit _ values | assigning && A.any (isSpread <<< _.value) values -> Missing p.at
                   ObjectLit _ values -> case A.find (\q -> q.name == p.name && not (isSpread q.value)) values of
@@ -239,9 +280,17 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
             TArray t -> Just (optional initial.env.noUncheckedIndexedAccess t)
             TReadonlyArray t -> Just (optional initial.env.noUncheckedIndexedAccess t)
             _ -> Nothing
+          positional arm = case apparent defs arm of
+            TTuple _ _ -> true
+            TArray _ -> true
+            TReadonlyArray _ -> true
+            _ -> false
           stored i = case resolved of
-            TUnion arms | parts <- A.mapMaybe (indexed i) arms, A.length parts == A.length arms -> union parts
-            _ -> optional initial.env.noUncheckedIndexedAccess element.ty
+            TUnion arms | A.all positional arms ->
+              let parts = A.mapMaybe (indexed i) arms
+              in if A.null parts then Nothing
+                 else Just (optional (A.length parts < A.length arms) (union parts))
+            _ -> Just (optional initial.env.noUncheckedIndexedAccess element.ty)
           part acc pair =
             let i = pair.i
                 absent = Missing at
@@ -257,10 +306,26 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                         in case A.findIndex restSlot ts of
                           Just pos | i >= pos && pos == A.length ts - 1 -> TArray (tupleElement (A.drop pos ts))
                           _ -> syntheticTuple false (A.drop i ts)
+                      -- Remove the fixed prefix from every tuple before
+                      -- combining the rest. The full iterator includes its tag.
+                      Nothing | TUnion arms <- resolved ->
+                        let tail arm = case apparent defs arm of
+                              TTuple _ ts -> case A.findIndex restSlot ts of
+                                Just pos | i >= pos -> TArray (tupleElement (A.drop pos ts))
+                                _ -> syntheticTuple false (A.drop i ts)
+                              TReadonlyArray t -> TArray t
+                              t@(TArray _) -> t
+                              _ -> TArray element.ty
+                        in union (map tail arms)
                       Nothing -> TArray element.ty
                 in visit (restPosition acc (if assigning then pair.slot else lhs) i (A.length slots)) lhs rest absent
               _ -> case tuple of
-                Nothing -> read (stored i) absent
+                Nothing -> case stored i of
+                  Just t -> read t absent
+                  Nothing | defaulted pair.slot -> read TUndefined absent
+                  Nothing ->
+                    let msg = "Property '" <> show i <> "' does not exist on type '" <> render ty <> "'."
+                    in visit (note acc (diagnostic (first pair.slot) 2339 msg)) pair.slot TAny absent
                 Just xs -> case tupleAt initial.env.noUncheckedIndexedAccess (map _.ty xs) i of
                   Just x -> read x (fromMaybe absent (map _.value (A.index xs i)))
                   Nothing | defaulted pair.slot -> read TUndefined absent

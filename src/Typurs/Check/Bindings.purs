@@ -349,6 +349,12 @@ identical defs depth seen left right
 
   compareParts path =
     let same = identical defs (depth + 1) path
+        -- Tuple labels do not affect identity. Optional slots include
+        -- undefined in their read types but retain their arity flag.
+        slotValue (TSlot _ _ _ true item) = item
+        slotValue t = slotType t
+        element x y = optionalSlot x == optionalSlot y && restSlot x == restSlot y &&
+          same (slotValue x) (slotValue y)
         subset xs ys = A.all (\x -> A.any (same x) ys) xs
         members xs ys = subset xs ys && subset ys xs
         -- Public fields compare structurally. A private or protected
@@ -368,7 +374,8 @@ identical defs depth seen left right
               same (optional f.optional f.ty) (optional g.optional g.ty)
             _ -> false
     in case normalized defs left, normalized defs right of
-      TTuple a xs, TTuple b ys -> a.readonly == b.readonly && A.length xs == A.length ys && A.all identity (A.zipWith same xs ys)
+      TTuple a xs, TTuple b ys -> a.readonly == b.readonly && A.length xs == A.length ys && A.all identity (A.zipWith element xs ys)
+      x@(TLiteral _ TNumber), y@(TLiteral _ TNumber) -> sameType x y
       TReadonlyArray x, TReadonlyArray y -> same x y
       TArray x, TArray y -> same x y
       TPredicate _ n i a x, TPredicate _ m j b y ->
@@ -399,9 +406,15 @@ normalized defs ty = case ty of
   TNamed _ "ReadonlyArray" [_] | not (Map.member "ReadonlyArray" defs) -> ty
   _ -> case resolve defs ty of
     TObject [{ kind: CallKey, ty: fn }] -> fn
-    TIntersection ts -> case A.head ts of
-      Just head | A.all (\t -> render t == render head) ts -> head
-      _ -> TIntersection ts
+    TIntersection ts ->
+      let parts t@(TQuery _ _ _) = case resolve defs t of
+            TIntersection xs -> xs
+            _ -> [t]
+          parts t = [t]
+          flat = A.concatMap parts ts
+      in case A.head flat of
+        Just head | A.all (\t -> render t == render head) flat -> head
+        _ -> TIntersection flat
     TUnion ts ->
       let parts = map (resolve defs) ts
           contains text = A.any (\t -> render t == text) parts

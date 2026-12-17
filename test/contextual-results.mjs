@@ -20,6 +20,55 @@ function verify(source, codes = []) {
 }
 
 try {
+  // Nested aliases may repeat the same intersection behind a union.
+  // Expanding each occurrence independently doubles the work per level.
+  const nested = ['type Layer0 = { key: 1 };'];
+  for (let i = 1; i <= 16; i++) nested.push(`type Layer${i} = Layer${i-1} & Layer${i-1};`);
+  verify(`${nested.join('\n')}
+type Input = ({ alternate: 1 } | Layer16) & { required: 1 };
+const direct: Input = { alternate: 1, required: 1 };
+const repeated: Input = { key: 1, required: 1 };
+const missing: Input = { key: 1 };`, [2322]);
+  // Large products fall back to checking the original intersection.
+  const fields = Array.from({ length: 65 }, (_, i) => `{ p${i}: number }`).join(' & ');
+  verify(`type Wide = (${fields} | { mark: string }) & { required: number };
+declare const wide: ${fields};
+declare const full: (${fields}) & { required: number };
+const valid: Wide = full;
+const invalid: Wide = wide;`, [2322]);
+  verify(`export function empty<T>(): [T, T] | [undefined, undefined] {
+  return [undefined, undefined];
+}
+type Result = ["ok", number] | ["err", string];
+const success: Result = ["ok", 1];
+const nested: [[string], 0] | [[number], 1] = [[2], 1];
+const optional: [number] | [string, string] | null = ["a", "b"];
+const readonlyPair: readonly [number, number] | readonly [null, string] = [null, ""];
+const callbacks: [(n: number) => number, 0] | [(n: number) => string, 1] = [n => n + 1, 0];`);
+  verify(`type Pair = [number, number] | [undefined, undefined];
+const crossed: Pair = [0, undefined];
+const badSlot: Pair = ["no", 42];
+type Result = ["ok", number] | ["err", string];
+const badTag: Result = ["other", 3];
+const badPayload: Result = ["ok", "text"];
+const tooLong: Result = ["ok", 3, 5];`, [2322, 2322, 2322, 2322, 2322]);
+  verify(`const pairs: [string, number][] = [["first", 1]];
+const more = pairs.concat([["second", 2], ["third", 3]]);
+interface Indexed { [n: number]: unknown; count: number }
+declare function accept(input: ["start"] | Indexed): void;
+accept(["start"]);
+accept(["stop"]);`, [2345]);
+  verify(`type Reply = ["ok", number] | ["err", string];
+declare let tag: ["ok"];
+declare let good: [number];
+declare let bad: [string];
+const prefix: Reply = [...tag, 42];
+const suffix: Reply = ["ok", ...good];
+const illegalSuffix: Reply = ["ok", ...bad];
+const illegalPrefix: Reply = [...tag, "bad"];
+type Tail = [1, ...number[], 0] | [2, ...number[], "end"];
+const right: Tail = [2, 5, "end"];
+const wrong: Tail = [1, 5, "end"];`, [2322, 2322, 2322]);
   verify(`export const action: () => number = function () { throw 1; };
 const service: { id(): string } = { id() { throw 1; } };
 const stop = () => { throw 2; };

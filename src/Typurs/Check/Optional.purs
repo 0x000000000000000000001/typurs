@@ -2,6 +2,7 @@ module Typurs.Check.Optional (chain, requiredValue, callTarget, receiver, remove
 
 import Prelude
 import Data.Array as A
+import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Assertion as Assertion
@@ -24,7 +25,22 @@ split defs ty = case apparent defs ty of
   TUnion ts ->
     let values = map (split defs) ts
     in { ty: union (map _.ty values), nullable: A.any _.nullable values, undef: A.any _.undef values }
+  -- When a conditional can only add or remove a callable, both
+  -- branches have the same non-null call target. Keep generic and
+  -- inferred branches deferred until their binders are known.
+  TConditional binder probe test yes no | not (hasInference test), simple yes && simple no ->
+    let env = if binder == "" then Map.empty else Map.singleton binder probe
+        parts = map (split defs <<< substitute env) [yes, no]
+    in { ty: union (map _.ty parts), nullable: A.any _.nullable parts, undef: A.any _.undef parts }
   _ -> { ty, nullable: false, undef: false }
+  where
+  simple = case _ of
+    TNever -> true
+    TNull -> true
+    TUndefined -> true
+    TFunction _ _ _ -> true
+    TUnion xs -> A.all simple xs
+    _ -> false
 
 path :: Expr -> Maybe String
 path = case _ of

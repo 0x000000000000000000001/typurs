@@ -19,14 +19,16 @@
 
 Curious how compiling PureScript to Rust compares with hand-written, optimized Rust? The numbers are worth a look: check [these benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
 
+<a name="performance-wip"></a>
+
 ## Performance (young WIP)
 
 Built from PureScript with [purust](https://github.com/0x000000000000000000001/purust), typurs (already) beats TypeScript 7 on selected workloads with minimal libraries.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=d4816c4e">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=015c039d">
-  <img alt="Median time saved against TypeScript 7 on workloads where typurs finished sooner in both series with minimal libraries" src="docs/assets/bench-gains-light.svg?v=015c039d">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=879c8a5b">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=bb7a17fe">
+  <img alt="Median time saved against TypeScript 7 on workloads where typurs finished sooner in both series with minimal libraries" src="docs/assets/bench-gains-light.svg?v=bb7a17fe">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [Projects with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)
@@ -35,9 +37,9 @@ Built from PureScript with [purust](https://github.com/0x000000000000000000001/p
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=1131f414">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=cd1019bd">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=cd1019bd">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=e869dc68">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=dd999c81">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=dd999c81">
 </picture>
 
 </details>
@@ -73,7 +75,7 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 **Same parser. Same type checker. Same JavaScript emitter.**
 
-![typurs two-layer architecture: 100% shared PureScript core over 4 small native modules targeting Rust via purust, Go via gopurs, or a future language Foo](assets/typurs-architecture.png)
+![typurs two-layer architecture: 100% shared PureScript core over 4 small native modules targeting Go via gopurs, Rust via purust, or a future language Foo](assets/typurs-architecture.png)
 
 We run each build on the same projects, verify that they report the exact same errors and produce the same JavaScript, and let the benchmarks decide.
 

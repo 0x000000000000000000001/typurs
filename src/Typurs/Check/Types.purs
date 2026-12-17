@@ -90,6 +90,50 @@ projectionOwner expand defs (TIntersection parts) =
     _ -> TIntersection parts
 projectionOwner _ _ other = other
 
+-- Distribute a finite product of object unions without resolving the
+-- properties of any constituent. Keep named leaves for recursion and
+-- interface identity. For large products or an unresolved factor the
+-- ordinary symbolic intersection is still available to the relation.
+objectProduct :: Definitions -> Array Type -> Maybe Type
+objectProduct defs parts =
+  if A.length parts <= 64 && A.any choice parts then map (TUnion <<< map TIntersection) (cross 0 parts) else Nothing
+  where
+  choice (TUnion _) = true
+  choice (TNamed _ name []) | Just (AliasBody [] (TUnion _) _ _ _) <- Map.lookup name defs = true
+  choice _ = false
+  expand depth t
+    | depth >= 64 = Nothing
+    | otherwise = case t of
+        -- A synthetic class member may give its getter and setter
+        -- different visibility. Keep those access checks on the owner.
+        TObject fs | A.all isPublic fs -> Just [[t]]
+        TNamed _ name _ | Just (AliasBody _ (TObject fs) _ _ _) <- Map.lookup name defs ->
+          if A.all isPublic fs then Just [[t]] else Nothing
+        TNamed _ name [] | Just (AliasBody [] ty _ _ _) <- Map.lookup name defs -> expand (depth + 1) ty
+        TUnion xs ->
+          let append i acc = case A.index xs i of
+                Nothing -> Just acc
+                Just arm -> case expand (depth + 1) arm of
+                  Just rows | A.length acc + A.length rows <= 64 -> append (i + 1) (acc <> rows)
+                  _ -> Nothing
+          in append 0 []
+        -- Normalize nested intersections too. Repeating the same alias
+        -- on both sides at every level must not double the row width.
+        TIntersection xs -> cross (depth + 1) (components defs false xs)
+        _ -> Nothing
+  -- Limit width independently of the number of alternatives. Neither
+  -- a flat list nor a series of nested products may grow a row past it.
+  cross _ factors | A.length factors > 64 = Nothing
+  cross depth factors =
+    let fits acc row = A.all (\prefix -> A.length prefix + A.length row <= 64) acc
+        step i acc = case A.index factors i of
+          Nothing -> Just acc
+          Just part -> case expand depth part of
+            Just rows | A.length acc * A.length rows <= 64, A.all (fits acc) rows ->
+              step (i + 1) (A.concatMap (\prefix -> map (prefix <> _) rows) acc)
+            _ -> Nothing
+    in step 0 [[]]
+
 -- Only expand the outermost alias. Deferring member types preserves legal
 -- recursive declarations such as type Node = { next?: Node }.
 -- A root resolution has no active alias path or pending substitutions.
@@ -178,6 +222,21 @@ resolveUsing select matching initial active defs input = step select initial Map
          (resolveAt true (depth + 1) path defs)
          (Structural.assignableUsing (Just project) resolve defs)
          (Structural.distributedSubject project resolve defs) original ty
+  -- A distributive binder is local to the alias. An argument supplied
+  -- for a different parameter can refer to an outer type parameter
+  -- with the same spelling. Rename the local binder before substituting
+  -- those arguments, otherwise the distribution captures the caller.
+  conditionBody env name at ty = case ty of
+    TConditional "" probe bound yes no | Map.any clashes (Map.delete name env) ->
+      let fresh = "@distributed#" <> show at
+          local = Map.insert name (AliasArgument (TNamed at fresh []) Map.empty []) env
+      in case materialize local (TConditional "" TInfer bound yes no) of
+        TConditional _ _ test positive negative -> TConditional fresh (materialize env probe) test positive negative
+        other -> other
+    _ -> materialize env ty
+    where
+    clashes (AliasArgument (TNamed _ key []) _ _) = key == name
+    clashes _ = false
   variadic (TTuple _ slots) = A.any restSlot slots
   variadic _ = false
   computed f = case f.kind of
@@ -369,8 +428,8 @@ resolveUsing select matching initial active defs input = step select initial Map
       other -> other
     TConditional _ _ _ _ _ | depth >= 64 -> TAny
     TConditional _ probe _ _ _
-      | TNamed _ n [] <- probe, Map.member n env
-      , TConditional binder raw pat yes no <- materialize env ty ->
+      | TNamed at n [] <- probe, Map.member n env
+      , TConditional binder raw pat yes no <- conditionBody env n at ty ->
           -- A nested application such as Strip<Strip<S>> belongs to
           -- the argument's original alias path, not the outer body.
           let found = evidence (depth + 1) env path raw probe
@@ -420,7 +479,7 @@ resolveUsing select matching initial active defs input = step select initial Map
       in case parts of
         [t, TObject []] | depth < 64 -> nonNull t
         [TObject [], t] | depth < 64 -> nonNull t
-        _ -> TIntersection parts
+        _ -> fromMaybe (TIntersection parts) (objectProduct defs parts)
     _ -> materialize env ty
 
 -- Template substitutions, numeric coercion and concatenation also

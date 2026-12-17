@@ -935,9 +935,14 @@ correlate env name key transform
   | key.storage /= "const" && key.storage /= "parameter" = env
   | otherwise = case Map.lookup name table of
       Just link | global || link.tag.at == key.at ->
-        let retain t = case transform t of
+        let keep t = case transform t of
               TNever -> false
               _ -> assignable env.defs t key.ty
+            -- An arm can have multiple tags. It survives if the same
+            -- tag satisfies this guard and the previous exclusions.
+            retain t = case resolve env.defs t of
+              TUnion parts -> A.any keep parts
+              _ -> keep t
             mask = map retain link.tag.types
             select ctx sibling = case Map.lookup sibling.name ctx.values of
               Just b | b.storage == key.storage, sibling.name /= name
@@ -956,6 +961,7 @@ accessPath env = go
   where
   go (Identifier at name) | Just b <- Map.lookup name env.values, not (beforeDeclaration env at b) =
     Just (Root name b.at)
+  go (Binary _ _ "," _ right) = go right
   go (Unary _ "nonNull" value) = go value
   go (Optional value) = go value
   go (Member _ owner name) = map (flip Fixed name) (go owner)
@@ -1290,7 +1296,7 @@ narrowBy env expr positive predicate = case expr of
                 "boolean" -> refine subject equal TBoolean
                 "symbol" -> refine subject equal TSymbol
                 "object" -> case subject of
-                  Identifier at name -> update at name (objectGuard equal)
+                  Identifier at name -> update at name (distribute (objectGuard equal))
                   _ -> env
                 "undefined" -> refine subject equal TUndefined
                 "function" -> refine subject equal (Library.reference "Function")
@@ -1328,8 +1334,9 @@ narrowBy env expr positive predicate = case expr of
     Call _ fn _ _ -> reached ctx fn
     value -> narrow ctx value true
   nullable loose ty = if loose then TUnion [TNull, TUndefined] else ty
-  objectGuard keep ty = case resolve env.defs ty of
+  objectGuard keep ty = case apparent env.defs ty of
     TUnion ts -> union (map (objectGuard keep) ts)
+    TObject fs | A.any (\f -> isCall f || isConstruct f) fs -> if keep then TNever else ty
     TObject _ -> if keep then ty else TNever
     TTuple _ _ -> if keep then ty else TNever
     TReadonlyArray _ -> if keep then ty else TNever
@@ -1408,10 +1415,10 @@ narrowBy env expr positive predicate = case expr of
   guardPath at throughOptional path narrowOne =
     let scope = case path of
           Fixed (Root name site) key | Just binding <- Map.lookup name env.values
-            , binding.at == site -> update at name (guardField throughOptional narrowOne key)
+            , binding.at == site -> update at name (guardField throughOptional narrowOne key binding.declared)
           Fixed parent key | Just owner <- pathType env parent
             , TUnion _ <- apparent env.defs owner ->
-              remember env parent (guardField throughOptional narrowOne key owner)
+              remember env parent (guardField throughOptional narrowOne key owner owner)
           _ -> env
     in case pathType env path of
       Just source | not (isAny source) -> remember scope path (distribute narrowOne source)
@@ -1458,7 +1465,7 @@ narrowBy env expr positive predicate = case expr of
   -- Discriminate a constrained generic without forgetting the caller's
   -- actual subtype. Indexed tests can eliminate union arms but cannot
   -- replace the writable property type of an ordinary object.
-  guardField throughOptional narrowOne key t =
+  guardField throughOptional narrowOne key declared t =
     let viable arm = case fieldType key arm of
           Just field | TNever <- distribute narrowOne field -> false
           _ -> true
@@ -1469,20 +1476,31 @@ narrowBy env expr positive predicate = case expr of
           TNull -> true
           TUndefined -> true
           _ -> false
+        -- A previous exclusion may have left a single constituent.
+        -- Its property still discriminates the original union. A literal
+        -- property on a standalone object only narrows the property.
+        prior _ = case apparent env.defs declared of
+          TUnion options -> discriminant key (A.filter (not <<< nullish) options)
+          _ -> false
         choose wrap arms =
           let parts = A.partition nullish arms
               nullableArms = case narrowOne TUndefined of
                 TNever | throughOptional -> []
                 _ -> parts.yes
-              present = if discriminant key parts.no then A.filter viable parts.no else parts.no
+              present = if discriminant key parts.no || (A.length parts.no == 1 && prior unit)
+                        then A.filter viable parts.no else parts.no
               kept = present <> nullableArms
           in if A.length kept == A.length arms then t else union (map wrap kept)
     in case resolve env.defs t of
       TNamed _ name [] | Just (Parameter _) <- Map.lookup name env.defs
         , TUnion arms <- apparent env.defs t -> choose (\arm -> TIntersection [t, arm]) arms
+      -- A homomorphic Partial distributes across union arms. An
+      -- optional tag may be absent even after excluding its literal.
+      TUnion arms | TNamed at "Partial" [arg] <- t, not (Map.member "Partial" env.defs) ->
+        choose identity (map (\arm -> TNamed at "Partial" [arg { ty = arm }]) arms)
       TUnion arms -> choose identity arms
       TIntersection _ -> t
-      _ -> if viable t then t else TNever
+      _ -> if viable t || not (prior unit) then t else TNever
   refineField narrowOne name t = case fieldsOf env.defs t of
     Just fs -> case fieldNamed name fs of
       Just field ->
@@ -1536,6 +1554,11 @@ narrowBy env expr positive predicate = case expr of
           | TNamed (-2) "Object" [] <- target, Binary _ _ "instanceof" _ _ <- expr
           , TObject [] <- resolve env.defs t =
               if keep then target else t
+          -- An enum member equals its runtime literal in comparisons,
+          -- even when the reverse assignment to the enum is forbidden.
+          | TEnumMember _ _ raw base <- target, Nothing <- predicate
+          , actual@(TLiteral _ _) <- resolve env.defs t, sameType actual (TLiteral raw base) =
+              if keep then t else TNever
           | TBoolean <- t, TLiteral value TBoolean <- target, not keep =
               TLiteral (if value == "true" then "false" else "true") TBoolean
           | assignable env.defs t target =

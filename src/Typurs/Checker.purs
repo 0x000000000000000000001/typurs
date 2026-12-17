@@ -618,9 +618,32 @@ lastOperand :: Expr -> Expr
 lastOperand (Binary _ _ "," _ right) = lastOperand right
 lastOperand value = value
 
+-- A property test can also initialize its receiver. Transfer the
+-- effects of a comma prefix or a direct local write to the branch.
+-- Never turn a property assignment into a second getter call.
+assignedReceiver :: Expr -> Maybe { write :: Expr, read :: Expr }
+assignedReceiver = case _ of
+  Member at write@(Binary _ _ "," _ _) key ->
+    Just { write, read: Member at (lastOperand write) key }
+  Index at write@(Binary _ _ "," _ _) key@(Literal _ _ _) ->
+    Just { write, read: Index at (lastOperand write) key }
+  Member at write@(Binary _ _ "=" lhs@(Identifier _ _) _) key ->
+    Just { write, read: Member at lhs key }
+  Index at write@(Binary _ _ "=" lhs@(Identifier _ _) _) key@(Literal _ _ _) ->
+    Just { write, read: Index at lhs key }
+  Unary at "!" value -> map (\r -> r { read = Unary at "!" r.read }) (assignedReceiver value)
+  Binary at pos op value lit@(Literal _ _ _) | A.elem op ["===", "!==", "==", "!="] ->
+    map (\r -> r { read = Binary at pos op r.read lit }) (assignedReceiver value)
+  _ -> Nothing
+
 statementWithInitializer :: Maybe Typed -> Flow -> Stmt -> Flow
 statementWithInitializer _ incoming (Expression (Binary at rightAt "," left right)) =
   statement (commaLeft incoming at rightAt left) (Expression right)
+-- The receiver and its comma prefix run before the right hand side.
+statementWithInitializer _ incoming (Expression (Binary start pos "=" (Member at obj@(Binary _ _ "," _ _) key) rhs)) =
+  statement (commaPrefix incoming obj) (Expression (Binary start pos "=" (Member at (lastOperand obj) key) rhs))
+statementWithInitializer _ incoming (Expression (Binary start pos "=" (Index at obj@(Binary _ _ "," _ _) key) rhs)) =
+  statement (commaPrefix incoming obj) (Expression (Binary start pos "=" (Index at (lastOperand obj) key) rhs))
 statementWithInitializer Nothing incoming stmt@(Var site _ _ ann value@(Binary _ _ "," _ _)) =
   let env = incoming.env
       done = commaPrefix (incoming { env = env { initializing = site } }) value
@@ -942,9 +965,18 @@ statementWithInitializer initializer incoming stmt =
               , breaks = addBreaks flow (Map.delete "" checked.breaks)
               , errors = append (decl.errors <> checked.errors)
               , yields = flow.yields <> checked.yields, returns = flow.returns <> checked.returns }
-    If { at, expr: condition } yes no ->
-      let test = guardValue env at condition yes true
-          afterTest = invalidateReads env condition
+    If { at, expr: original } yes no ->
+      -- Check the property against the actual assignment result. The
+      -- subsequent guard applies to the receiver's declared binding.
+      let test = guardValue env at original yes true
+          assignmentTest = assignedReceiver original
+          condition = case assignmentTest of
+            Just result -> result.read
+            Nothing -> original
+          afterTest = case assignmentTest of
+            Just { write: comma@(Binary _ _ "," _ _) } -> (commaPrefix (startFlow env []) comma).env
+            Just result -> (statement (startFlow env []) (Expression result.write)).env
+            Nothing -> invalidateReads env original
           nested = afterTest { level = env.level + 1 }
           a = block (narrowResult test nested condition true) yes
           left = carryVars afterTest a.env (case condition of
@@ -959,7 +991,9 @@ statementWithInitializer initializer incoming stmt =
             Literal _ "true" TBoolean -> a.exits
             Literal _ "false" TBoolean -> b.exits
             _ -> a.exits && b.exits
-          writes = a.writes || b.writes || A.length afterTest.reads /= A.length env.reads
+          writes = a.writes || b.writes || A.length afterTest.reads /= A.length env.reads || case assignmentTest of
+            Just _ -> true
+            Nothing -> false
           updated = if not writes then next else maybeProject next (case condition of
             Literal _ "true" TBoolean -> normal a
             Literal _ "false" TBoolean -> normal b
@@ -1225,6 +1259,46 @@ fallback label = case label.test of
   Missing _ -> true
   _ -> false
 
+-- TypeScript recognizes a typeof switch only when every case has
+-- literal syntax. A variable of literal type is not a witness.
+typeNameCase :: Label -> Maybe String
+typeNameCase label = case label.test of
+  Literal _ raw TString -> Just (unquote raw)
+  Template _ { literal: Just _ } -> case label.ty of
+    TLiteral raw TString -> Just (unquote raw)
+    _ -> Nothing
+  _ -> Nothing
+
+-- The operand supplies the domain, not the unconstrained string union
+-- produced by typeof itself. Unknown and any need all runtime names.
+typeNamesCovered :: Definitions -> Set.Set String -> Type -> Boolean
+typeNamesCovered defs labels = visit 0
+  where
+  has key = Set.member key labels
+  visit depth _ | depth > 32 = false
+  visit depth t = case apparent defs t of
+    TUnion ts -> A.all (visit (depth + 1)) ts
+    TLiteral _ base -> visit (depth + 1) base
+    TEnumMember _ _ _ base -> visit (depth + 1) base
+    TString -> has "string"
+    TTemplate _ _ -> has "string"
+    TBoolean -> has "boolean"
+    TNumber -> has "number"
+    TSymbol -> has "symbol"
+    TUnique _ _ -> has "symbol"
+    TUndefined -> has "undefined"
+    TVoid -> has "undefined"
+    TNull -> has "object"
+    TFunction _ _ _ -> has "function"
+    TNamed _ "Function" [] -> has "function"
+    TObject fields | A.any (\f -> isCall f || isConstruct f) fields -> has "function"
+    TObject fields | not (A.null fields) -> has "object"
+    TNonPrimitive -> has "object"
+    TArray _ -> has "object"
+    TReadonlyArray _ -> has "object"
+    TTuple _ _ -> has "object"
+    _ -> false
+
 checkSwitch :: Flow -> Expr -> Array CaseClause -> Flow
 checkSwitch flow subject clauses =
   let env = flow.env
@@ -1233,13 +1307,43 @@ checkSwitch flow subject clauses =
       scope = hoist nested (A.concatMap _.body clauses)
       ty = value.ty
       labels = map (checkLabel scope.env ty) clauses
-      exhaustive = A.any fallback labels || covered env.defs labels ty
-      skip ctx = foldl (\acc l -> if fallback l then acc else caseScope subject l false acc) ctx labels
-      start = { scope: scope.env, fall: Nothing, after: Map.empty, writes: flow.writes, yields: flow.yields, returns: flow.returns
+      hasDefault = A.any fallback labels
+      witnesses = case subject of
+        Unary _ "typeof" operand | A.all (\l -> fallback l || case typeNameCase l of
+            Just _ -> true
+            _ -> false) labels -> Just { operand, names: Set.fromFoldable (A.mapMaybe typeNameCase labels) }
+        _ -> Nothing
+      typeofSwitch = case subject of
+        Unary _ "typeof" _ -> true
+        _ -> false
+      enabled = case witnesses of
+        Just _ -> true
+        _ -> not typeofSwitch
+      namesCovered = case witnesses of
+        Just w -> typeNamesCovered env.defs w.names (infer env w.operand).ty
+        _ -> false
+      exhaustive = hasDefault || namesCovered || (enabled && covered env.defs labels ty)
+      impossible ctx = case witnesses of
+        Just { operand: Identifier at name } | Just b <- Map.lookup name ctx.values, not (beforeDeclaration ctx at b) ->
+          Scope.refined ctx name (b { ty = TNever })
+        _ -> ctx
+      skip ctx | not enabled = ctx
+               | namesCovered = impossible ctx
+               | otherwise = foldl (\acc l -> if fallback l then acc else caseScope subject l false acc) ctx labels
+      start = { scope: scope.env, seen: Set.empty, fall: Nothing, after: Map.empty, writes: flow.writes, yields: flow.yields, returns: flow.returns
               , errors: flow.errors <> value.errors <> scope.errors }
       visit state label =
-        let direct = if fallback label then skip state.scope else caseScope subject label true state.scope
-            entry = fromMaybe direct (joinPaths state.fall (Just direct))
+        let witness = if typeofSwitch && enabled then typeNameCase label else Nothing
+            repeated = case witness of
+              Just text -> Set.member text state.seen
+              _ -> false
+            direct | not enabled = state.scope
+                   | fallback label = skip state.scope
+                   | repeated = impossible state.scope
+                   | otherwise = caseScope subject label true state.scope
+            -- A repeated typeof label can only receive fallthrough.
+            entry = if repeated then fromMaybe direct state.fall
+                    else fromMaybe direct (joinPaths state.fall (Just direct))
             checked = foldl statement (startFlow entry label.errors) label.body
             next = carryVars state.scope checked.env false (Block label.body)
             -- Clauses share one lexical scope. Direct entry into the next
@@ -1249,7 +1353,7 @@ checkSwitch flow subject clauses =
                 Just b -> put ctx name (b { assigned = false })
                 Nothing -> ctx
               _ -> ctx
-        in { scope: foldl remember next label.body, fall: normal checked
+        in { scope: foldl remember next label.body, seen: foldl (flip Set.insert) state.seen witness, fall: normal checked
            , after: joinBreaks state.after checked.breaks, writes: state.writes || checked.writes
            , yields: state.yields <> checked.yields
            , returns: state.returns <> checked.returns, errors: state.errors <> checked.errors }
@@ -1257,7 +1361,12 @@ checkSwitch flow subject clauses =
       paths = joinPaths (Map.lookup "" result.after) result.fall
       end = if exhaustive then paths else joinPaths paths (Just (skip result.scope))
       outside = carryVars env result.scope false (Switch subject clauses)
-  in flow { env = maybeProject outside end, writes = result.writes
+      -- With no explicit default, an exhaustive return still leaves
+      -- the implicit unmatched arm as evidence for a following assertNever.
+      afterSwitch = case end of
+        Nothing | not hasDefault -> project outside (skip result.scope)
+        _ -> maybeProject outside end
+  in flow { env = afterSwitch, writes = result.writes
           , breaks = addBreaks flow (Map.delete "" result.after)
           , errors = result.errors, yields = result.yields, returns = result.returns, exits = flow.exits || noPath end }
 
@@ -1856,6 +1965,15 @@ arrayHint :: Type -> Boolean
 arrayHint (TReadonlyArray t) = tupleHint t
 arrayHint _ = false
 
+arrayElementContext :: Context -> Type -> Maybe Type
+arrayElementContext env = case _ of
+  TReadonlyArray t -> Just t
+  TArray t -> Just t
+  TObject fs -> case indexField (resolve env.defs) TNumber fs of
+    Just {kind: IndexKey _ TNumber, ty} -> Just ty
+    _ -> Nothing
+  _ -> Nothing
+
 -- Contextual checking descends into fresh literals so errors point to
 -- individual members/elements. Stored object values use structural typing.
 check :: Context -> Use -> Int -> Type -> Expr -> Typed
@@ -1991,14 +2109,34 @@ checkReceiver env use at target receiver expr =
             TTuple { readonly: false } _, TTuple info ts -> TTuple (info { readonly = false }) ts
             _, _ -> result.ty
       in finish (result { ty = ty })
-    -- Optional tuple arguments still provide positional context for
-    -- each element. A union of distinct tuple shapes stays ambiguous.
-    ArrayLit _ _ | TUnion choices <- resolve env.defs target
-      , [tuple@(TTuple _ _)] <- A.filter (case _ of
+    -- A tuple in any arm provides positional context. Compare the resulting
+    -- tuple with the original union to keep correlated positions together.
+    ArrayLit start values | TUnion choices <- resolve env.defs target
+      , arms <- A.filter (case _ of
           TNull -> false
           TUndefined -> false
           TNamed _ name [_] | Async.recognized name -> false
-          _ -> true) choices -> check env use at tuple expr
+          _ -> true) choices
+      , alternatives <- map (resolve env.defs) arms
+      , A.any (case _ of
+          TTuple _ _ -> true
+          _ -> false) alternatives ->
+        case alternatives of
+          [one] -> check env use at one expr
+          _ ->
+            let changes = readChanges env first invalidateReads values
+                position i (TTuple _ slots) = tupleAt false slots i
+                position _ other = arrayElementContext env other
+                hint i = case A.mapMaybe (position i) alternatives of
+                  [] -> TInfer
+                  ts -> union ts
+                item i e = check (beforeWrite env changes (first e)) Assignment (first e) (hint i) e
+            in if A.any isSpread values then
+              let prefix = A.mapWithIndex (\i _ -> hint i) values
+              in finish (tupleLiteral start env (infer env) (\t e -> check env Assignment (first e) t e) false prefix values)
+            else
+              let parts = A.mapWithIndex item values
+              in finish { ty: TTuple { readonly: false, at: start, starts: [] } (map _.ty parts), errors: A.concatMap _.errors parts }
     ArrayLit start values | TTuple { readonly: ro } ts <- resolve env.defs target, A.any isSpread values ->
       finish (tupleLiteral start env (infer env) (\t e -> check env Assignment (first e) t e) ro ts values)
     ArrayLit start values | TTuple info ts <- resolve env.defs target ->
@@ -2021,13 +2159,6 @@ checkReceiver env use at target receiver expr =
           -- Recursive tree types commonly alternate object and array arms.
           -- Keep the inferred elements for competing arrays so [1, "x"]
           -- cannot satisfy number[] | string[] via contextual widening.
-          indexType = case _ of
-            TReadonlyArray t -> Just t
-            TArray t -> Just t
-            TObject fs -> case indexField (resolve env.defs) TNumber fs of
-              Just {kind: IndexKey _ TNumber, ty} -> Just ty
-              _ -> Nothing
-            _ -> Nothing
           resolvedTarget = resolve env.defs target
           candidates = case resolvedTarget of
             TUnion choices ->
@@ -2037,8 +2168,8 @@ checkReceiver env use at target receiver expr =
                     TUnknown -> true
                     TObject [] -> true
                     t -> isAny t
-              in if A.any ambiguous parts then [] else A.mapMaybe indexType parts
-            ty -> A.fromFoldable (indexType ty)
+              in if A.any ambiguous parts then [] else A.mapMaybe (arrayElementContext env) parts
+            ty -> A.fromFoldable (arrayElementContext env ty)
           expected = case candidates of
             [] -> TInfer
             [one] -> one
@@ -2282,6 +2413,11 @@ writeName env op at name =
 type Access = { read :: Type, target :: Typed, receiver :: Type }
 
 property :: Context -> String -> Boolean -> Int -> Expr -> String -> Access
+property env op strict at obj@(Binary _ _ "," _ _) name =
+  let prefix = commaPrefix (startFlow env []) obj
+      result = property prefix.env op strict at (lastOperand obj) name
+      target = result.target
+  in result { target = target { errors = prefix.errors <> target.errors } }
 property env op strict at obj name =
   let value = case name of
         "length" | Just array <- Evolving.receiver env obj -> array
@@ -2299,6 +2435,11 @@ property env op strict at obj name =
   in { read: (Scope.guarded env (Member at obj name) result).ty, target: checked { errors = value.errors <> checked.errors }, receiver: value.ty }
 
 indexed :: Context -> Boolean -> Boolean -> Int -> Expr -> Expr -> Access
+indexed env writes strict start obj@(Binary _ _ "," _ _) key =
+  let prefix = commaPrefix (startFlow env []) obj
+      result = indexed prefix.env writes strict start (lastOperand obj) key
+      target = result.target
+  in result { target = target { errors = prefix.errors <> target.errors } }
 indexed env writes strict start obj key =
   let value = Optional.receiver env false obj (infer env obj)
       index = infer env key
@@ -2465,9 +2606,15 @@ expression env context expr =
               let method = ordinary part
               in { receiver: TVoid, read: method.ty, target: method }
           access = targetOf callee
-          fn = case A.head args of
+          raw = case A.head args of
             Just (TemplateObject _) -> access.target
             _ -> Optional.callTarget callee access.target
+          -- A narrowed type parameter retains its identity in values.
+          -- A direct call uses the signature of its function constraint.
+          fn = case raw.ty of
+            TNamed _ name [] | Just (Parameter _) <- Map.lookup name env.defs
+              , bound@(TFunction _ _ _) <- apparent env.defs raw.ty -> raw { ty = bound }
+            _ -> raw
           -- Project an array's tuple context through a generic callback
           -- returning its element type (for instance Array.map).
           changes = readChanges env first invalidateReads args

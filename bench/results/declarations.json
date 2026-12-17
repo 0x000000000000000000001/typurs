@@ -2,21 +2,21 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "6223b921902ef1f54d29c798f284e29d068fb77aa80393f46a157e72c22302e4"
+    "typurs": "2d642dd8c07e3551904dbcfc1db8ea550a4be7f9d48c2c393c2e0b92d9490c49"
   },
   "eligible": 578,
   "tested": 578,
   "counts": {
     "bothRejected": 352,
     "referenceRejected": 0,
-    "typursRejected": 39,
+    "typursRejected": 35,
     "invalidReference": 0,
     "invalidDeclaration": 0,
-    "markerOnly": 87,
-    "identical": 12,
+    "markerOnly": 88,
+    "identical": 13,
     "normalized": 45,
     "emptyExport": 10,
-    "different": 33,
+    "different": 35,
     "failedRun": 0
   },
   "issues": [
@@ -33,11 +33,7 @@
     },
     {
       "name": "compiler/typeInferenceLiteralUnion.ts",
-      "category": "typursRejected",
-      "diagnostics": [
-        "case.ts(31,5) TS2322",
-        "case.ts(36,1) TS2322"
-      ]
+      "category": "different"
     },
     {
       "name": "conformance/enums/enumMerging.ts",
@@ -59,11 +55,7 @@
     },
     {
       "name": "compiler/discriminantPropertyCheck.ts",
-      "category": "typursRejected",
-      "diagnostics": [
-        "case.ts(175,23) TS2345",
-        "case.ts(175,29) TS2339"
-      ]
+      "category": "different"
     },
     {
       "name": "compiler/conditionalTypeDiscriminatingLargeUnionRegularTypeFetchingSpeedReasonable.ts",
@@ -174,14 +166,6 @@
       "category": "different"
     },
     {
-      "name": "compiler/arrayDestructuringInSwitch1.ts",
-      "category": "typursRejected",
-      "diagnostics": [
-        "case.ts(10,51) TS2345",
-        "case.ts(13,26) TS2345"
-      ]
-    },
-    {
       "name": "compiler/contextualTypeCaching.ts",
       "category": "different"
     },
@@ -210,21 +194,6 @@
     {
       "name": "compiler/taggedTemplatesInDifferentScopes.ts",
       "category": "different"
-    },
-    {
-      "name": "compiler/intersectionTypeNormalization.ts",
-      "category": "typursRejected",
-      "diagnostics": [
-        "case.ts(13,5) TS2403",
-        "case.ts(14,5) TS2403",
-        "case.ts(25,5) TS2403",
-        "case.ts(26,5) TS2403",
-        "case.ts(38,5) TS2403",
-        "case.ts(39,5) TS2403",
-        "case.ts(40,5) TS2403",
-        "case.ts(58,27) TS2339",
-        "case.ts(60,18) TS2339"
-      ]
     },
     {
       "name": "conformance/es6/templates/taggedTemplatesWithTypeArguments1.ts",

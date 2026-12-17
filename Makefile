@@ -94,6 +94,9 @@ test: typecheck build
 	node test/class-script-cycles.mjs
 	node test/script-expando.mjs
 	node test/relation-probes.mjs
+	node test/flow-implications.mjs
+	node test/type-reduction.mjs
+	node test/inference-candidates.mjs
 	node test/functions.mjs
 	node test/overloads.mjs
 	node test/contextual-results.mjs
@@ -188,6 +191,9 @@ compare: build reference
 	node test/class-script-cycles.mjs tools/.cache/tsc
 	node test/script-expando.mjs tools/.cache/tsc
 	node test/relation-probes.mjs tools/.cache/tsc
+	node test/flow-implications.mjs tools/.cache/tsc
+	node test/type-reduction.mjs tools/.cache/tsc
+	node test/inference-candidates.mjs tools/.cache/tsc
 	node test/functions.mjs tools/.cache/tsc
 	node test/overloads.mjs tools/.cache/tsc
 	node test/contextual-results.mjs tools/.cache/tsc

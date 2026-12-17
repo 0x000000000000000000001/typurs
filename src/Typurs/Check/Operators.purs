@@ -16,15 +16,16 @@ import Typurs.Syntax (FieldKind(..), Expr(..), Type(..))
 
 unary :: Definitions -> String -> Type -> Type
 unary defs op operand = case op of
-  "nonNull" -> case resolve defs operand of
-    TNull -> TNever
-    TUndefined -> TNever
-    TUnknown -> TNonNullUnknown
-    TUnion ts -> union (A.filter (\t -> case resolve defs t of
-      TNull -> false
-      TUndefined -> false
-      _ -> true) ts)
-    _ -> operand
+  "nonNull" ->
+    let present t = case resolve defs t of
+          TNull -> TNever
+          TUndefined -> TNever
+          TUnknown -> TNonNullUnknown
+          TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> TIntersection [t, TObject []]
+          _ -> t
+    in case resolve defs operand of
+      TUnion ts -> union (map present ts)
+      _ -> present operand
   "!" -> case resolve defs operand of
     TNever -> TBoolean
     _ | not (reaches defs "&&" operand) -> TLiteral "true" TBoolean

@@ -496,6 +496,9 @@ sameType :: Type -> Type -> Boolean
 sameType (TUnique i a) (TUnique j b) = i == j && a == b
 sameType (TNamed _ a []) (TNamed _ b []) = a == b
 sameType (TLiteral a TString) (TLiteral b TString) = a == b || unquote a == unquote b
+sameType (TLiteral a TNumber) (TLiteral b TNumber) = a == b || case parseNumber a, parseNumber b of
+  Just x, Just y -> x == y
+  _, _ -> false
 sameType a b = render a == render b
 
 sameField :: Field -> Field -> Boolean
@@ -920,8 +923,12 @@ components defs isUnion ts =
   else (foldl visit { seen: Map.empty, parts: [] } ts).parts
   where
   closed (TNamed _ _ []) = true
+  closed (TUnion _) = isUnion
+  closed (TIntersection _) = not isUnion
   closed _ = false
   visit state t = case t of
+    TUnion ys | isUnion -> foldl visit state ys
+    TIntersection ys | not isUnion -> foldl visit state ys
     TNamed _ name []
       | Map.member name state.seen -> state
       | otherwise ->
