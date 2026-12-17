@@ -32,7 +32,7 @@ Built from PureScript with [purust](https://github.com/0x000000000000000000001/p
 **[Full results](bench/RESULTS.md)** · [Projects with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)
 
 <details>
-<summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a **new WIP**)</summary>
+<summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>new WIP</strong>)</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=1131f414">
