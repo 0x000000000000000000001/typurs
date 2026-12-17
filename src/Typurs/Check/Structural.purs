@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (assignableUsing, assignableWith, assignableMemberWith, intersectWith, disjointWeak, sameArgument, inferSignature) where
+module Typurs.Check.Structural (distributedSubject, assignableUsing, assignableWith, assignableMemberWith, intersectWith, disjointWeak, sameArgument, inferSignature) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -392,29 +392,101 @@ projectedParameter check name = go
 
 -- Two constituents can require incompatible values for a discriminant.
 -- Such an intersection has no inhabitants. A property already typed never
--- or a conflict between two widened types does not qualify. Only apply
--- this test after the ordinary relation failed.
-contradictory :: Array (Array Field) -> Boolean
-contradictory groups =
-  let literal = case _ of
+-- or a conflict between two widened types does not qualify. Most
+-- relations need this check only after ordinary assignment failed.
+contradictory :: Resolver -> Definitions -> Array (Array Field) -> Boolean
+contradictory resolve defs groups =
+  -- A boolean is the union of two literals. Only a finite type
+  -- can discriminate, so incompatible broad types (string & number)
+  -- make the property uninhabited without reducing the whole object.
+  let finite = case _ of
         TLiteral _ _ -> true
-        TUnion xs -> not (A.null xs) && A.all literal xs
+        TBoolean -> true
+        TNull -> true
+        TUndefined -> true
+        TUnion xs -> not (A.null xs) && A.all finite xs
         _ -> false
+      -- Resolve projections only for overlapping names. A naked type
+      -- parameter is not its constraint and never by itself is not a
+      -- discriminant, even when obtained from an indexed access.
+      deferred (TIndexed _ _ _) = true
+      deferred (TNamed _ _ _) = true
+      deferred _ = false
+      concrete f = case (if deferred f.ty then resolve defs f.ty else f.ty) of
+        TNever | f.optional -> TUndefined
+        t -> t
+      excludesNullish t = case t of
+        TLiteral _ _ -> true
+        TObject _ -> true
+        TNonPrimitive -> true
+        _ -> primitiveMatch t t
+      incompatible TNonPrimitive _ = true
+      incompatible a b = primitiveMatch a a && not (primitiveMatch a b)
       disjoint a b = case a, b of
         TUnion xs, _ -> not (A.null xs) && A.all (\x -> disjoint x b) xs
         _, TUnion ys -> not (A.null ys) && A.all (disjoint a) ys
+        TNull, TUndefined -> true
+        TUndefined, TNull -> true
+        TNull, t -> excludesNullish t
+        TUndefined, t -> excludesNullish t
+        t, TNull -> excludesNullish t
+        t, TUndefined -> excludesNullish t
         TLiteral x TNumber, TLiteral y TNumber ->
           case parseNumber x, parseNumber y of
             Just n, Just m -> n /= m
             _, _ -> false
         TLiteral _ _, TLiteral _ _ -> not (sameType a b)
-        TLiteral _ t, _ -> primitiveMatch b b && not (primitiveMatch t b)
-        _, TLiteral _ t -> primitiveMatch a a && not (primitiveMatch t a)
+        TLiteral _ t, _ -> incompatible b t
+        _, TLiteral _ t -> incompatible a t
+        TBoolean, _ -> incompatible b TBoolean
+        _, TBoolean -> incompatible a TBoolean
         _, _ -> false
-      impossible fs f = isNamed f && literal f.ty && A.any (\g ->
-        (not f.optional || not g.optional) && sameField f g && disjoint f.ty g.ty) fs
-      fields = A.concat groups
-  in A.any (impossible fields) fields
+      -- An optional discriminant still admits undefined. An explicit
+      -- undefined on the required side can therefore satisfy both.
+      admitsUndefined TUndefined = true
+      admitsUndefined (TUnion xs) = A.any admitsUndefined xs
+      admitsUndefined _ = false
+      -- Do not recursively expand two unknown projections just to look
+      -- for a discriminant. Look through simple aliases and concrete
+      -- indexed objects first. Resolve the other side only when one
+      -- member has a comparable domain.
+      comparable depth t = case t of
+        TNamed _ n _ | depth < 8, Just (AliasBody _ body _ _ _) <- Map.lookup n defs ->
+          comparable (depth + 1) body
+        TIndexed _ (TObject _) _ -> true
+        TNonPrimitive -> true
+        TNever -> true
+        _ -> primitiveMatch t t || finite t
+      conflicts f g
+        | not (comparable 0 f.ty || comparable 0 g.ty) = false
+        | otherwise =
+            let a = concrete f
+                b = concrete g
+            in (finite a || finite b) && not (f.optional && admitsUndefined b) &&
+               not (g.optional && admitsUndefined a) && disjoint a b
+      clash xs ys = A.any (\f -> isNamed f && A.any (\g ->
+        (not f.optional || not g.optional) && sameField f g && conflicts f g) ys) xs
+      pairs i j = case A.index groups i, A.index groups j of
+        Just xs, Just ys -> if clash xs ys then true else pairs i (j + 1)
+        Just _, Nothing | i + 2 < A.length groups -> pairs (i + 1) (i + 2)
+        _, _ -> false
+  in pairs 0 1
+
+-- For a distributive conditional the empty set contributes no branch.
+-- Reuse the selected fields for a single required member, retaining the
+-- original intersection for inference, substitution and receiver binding.
+distributedSubject :: (String -> Resolver) -> Resolver -> Definitions -> Type -> Type -> Type
+distributedSubject project resolve defs src@(TIntersection parts) target =
+  let key = case target of
+        TObject [f] | isNamed f && not f.optional -> Just f.name
+        _ -> Nothing
+  in case intersectionGroups (project (fromMaybe "" key)) defs parts of
+    Just groups
+      | contradictory resolve defs groups -> TNever
+      | Just _ <- key, Just selected <- traverse (focusedFields src key) groups ->
+          TObject (foldl mergeField [] (A.concat selected))
+    _ -> src
+distributedSubject _ _ _ src _ = src
 
 resolved :: Comparison
 resolved projection resolve defs depth path mode src dst =
@@ -448,14 +520,14 @@ resolved projection resolve defs depth path mode src dst =
       , Just groups <- intersectionGroups (resolveMember f.name) defs parts
       , Just selected <- traverse (focusedFields (owner src) (Just f.name)) groups ->
         compareTypes projection resolve defs depth path (TObject (foldl mergeField [] (A.concat selected))) target ||
-          contradictory groups
+          contradictory resolve defs groups
     -- An inhabited intersection of plain object shapes cannot be a literal.
     -- A branded primitive fails collection and takes the ordinary path.
     TIntersection parts, TLiteral _ _
       | Just groups <- intersectionGroups resolve defs parts
-      , Just _ <- traverse (focusedFields (owner src) Nothing) groups -> contradictory groups
+      , Just _ <- traverse (focusedFields (owner src) Nothing) groups -> contradictory resolve defs groups
     TIntersection parts, _ -> ordinary unit || case intersectionGroups resolve defs parts of
-      Just groups -> contradictory groups
+      Just groups -> contradictory resolve defs groups
       Nothing -> false
     _, _ -> ordinary unit
 

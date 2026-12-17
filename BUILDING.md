@@ -303,6 +303,11 @@ and [measurements](bench/RESULTS.md).
   can skip instantiating unrelated methods. The checker retains potential
   discriminants from other bases and reuses the same fields when the
   requested property fails its constraint.
+  A [distributive conditional](test/differential/conditional-discriminants.ts)
+  can discard impossible intersections with conflicting literal tags.
+  [Differential tests](test/conditional-intersections.mjs) compare required
+  and optional tags with TS7. Conflicts hidden behind two unresolved
+  projections can still escape detection.
   When declarations reopen an interface, [the binder](src/Typurs/Check/Bindings.purs)
   can recognize identical generic constructor references before it
   expands their inherited members. It compares different references

@@ -28,6 +28,54 @@ async function recorded() {
   const { binaries, stats, tested, emission } = read('current/corpus');
   const count = n => n.toLocaleString('en-US');
   console.log(`\nRecorded run · typurs ${binaries.typurs.slice(0, 8)} · TypeScript 7 ${binaries.tsc.slice(0, 8)}`);
+  console.log('\nMedian time in ms · lower is better');
+  console.log(' '.repeat(40) + '        Series A          Series B');
+  function group(label) {
+    const header = ['typurs', 'TS7'].map(name => name.padStart(8)).join('');
+    console.log('\n' + label.padEnd(40) + header + '  ' + header);
+  }
+  function show(label, reports) {
+    const pair = report => {
+      const { typurs, tsc } = report.minimal ?? report;
+      return [typurs, tsc].map(r => r.medianMs.toFixed(2).padStart(8)).join('');
+    };
+    console.log(label.padEnd(40) + reports.map(pair).join('  '));
+  }
+  const both = name => [read(name), read(name + '-repeat')];
+  // Mirror the README's ordering by each workload's smaller relative
+  // gain. Include mixed results and slower runs in the same table.
+  const npm = both('npm-sources');
+  const rows = [
+    ['500 reports · check + JS', both('current/emit-500')],
+    ['35 enum modules · check + JS + .d.ts', both('current/upstream-enums')],
+    ['35 linked modules · check', both('current/chain-35')],
+    ['2,500 mapped properties · check', both('current/mapped-2500')],
+    ['512 fields · conditional filter', both('current/filtered-512')],
+    ['96 records · indexed reads', both('current/indexed-96')],
+    ['20,000 points · check', both('current/single-20000')],
+    ...npm[0].packages.map(pkg => [
+      pkg.name + ' · check + JS + .d.ts',
+      npm.map(run => run.packages.find(p => p.name === pkg.name)),
+    ]),
+  ];
+  const slowerRatio = ([, reports]) => Math.max(...reports.map(report => {
+    const { typurs, tsc } = report.minimal ?? report;
+    return typurs.medianMs / tsc.medianMs;
+  }));
+  group('Minimal libraries · 10 runs per series');
+  for (const [label, reports] of rows.sort((a, b) => slowerRatio(a) - slowerRatio(b))) show(label, reports);
+  group('Default libraries · coverage varies');
+  show('Credo Web · check + JS + .d.ts · 10 runs', both('credo-web'));
+  show('Credo · check · 5 runs', both('credo-check'));
+  const rss = read('credo-rss');
+  const mib = name => {
+    const peaks = rss.peakResidentBytes[name].toSorted((a, b) => a - b);
+    return ((peaks[2] + peaks[3]) / (2 * 1048576)).toFixed(1);
+  };
+  console.log('\nCredo · peak resident memory in MiB · median of six checks');
+  console.log(`Previous typurs ${mib('previous')} · typurs ${mib('typurs')} · TS7 ${mib('tsc')}`);
+
+  console.log('\nCompatibility with TypeScript 7');
   console.log(`Matched status, codes and positions on ${count(stats.validMatch + stats.errorMatch)} of ${count(tested)} standalone files`);
   console.log(`Accepted ${count(stats.falseAccept)} files rejected by TS7 · rejected ${count(stats.falseReject)} valid files`);
   console.log(`Both rejected ${count(stats.differentDiagnostics)} more files with different diagnostics`);
@@ -49,41 +97,6 @@ async function recorded() {
   const compatible = values.filter(v => v.outcome === 'compatible').length;
   const compared = compatible + values.filter(v => v.outcome === 'different').length;
   console.log(`TS7 accepted value assignments both ways in ${compatible} of ${compared} comparable projects`);
-  console.log('\nElapsed ms · medians of two separate series · lower is better');
-  function group(label) {
-    const header = ['typurs', 'TS7'].map(name => name.padStart(8)).join('');
-    console.log('\n' + label.padEnd(40) + header + '  ' + header);
-  }
-  function show(label, reports) {
-    const pair = report => {
-      const { typurs, tsc } = report.minimal ?? report;
-      return [typurs, tsc].map(r => r.medianMs.toFixed(2).padStart(8)).join('');
-    };
-    console.log(label.padEnd(40) + reports.map(pair).join('  '));
-  }
-  const both = name => [read(name), read(name + '-repeat')];
-  group('Minimal globals · 10 runs');
-  show('500 reports · check + JS', both('current/emit-500'));
-  show('35 enum modules · check + JS + .d.ts', both('current/upstream-enums'));
-  show('35 linked modules · check', both('current/chain-35'));
-  show('2,500 mapped properties · check', both('current/mapped-2500'));
-  show('512 fields · conditional filter', both('current/filtered-512'));
-  show('96 records · indexed reads', both('current/indexed-96'));
-  show('20,000 points · check', both('current/single-20000'));
-  const npm = both('npm-sources');
-  for (const [i, pkg] of npm[0].packages.entries()) {
-    show(pkg.name + ' · check + JS + .d.ts', npm.map(run => run.packages[i]));
-  }
-  group('Default libraries · coverage varies');
-  show('Credo Web · check + JS + .d.ts · 10 runs', both('credo-web'));
-  show('Credo · check · 5 runs', both('credo-check'));
-  const rss = read('credo-rss');
-  const mib = name => {
-    const peaks = rss.peakResidentBytes[name].toSorted((a, b) => a - b);
-    return ((peaks[2] + peaks[3]) / (2 * 1048576)).toFixed(1);
-  };
-  console.log('\nCredo · peak resident memory in MiB · median of six checks');
-  console.log(`Previous typurs ${mib('previous')} · typurs ${mib('typurs')} · TS7 ${mib('tsc')}`);
 }
 
 console.log('PureScript → purust → native TypeScript compiler');
@@ -91,12 +104,12 @@ if (process.argv.length === 3 && process.argv[2] === '--recorded') {
   await recorded();
 } else if (process.argv.length === 2) {
   console.log('Minimal libraries · median of 10 fresh processes');
-  measure('35 generated enum modules from TypeScript, checking and emitting JS and declarations', upstream, '--bench', '10');
   measure('500 synthetic report modules, checking and JavaScript emission', generated, '20', '10', '500', '--emit');
-  measure('35 linked modules with 32 interfaces each, checking only', generated, '32', '10', '35', '--chain');
-  measure('2,500 mapped properties, checking only', generated, '2500', '10', '0', '--mapped');
   measure('Conditional key filter on 512 fields, checking only', generated, '512', '10', '0', '--filtered');
+  measure('2,500 mapped properties, checking only', generated, '2500', '10', '0', '--mapped');
   measure('Read both tables of 96 records, checking only', generated, '96', '10', '0', '--indexed');
+  measure('35 generated enum modules from TypeScript, checking and emitting JS and declarations', upstream, '--bench', '10');
+  measure('35 linked modules with 32 interfaces each, checking only', generated, '32', '10', '35', '--chain');
   measure('20,000 generated points in one file, checking only', generated, '20000', '10');
 } else {
   throw new Error('Usage: node tools/showcase.mjs [--recorded]');

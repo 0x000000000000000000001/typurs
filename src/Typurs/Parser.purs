@@ -274,11 +274,12 @@ assertionGroup (Cursor s i _ true _) expr end@(Cursor _ j depth true h) =
   where
   previous = if i == 0 then "" else S.lexeme s (i - 1)
   following = S.lexeme s j
-  -- In a standalone expression statement the semicolon fixes the right
-  -- boundary. Restrict this case to identifiers so we never turn a string
-  -- into a directive or a function expression into a declaration.
+  -- At a statement boundary, an asserted identifier can stand alone
+  -- or start a member access. Keep the two edits token-local so that
+  -- comments between the parentheses and the operand survive erasure.
   bareName =
-    (i == 0 || previous == ";" || previous == "{") && following == ";" &&
+    (i == 0 || previous == ";" || previous == "{") &&
+    A.elem following [";", ".", "?.", "["] &&
     case expr of
       Cast _ (Identifier _ _) _ -> true
       Satisfies _ (Identifier _ _) _ -> true

@@ -140,6 +140,12 @@ memberShape name = case _ of
     ComputedMethod _ -> true
     _ -> false
   candidate f = case f.ty of
+    TNever -> f.optional
+    TNonPrimitive -> true
+    TObject _ -> true
+    TIndexed _ _ _ -> true
+    TUndefined -> true
+    TNull -> true
     TNamed _ _ _ -> true
     TLiteral _ _ -> true
     TUnion _ -> true
@@ -165,10 +171,13 @@ resolveUsing select matching initial active defs input = step select initial Map
   where
   -- Keep the recursive call fully applied so purust can compile the
   -- mutually recursive workers without a cycle retaining the symbol table.
-  conditional depth path original ty = Conditional.reduce defs (go (depth + 1) Map.empty path)
-    (resolveAt true (depth + 1) path defs)
-    (Structural.assignableUsing (Just (\key -> resolveUsing (memberShape key) false (depth + 1) path))
-      (resolveAt false (depth + 1) path) defs) original ty
+  conditional depth path original ty =
+    let resolve = resolveAt false (depth + 1) path
+        project key = resolveUsing (memberShape key) false (depth + 1) path
+    in Conditional.reduce defs (go (depth + 1) Map.empty path)
+         (resolveAt true (depth + 1) path defs)
+         (Structural.assignableUsing (Just project) resolve defs)
+         (Structural.distributedSubject project resolve defs) original ty
   variadic (TTuple _ slots) = A.any restSlot slots
   variadic _ = false
   computed f = case f.kind of

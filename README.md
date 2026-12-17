@@ -21,21 +21,26 @@ Curious how compiling PureScript to Rust compares with hand-written, optimized R
 
 ## Performance (WIP)
 
-Built with [purust](https://github.com/0x000000000000000000001/purust), typurs beats TypeScript 7 on our synthetic benchmark for checking and emitting independent modules with minimal libraries.
+Built from PureScript with [purust](https://github.com/0x000000000000000000001/purust), typurs beats TypeScript 7 on selected workloads with minimal libraries.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-multimodule-dark.svg?v=9a6222b8">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-multimodule-light.svg?v=4923489c">
-  <img alt="Sum of median times for five multi-module workloads, typurs and TypeScript 7 (lower is better)" src="docs/assets/bench-multimodule-light.svg?v=4923489c">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=d4816c4e">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=015c039d">
+  <img alt="Median time saved against TypeScript 7 on workloads where typurs finished sooner in both series with minimal libraries" src="docs/assets/bench-gains-light.svg?v=015c039d">
 </picture>
+
+**[Full results](bench/RESULTS.md)** · [Projects with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)
+
+<details>
+<summary>Compare timings side by side, including workloads where TypeScript 7 is faster</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=85ac67b5">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=d9f4a607">
-  <img alt="Elapsed time relative to TypeScript 7 across eleven workloads (lower is better)" src="docs/assets/bench-ratio-ts7-light.svg?v=d9f4a607">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=1131f414">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=cd1019bd">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=cd1019bd">
 </picture>
 
-<sub>[Full results](bench/RESULTS.md) · [Credo Web with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)</sub>
+</details>
 
 ## Why PureScript?
 

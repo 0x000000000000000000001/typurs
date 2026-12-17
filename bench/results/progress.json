@@ -7,13 +7,13 @@
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
+    "typurs": "6223b921902ef1f54d29c798f284e29d068fb77aa80393f46a157e72c22302e4"
   },
-  "gained": 541,
+  "gained": 593,
   "lost": 0,
   "transitions": {
-    "falseReject -> agreement": 143,
-    "differentDiagnostics -> agreement": 398
+    "falseReject -> agreement": 163,
+    "differentDiagnostics -> agreement": 430
   },
   "regressions": [],
   "newFalseAccepts": [],
@@ -21,15 +21,15 @@
   "diagnostics": {
     "missing": {
       "previous": 3779,
-      "current": 1640,
+      "current": 1585,
       "added": 2,
-      "removed": 2141
+      "removed": 2196
     },
     "extra": {
       "previous": 4349,
-      "current": 2741,
-      "added": 154,
-      "removed": 1762
+      "current": 2437,
+      "added": 152,
+      "removed": 2064
     },
     "newlyMissing": [
       {

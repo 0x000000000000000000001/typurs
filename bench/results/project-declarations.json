@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
+    "typurs": "6223b921902ef1f54d29c798f284e29d068fb77aa80393f46a157e72c22302e4"
   },
   "mode": "Strict ESNext, bundler, legacy detection, normalized multi-file projects",
   "inputs": "85fc6d6efbe9edc75f2c2396bf2a6688d296a545be5dfc170614c74477f601f3",
@@ -10,8 +10,8 @@
   "eligible": 742,
   "tested": 742,
   "counts": {
-    "sourceErrors": 435,
-    "differentSourceDiagnostics": 40,
+    "sourceErrors": 448,
+    "differentSourceDiagnostics": 27,
     "referenceSourceErrors": 0,
     "typursSourceErrors": 0,
     "failedReference": 0,
@@ -85,25 +85,6 @@
       ]
     },
     {
-      "name": "compiler/exportAssignmentImportMergeNoCrash.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "user.ts(1,8) TS2395",
-          "user.ts(1,8) TS2440",
-          "user.ts(3,14) TS2395",
-          "user.ts(3,25) TS2448"
-        ],
-        "actual": [
-          "user.ts(1,8) TS2395",
-          "user.ts(1,8) TS2440",
-          "user.ts(3,14) TS2395",
-          "user.ts(3,14) TS7022",
-          "user.ts(3,25) TS2448"
-        ]
-      }
-    },
-    {
       "name": "compiler/declarationEmitForModuleImportingModuleAugmentationRetainsImport.ts",
       "category": "different",
       "files": [
@@ -167,21 +148,6 @@
         "reexport.d.ts",
         "types.d.ts"
       ]
-    },
-    {
-      "name": "compiler/commonJsImportClassExpression.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "mod1.ts(1,1) TS1203",
-          "use.ts(1,1) TS1202"
-        ],
-        "actual": [
-          "mod1.ts(1,1) TS1203",
-          "use.ts(1,1) TS1202",
-          "use.ts(2,16) TS2749"
-        ]
-      }
     },
     {
       "name": "compiler/awaitObjectLiteral.ts",
@@ -256,48 +222,6 @@
         "actual": [
           "another.ts(1,1) TS90004",
           "first.ts(1,1) TS90004"
-        ]
-      }
-    },
-    {
-      "name": "conformance/externalModules/umd-errors.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "err3.d.ts(6,7) TS1389"
-        ],
-        "actual": [
-          "err3.d.ts(4,9) TS90001",
-          "err5.ts(2,12) TS7005",
-          "err5.ts(3,1) TS1315"
-        ]
-      }
-    },
-    {
-      "name": "conformance/externalModules/typeOnly/importSpecifiers1.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "d.ts(1,24) TS1005",
-          "f.ts(1,15) TS1003",
-          "f.ts(2,18) TS1003",
-          "f.ts(3,21) TS1003"
-        ],
-        "actual": [
-          "a.ts(4,1) TS1361",
-          "b.ts(2,1) TS2304",
-          "c.ts(2,1) TS2304",
-          "c.ts(3,1) TS1361",
-          "d.ts(1,24) TS1005",
-          "e.ts(4,1) TS1361",
-          "f.ts(1,15) TS2305",
-          "f.ts(2,18) TS2300",
-          "f.ts(3,21) TS2300",
-          "f.ts(6,1) TS2304",
-          "f.ts(7,1) TS2304",
-          "f.ts(8,1) TS1361",
-          "f.ts(9,1) TS1361",
-          "g.ts(1,15) TS2206"
         ]
       }
     },
@@ -775,18 +699,6 @@
       }
     },
     {
-      "name": "conformance/moduleResolution/importFromDot.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "a/b.ts(1,20) TS2305"
-        ],
-        "actual": [
-          "a/b.ts(1,10) TS2305"
-        ]
-      }
-    },
-    {
       "name": "compiler/inferenceLimit.ts",
       "category": "differentSourceDiagnostics",
       "source": {
@@ -868,19 +780,6 @@
           "recursiveExportAssignmentAndFindAliasedType7_moduleD.ts(2,1) TS1203",
           "recursiveExportAssignmentAndFindAliasedType7_moduleE.ts(1,1) TS1202",
           "recursiveExportAssignmentAndFindAliasedType7_moduleE.ts(2,1) TS1203"
-        ]
-      }
-    },
-    {
-      "name": "compiler/declarationImportTypeAliasInferredAndEmittable.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "foo.ts(7,1) TS1203"
-        ],
-        "actual": [
-          "foo.ts(7,1) TS1203",
-          "usage.ts(1,13) TS1340"
         ]
       }
     },
@@ -1141,40 +1040,6 @@
       ]
     },
     {
-      "name": "conformance/es2022/arbitraryModuleNamespaceIdentifiers/arbitraryModuleNamespaceIdentifiers_syntax.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "type-clause-bad-import.ts(1,22) TS1003",
-          "type-clause-no-as.ts(1,15) TS1003",
-          "type-clause-type-as-as.ts(1,21) TS1003",
-          "type-decls-bad-import.ts(1,22) TS1003",
-          "type-decls-no-as.ts(1,15) TS1003",
-          "type-decls-type-as.ts(1,23) TS1003",
-          "values-bad-import.ts(1,17) TS1003",
-          "values-no-as.ts(1,10) TS1003",
-          "values-type-as.ts(1,18) TS1003"
-        ],
-        "actual": [
-          "type-clause-bad-export.ts(1,15) TS1003",
-          "type-clause-bad-import.ts(1,22) TS1003",
-          "type-clause-no-as.ts(1,15) TS1003",
-          "type-clause-type-as-as.ts(1,21) TS1003",
-          "type-clause-valid.ts(2,22) TS1003",
-          "type-decls-bad-export.ts(1,15) TS1003",
-          "type-decls-bad-import.ts(1,22) TS1003",
-          "type-decls-no-as.ts(1,15) TS1003",
-          "type-decls-type-as.ts(1,23) TS1003",
-          "type-decls-valid.ts(2,22) TS1003",
-          "values-bad-export.ts(1,10) TS1003",
-          "values-bad-import.ts(1,17) TS1003",
-          "values-no-as.ts(1,10) TS1003",
-          "values-type-as.ts(1,18) TS1003",
-          "values-valid.ts(2,17) TS1003"
-        ]
-      }
-    },
-    {
       "name": "compiler/assertionFunctionWildcardImport1.ts",
       "category": "emptyExport",
       "files": [
@@ -1198,90 +1063,6 @@
         ],
         "actual": [
           "classMemberInitializerWithLamdaScoping3_1.ts(8,21) TS2304"
-        ]
-      }
-    },
-    {
-      "name": "conformance/parser/ecmascript2021/numericSeparators/parser.numericSeparators.unicodeEscape.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "1.ts(1,7) TS1199",
-          "10.ts(1,5) TS1125",
-          "11.ts(1,5) TS1125",
-          "13.ts(1,5) TS1125",
-          "14.ts(1,5) TS1125",
-          "15.ts(1,5) TS1125",
-          "17.ts(1,4) TS1125",
-          "18.ts(1,4) TS1125",
-          "19.ts(1,4) TS1125",
-          "2.ts(1,7) TS1199",
-          "21.ts(1,4) TS1125",
-          "22.ts(1,4) TS1125",
-          "23.ts(1,4) TS1125",
-          "25.ts(1,11) TS1199",
-          "26.ts(1,11) TS1199",
-          "27.ts(1,11) TS1199",
-          "3.ts(1,7) TS1199",
-          "37.ts(1,7) TS1199",
-          "38.ts(1,7) TS1199",
-          "39.ts(1,7) TS1199",
-          "41.ts(1,6) TS1125",
-          "42.ts(1,6) TS1125",
-          "43.ts(1,6) TS1125",
-          "45.ts(1,5) TS1125",
-          "46.ts(1,5) TS1125",
-          "47.ts(1,5) TS1125",
-          "5.ts(1,6) TS1125",
-          "6.ts(1,6) TS1125",
-          "7.ts(1,6) TS1125",
-          "9.ts(1,5) TS1125"
-        ],
-        "actual": [
-          "1.ts(1,7) TS1199",
-          "10.ts(1,5) TS1125",
-          "11.ts(1,5) TS1125",
-          "12.ts(1,5) TS1125",
-          "13.ts(1,5) TS1125",
-          "14.ts(1,5) TS1125",
-          "15.ts(1,5) TS1125",
-          "16.ts(1,12) TS1508",
-          "16.ts(1,5) TS1125",
-          "17.ts(1,4) TS1125",
-          "18.ts(1,4) TS1125",
-          "19.ts(1,4) TS1125",
-          "2.ts(1,7) TS1199",
-          "20.ts(1,4) TS1125",
-          "21.ts(1,4) TS1125",
-          "22.ts(1,4) TS1125",
-          "23.ts(1,4) TS1125",
-          "24.ts(1,4) TS1125",
-          "25.ts(1,11) TS1199",
-          "26.ts(1,11) TS1199",
-          "27.ts(1,11) TS1199",
-          "28.ts(1,11) TS1199",
-          "28.ts(1,12) TS1508",
-          "3.ts(1,7) TS1199",
-          "37.ts(1,7) TS1199",
-          "38.ts(1,7) TS1199",
-          "39.ts(1,7) TS1199",
-          "4.ts(1,12) TS1508",
-          "4.ts(1,7) TS1199",
-          "40.ts(1,13) TS1508",
-          "40.ts(1,7) TS1199",
-          "41.ts(1,6) TS1125",
-          "42.ts(1,6) TS1125",
-          "43.ts(1,6) TS1125",
-          "44.ts(1,6) TS1125",
-          "45.ts(1,5) TS1125",
-          "46.ts(1,5) TS1125",
-          "47.ts(1,5) TS1125",
-          "48.ts(1,5) TS1125",
-          "5.ts(1,6) TS1125",
-          "6.ts(1,6) TS1125",
-          "7.ts(1,6) TS1125",
-          "8.ts(1,6) TS1125",
-          "9.ts(1,5) TS1125"
         ]
       }
     },
@@ -1379,18 +1160,6 @@
       ]
     },
     {
-      "name": "conformance/dynamicImport/importCallExpressionIncorrect1.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "1.ts(2,1) TS1109"
-        ],
-        "actual": [
-          "1.ts(2,8) TS1005"
-        ]
-      }
-    },
-    {
       "name": "compiler/spreadExpressionContextualTypeWithNamespace.ts",
       "category": "different",
       "files": [
@@ -1413,8 +1182,6 @@
           "g.ts(35,2) TS1353"
         ],
         "actual": [
-          "a.ts(12,9) TS2339",
-          "a.ts(4,15) TS2304",
           "g.ts(35,2) TS1353"
         ]
       }
@@ -1515,19 +1282,6 @@
       "files": [
         "packages/secondpackage/index.d.ts"
       ]
-    },
-    {
-      "name": "conformance/types/import/importTypeGeneric.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "usage.ts(1,67) TS1141",
-          "usage.ts(5,72) TS1141"
-        ],
-        "actual": [
-          "usage.ts(1,67) TS1141"
-        ]
-      }
     },
     {
       "name": "compiler/declarationEmitTopLevelNodeFromCrossFile2.ts",
@@ -1661,38 +1415,6 @@
       "files": [
         "main.d.ts"
       ]
-    },
-    {
-      "name": "conformance/externalModules/exportAssignNonIdentifier.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "foo6.ts(1,14) TS1109"
-        ],
-        "actual": [
-          "foo1.ts(2,1) TS1203",
-          "foo2.ts(1,1) TS1203",
-          "foo3.ts(1,1) TS1203",
-          "foo4.ts(1,1) TS1203",
-          "foo5.ts(1,1) TS1203",
-          "foo6.ts(1,14) TS1109",
-          "foo7.ts(1,1) TS1203",
-          "foo8.ts(1,1) TS1203"
-        ]
-      }
-    },
-    {
-      "name": "conformance/es6/modules/exportsAndImportsWithUnderscores1.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "m1.ts(5,5) TS1005"
-        ],
-        "actual": [
-          "m1.ts(5,5) TS1005",
-          "m2.ts(2,24) TS2304"
-        ]
-      }
     },
     {
       "name": "compiler/es6UseOfTopLevelRequire.ts",
@@ -2014,7 +1736,6 @@
           "9.ts(1,3) TS6188"
         ],
         "actual": [
-          "1.ts(1,1) TS2304",
           "10.ts(1,4) TS6188",
           "11.ts(1,5) TS6189",
           "12.ts(1,2) TS6188",
@@ -2079,32 +1800,6 @@
       "files": [
         "a.d.ts"
       ]
-    },
-    {
-      "name": "compiler/bigintArbirtraryIdentifier.ts",
-      "category": "differentSourceDiagnostics",
-      "source": {
-        "reference": [
-          "badExport.ts(1,17) TS1003",
-          "badExport.ts(1,20) TS1128",
-          "badExport2.ts(1,10) TS1003",
-          "badExport2.ts(1,20) TS1128",
-          "badImport.ts(1,10) TS1003",
-          "badImport.ts(1,20) TS1128",
-          "badImport.ts(1,22) TS1434",
-          "badImport2.ts(1,17) TS1003",
-          "badImport2.ts(1,20) TS1128",
-          "badImport2.ts(1,22) TS1434"
-        ],
-        "actual": [
-          "badExport.ts(1,17) TS1003",
-          "badExport2.ts(1,10) TS1003",
-          "badImport.ts(1,10) TS1003",
-          "badImport2.ts(1,17) TS1003",
-          "correctUse.ts(1,10) TS1003",
-          "foo.ts(2,17) TS1003"
-        ]
-      }
     },
     {
       "name": "compiler/extendGlobalThis.ts",

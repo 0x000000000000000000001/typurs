@@ -474,6 +474,13 @@ for (const key of ['revision', 'binaries', 'command', 'dependencyFiles', 'depend
   assert.deepEqual(tableRows('| Build' + columns), measure(pair, false).map(({short, medians}) =>
     '| `' + short + '` | ' + medians.join(' | ') + ' |'));
 
+  const isolated = json('credo-projection');
+  const projection = measure(isolated, false);
+  assert.notEqual(projection[0].hash, projection[1].hash);
+  assert.ok(results.includes('](results/credo-projection.json)'));
+  assert.deepEqual(tableRows('| Isolated build' + columns), projection.map(({short, medians}) =>
+    '| `' + short + '` | ' + medians.join(' | ') + ' |'));
+
   const archives = readdirSync(new URL('./results/', import.meta.url))
     .filter(file => /^credo-[a-f0-9]{8}-[a-f0-9]{8}\.json$/.test(file));
   const history = new Map();

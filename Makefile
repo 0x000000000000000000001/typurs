@@ -176,6 +176,7 @@ compare: build reference
 	node test/union-signatures.mjs tools/.cache/tsc
 	node test/module-bindings.mjs tools/.cache/tsc
 	node test/narrowing.mjs tools/.cache/tsc
+	node test/conditional-intersections.mjs tools/.cache/tsc
 	node test/standard-api.mjs tools/.cache/tsc
 	node test/functions.mjs tools/.cache/tsc
 	node test/overloads.mjs tools/.cache/tsc

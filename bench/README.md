@@ -3,12 +3,18 @@
 Run `node tools/showcase.mjs --recorded` with Node 22+ for a quick audit
 and side-by-side view of the recorded medians. This works offline.
 
-The [README charts](../README.md#performance-wip) use the first series
-with minimal globals. The first chart adds the five multi-module medians
-for each compiler. The second divides each typurs median by its TypeScript
-counterpart. A ratio below one means typurs finished sooner. The
-[tables](RESULTS.md#repeated-measurements) include repeats, npm packages
-and projects with their installed dependencies.
+The [README chart](../README.md#performance-wip) shows every workload
+with minimal libraries where typurs recorded a lower median in both series.
+Each bar shows the percentage of time saved within that series, calculated as
+`100 × (1 − typurs median / TypeScript 7 median)`. The rows are ordered by
+the smaller of the two gains. A short run can be sensitive to startup costs
+and noise even when the direction repeats.
+
+The expandable table includes slower workloads, single series and the
+Credo projects with installed dependencies. Ratios divide the typurs median
+by the TypeScript 7 median. The [full results](RESULTS.md#repeated-measurements)
+link to the samples. Run `node tools/gen-readme-charts.mjs` to refresh both
+themes or add `--check` to verify the generated files and README links.
 
 Follow the [build guide](../BUILDING.md#try-it-locally) to set up the
 pinned purust workspace. To collect new results, the tools use Node 22+

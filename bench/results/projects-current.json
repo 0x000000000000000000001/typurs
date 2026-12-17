@@ -8,14 +8,14 @@
   "jobs": 4,
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
+    "typurs": "6223b921902ef1f54d29c798f284e29d068fb77aa80393f46a157e72c22302e4"
   },
   "stats": {
     "validMatch": 267,
-    "errorMatch": 435,
+    "errorMatch": 448,
     "falseAccept": 0,
     "falseReject": 0,
-    "differentDiagnostics": 40,
+    "differentDiagnostics": 27,
     "failedRun": 0,
     "failedReference": 0
   },

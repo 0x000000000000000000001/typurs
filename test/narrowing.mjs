@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -325,6 +325,24 @@ function read<T extends Base>(input: T) {
   }
 }
 `, [2322, 2339, 2339, 2322]);
+
+  // Only an asserted receiver can lose its grouping at a statement boundary.
+  put('access.mts', `export function access(value: string) {
+    (value as string).trim();
+    (value satisfies string)["length"];
+    (value as string)?.trim();
+    (/* keep */ value as string).trim();
+    (value).trim();
+    (value + value as string).trim();
+  }`);
+  const emit = (bin, dir) => {
+    run(bin, ['--outDir', dir, 'access.mts'], 0);
+    return readFileSync(join(cwd, dir, 'access.mjs'), 'utf8').replace(/\s+/g, '');
+  };
+  const actual = emit(cli, 'out');
+  assert.ok(actual.includes('value.trim();value["length"];value?.trim();'), actual);
+  assert.ok(actual.includes('/*keep*/value.trim();(value).trim();(value+value).trim();'), actual);
+  if (reference) assert.equal(actual, emit(reference, 'reference'));
 
   console.log('Generic guards, inherited instances and discriminant aliases verified');
 } finally {

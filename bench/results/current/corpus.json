@@ -6,14 +6,14 @@
   "jobs": 4,
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "7db24836c83b060278a0844085774ed6ac32cbc1537ac53dcc5fb971f6499900"
+    "typurs": "6223b921902ef1f54d29c798f284e29d068fb77aa80393f46a157e72c22302e4"
   },
   "stats": {
-    "validMatch": 1636,
-    "errorMatch": 2314,
+    "validMatch": 1656,
+    "errorMatch": 2346,
     "falseAccept": 0,
-    "falseReject": 215,
-    "differentDiagnostics": 758,
+    "falseReject": 195,
+    "differentDiagnostics": 726,
     "failedRun": 0,
     "failedReference": 0
   },
@@ -21,7 +21,7 @@
     "node": "v24.8.0",
     "counts": {
       "identical": 148,
-      "normalized": 1488,
+      "normalized": 1508,
       "different": 0,
       "unparsedReference": 0,
       "invalidJs": 0,

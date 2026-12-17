@@ -122,12 +122,17 @@ reference defs (TNamed _ target _) raw fallback = go [] raw
   go _ _ = fallback
 reference _ _ _ fallback = fallback
 
-reduce :: Definitions -> (Type -> Type) -> (Type -> Type) -> (Type -> Type -> Boolean) -> Maybe Type -> Type -> Type
-reduce defs expand match compatible raw = case _ of
+reduce :: Definitions -> (Type -> Type) -> (Type -> Type) -> (Type -> Type -> Boolean) -> (Type -> Type -> Type) -> Maybe Type -> Type -> Type
+reduce defs expand match compatible prepare raw = case _ of
   original@(TConditional binder test pattern yes no) ->
     let value = expand test
         distribute = binder /= ""
-        select evidence t =
+        select _ TNever | distribute = TNever
+        select evidence t@(TIntersection _) | distribute && not (pending defs t) = case prepare t pattern of
+          TNever -> TNever
+          projected -> branch evidence t projected
+        select evidence t = branch evidence t t
+        branch evidence t tested =
           let env = if distribute then Map.singleton binder t else Map.empty
               pat = substitute env pattern
               captures = inferences pat
@@ -143,9 +148,9 @@ reduce defs expand match compatible raw = case _ of
               -- The pending test already expanded the pattern. With two
               -- object shapes there are no source alias or method rules
               -- left to check, so reuse it for the structural relation.
-              matches _ = case t, expanded of
-                TObject _, TObject _ -> compatible t expanded
-                _, _ -> compatible t target
+              matches _ = case tested, expanded of
+                TObject _, TObject _ -> compatible tested expanded
+                _, _ -> compatible tested target
               definite = case expanded of
                 TAny -> true
                 TUnknown -> true

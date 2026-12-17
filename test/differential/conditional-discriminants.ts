@@ -1,0 +1,40 @@
+type Tagged<T extends { tag: unknown }> = { skip: [T]; kind: T["tag"]; fn: () => T };
+type Read<T> = T extends { payload: string } ? 1 : 0;
+type Indexed = Tagged<{tag: "ready"}> & {kind: "idle"; payload: number};
+type Direct = Indexed extends { payload: string } ? 1 : 0;
+const wrongDirect: Direct = 0;
+const validDirect: Direct = 1;
+const wrongDistributed: Read<Indexed> = 1;
+const wrongFalse: Read<Indexed> = 0;
+const unionLeft: Read<Indexed | {payload: string}> = 1;
+const unionRight: Read<Indexed | {payload: number}> = 0;
+
+type Variant<T> = {kind: T; payload: string};
+type Optional = { kind?: "x" } & { kind?: "y"; payload: number };
+const validOptional: Read<Optional> = 0;
+const validOverlap: Read<Variant<"a" | "b"> & {kind: "b" | "c"}> = 1;
+const stillObject: Read<Variant<never> & {kind: "ready"}> = 1;
+const widened: Read<Variant<string> & {kind: number}> = 1;
+const wrongBoolean: Read<Variant<true> & {kind: false}> = 1;
+const wrongOptional: Read<Variant<"x"> & {kind?: "y"}> = 1;
+const validUndefined: Read<{kind?: "x"} & Variant<undefined>> = 1;
+const wrongUndefined: Read<Variant<"x"> & {kind?: undefined}> = 1;
+const wrongNull: Read<Variant<"x"> & {kind: null}> = 1;
+const wrongIndexed: Read<Tagged<{tag: false}> & Variant<true>> = 1;
+
+type Retain<T> = T extends {payload: string} ? T : never;
+type Result = Retain<Variant<"x"> & {other: string}>;
+declare const retained: Result;
+const keepOther: string = retained.other;
+const keepKind: "x" = retained.kind;
+const wrongKind: "y" = retained.kind;
+export {};
+
+const optionalEmpty: Read<Variant<"x"> & {kind?: never}> = 1;
+const emptyOk: Read<Variant<undefined> & {kind?: never}> = 1;
+const maybeOk: Read<Variant<undefined> & {kind?: string}> = 1;
+const nonNullable: Read<Variant<{}> & {kind: null}> = 1;
+const impossibleObject: Read<Variant<object> & {kind: "x"}> = 1;
+const impossibleNullish: Read<Variant<undefined> & {kind: null}> = 1;
+const allDisjoint: Read<Variant<string | number> & {kind: boolean}> = 1;
+const partialOverlap: Read<Variant<boolean> & {kind: true}> = 1;
