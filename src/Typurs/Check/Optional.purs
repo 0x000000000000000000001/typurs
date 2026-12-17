@@ -1,4 +1,4 @@
-module Typurs.Check.Optional (chain, receiver, remove, write, numeric, binary, compound, discarded) where
+module Typurs.Check.Optional (chain, requiredValue, callTarget, receiver, remove, write, numeric, binary, compound, discarded) where
 
 import Prelude
 import Data.Array as A
@@ -34,6 +34,23 @@ path = case _ of
   Chain _ false obj -> path obj
   _ -> Nothing
 
+-- A definitely nullish callee has no signature. Check its
+-- arguments independently and retain their diagnostics.
+callTarget :: Expr -> Typed -> Typed
+callTarget expr value =
+  let missing nullable = { ty: TInfer, errors: A.snoc value.errors (callProblem (first expr) nullable (not nullable)) }
+  in case value.ty of
+    TNull -> missing true
+    TUndefined -> missing false
+    _ -> value
+
+callProblem :: Int -> Boolean -> Boolean -> Diagnostic
+callProblem at nullable undef =
+  let both = nullable && undef
+      what = if both then "'null' or 'undefined'" else if nullable then "'null'" else "'undefined'"
+  in diagnostic at (if both then 2723 else if nullable then 2721 else 2722)
+       ("Cannot invoke an object which is possibly " <> what <> ".")
+
 -- Parentheses finish a chain, so a following ordinary property access
 -- observes the undefined from its skipped branch just like a stored value.
 requiredValue :: Context -> Boolean -> Expr -> Typed -> Typed
@@ -48,8 +65,7 @@ requiredValueAt env invoke at obj value =
       error = case if at == first obj then path obj else Nothing of
         Just name -> diagnostic at (if both then 18049 else if parts.nullable then 18047 else 18048) ("'" <> name <> "'" <> suffix)
         Nothing -> diagnostic at (if both then 2533 else if parts.nullable then 2531 else 2532) ("Object" <> suffix)
-      callError = diagnostic at (if both then 2723 else if parts.nullable then 2721 else 2722)
-        ("Cannot invoke an object which" <> suffix)
+      callError = callProblem at parts.nullable parts.undef
   in if parts.nullable || parts.undef then
        { ty: parts.ty, errors: value.errors <> (if invoke then [callError, error] else [error]) }
      else value
@@ -98,7 +114,7 @@ chainStep check env = visit
       let state = visit callee
           fn = requiredValue state.env true callee state.result
           arg target e = check state.env Argument (first e) target e
-          result = invoke TInfer env.defs arg at callee state.receiver fn types args
+          result = invoke TInfer env arg at callee state.receiver fn types args
       in state { receiver = TVoid, result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
     Unary _ "nonNull" inner ->
       let state = visit inner

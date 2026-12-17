@@ -60,10 +60,10 @@ construct env arg at expected value types args =
       let signature = case signatures of
             [one] -> one
             _ -> TIntersection signatures
-          checked = callWith TInfer expected defs arg at (Collection.signature defs arg types args (receiverType value signature)) types args
+          checked = callWith TInfer expected env arg at (Collection.signature defs arg types args (receiverType value signature)) types args
       in if A.null restricted then checked else checked { errors = restricted }
     _ ->
-      let fallback = call defs arg at (if isAny actual then actual else TInfer) types args
+      let fallback = call env arg at (if isAny actual then actual else TInfer) types args
           issues = case value of
             _ | isAny actual -> []
             TFunction _ _ _ -> [diagnostic at 7009 "'new' expression, whose target lacks a construct signature, implicitly has an 'any' type."]

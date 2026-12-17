@@ -60,6 +60,15 @@ recoverModuleExpression start broken
 -- An explicit type import disappears in JavaScript, but still contributes a
 -- module edge to the checker. A bare side-effect import always survives.
 importDecl :: Cursor -> Parsed Stmt
+importDecl start | token start == "import" && peek start == "," =
+  let invalid = syntaxError 1128 "Declaration or statement expected."
+      open = next (invalid (next (invalid start)))
+      clause = separated "}" (specifier ImportName false) (expect "{" open)
+      keyword = clause.rest
+      after = if token keyword == "from" && kind (next keyword) == "string" then
+                semi (next (next (syntaxError 1434 "Unexpected keyword or identifier." keyword)))
+              else keyword
+  in done (Block []) after
 importDecl start | token start == "import" && peek start == "import" =
   done (Block []) (problem 1109 "Expression expected." (next start))
 importDecl start =
@@ -73,6 +82,8 @@ importDecl start =
       bare = kind head == "string"
       namespace local = { at: index local, source: "*", local: token local, typeOnly: only, defaultImport: false }
       named a
+        | token a == "from" && kind (next a) == "string" =
+            done [] (syntaxError 1005 "'{' expected." a)
         | token a == "*" =
             let id = expect "as" (next a)
                 -- Recover a missing 'as' using the identifier as the
@@ -100,6 +111,8 @@ importDecl start =
         | otherwise = named head
       path
         | bare || requireImport = names.rest
+        | token names.rest == "," && peek names.rest == "from", kind (next (next names.rest)) == "string" =
+            syntaxError 1005 "';' expected." (next (next (syntaxError 1005 "'from' expected." names.rest)))
         | otherwise =
             let assignment = not deferred && kind head == "identifier" && not (A.elem (peek head) [",", "from"])
                 expected = expect (if assignment then "=" else "from") names.rest
@@ -136,7 +149,9 @@ importDecl start =
            checked = if only then issueAt (index start) 1392 "An import alias cannot use 'import type'" edit else edit
        in done alias (report (if exported then addExport (token head) checked else checked))
      else if (history start).namespaceDepth > 0 && not (history start).declarationFile then
-       done (Block []) (issueAt (index path) 1147 "Import declarations in a namespace cannot reference a module." (erase start rest))
+       let save (Cursor s i d keep h) = Cursor s i d keep (h { invalidImports = Cons dep h.invalidImports })
+           recovered = if bare then rest else save rest
+       in done (Block []) (issueAt (index path) 1147 "Import declarations in a namespace cannot reference a module." (erase start recovered))
      else done (Block []) (addImport dep rest)
 
 -- Runtime and ambient namespace bodies have distinct export rules.
@@ -174,7 +189,7 @@ namespaceDecl parseBody start id =
       scope = if outer.namespaceDepth > 0 && not ambient && token start /= "export"
               then outer.enumOwner.parent else outer.enumOwner.scope
       begin (Cursor s i d keep h) = Cursor s i d keep
-        (h { exports = Nil, clauses = Nil, namespaces = Nil, members = Nil, namespaceDepth = d, namespacePath = prefix
+        (h { invalidImports = Nil, exports = Nil, clauses = Nil, namespaces = Nil, members = Nil, namespaceDepth = d, namespacePath = prefix
            , enumOwner = { scope, parent: i } })
       result = if shorthand then done [] (semi (begin open)) else parseBody (begin open)
       finish (Cursor s i d keep h) =
@@ -182,7 +197,8 @@ namespaceDecl parseBody start id =
               let dotted = index c /= index id
               in Namespace { name: key, at: index c, first: if dotted then index c else index start
                            , open: if shorthand then -1 else index open - 1, last: i - 1, attributes: required.node, body, children, exports, clauses, members, ambient
-                           , dotted, exported: dotted || token start == "export" }
+                           , invalidImports: if index c == index names.final then h.invalidImports else Nil
+                           , recovered: [], dotted, exported: dotted || token start == "export" }
             wrap child@(Namespace n) c = node c (token c) [] (Cons child Nil) (Cons (Exposed.both n.name) Nil) Nil Nil
             label
               | quoted = "@module#" <> propertyName id
@@ -190,7 +206,7 @@ namespaceDecl parseBody start id =
               | otherwise = token names.final
             inner = node names.final label result.node h.namespaces h.exports h.clauses h.members
             item = foldl wrap inner names.keys
-        in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
+        in Cursor s i d keep (h { invalidImports = outer.invalidImports, namespaces = Cons item outer.namespaces
              , exports = outer.exports, clauses = outer.clauses
              , members = outer.members, declarationFile = outer.declarationFile
              , namespaceDepth = outer.namespaceDepth, namespacePath = outer.namespacePath, enumOwner = outer.enumOwner })
@@ -411,12 +427,20 @@ recoverLiteral c =
         | eof p || token p == ";" || token p == "{" = p
         | token p /= "}" = skip (next p)
         | otherwise =
-            let close = syntaxError 1128 "Declaration or statement expected." p
+            let close = if token c == "*" && index p == index c + 1 then p
+                        else syntaxError 1128 "Declaration or statement expected." p
                 keyword = next close
             in if token keyword == "from" && kind (next keyword) == "string" && not (lineBreak (next keyword))
-               then syntaxError 1434 "Unexpected keyword or identifier." keyword
+               then syntaxErrorAt (index keyword) 1434 "Unexpected keyword or identifier." close
                else close
-  in skip (syntaxError 1003 "Identifier expected." c)
+      invalid = syntaxError 1003 "Identifier expected." c
+      -- A star within braces is parsed as a binary operator.
+      -- Synchronize at the end of the list and continue with later imports.
+      rest
+        | token c /= "*" = invalid
+        | peek c == "as" = syntaxError 1005 "';' expected." (next (next invalid))
+        | otherwise = syntaxError 1109 "Expression expected." (next invalid)
+  in skip rest
 
 specifier :: NameRole -> Boolean -> Cursor -> Parsed Specifier
 specifier _ _ c | token c == "from" && kind (next c) == "string" =
@@ -442,7 +466,7 @@ specifier role only c =
         ExportName -> moduleExportName local
       item = { at: index first, source: externalName first, local: externalName local, typeOnly: only || marker, defaultImport: false }
       rest
-        | literalSpecifier first = recoverLiteral first
+        | token first == "*" || literalSpecifier first = recoverLiteral first
         | literalSpecifier local = recoverLiteral local
         | otherwise = end
   in done item rest

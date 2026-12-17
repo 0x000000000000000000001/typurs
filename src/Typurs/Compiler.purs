@@ -420,6 +420,27 @@ enumIssue opts cache p =
             Nothing -> issue
     _ -> issue
 
+-- An external import in a namespace is not a module indicator or
+-- a dependency of the file. It can still bind names from an ambient
+-- declaration. Keep recovery private to the offending namespace.
+recoverImports :: Ambient.Registry -> S.Stream -> List.List Namespace ->
+  { spaces :: List.List Namespace, errors :: Array Diagnostic }
+recoverImports registry s spaces =
+  let resolveDep dep = case Ambient.lookup dep.path [] registry of
+        Just surface ->
+          let linked = link s false Nothing dep surface
+          in { bindings: linked.bindings, errors: linked.errors }
+        Nothing ->
+          let message = "Cannot find module '" <> dep.path <> "' or its corresponding type declarations."
+          in { bindings: A.concatMap unresolved dep.names, errors: [{ at: dep.at, site: -1, code: 2307, message }] }
+      visit (Namespace n) =
+        let peers = map resolveDep (A.fromFoldable n.invalidImports)
+            nested = recoverImports registry s n.children
+            updated = Namespace (n { recovered = A.concatMap _.bindings peers, children = nested.spaces })
+        in { space: updated, errors: A.concatMap _.errors peers <> nested.errors }
+      checked = map visit spaces
+  in { spaces: map _.space checked, errors: A.concatMap _.errors (A.fromFoldable checked) }
+
 -- A demanded root already has syntax in the current graph. Keep the
 -- previous pass separate because it also controls cycle discovery.
 loadUsing :: Graph -> Options -> Boolean -> Array String -> Cache -> String -> Effect Cache
@@ -558,8 +579,11 @@ loadUsing trees opts external stack cache file = do
                   _ | Map.isEmpty known -> []
                   Just allValues | not self -> allValues
                   _ -> Script.values imports.cache.scripts key known
+                recovered = if List.null spaces.local || not (any (\d -> d.code == 1147) (history p.rest).issues)
+                            then { spaces: spaces.local, errors: [] }
+                            else recoverImports imports.cache.registry s spaces.local
                 extra = Namespaces.augmentations (not isScript) pass key imports.cache.shared queries opts.noUncheckedIndexedAccess
-                  earlier imports.bindings p.node spaces.local
+                  earlier imports.bindings p.node recovered.spaces
                 -- import.meta refers to the global interface even when a
                 -- local declaration shadows its name.
                 globalMeta = case Map.lookup "ImportMeta" imports.cache.shared of
@@ -569,7 +593,7 @@ loadUsing trees opts external stack cache file = do
                 shared = case globalMeta <> localMeta of
                   [] -> imports.cache.shared
                   parts -> Map.insert "@global#ImportMeta" (AliasBody [] (TIntersection parts) 0 (-1) true) imports.cache.shared
-                localImports = if skipCheck || skipLib then { bindings: imports.bindings, errors: [] }
+                localImports = if skipCheck || skipLib then { bindings: imports.bindings, errors: [], localTypes: Map.empty }
                                else ImportConflicts.prepare p.rest deps extra.local p.node imports.bindings
                 -- A namespace in an external module hides the corresponding
                 -- script namespace in both the type and the value space.
@@ -587,7 +611,7 @@ loadUsing trees opts external stack cache file = do
                   in if Map.isEmpty imports.cache.registry then local
                      else Ambient.localClasses key names p.node imports.cache.registry local
                 interfaces = if script && not declarationFile && not (Map.isEmpty cache.seed) then
-                               Script.merged key p.node imports.cache.fragments shared else Map.empty
+                               Script.merged key p.node imports.cache.fragments shared else localImports.localTypes
                 kinds = Map.union (Script.visible imports.cache.scripts imports.bindings) umd.kinds
                 check
                   | skipCheck = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
@@ -668,7 +692,7 @@ loadUsing trees opts external stack cache file = do
                           else A.filter (not <<< replace) check.diagnostics <> prepared.issues
                 diagnostics = if opts.noCheck || skipLib then [] else
                   Exports.defaultMerges p.rest p.node spaces.local $
-                  localImports.errors <> umd.errors <> extra.diagnostics <> checked <> resolved.errors <> published.errors <> assignments <>
+                  recovered.errors <> localImports.errors <> umd.errors <> extra.diagnostics <> checked <> resolved.errors <> published.errors <> assignments <>
                   Ambient.routeErrors imports.cache.routes key p.rest p.node spaces.external
                 -- Some alias cycles also close during local type expansion.
                 importErrors

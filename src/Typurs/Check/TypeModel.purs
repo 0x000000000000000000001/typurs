@@ -777,6 +777,26 @@ materialize env ty
     Just (AliasArgument t parent _) -> Just (materialize parent t)
     Nothing -> Nothing
 
+-- Evidence collection asks only whether a subtree binds an infer.
+-- Avoid allocating intermediate arrays of names for each visited field.
+-- Follow the same children as inferences, including slot and template
+-- captures. Leave all other cases to that traversal's scoping rules.
+hasInference :: Type -> Boolean
+hasInference = case _ of
+  TInference _ _ _ -> true
+  TNamed _ _ args -> A.any (hasInference <<< _.ty) args
+  TInstantiation _ args -> A.any (hasInference <<< _.ty) args
+  TTemplate _ ps -> A.any (hasInference <<< _.ty) ps
+  TArray t -> hasInference t
+  TReadonlyArray t -> hasInference t
+  TSlot _ _ _ _ t -> hasInference t
+  TTuple _ ts -> A.any hasInference ts
+  TUnion ts -> A.any hasInference ts
+  TIntersection ts -> A.any hasInference ts
+  TFunction _ ps result -> hasInference result || A.any (hasInference <<< _.ty) ps
+  TObject fs -> A.any (hasInference <<< _.ty) fs
+  t -> not (A.null (inferences t))
+
 -- Inferred names are scoped to the true branch of the nearest conditional.
 inferences :: Type -> Array TypeParam
 inferences = case _ of
@@ -1127,8 +1147,23 @@ duplicate at name = diagnostic at 2300 ("Duplicate identifier '" <> name <> "'."
 -- A path crossing a field, function or array is guarded recursion. A bare
 -- alias/union/intersection cycle, by contrast, has no type to expand to.
 circular :: Definitions -> String -> Type -> Boolean
-circular defs root ty = (go Map.empty [] { seen: Map.empty, cycle: false } ty).cycle
+circular defs = circularUnder defs []
+
+-- The root's parameters shadow declarations by name. Check them after
+-- following arguments captured inside an alias, without constructing a
+-- new global definitions map for each union or intersection resolution.
+circularUnder :: Definitions -> Array TypeParam -> String -> Type -> Boolean
+circularUnder defs locals root ty = (go Map.empty [] { seen: Map.empty, cycle: false } ty).cycle
   where
+  -- Only these forms continue an unguarded reference path. A guarded
+  -- body cannot expose a cycle, regardless of its generic arguments.
+  follows = case _ of
+    TNamed _ _ _ -> true
+    TKeyOf _ -> true
+    TIndexed _ _ _ -> true
+    TUnion _ -> true
+    TIntersection _ -> true
+    _ -> false
   -- Carry visited closed declarations across siblings. A shared alias is
   -- one graph node, even when many union or intersection paths lead to it.
   -- Generic instances still need independent checks for different arguments.
@@ -1137,9 +1172,11 @@ circular defs root ty = (go Map.empty [] { seen: Map.empty, cycle: false } ty).c
     | otherwise = case t of
         TNamed _ name _ | Just (AliasArgument arg parent outer) <- Map.lookup name env ->
           go parent outer state arg
+        TNamed _ name _ | A.any (\p -> p.name == name) locals -> state
         TNamed _ name args -> case Map.lookup name defs of
           Just (AliasBody names body _ _ _)
             | name == root -> state { cycle = true }
+            | not (follows body) -> state
             | A.elem name path || A.length path >= 64 -> state
             | A.null names && Map.member name state.seen -> state
             | otherwise ->

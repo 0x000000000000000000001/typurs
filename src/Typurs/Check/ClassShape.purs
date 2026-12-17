@@ -27,9 +27,14 @@ sameMethod a b = a.method && b.method && a.accessor == "" && b.accessor == "" &&
 -- callable signature when the method has explicit overloads.
 surfaceMembers :: ClassDecl -> Array ClassMember
 surfaceMembers cls =
-  let signatures = A.filter signatureOnly cls.members
-      visible m = not m.method || signatureOnly m || not (A.any (sameMethod m) signatures)
-  in if A.null signatures then cls.members else A.filter visible cls.members
+  let implementation m = case m.value of
+        Missing _ -> false
+        _ -> m.method && m.accessor == ""
+  in if A.any implementation cls.members then
+       let signatures = A.filter signatureOnly cls.members
+           visible m = not (implementation m) || not (A.any (sameMethod m) signatures)
+       in if A.null signatures then cls.members else A.filter visible cls.members
+     else cls.members
 
 isConstructor :: ClassMember -> Boolean
 isConstructor m = not m.isStatic && m.method && m.accessor == "" && m.name == "constructor" && inferred m.computed
@@ -120,7 +125,7 @@ members cls static inherited =
       keep f = not (isConstruct f)
         && not (static && (privateField f || f.name == "prototype" && isNamed f))
         && isNothing (A.find (sameField f) own)
-  in own <> A.filter keep inherited
+  in if A.null inherited then own else own <> A.filter keep inherited
 
 -- A value alias of a class has no corresponding type declaration. Its
 -- constructor's result identifies the instance type to inherit.

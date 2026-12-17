@@ -8,7 +8,7 @@ import Data.Map as Map
 import Data.Tuple (Tuple)
 import Typurs.ExportNames as Exposed
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, Stmt)
+import Typurs.Syntax (Binding, Diagnostic, Stmt)
 
 -- Each branch owns its token index and edit history. Speculative parses can
 -- be discarded without leaking diagnostics or edits into the chosen branch.
@@ -42,6 +42,7 @@ type AttributeConstraint = { key :: String, values :: Array String }
 type NamespaceInfo =
   { name :: String, at :: Int, first :: Int, open :: Int, last :: Int
   , ambient :: Boolean, exported :: Boolean, dotted :: Boolean
+  , invalidImports :: List Dependency, recovered :: Array Binding
   , attributes :: Array AttributeConstraint, body :: Array Stmt, children :: List Namespace, members :: List ExportedMember
   , exports :: List Exposed.Name, clauses :: List ExportClause }
 
@@ -63,7 +64,7 @@ type History =
   , enumOwner :: { scope :: Int, parent :: Int }, enumGroups :: Map.Map (Tuple Int String) EnumGroup
   , enums :: List EnumSite, queries :: Set.Set String, hasConstEnums :: Boolean, hasAliases :: Boolean
   , inClass :: Boolean, allowAwait :: Boolean, allowYield :: Boolean, namespaceDepth :: Int, namespacePath :: String, members :: List ExportedMember, namespaces :: List Namespace, globals :: List Int
-  , exportedVars :: Map.Map String Int, imports :: List Dependency, exports :: List Exposed.Name, clauses :: List ExportClause
+  , exportedVars :: Map.Map String Int, invalidImports :: List Dependency, imports :: List Dependency, exports :: List Exposed.Name, clauses :: List ExportClause
   }
 
 -- Keep the hot fields (input, token, recursion depth and whether to emit)
@@ -76,7 +77,7 @@ initial signatureInitializer keep declarationFile reservedAngles allowDefer s = 
   { signatureInitializer, exportedVars: Map.empty
   , declarationFile, reservedAngles, allowDefer, meta: Nil, enumOwner: { scope: -1, parent: -1 }, enumGroups: Map.empty, enums: Nil
   , inClass: false, allowAwait: true, allowYield: false, namespaceDepth: 0, namespacePath: "", members: Nil, namespaces: Nil, globals: Nil
-  , hasConstEnums: false, hasAliases: false, queries: Set.empty, edits: Nil, recovery: [], issues: Nil, syntaxErrors: Nil, imports: Nil, exports: Nil, clauses: Nil
+  , hasConstEnums: false, hasAliases: false, queries: Set.empty, edits: Nil, recovery: [], issues: Nil, syntaxErrors: Nil, invalidImports: Nil, imports: Nil, exports: Nil, clauses: Nil
   , problem: { at: 0, site: -1, code: 0, message: "" }
   }
 
@@ -206,8 +207,11 @@ leave p = case p.rest of
 -- Recoverable syntax diagnostics use source offsets, like scanner
 -- errors. They remain visible under noCheck and bypass @ts-ignore.
 syntaxError :: Int -> String -> Cursor -> Cursor
-syntaxError code message (Cursor s i d keep h) =
-  let error = { at: S.start s i, site: -1, code, message }
+syntaxError code message c = syntaxErrorAt (index c) code message c
+
+syntaxErrorAt :: Int -> Int -> String -> Cursor -> Cursor
+syntaxErrorAt pos code message (Cursor s i d keep h) =
+  let error = { at: S.start s pos, site: -1, code, message }
   in Cursor s i d keep (h { syntaxErrors = Cons error h.syntaxErrors })
 
 -- A spelling such as typ\u0065 is legal as an IdentifierName. Only

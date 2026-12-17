@@ -90,6 +90,13 @@ type Context =
   , result :: Type
   }
 
+asserted :: Expr -> Boolean
+-- An explicitly asserted singleton has a non-widening literal type,
+-- including in a mutable variable, object property or array element.
+asserted (Cast _ _ (TLiteral _ _)) = true
+asserted (Cast _ _ (TNamed _ "const" [])) = true
+asserted _ = false
+
 type Typed = { ty :: Type, errors :: Array Diagnostic }
 
 ok :: Type -> Typed
@@ -181,6 +188,15 @@ initialize env at name annotation checked =
         Just b | b.at == at -> refined env name (b { ty = assignedType env.defs b.declared checked })
         _ -> env
   in case annotation of
+    -- A mutable nullish initializer can later evolve to another type.
+    -- Retain the nullish flow fact until that assignment, while leaving
+    -- the declared type open for subsequent writes and closures.
+    TInfer | A.null checked.errors, Just b <- Map.lookup name env.values
+           , b.at == at && (b.storage == "var" || b.storage == "let")
+           , TAny <- b.declared -> case checked.ty of
+      TNull -> refined env name (b { ty = TNull })
+      TUndefined -> refined env name (b { ty = TUndefined })
+      _ -> env
     TUnion _ -> apply unit
     -- A local query annotation captures its source at the declaration.
     -- Later writes to the source cannot change the type of the copy.
@@ -429,8 +445,11 @@ bindAliases statements scope =
            else visit (foldl declare current groups.no) groups.yes
       recover state item issue =
         let env = state.env
-            defs = Map.insert item.name (AliasBody [] TAny item.at env.level false) env.defs
-        in { env: bind (env { defs = defs }) item.at "import" item.name TAny true, errors: A.snoc state.errors issue }
+            -- Preserve the failed alias across namespace boundaries.
+            -- Other aliases through it must not report a fresh TS2702.
+            unresolved = TNamed (-1) "@unresolved" []
+            defs = Map.insert item.name (AliasBody [] unresolved item.at env.level false) env.defs
+        in { env: bind (env { defs = defs }) item.at "import" item.name unresolved true, errors: A.snoc state.errors issue }
       declare state item =
         let env = state.env
             name = item.name
@@ -630,7 +649,12 @@ hoist env statements = foldl declare { env, errors: overloads.errors } statement
               else [duplicate pos cls.name, duplicate cls.at cls.name]
             Just (AliasBody params _ _ level true) | level == scope.env.level &&
                 not (mergeParameters scope.env.defs params cls.params).valid -> inconsistent cls.name
-            _ -> conflicts scope.env cls.at storage cls.name
+            _ ->
+              let issues = conflicts scope.env cls.at storage cls.name
+                  merged = case _ of
+                    Alias at key _ _ true | key == cls.name && at < cls.at -> Just (duplicate at key)
+                    _ -> Nothing
+              in if A.any (\d -> d.code == 2300) issues then issues <> A.mapMaybe merged statements else issues
       in { errors: scope.errors <> clash, env: if A.null clash then defineClass scope.env cls cls.ambient else scope.env }
     Function at name names ps result spec _ -> case Map.lookup name overloads.groups of
       Just signatures -> publish scope name at signatures
@@ -781,6 +805,15 @@ missingValue env at name
   | A.elem name ["any", "string", "number", "boolean", "never", "unknown"] ||
     name /= "default" && Map.member name env.defs =
       diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.")
+  -- Instance members are visible through lexical arrows, but a
+  -- nested ordinary function no longer has the class receiver.
+  | env.className /= "", Just self <- Map.lookup "this" env.values
+  , Just fields <- fieldsOf env.defs self.ty
+  , not (A.any isClassKey fields), Just _ <- fieldNamed name fields =
+      diagnostic at 2663 ("Cannot find name '" <> name <> "'. Did you mean the instance member 'this." <> name <> "'?")
+  | env.className /= "", Just cls <- Map.lookup env.className env.values
+  , Just fields <- fieldsOf env.defs cls.ty, Just _ <- fieldNamed name fields =
+      diagnostic at 2662 ("Cannot find name '" <> name <> "'. Did you mean the static member '" <> env.className <> "." <> name <> "'?")
   | otherwise =
       let locals = Map.keys env.values
           nearby = Suggestion.local name (A.fromFoldable locals)

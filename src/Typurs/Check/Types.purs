@@ -266,8 +266,8 @@ resolveUsing select matching initial active defs input = step select initial Map
           Just StaticParameter -> TAny
           Just (AliasBody names body _ _ _) ->
             case body of
-              TUnion _ | circular (parameters defs names) name body -> TAny
-              TIntersection _ | circular (parameters defs names) name body -> TAny
+              TUnion _ | circularUnder defs names name body -> TAny
+              TIntersection _ | circularUnder defs names name body -> TAny
               _ -> step shape depth (bindAliasArguments env path names args) (A.cons name path) (shape body)
           Nothing -> case name, args of
             _, _ | Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)

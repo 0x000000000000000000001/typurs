@@ -233,6 +233,8 @@ validateWith extra defs state batch
           case A.head (variableTypeErrors defs 0 current.name first.ty current.ty) of
             Just d -> report current d.code d.message acc
             Nothing -> acc
+      -- The namespace-aware binder diagnoses enum conflicts as TS2567.
+      | Members.isEnumStorage first.kind || Members.isEnumStorage current.kind -> acc
       | lexical first.kind || lexical current.kind ->
           let message = "Cannot redeclare block-scoped variable '" <> current.name <> "'."
           in report current 2451 message (report first 2451 message acc)

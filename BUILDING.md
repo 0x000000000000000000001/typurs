@@ -142,6 +142,10 @@ and [measurements](bench/RESULTS.md).
   names, re-exports, `import()` type queries and the priority of syntax
   errors across files. The tests also load emitted declarations from
   a separate consumer.
+  [Project tests](test/project-bindings.mjs) check names shared by scripts,
+  `export =` and cycles through namespace members. A parameter or a local
+  binding can hide an imported namespace. Recovery after a conflicting
+  import and type alias can still miss a type error in a third file.
   The CLI and project files accept `types`, `typeRoots` and
   `moduleDetection`. Forcing module detection keeps non-exported
   declarations private even when the file contains no import or export.
@@ -255,6 +259,12 @@ and [measurements](bench/RESULTS.md).
   also cover async functions, promises, optional chains, destructuring,
   spreads, labelled and variadic tuples, const assertions, abstract classes,
   index signatures, accessors and ECMAScript private names.
+  [Generic calls](test/differential/asserted-arguments.ts) preserve literal
+  assertions in direct arguments, local constants and rest tuples. If
+  several arguments supply the same type parameter, an ordinary literal
+  can still widen the result to its primitive type.
+  [Structural tests](test/relation-probes.mjs) exercise conditional
+  inference, receiver types, overloaded members and recursive aliases.
   [Escaped identifiers](test/unicode-identifiers.mjs) use decoded names
   for lookup and the original UTF-16 offsets for diagnostics. Keyword
   checks depend on where the token occurs. Coverage of contextual
@@ -473,6 +483,9 @@ and [measurements](bench/RESULTS.md).
   can share their original representation. [Accessor tests](test/qualified-imports.mjs)
   check that a setter resolves private names in its declaring module
   even when the consumer declares a type with the same name.
+  The [binder](test/binder-context.mjs) can collect independent annotated
+  declarations directly. It still checks for conflicts with module imports
+  and preserves both the instance and constructor types of classes.
   In a declaration with inheritance or
   overloads, the binder keeps every type definition and selects values needed by base classes,
   name collisions and `typeof` queries. An initializer that reads

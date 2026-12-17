@@ -13,7 +13,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
 import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, intersect, mismatch)
-import Typurs.Check.Scope (Typed)
+import Typurs.Check.Scope (Context, Typed, asserted)
 import Typurs.Check.Structural (inferSignature)
 import Typurs.Check.UnionSignatures as UnionSignatures
 import Typurs.Check.Validation (argumentErrors, typeErrors)
@@ -428,6 +428,30 @@ inferenceParams :: Array Param -> Int -> Array Param
 inferenceParams ps count = case A.last ps of
   Just p | p.rest && count > A.length ps -> ps <> A.replicate (count - A.length ps) p
   _ -> ps
+
+-- A literal assertion supplies a non-widening inference candidate.
+-- A type parameter can have several direct arguments. Keep their union
+-- only when all direct evidence is non-widening. A plain argument can
+-- still supply the common primitive type.
+fixedArgument :: Context -> Expr -> Boolean
+fixedArgument env (Identifier _ name) = case Map.lookup name env.values of
+  Just b | TLiteral _ _ <- b.declared -> not b.freshLiteral
+  _ -> false
+fixedArgument _ expr = asserted expr
+
+assertedParameters :: Context -> Array Param -> Array Expr -> Array TypeParam -> Array String
+assertedParameters env ps args names
+  | A.any (fixedArgument env) args =
+      let slot p arg = case fromMaybe p.ty (Library.restType p) of
+            TNamed _ n [] -> { name: n, fixed: fixedArgument env arg }
+            _ -> { name: "", fixed: false }
+          slots = A.zipWith slot (inferenceParams ps (A.length args)) args
+          keep p =
+            if A.any (\a -> a.name == p.name && a.fixed) slots &&
+               not (A.any (\a -> a.name == p.name && not a.fixed) slots)
+            then Just p.name else Nothing
+      in A.mapMaybe keep names
+  | otherwise = []
 
 arityErrors :: Definitions -> Int -> Array Param -> Array Expr -> Array Diagnostic
 arityErrors _ _ params args | A.length params == A.length args && not (A.any isSpread args) = []
@@ -995,8 +1019,8 @@ intersectionParts defs = A.concatMap (collect 0)
 -- Eliminate signatures of the wrong arity, then run ordinary inference and
 -- contextual checking for each remaining candidate. A failed trial must not
 -- leak the callback types or excess-property errors of a discarded overload.
-overload :: Type -> Type -> Type -> Definitions -> (Type -> Expr -> Typed) -> Int -> Array Type -> Array TypeArg -> Array Expr -> Array Expr -> Maybe Typed
-overload self owner expectedResult defs evaluate at signatures explicit source args =
+overload :: Type -> Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Array Type -> Array TypeArg -> Array Expr -> Array Expr -> Maybe Typed
+overload self owner expectedResult env evaluate at signatures explicit source args =
   let all = A.concatMap (case _ of
         fn@(TFunction _ _ _) -> [fn]
         TObject fields -> map (receiverType owner <<< _.ty) (A.filter isCall fields)
@@ -1008,7 +1032,7 @@ overload self owner expectedResult defs evaluate at signatures explicit source a
         TFunction _ ps _ -> A.null (arityErrors defs at (callParameters defs ps) args)
         _ -> false
       candidates = A.partition hasLiteralParameter (A.filter accepts viable)
-      single fn = applyCall self expectedResult defs evaluate at fn explicit source args
+      single fn = applyCall self expectedResult env evaluate at fn explicit source args
       n = A.length args
       -- Calls nested in arguments can themselves be overloaded. Infer a
       -- context-independent argument once and carry its diagnostics outside
@@ -1029,7 +1053,7 @@ overload self owner expectedResult defs evaluate at signatures explicit source a
               Nothing -> evaluate target arg
               Just value -> { ty: value.ty, errors: mismatch defs Argument (first arg) value.ty target }
             candidate d = A.elem d.code [2322, 2684, 2344, 2345, 2353, 2559, 2739, 2741, 4104]
-            trial fn = applyCall self expectedResult defs check at fn explicit source args
+            trial fn = applyCall self expectedResult env check at fn explicit source args
             -- In the subtype pass, any only matches any or unknown. If
             -- that pass fails, try the remaining assignable signatures.
             strictArg i arg = case Map.lookup (first arg) known of
@@ -1115,6 +1139,7 @@ overload self owner expectedResult defs evaluate at signatures explicit source a
     [fn] -> Just (single fn)
     many -> Just (select many)
   where
+  defs = env.defs
   -- TypeScript uses the intersection of overload results after an error.
   -- This avoids spurious assignment errors when incompatible returns meet.
   failureType choices = case A.mapMaybe (case _ of
@@ -1139,9 +1164,10 @@ noMatch d = diagnostic d.at 2769 ("No overload matches this call.\n  The last ov
 -- Arity errors point at the member name. TS2347 instead covers the
 -- entire call. An unresolved callee already carries its own diagnostic
 -- and only uses any for recovery.
-invoke :: Type -> Definitions -> (Type -> Expr -> Typed) -> Int -> Expr -> Type -> Typed -> Array TypeArg -> Array Expr -> Typed
-invoke expectedResult defs evaluate start callee actual fn types args =
-  let tagged = case A.head args of
+invoke :: Type -> Context -> (Type -> Expr -> Typed) -> Int -> Expr -> Type -> Typed -> Array TypeArg -> Array Expr -> Typed
+invoke expectedResult env evaluate start callee actual fn types args =
+  let defs = env.defs
+      tagged = case A.head args of
         Just (TemplateObject _) -> true
         _ -> false
       at = case callee of
@@ -1150,7 +1176,7 @@ invoke expectedResult defs evaluate start callee actual fn types args =
         Optional (Member key _ _) -> key
         _ -> start
       target = if not (A.null fn.errors) && isAny fn.ty then TInfer else fn.ty
-      result = callWith actual expectedResult defs evaluate at target types args
+      result = callWith actual expectedResult env evaluate at target types args
       name = case _ of
         Identifier _ id -> Just id
         Member _ obj key -> map (\path -> path <> "." <> key) (name obj)
@@ -1174,23 +1200,23 @@ invoke expectedResult defs evaluate start callee actual fn types args =
         | otherwise = d
   in result { errors = map locate result.errors }
 
-call :: Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
+call :: Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
 call = callWith TInfer TInfer
 
-callWith :: Type -> Type -> Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
-callWith self expectedResult defs evaluate at fn explicit source
-  | not (A.any isSpread source) = applyCall self expectedResult defs evaluate at fn explicit source source
+callWith :: Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Typed
+callWith self expectedResult env evaluate at fn explicit source
+  | not (A.any isSpread source) = applyCall self expectedResult env evaluate at fn explicit source source
   -- A single spread supplying a generic rest parameter carries the
   -- caller's tuple as a whole. Flattening it first loses the type variable
   -- and can incorrectly report TS2556 on an unconstrained tuple length.
-  | TFunction names ps result <- resolve defs fn
+  | TFunction names ps result <- resolve env.defs fn
   , Just { init, last: p } <- A.unsnoc (runtimeParameters ps), p.rest
   , TNamed _ n [] <- p.ty, A.any (\param -> param.name == n) names
   , Just { init: prefix, last: Spread _ value } <- A.unsnoc source
   , A.length prefix == A.length init && not (A.any isSpread prefix) =
       let signature = TFunction names (A.snoc (A.dropEnd 1 ps) (p { rest = false })) result
           args = A.snoc prefix value
-      in applyCall self expectedResult defs evaluate at signature explicit args args
+      in applyCall self expectedResult env evaluate at signature explicit args args
   | otherwise =
       let -- A dynamic spread has no contextual type. Check its operand
           -- once before overload selection, preserving the result across
@@ -1229,8 +1255,10 @@ callWith self expectedResult defs evaluate at fn explicit source
             | otherwise = case A.find (\g -> A.any (\part -> part.pos == d.at) g.parts) groups of
                 Just g -> d { at = g.origin }
                 Nothing -> d
-          result = applyCall self expectedResult defs check at fn explicit source args
+          result = applyCall self expectedResult env check at fn explicit source args
       in result { errors = A.concatMap _.errors parts <> map relocate result.errors }
+  where
+  defs = env.defs
 
 -- Anonymous object types admit an implicit string index. Interfaces can
 -- be reopened, and a class may have non-public state. Neither contributes
@@ -1371,9 +1399,10 @@ frozenValue defs expr value =
     TObject _ -> TNamed (-1) "Readonly" [{ at: -1, ty: value }]
     _ -> widen value
 
-applyCall :: Type -> Type -> Definitions -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Array Expr -> Typed
-applyCall self expectedResult defs evaluate at fn explicit source args =
-  let tupleChoice (TTuple _ _) = true
+applyCall :: Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> Array Expr -> Array Expr -> Typed
+applyCall self expectedResult env evaluate at fn explicit source args =
+  let defs = env.defs
+      tupleChoice (TTuple _ _) = true
       tupleChoice _ = false
       typeIssues = A.concatMap (typeErrors defs <<< _.ty) explicit
       dynamic (TNamed (-2) "Function" []) = true
@@ -1390,10 +1419,10 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
   in case resolve defs fn of
     target@(TFunction ns ps _) | not (A.null ns), A.null explicit
       , Just p <- A.head ps, p.at == -5 || p.at == -6 ->
-        applyCall self expectedResult defs evaluate at (reflected target) explicit source args
+        applyCall self expectedResult env evaluate at (reflected target) explicit source args
     target | Just bound <- Library.bindCall (A.length args) target ->
       let selected = if A.null explicit then reflected bound else bound
-          checked = applyCall self expectedResult defs evaluate at selected explicit source args
+          checked = applyCall self expectedResult env evaluate at selected explicit source args
           -- Binding this alone can match either bind overload. With a
           -- longer prefix only the variadic overload is a candidate.
           report d = case args of
@@ -1405,9 +1434,9 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
       { ty: result, errors: [diagnostic at 2684 "The 'this' context cannot be invoked without arguments."]
         <> A.concatMap (\arg -> (evaluate TInfer arg).errors) args }
     TUnion parts | Just signature <- arrayCall parts ->
-      applyCall self expectedResult defs evaluate at signature explicit source args
+      applyCall self expectedResult env evaluate at signature explicit source args
     TUnion parts | Just signature <- sharedCall defs parts ->
-      applyCall self expectedResult defs evaluate at signature explicit source args
+      applyCall self expectedResult env evaluate at signature explicit source args
     -- A tuple-rest union describes a choice of argument lists. This is
     -- how Iterator.next permits omission without accepting undefined.
     TFunction [] [p] result
@@ -1464,6 +1493,13 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
           sharedRest name param = case param.ty of
             TFunction _ ps _ | Just slot <- A.last ps, slot.rest, TNamed _ key [] <- slot.ty -> key == name
             _ -> false
+          fixedLiterals = if generic then assertedParameters env params args names else []
+          candidatesForInference =
+            if A.null fixedLiterals then names
+            else map (\p -> if A.elem p.name fixedLiterals then p { modifier = "const" } else p) names
+          elementType from keep i arg = case A.index args (from + i) of
+            Just expr | fixedArgument env expr -> arg.ty
+            _ -> if keep then arg.ty else widen arg.ty
           pack = case A.last params of
             Just p | generic && p.rest, Just variable <- mappedOwner defs names p.ty
               , not (A.any isSpread args || A.any (sharedRest variable.name) params) ->
@@ -1472,8 +1508,7 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
                     readonly = keep && case resolve defs variable.constraint of
                       TArray _ -> false
                       _ -> true
-                    member arg = if keep then arg.ty else widen arg.ty
-                    source = syntheticTuple readonly (map member (A.drop from inferTypes))
+                    source = syntheticTuple readonly (A.mapWithIndex (elementType from keep) (A.drop from inferTypes))
                     inferredMap = inferFrom callDefs names p.ty source initial
                 in map (\ty -> { from, name: variable.name, ty }) (Map.lookup variable.name inferredMap.outputs)
             Just p | generic && p.rest, TNamed _ n [] <- p.ty
@@ -1481,8 +1516,7 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
               , TArray element <- resolve defs variable.constraint, not (A.any isSpread args || A.any (sharedRest n) params) ->
                 let from = A.length params - 1
                     keep = variable.modifier == "const" || primitiveConstraint element
-                    member arg = if keep then arg.ty else widen arg.ty
-                in Just { from, name: n, ty: syntheticTuple false (map member (A.drop from inferTypes)) }
+                in Just { from, name: n, ty: syntheticTuple false (A.mapWithIndex (elementType from keep) (A.drop from inferTypes)) }
             _ -> Nothing
           -- A non-fresh argument can provide a common supertype with the
           -- receiver. Fresh object literals must still undergo excess
@@ -1509,7 +1543,7 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
                         step acc item = shared item.i item.value acc
                     in foldl step (foldl step seed groups.no) groups.yes
           evidence = if generic then
-              let add p r = inferFrom callDefs names (fromMaybe p.ty (Library.restType p)) r.ty
+              let add p r = inferFrom callDefs candidatesForInference (fromMaybe p.ty (Library.restType p)) r.ty
                   gather ps = foldl (\m step -> step m) start (A.zipWith add ps inferTypes)
               in case pack of
                 Just item ->
@@ -1572,7 +1606,7 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
             let scope = if inferred p.constraint then table else Map.union table candidates
                 bound = reduce (substitute scope p.constraint)
                 inferredType = case Map.lookup p.name candidates of
-                  Just t | generic && p.modifier /= "const" && widenCandidate && inferred bound -> widenFor defs evidence p.name t
+                  Just t | generic && p.modifier /= "const" && widenCandidate && inferred bound && not (A.elem p.name fixedLiterals) -> widenFor defs evidence p.name t
                   Just t -> t
                   Nothing | not (inferred p.defaultType) -> substitute table p.defaultType
                   Nothing | not (inferred bound) -> bound
@@ -1697,19 +1731,19 @@ applyCall self expectedResult defs evaluate at fn explicit source args =
           plain _ = false
       in if not (A.all plain parts) && impossible defs parts then
            noSignature [diagnostic at 2349 "This expression is not callable.\n  Type 'never' has no call signatures."]
-         else case overload self fn expectedResult defs evaluate at parts explicit source args of
+         else case overload self fn expectedResult env evaluate at parts explicit source args of
            Just selected -> selected
-           Nothing | A.any dynamic parts -> applyCall self expectedResult defs evaluate at TAny explicit source args
+           Nothing | A.any dynamic parts -> applyCall self expectedResult env evaluate at TAny explicit source args
            Nothing -> noSignature [diagnostic at 2349 "This expression is not callable."]
     TObject fields | A.any isCall fields ->
       let signatures = map (receiverType fn <<< _.ty) (A.filter isCall fields)
       in case signatures of
-        [one] -> applyCall self expectedResult defs evaluate at one explicit source args
-        _ -> applyCall self expectedResult defs evaluate at (TIntersection signatures) explicit source args
+        [one] -> applyCall self expectedResult env evaluate at one explicit source args
+        _ -> applyCall self expectedResult env evaluate at (TIntersection signatures) explicit source args
     TObject fields -> case A.find isConstruct fields of
       Just _ -> noSignature [diagnostic at 2348 ("Value of type '" <> describeType fn <> "' is not callable. Did you mean to include 'new'?")]
       Nothing -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> describeType fn <> "' has no call signatures.")]
-    TNamed (-2) "Function" [] -> applyCall self expectedResult defs evaluate at TAny explicit source args
+    TNamed (-2) "Function" [] -> applyCall self expectedResult env evaluate at TAny explicit source args
     TAny | not (A.null explicit) -> noSignature [diagnostic at 2347 "Untyped function calls may not accept type arguments."]
     ty | isAny ty -> noSignature []
     ty -> noSignature [diagnostic at 2349 ("This expression is not callable.\n  Type '" <> describeType (widen ty) <> "' has no call signatures.")]

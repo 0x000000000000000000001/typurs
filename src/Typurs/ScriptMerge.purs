@@ -119,12 +119,20 @@ validate sites =
                     report site 2300 ("Duplicate identifier '" <> current.name <> "'.") messages
                 | otherwise = messages
               issues
+                -- A class may merge with any number of interfaces.
+                -- A second class conflicts with the earlier symbol,
+                -- including interfaces already merged into it.
+                | classSite current && any classSite prior =
+                    let include acc p = if classSite p || p.kind == "interface" then duplicateClass p acc else acc
+                    in foldl include (duplicateClass current acc.issues) acc.seen
                 | not (any incompatible prior) = foldl (pair current) acc.issues prior
                 | any (\p -> p.kind == "erased") prior =
                     report current 2649 ("Cannot augment module '" <> current.name <> "' with value exports because it resolves to a non-module entity.") acc.issues
                 | otherwise = foldl duplicate acc.issues declarations
           in { seen: Cons current acc.seen, issues }
     in (foldl visit { seen: Nil, issues: state } (List.reverse declarations)).issues
+  classSite e = e.kind == "class" || e.kind == "ambient-class"
+  duplicateClass e = report e 2300 ("Duplicate identifier '" <> e.name <> "'.")
   runtime e = e.kind == "class" || e.kind == "function"
   space e = e.kind == "namespace" || e.kind == "ambient-namespace"
   scoped e = e.path /= e.name || e.part >= 0 || space e
@@ -132,13 +140,19 @@ validate sites =
   lexical e = A.elem e.kind ["let", "const", "ambient-let", "ambient"]
   split e = report e 2433 "A namespace declaration cannot be in a different file from a class or function with which it is merged."
   field e = e.kind == "prototype" || e.kind == "static"
+  functionScopedSite e = e.kind == "var" || e.kind == "ambient-var"
   callable e = e.kind == "function" || e.kind == "ambient-fn"
   conflict a b issues =
     let first = if lexical b then b else a
         second = if lexical b then a else b
         attach acc d = report (if d.at == 0 then first else second) d.code d.message acc
     in foldl attach issues (valueConflict 0 first.kind 1 second.kind first.name)
+  enumConflict a b = Members.isEnumStorage a.kind && not (Members.isEnumStorage b.kind ||
+    space b || b.kind == "erased" || field b)
+  enumError e = report e 2567 "Enum declarations can only merge with namespace or other enum declarations."
   pair a issues b
+    | enumConflict a b || enumConflict b a = enumError a (enumError b issues)
+    | classSite a && functionScopedSite b || classSite b && functionScopedSite a = conflict a b issues
     | a.kind == "namespace" && runtime b = split a issues
     | b.kind == "namespace" && runtime a = split b issues
     | a.kind == "class" && callable b || b.kind == "class" && callable a = conflict a b issues

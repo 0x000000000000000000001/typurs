@@ -59,7 +59,7 @@ inferPattern expand match pattern actual =
     -- Only a subtree containing one of this conditional's infer binders
     -- can contribute a candidate. The final relation below still checks
     -- every member, including constraints unrelated to the captures.
-    | depth > 0 && A.null (inferences pat) = table
+    | depth > 0 && not (hasInference pat) = table
     | otherwise =
         let collect = go (depth + 1)
             pairs ps vs = foldl (\m step -> step m) table (A.zipWith collect ps vs)
@@ -95,9 +95,14 @@ inferPattern expand match pattern actual =
               let project = substitute (signatureBounds ns)
               in collect r (project t) (pairs (map _.ty ps) (map (project <<< _.ty) qs))
             TObject fs, TObject gs ->
-              foldl (\m p -> case A.find (sameField p) gs of
-                Just g -> collect p.ty g.ty m
-                Nothing -> m) table fs
+              -- Only fields containing an infer declaration can provide
+              -- evidence. Keep the final structural check of every field.
+              let capture m p
+                    | not (hasInference p.ty) = m
+                    | otherwise = case A.find (sameField p) gs of
+                        Just g -> collect p.ty g.ty m
+                        Nothing -> m
+              in foldl capture table fs
             TIntersection ps, t -> foldl (\m p -> collect p t m) table ps
             _, _ -> table
 

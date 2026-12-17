@@ -141,7 +141,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
                   Map.insert name def table
               ownInterface table _ = table
               combinedTypes = if publicPath && Map.member path members then foldl ownInterface Map.empty n.body else Map.empty
-              joined = checkIn source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested (if preliminary && not needsValues then Forward else pass) shared queries strict visiblePeers n.body n.children
+              joined = checkIn source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested (if preliminary && not needsValues then Forward else pass) shared queries strict (visiblePeers <> n.recovered) n.body n.children
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -159,7 +159,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
               -- siblings. A single block needs no extra traversal.
               private part =
                 let own = Members.exports part
-                in not part.ambient && (A.any (\d -> not (Set.member d.name own)) (A.concatMap Members.declared part.body)
+                in not part.ambient && (not (A.null part.recovered) || A.any (\d -> not (Set.member d.name own)) (A.concatMap Members.declared part.body)
                      || any (\(Namespace child) -> not child.exported) part.children)
               isolate = not preliminary && A.length group.parts > 1 && A.any private group.parts
               publicPeer b = case A.head (split (Pattern ".") b.name) of
@@ -181,7 +181,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
                     -- its own call/construct signature during augmentation.
                     local table member = Map.update (\space -> Just (space { fields = A.filter isNamed space.fields })) member table
                     childScope = foldl local childValues (Map.keys own)
-                    inner = namespaceBody siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames) part.body
+                    inner = namespaceBody siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
                 in { part, inner }
               fragments = if isolate then map checkPart group.parts else []
               publicBody part =

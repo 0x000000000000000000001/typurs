@@ -6,7 +6,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Async as Async
 import Typurs.Check.Scope (Context, Typed)
-import Typurs.Check.Types (diagnostic, describeType, first, isCall, resolve, returnValue, unquote)
+import Typurs.Check.Types (diagnostic, enumName, fieldNamed, describeType, first, isCall, resolve, returnValue, unquote)
 import Typurs.Parser.Enum (parseNumber)
 import Typurs.References (usedIn)
 import Typurs.Syntax (Diagnostic, Expr(..), Stmt, Type(..))
@@ -72,8 +72,25 @@ known env expr body value =
         TIntersection parts -> A.any (callable <<< resolve env.defs) parts
         TUnion parts -> not (A.null parts) && A.all (callable <<< resolve env.defs) parts
         _ -> false
+      -- A namespace path can refer directly to the enum even through
+      -- an import alias. A variable holding the same object is not a
+      -- reference to the enum declaration.
+      namespaceValue = case _ of
+        Identifier _ root | Map.member ("@namespace#" <> root) env.defs ->
+          map _.ty (Map.lookup root env.values)
+        Member _ parent key -> do
+          ty <- namespaceValue parent
+          case resolve env.defs ty of
+            TObject fs -> map _.ty (fieldNamed key fs)
+            _ -> Nothing
+        _ -> Nothing
+      enumReference owner member = case expr of
+        Member _ (Identifier _ name) key -> name == owner && key == member
+        Member _ path key | key == member, Just t <- namespaceValue path
+          , TObject fs <- resolve env.defs t -> enumName fs == Just owner
+        _ -> false
   in case resolve env.defs value.ty of
-    TEnumMember owner _ raw base | Member _ (Identifier _ name) _ <- expr, name == owner ->
+    TEnumMember owner member raw base | enumReference owner member ->
       let truth = case base of
             TNumber -> parseNumber raw /= Just 0.0
             _ -> unquote raw /= ""

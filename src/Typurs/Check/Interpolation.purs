@@ -1,4 +1,4 @@
-module Typurs.Check.Interpolation (evaluate, fresh, contextual, stringConstraint) where
+module Typurs.Check.Interpolation (evaluate, freshBinding, contextual, stringConstraint) where
 
 import Prelude
 import Data.Array as A
@@ -16,10 +16,11 @@ import Typurs.Syntax (Expr(..), Type(..), TemplateExpression)
 
 -- Plain interpolations fold fresh string and numeric literals. A literal
 -- retained by a type annotation or assertion instead needs a literal context.
-fresh :: Context -> Expr -> Type -> Boolean
-fresh env value ty = case ty of
+freshBinding :: Context -> Expr -> Type -> Boolean
+freshBinding env value ty = case ty of
   TLiteral _ TString -> source
   TLiteral _ TNumber -> source
+  TLiteral _ TBoolean -> source
   TEnumMember _ _ _ _ -> source
   _ -> false
   where
@@ -56,12 +57,16 @@ evaluate env infer precise template = case template.literal of
     let value expr = case expr of
           Template _ nested | precise -> evaluate env infer true nested
           _ -> infer expr
+        -- Boolean literals widen in generic inference but are not folded
+        -- by a plain template interpolation.
+        foldable _ (TLiteral _ TBoolean) = false
+        foldable expr t = freshBinding env expr t
         part expr =
           let checked = value expr
               t = resolve env.defs checked.ty
               issues = if includesSymbol env.defs t then [diagnostic (first expr) 2731
                 "Implicit conversion of a 'symbol' to a 'string' will fail at runtime. Consider wrapping this expression in 'String(...)'."] else []
-          in { ty: normalize t, errors: checked.errors <> issues, fold: fresh env expr t }
+          in { ty: normalize t, errors: checked.errors <> issues, fold: foldable expr t }
         parts = map part template.values
         slots = A.zipWith (\item tail -> { headAt: -1, ty: item.ty, tail }) parts template.tails
         ty = if precise || A.all _.fold parts then compact (Template.reduce identity template.head slots) else TString

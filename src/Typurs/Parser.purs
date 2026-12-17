@@ -696,7 +696,7 @@ statementList nested inFunction caseScope start = loop Nil false start
     | failed c = finish acc c
     | Just _ <- caseScope, (token c == "case" || token c == "default" || token c == "}") = finish acc c
     | nested && token c == "}" = finish acc (next c)
-    | token c == "}" || token c == ")" || token c == "]" || token c == "else" =
+    | token c == "." || token c == "}" || token c == ")" || token c == "]" || token c == "else" =
         finish acc (problem 1128 "Declaration or statement expected." c)
     | eof c = finish acc (if nested then expect "}" c else c)
     -- A new export declaration may immediately follow a variable
@@ -838,7 +838,13 @@ statement inFunction c
           result = if staticImport then importDecl (keywordAt entered)
                    else declaration inFunction entered body
           rest = result.rest
-      in if not (topLevel c) && (staticImport || token c == "export") then
+      -- A decimal beginning with a dot is one numeric token, not a
+      -- member access. A lone identifier before it is a separate error.
+      in if (history rest).problem.code == 1005 && (history rest).problem.at == index c + 1 &&
+            kind c == "identifier" && not (Names.keyword (token c)) && kind (next c) == "number" &&
+            CU.take 1 (peek c) == "." && not (lineBreak (next c)) then
+            done (Block []) (next (syntaxError 1434 "Unexpected keyword or identifier." c))
+         else if not (topLevel c) && (staticImport || token c == "export") then
             done (Block []) (problem 1233 "An import or export declaration is only allowed at the top level." c)
          else if (index body) /= (index entered) && not staticImport && peek body /= "}" then
             let id = if token body == "declare" || asyncFunction body then peek (next body) else peek body

@@ -1,4 +1,4 @@
-module Typurs.Check.Assertion (constant, asserted, writable, deletable) where
+module Typurs.Check.Assertion (constant, writable, deletable) where
 
 import Prelude
 import Data.Array as A
@@ -16,13 +16,6 @@ import Typurs.Check.Scope (Context, Typed, ok)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
 import Typurs.Check.Types
 import Typurs.Syntax (Expr(..), FieldKind(..), Type(..))
-
-asserted :: Expr -> Boolean
--- An explicitly asserted singleton has a non-widening literal type,
--- including in a mutable variable, object property or array element.
-asserted (Cast _ _ (TLiteral _ _)) = true
-asserted (Cast _ _ (TNamed _ "const" [])) = true
-asserted _ = false
 
 -- Const context descends through the syntax of a literal. It never makes
 -- an existing value referenced from that literal deeply immutable.

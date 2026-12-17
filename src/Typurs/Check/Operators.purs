@@ -301,7 +301,16 @@ member env strict at obj root name =
         _ -> false) fs
       _ -> false
     _ -> false
-  error = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType root <> "'."))
+  -- Preserve the intrinsic global object's identity through aliases.
+  -- A local binding named globalThis can still be an ordinary object.
+  global = case root of
+    TQuery _ "globalThis" [] -> true
+    _ | Identifier _ "globalThis" <- obj, Just b <- Map.lookup "globalThis" env.values ->
+      b.storage == "namespace" && b.level < 0
+    _ -> false
+  error
+    | global = invalid (diagnostic at 7017 "Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.")
+    | otherwise = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType root <> "'."))
   access depth ty
     | depth > 64 = error
     | otherwise = accessResolved depth ty (apparent defs ty)

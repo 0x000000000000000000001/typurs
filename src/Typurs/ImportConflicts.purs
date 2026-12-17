@@ -9,7 +9,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.String (Pattern(..), split)
-import Typurs.Check.Types (diagnostic, duplicate, enumName, fieldNamed, queryKey)
+import Typurs.Check.Types (Definition(..), Definitions, diagnostic, duplicate, enumName, fieldNamed, queryKey)
 import Typurs.Checker (Binding)
 import Typurs.ExportNames as Exposed
 import Typurs.Modules (bindingIndex, lookupBindings)
@@ -21,7 +21,7 @@ import Typurs.Syntax (Diagnostic, Stmt(..), Type(..))
 -- An alias may merge with declarations in the other symbol spaces.
 -- Only look up its resolved meanings when the same local name occurs.
 prepare :: Cursor -> List Dependency -> List Namespace -> Array Stmt -> Array Binding ->
-  { bindings :: Array Binding, errors :: Array Diagnostic }
+  { bindings :: Array Binding, errors :: Array Diagnostic, localTypes :: Definitions }
 prepare (Cursor s _ _ _ h) deps spaces body imports =
   let collect table dep = if dep.forward then table else foldl add table dep.names
       add table spec =
@@ -40,7 +40,7 @@ prepare (Cursor s _ _ _ h) deps spaces body imports =
         _ -> table
       external = foldl collect Map.empty deps
       names = if h.hasAliases then foldl alias external body else external
-  in if Map.isEmpty names then { bindings: imports, errors: [] } else
+  in if Map.isEmpty names then { bindings: imports, errors: [], localTypes: Map.empty } else
     let repeated acc name group = case group of
           [_] -> acc
           _ -> acc <> map (\entry -> duplicate entry.at name) group
@@ -60,7 +60,7 @@ prepare (Cursor s _ _ _ h) deps spaces body imports =
         duplicates = foldlWithIndex (flip repeated) [] names
         collisions = foldl space (foldl statement Nil body) spaces
     in case collisions of
-      Nil -> { bindings: imports, errors: duplicates }
+      Nil -> { bindings: imports, errors: duplicates, localTypes: Map.empty }
       _ ->
         let index = bindingIndex (Map.size names * 3) imports
             lookup = lookupBindings index
@@ -119,10 +119,18 @@ prepare (Cursor s _ _ _ h) deps spaces body imports =
                   issue pos = diagnostic pos 2395 ("Individual declarations in merged declaration '" <> m.name <> "' must be all exported or all local.")
                   errors = acc.errors <> (if clash then [conflict] else []) <> (if mixed then [issue item.at, issue m.at] else [])
                   hidden = if value && target.value && externalImport then Set.insert m.name acc.hidden else acc.hidden
-              in { errors, hidden }
-            result = foldl local { hidden: Set.empty, errors: duplicates } collisions
+                  -- An exported alias and an import occupy the public
+                  -- and lexical tables respectively. TS2440 still applies,
+                  -- but the alias body must read the imported definition.
+                  localTypes
+                    | clash && externalImport && public && m.storage == "type"
+                    , S.lexeme s (m.at - 1) == "type", Just b <- A.find _.typeOnly (lookup m.name) =
+                        Map.insert m.name (AliasBody b.params b.ty 0 (-1) b.isInterface) acc.localTypes
+                    | otherwise = acc.localTypes
+              in { errors, hidden, localTypes }
+            result = foldl local { hidden: Set.empty, errors: duplicates, localTypes: Map.empty } collisions
             -- A local value takes precedence in recovery. The import's
             -- type, qualified members and publication identity survive.
             keep b = b.typeOnly || not (Set.member b.name result.hidden)
         in { bindings: if Set.isEmpty result.hidden then imports else A.filter keep imports
-           , errors: A.nub result.errors }
+           , errors: A.nub result.errors, localTypes: result.localTypes }

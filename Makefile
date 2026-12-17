@@ -89,6 +89,9 @@ test: typecheck build
 	node test/module-bindings.mjs
 	node test/narrowing.mjs
 	node test/standard-api.mjs
+	node test/binder-context.mjs
+	node test/project-bindings.mjs
+	node test/relation-probes.mjs
 	node test/functions.mjs
 	node test/overloads.mjs
 	node test/contextual-results.mjs
@@ -178,6 +181,9 @@ compare: build reference
 	node test/narrowing.mjs tools/.cache/tsc
 	node test/conditional-intersections.mjs tools/.cache/tsc
 	node test/standard-api.mjs tools/.cache/tsc
+	node test/binder-context.mjs tools/.cache/tsc
+	node test/project-bindings.mjs tools/.cache/tsc
+	node test/relation-probes.mjs tools/.cache/tsc
 	node test/functions.mjs tools/.cache/tsc
 	node test/overloads.mjs tools/.cache/tsc
 	node test/contextual-results.mjs tools/.cache/tsc

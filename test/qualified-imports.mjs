@@ -28,6 +28,39 @@ function sample(source, codes) {
   if (reference) assert.deepEqual(actual, run(reference, args, codes), source);
 }
 try {
+  // The barrel must preserve lexical references in computed and
+  // indexed fields, getter and setter pairs, and conditional results.
+  put('library.mts', `
+    type Hidden = { source: "library"; id: number };
+    declare const defaults: { size: 2 };
+    export declare const token: unique symbol;
+    export declare function read(): {
+      stable: { ok: true; inspect<T>(x: T): [T, boolean] };
+      nested: { [token]: Hidden; config: typeof defaults };
+      select<T>(k: T): T extends true ? Hidden : { kind: "empty" };
+      channel: { get value(): number; set value(data: Hidden) };
+      assign: { [key: string]: Hidden };
+    };
+  `);
+  put('barrel.mts', 'export { read as load, token } from "./library.mjs";');
+  sample(`
+    import { load, token as key } from "./barrel.mjs";
+    type Hidden = { source: "client"; id: string };
+    declare const defaults: {size: "n"};
+    declare const token: unique symbol;
+    const state = load();
+    const stable: [number, boolean] = state.stable.inspect(3);
+    const id: number = state.nested[key].id;
+    const size: 2 = state.nested.config.size;
+    const hidden: number = state.select(true as const).id;
+    const badSize: "n" = state.nested.config.size;
+    const wrong: string = state.nested[key].id;
+    state.channel.value = {source:"library",id:2};
+    state.channel.value = {source:"client",id:"x"};
+    const source: "client" = state.assign["a"].source;
+    const wrongId: string = state.select(true as const).id;
+  `, [2322, 2322, 2322, 2322, 2322, 2322]);
+
   // The write type of a class accessor belongs to its declaring module.
   // A re-export must preserve it even if the caller shadows its name.
   put('access.mts', `

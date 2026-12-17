@@ -85,6 +85,17 @@ mergeField fs f = case A.find (sameField f) fs of
         merged = f { optional = f.optional && old.optional, ty = common }
     in map (\v -> if sameField f v then merged else v) fs
 
+-- Ordinary keys can reject a candidate by spelling alone. Determine
+-- this once per lookup, preserving the full key comparison for symbols,
+-- accessors, index signatures and overloaded call or construct slots.
+bySpelling :: Field -> Boolean
+bySpelling f = case f.kind of
+  NamedKey -> true
+  ReadonlyKey -> true
+  MethodKey -> true
+  ClassProperty _ _ _ -> true
+  _ -> false
+
 -- A named property constraint observes only members with that name.
 -- Bind 'this' on those fields after selection, preserving declaration
 -- order and the enclosing receiver. Computed keys and mixed intersections
@@ -96,11 +107,19 @@ focusedFields owner name fs =
       Nothing -> Just []
       Just key ->
         let fields = A.filter (\f -> f.name == key) fs
-        in if A.null fields || not (A.any (usesReceiver <<< _.ty) fs) then Just fields
+        in if A.null fields || A.all independent fields || not (A.any (usesReceiver <<< _.ty) fs) then Just fields
            else case bindFields owner (TObject fields) of
              TObject bound -> Just bound
              _ -> Nothing
   where
+  -- Substitution may also affect a write type or a computed name.
+  -- Only use the selected field's own type for a plain declaration.
+  independent f = case f.kind of
+    NamedKey -> closed f.ty
+    ReadonlyKey -> closed f.ty
+    MethodKey -> closed f.ty
+    _ -> false
+  closed = not <<< needsSubstitution (\n -> if n == "this" then Just TAny else Nothing)
   computed f = case f.kind of
     ComputedKey _ _ -> true
     ComputedMethod _ -> true
@@ -342,6 +361,26 @@ instantiateReceiver resolve defs owner raw = case owner, raw of
 bindFields :: Type -> Type -> Type
 bindFields owner = replaceParams (\n -> if n == "this" then Just owner else Nothing)
 
+-- Receiver binding only rewrites objects and intersections. A conditional
+-- whose possible results are all primitives cannot contribute fields,
+-- even when its test distributes or remains unresolved. Leave the test
+-- for the actual comparison, which may not need that constituent at all.
+primitiveResult :: Type -> Boolean
+primitiveResult = case _ of
+  TLiteral _ _ -> true
+  TString -> true
+  TNumber -> true
+  TBoolean -> true
+  TSymbol -> true
+  TUnique _ _ -> true
+  TUndefined -> true
+  TNull -> true
+  TVoid -> true
+  TNever -> true
+  TUnion parts -> A.all primitiveResult parts
+  TConditional _ _ _ yes no -> primitiveResult yes && primitiveResult no
+  _ -> false
+
 -- Resolve a base only as far as its declared fields. Keep the original
 -- intersection and its named members when no receiver needs to be bound.
 receiverParts :: Resolver -> Definitions -> Type -> Int -> Array Type -> Maybe (Array Type)
@@ -355,6 +394,8 @@ receiverParts resolve defs owner depth parts
     -- receiver is handled by signature comparison, never by binding an
     -- object field. Avoid expanding such a leaf only to discard it.
     Just (TFunction _ _ _) -> visit (index + 1) changed
+    Just (TUnion _) -> visit (index + 1) changed
+    Just part@(TConditional _ _ _ _ _) | primitiveResult part -> visit (index + 1) changed
     Just part ->
       let update replacement = visit (index + 1) (A.updateAt index replacement (fromMaybe parts changed))
       in case resolve defs part of
@@ -464,8 +505,12 @@ contradictory resolve defs groups =
                 b = concrete g
             in (finite a || finite b) && not (f.optional && admitsUndefined b) &&
                not (g.optional && admitsUndefined a) && disjoint a b
-      clash xs ys = A.any (\f -> isNamed f && A.any (\g ->
-        (not f.optional || not g.optional) && sameField f g && conflicts f g) ys) xs
+      clash xs ys =
+        let overlaps f =
+              let spelled = bySpelling f
+              in isNamed f && A.any (\g -> (not spelled || f.name == g.name) &&
+                   (not f.optional || not g.optional) && sameField f g && conflicts f g) ys
+        in A.any overlaps xs
       pairs i j = case A.index groups i, A.index groups j of
         Just xs, Just ys -> if clash xs ys then true else pairs i (j + 1)
         Just _, Nothing | i + 2 < A.length groups -> pairs (i + 1) (i + 2)
@@ -868,6 +913,7 @@ relate projection resolve defs depth path mode src dst =
               -- Try the corresponding overload first. On a miss, keep the
               -- original declaration order and check the key before doing
               -- any work with the candidate's type or the relation path.
+              spelled = bySpelling expected
               remaining j
                 | j == i = remaining (j + 1)
                 | otherwise = case A.index actual j of
@@ -877,7 +923,7 @@ relate projection resolve defs depth path mode src dst =
                         Just field -> if sameField expected field then compatible field else Nothing
                         Nothing -> if expected.optional && not (A.any (sameField expected) actual) then Just prior else Nothing
                     Just f ->
-                      if not (sameField expected f) then remaining (j + 1)
+                      if (spelled && expected.name /= f.name) || not (sameField expected f) then remaining (j + 1)
                       else case compatible f of
                         Nothing -> remaining (j + 1)
                         next -> next
@@ -934,7 +980,7 @@ relate projection resolve defs depth path mode src dst =
     TConditional _ _ _ _ _, TConditional _ _ _ _ _ | sameType src dst -> true
     -- A deferred conditional still conforms when every branch does.
     -- Substitute the distributed binder before checking either branch.
-    TConditional binder probe test yes no, _ | A.null (inferences test) ->
+    TConditional binder probe test yes no, _ | not (hasInference test) ->
       let scope = if binder == "" then Map.empty else Map.singleton binder probe
       in check (substitute scope yes) dst && check (substitute scope no) dst
     _, TUnion ts | A.length ts > 16, Just included <- literalSubset resolve defs src ts -> included

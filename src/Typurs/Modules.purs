@@ -559,6 +559,10 @@ link stream commonJs file dep surface =
       declaredTypes = assignmentDeclarations surface
       assignmentTypes = typesOf "=" <> declaredTypes
       keyFor spec
+        -- A type-only export assignment has no runtime namespace to
+        -- wrap. Direct star imports retain the assigned type's identity.
+        | not dep.forward && spec.source == "*" && assigned surface
+        , not (A.null assignment) && A.all _.typeOnly assignment = "="
         | dep.forward && spec.typeOnly && CU.take 7 spec.local == "import(" && spec.source == "*" && assigned surface = "="
         | otherwise = importKey surface spec.source
       untyped spec = surface.shorthand && not (spec.source == "default" && hasDefault ||

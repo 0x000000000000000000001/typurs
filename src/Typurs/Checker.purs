@@ -7,7 +7,7 @@ import Data.Array as A
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.Tuple (Tuple(..))
-import Data.Foldable (foldl)
+import Data.Foldable (any, foldl)
 import Data.Map as Map
 import Data.String.CodeUnits as CU
 import Data.Maybe (Maybe(..), fromMaybe)
@@ -20,6 +20,7 @@ import Typurs.Check.Calls (expandRest, invoke)
 import Typurs.Check.Conditions as Conditions
 import Typurs.Check.Library as Library
 import Typurs.Check.LoopInference as LoopInference
+import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Classes (checkClass, classExpression, construct)
 import Typurs.Check.Defaults as Defaults
 import Typurs.Check.Destructure (destructure, contextualParameter, assignment, shorthand, related)
@@ -44,9 +45,10 @@ import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
 import Typurs.References (assignments, lastWrites, namespaceSites, sameReference, laterConstants, forwardReferences, forwardOrder)
+import Typurs.Syntax as Syntax
 import Typurs.Syntax (definite, isUpdate, syntheticTuple, Field, FieldKind(..), ReturnSpec, CaseClause, CatchClause, TypeParam, Diagnostic, Expr(..), Param, Property, Type(..), Stmt(..))
 
-type Binding = { name :: String, ty :: Type, typeOnly :: Boolean, isInterface :: Boolean, params :: Array TypeParam }
+type Binding = Syntax.Binding
 
 type WrittenField = { owner :: String, name :: String }
 
@@ -106,13 +108,31 @@ namespaceBody = bodyWithGlobals { kinds: Map.empty, correlations: Map.empty } Ma
 -- local declarations and child namespaces. A repeated name can merge
 -- generic constraints through an imported alias, so keep its full scope.
 signatureNames :: Array Stmt -> Maybe (Set.Set String)
-signatureNames body =
+signatureNames body = case signatureInputs body of
+  Just plan | plan.unique -> Just plan.names
+  _ -> Nothing
+
+type SignaturePlan = { names :: Set.Set String, unique :: Boolean }
+
+-- A namespace which may reopen needs unique names on both sides.
+-- Within one scope only merged type declarations can require another
+-- imported type during hoisting. Ambient value overloads keep their
+-- annotations verbatim and use the ordinary overload collector.
+signatureInputs :: Array Stmt -> Maybe SignaturePlan
+signatureInputs body =
   if not (A.all independent body) then Nothing
   else
     let declared = A.mapMaybe local body
         names = Set.fromFoldable declared
-    in if Set.size names == A.length declared then Just names else Nothing
+        distinctTypes _ =
+          let types = A.mapMaybe typeName body
+          in Set.size (Set.fromFoldable types) == A.length types
+        unique = Set.size names == A.length declared
+    in if unique || distinctTypes unit then Just { names, unique } else Nothing
   where
+  typeName (Alias _ name _ _ _) = Just name
+  typeName (Class cls) = Just cls.name
+  typeName _ = Nothing
   independent (Block []) = true
   independent (Alias _ _ _ _ _) = true
   independent (Var _ _ _ _ (Missing _)) = true
@@ -123,10 +143,10 @@ signatureNames body =
   local (Class cls) = Just cls.name
   local _ = Nothing
 
-declarationInputs :: Set.Set String -> Map.Map String { fields :: Array Field, active :: Boolean } -> Array Stmt -> Array Binding -> Array Binding
-declarationInputs queries namespaces body imports
+declarationInputs :: Maybe SignaturePlan -> Set.Set String -> Map.Map String { fields :: Array Field, active :: Boolean } -> Array Stmt -> Array Binding -> Array Binding
+declarationInputs plan queries namespaces body imports
   | A.null imports = []
-  | Just names <- signatureNames body =
+  | Just { names } <- plan =
       let needed = Set.union names (Map.keys namespaces)
       in if Set.isEmpty needed then []
          else A.filter (\b -> Set.member b.name needed) imports
@@ -161,16 +181,64 @@ defaultName at (Identifier pos name) | pos == at + 1 = Just name
 defaultName at (Member _ obj name) = map (\root -> root <> "." <> name) (defaultName at obj)
 defaultName _ _ = Nothing
 
-bodyWithGlobals :: Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
+-- An independent declaration list exports its own annotated signatures.
+-- Build those bindings in source order without a pair of intermediate
+-- lookup tables. A function's parameter scope can still bind typeof.
+signatureBindings :: Set.Set String -> Array Stmt -> Array Binding
+signatureBindings queries = A.concatMap expose
+  where
+  value name ty = { name, ty, typeOnly: false, isInterface: false, params: [] }
+  expose = case _ of
+    Alias _ name params annotation isInterface ->
+      let ty = if isInterface then Scope.ownSignaturesFirst annotation.ty else annotation.ty
+      in [{ name, ty, typeOnly: true, isInterface, params }]
+    Var _ _ name ty _ -> case ty of
+      TFunction _ _ _ | not (Set.isEmpty queries) -> [value name (captureQueries (const Nothing) ty)]
+      _ -> [value name ty]
+    Class cls ->
+      [ { name: cls.name, ty: Shape.instanceType Map.empty cls TInfer, typeOnly: true, isInterface: false, params: cls.params }
+      , value cls.name (Shape.classValue cls TInfer) ]
+    _ -> []
+
+type BodyBinder = Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
   Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
+
+bodyWithGlobals :: BodyBinder
 bodyWithGlobals globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
+  let plan = case pass of
+        Check -> Nothing
+        _ -> signatureInputs statements
+      disjoint names = Map.isEmpty shared || not (any (flip Map.member shared) names)
+      -- Type imports are installed at the enclosing level. The same
+      -- is true of values in a namespace. Only module-level value
+      -- imports can conflict with one of these local declarations.
+      noConflict names = case outer of
+        Just _ -> true
+        Nothing -> A.all (\b -> b.typeOnly || not (Set.member b.name names)) imports
+  in case plan of
+    Just { unique: true, names }
+      | Map.isEmpty namespaces && Map.isEmpty interfaces && Map.isEmpty signatures
+      , not (Set.member "await" names || Set.member "this" names)
+      , disjoint names, noConflict names ->
+        { diagnostics: [], bindings: signatureBindings queries statements, members: Map.empty
+        , correlations: Map.empty, bases: Map.empty }
+    _ ->
+      let -- A repeated local type can also merge with an entry in
+          -- the shared scope. Its bounds may depend on imported names.
+          isolated = case plan of
+            Just s | not s.unique && not (disjoint s.names) -> Nothing
+            _ -> plan
+          inputs = case pass of
+            Check -> imports
+            _ -> declarationInputs isolated queries namespaces statements imports
+      in scopedBindings globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements
+
+scopedBindings :: BodyBinder
+scopedBindings globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements =
   let level = case outer of
         Just _ -> -1
         Nothing -> 0
-      inputs = case pass of
-        Check -> imports
-        _ -> declarationInputs queries namespaces statements imports
       initial = foldl addImport (empty { level = level, globalCorrelations = globals.correlations, defs = shared, queries = queries, noUncheckedIndexedAccess = strictIndex }) inputs
       lexical = case outer of
         Just _ -> bind initial 0 "namespace-this" "this" TAny true
@@ -229,6 +297,16 @@ bodyWithGlobals globals interfaces signatures outer pass namespaces shared queri
       -- literal value types. Hoisting supplies annotated declarations, so
       -- avoid traversing their constraints just to discard the diagnostics.
       bindDeclaration flow stmt = case stmt of
+        -- A standalone ambient class without heritage was bound in full
+        -- by hoist. A merge, replacement or query can still require the
+        -- ordinary second binding, as can any forward base reference.
+        Class cls | cls.ambient, inferred cls.parent
+          , not (Map.member cls.name namespaces || Set.member cls.name queries)
+          , not (Map.member cls.name signatures || Map.member cls.name interfaces)
+          , Just valueClass <- Map.lookup cls.name flow.env.values
+          , valueClass.at == cls.at && valueClass.storage == "ambient-class"
+          , Just (AliasBody _ _ site _ false) <- Map.lookup cls.name flow.env.defs
+          , site == cls.at -> flow
         Class cls ->
           let bound = Scope.defineClass flow.env cls true
           in flow { env = namespaceFields cls.name bound }
@@ -578,7 +656,9 @@ statementWithInitializer initializer incoming stmt =
       in flow { errors = append (checked.errors <> varianceErrors env.defs true name checked.params ty <> interfaceErrors local at name ty) }
     Alias at name names annotation@{ ty } false ->
       let defs = parameters env.defs names
-          cycle = aliasCycles defs at name annotation
+          cycle = case Map.lookup name env.defs of
+            Just (AliasBody _ _ _ level _) | level < 0 -> []
+            _ -> aliasCycles defs at name annotation
           -- Retain the constructor when recovering from a circular
           -- conditional. Its properties and constraints remain available,
           -- but recursive reads cannot restart the failed argument.
@@ -657,7 +737,7 @@ statementWithInitializer initializer incoming stmt =
                else if (case checked.ty of
                     TUnique _ _ -> true
                     _ -> false) then TSymbol
-               else if storage == "const" || Assertion.asserted value then checked.ty
+               else if storage == "const" || Scope.asserted value then checked.ty
                else if isAny checked.ty && not (A.null checked.errors) then TInfer
                else case checked.ty of
                  TNull -> TAny
@@ -679,7 +759,7 @@ statementWithInitializer initializer incoming stmt =
           issues = typeErrors env.defs annotation <> checked.errors <> implicit <> circular
           decl = if fixedBinding env storage annotation value then { env, errors: [] }
                  else
-                   let fresh = storage == "const" && inferred annotation && Interpolation.fresh env value ty
+                   let fresh = storage == "const" && inferred annotation && Interpolation.freshBinding env value ty
                    in Scope.declareVariable (not (inferred annotation)) fresh env at storage name ty (present || definite value || storage == "ambient-var")
           scope = case env.cycle of
             Just cycle | inferred annotation ->
@@ -736,7 +816,7 @@ statementWithInitializer initializer incoming stmt =
             Call _ _ _ _ | inferred env.result, Nothing <- env.generator -> testValue (readScope value) value
             _ -> check (readScope value) Assignment at env.result value
           recur = Recursion.returns (bindingAt env) env.cycle value checked.ty
-          keep = Assertion.asserted value || (not (inferred env.returnHint) && not (assignable env.defs (widen recur.ty) env.returnHint))
+          keep = Scope.asserted value || (not (inferred env.returnHint) && not (assignable env.defs (widen recur.ty) env.returnHint))
       in flow { errors = append (checked.errors <> recur.errors), returns = A.snoc flow.returns { ty: recur.ty, keep }, exits = true }
     -- An export assignment can refer to an interface or type alias,
     -- which the export resolver erases. Only runtime bindings are read.
@@ -1857,7 +1937,7 @@ checkReceiver env use at target receiver expr =
                   _ -> check scope Assignment p.at expected value
                 ty = case use of
                   Satisfaction -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
-                  _ | inferred expected -> if Assertion.asserted p.value then checked.ty else widen checked.ty
+                  _ | inferred expected -> if Scope.asserted p.value then checked.ty else widen checked.ty
                   -- A contextual type guides a fresh object's inference.
                   -- Preserve its own members and discriminants when a
                   -- generic parameter captures this literal.
@@ -1982,7 +2062,7 @@ checkReceiver env use at target receiver expr =
             | otherwise = check (beforeWrite env changes (first e)) Assignment (first e) expected e
           results = map item values
           elementOf e r
-            | Assertion.asserted e = r.ty
+            | Scope.asserted e = r.ty
             | TLiteral _ _ <- r.ty, not (inferred hint), not (assignable env.defs (widen r.ty) hint) = r.ty
             | otherwise = widen r.ty
           element
@@ -2318,10 +2398,19 @@ expression env context expr =
     Index start obj key -> (indexed env false env.noUncheckedIndexedAccess start obj key).target
     ClassExpr _ cls -> with (parameterErrors env.defs cls.params) (classExpression check staticBlock env cls)
     New at callee types args ->
-      let fn = eval callee
+      let raw = eval callee
+          literal name = invalid (diagnostic (first callee) 18050 ("The value '" <> name <> "' cannot be used here."))
+          fn = case callee, raw.ty of
+            Literal _ _ TNull, _ -> literal "null"
+            Literal _ _ TUndefined, _ -> literal "undefined"
+            Identifier _ "undefined", TUndefined | not (Map.member "undefined" env.values) -> literal "undefined"
+            _, _ -> Optional.requiredValue env false callee raw
           changes = readChanges env first invalidateReads args
           arg target e = check (beforeWrite env changes (first e)) Argument (first e) target e
-          targetType = if not (A.null fn.errors) && isAny fn.ty then TInfer else fn.ty
+          targetType = case fn.ty of
+            TNever | not (A.null fn.errors) -> TInfer
+            _ | not (A.null fn.errors) && isAny fn.ty -> TInfer
+            _ -> fn.ty
       in with fn.errors (construct env arg at context targetType types args)
     Call _ (Identifier _ "import") _ args -> dynamicImport env args
     Call at callee types args ->
@@ -2372,7 +2461,9 @@ expression env context expr =
               let method = ordinary part
               in { receiver: TVoid, read: method.ty, target: method }
           access = targetOf callee
-          fn = access.target
+          fn = case A.head args of
+            Just (TemplateObject _) -> access.target
+            _ -> Optional.callTarget callee access.target
           -- Project an array's tuple context through a generic callback
           -- returning its element type (for instance Array.map).
           changes = readChanges env first invalidateReads args
@@ -2380,7 +2471,7 @@ expression env context expr =
             TReadonlyArray item, TFunction [v] _ (TArray (TNamed _ n [])), TFunction ns ps TInfer
               | tupleHint item && n == v.name -> check (beforeWrite env changes (first e)) Argument (first e) (TFunction ns ps item) e
             _, _, _ -> check (beforeWrite env changes (first e)) Argument (first e) target e
-      in with fn.errors (invoke context env.defs arg at callee access.receiver fn types args)
+      in with fn.errors (invoke context env arg at callee access.receiver fn types args)
     Unary at op operand | op == "yield" || op == "yield*" ->
       (Generators.suspend check env context false at op operand).value
     Unary at "delete" operand -> Optional.remove check env at operand
