@@ -17,7 +17,7 @@
 
 **typurs** is an experimental rewrite of the TypeScript 7 compiler. The native prototype checks a subset of TypeScript and generates JavaScript.
 
-Think compiling PureScript to Rust has to be slower than hand-written, optimized Rust? **Think twice**, and [check the benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
+Curious how compiling PureScript to Rust compares with hand-written, optimized Rust? The numbers are worth a look: check [these benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
 
 ## Performance (WIP)
 
