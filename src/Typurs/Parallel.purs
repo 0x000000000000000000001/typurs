@@ -1,11 +1,13 @@
-module Typurs.Parallel (Output, Batch, Task, tryParallel, parallelism, traceWorkers, reuseResolution, clearResolutions) where
+module Typurs.Parallel
+  ( Output, Batch, Task, tryParallel, parTraverse, parExplore, parallelism, traceWorkers
+  , module Typurs.Memo
+  ) where
 
 import Prelude (Unit)
 import Effect (Effect)
 import Typurs.Directives (Reference)
+import Typurs.Memo (ComparisonInput(..), reuseResolution, reuseComparison, clearResolutions)
 import Typurs.Options (Options)
-import Typurs.Check.TypeModel (Definitions)
-import Typurs.Syntax (Type)
 
 type Output =
   { file :: String, errors :: Array String, canEmit :: Boolean
@@ -23,7 +25,18 @@ foreign import traceWorkers :: Int -> Effect Unit
 -- result requests a serial retry if the transport cannot run all batches.
 foreign import tryParallel :: (Task -> Effect Batch) -> Array Task -> Effect (Array Batch)
 
--- The native worker can memoize a pure function of two immutable inputs
--- by identity. Other backends can always invoke the callback directly.
-foreign import reuseResolution :: Definitions -> Type -> (Definitions -> Type -> Type) -> Type
-foreign import clearResolutions :: Effect Unit
+-- Run independent Effect computations in parallel when compiled with threaded
+-- ownership, preserving exact input order. Other backends traverse serially.
+foreign import parTraverse :: forall a b. (a -> Effect b) -> Array a -> Effect (Array b)
+
+-- Explore a graph concurrently using per-worker state. Seeds and follow-up
+-- items are deduplicated by key; completed worker states are merged on the
+-- calling thread after traversal finishes. Other backends explore serially.
+foreign import parExplore :: forall s a b.
+  Effect s ->
+  (a -> String) ->
+  (s -> a -> Effect b) ->
+  (b -> Array a) ->
+  (Array s -> Effect Unit) ->
+  Array a ->
+  Effect (Array b)

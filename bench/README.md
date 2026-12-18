@@ -2,15 +2,23 @@
 
 Run `node tools/showcase.mjs --recorded` with Node 22+ for a quick audit
 and side-by-side view of the recorded medians. This works offline.
+The [full suite](RESULTS.md) and [subsequent build](PROGRESS.md)
+have separate timing series and executable hashes.
 
 The [README chart](../README.md#performance-wip) shows every workload
-with minimal libraries where typurs recorded a lower median in both series.
+in the main suite with minimal libraries where typurs recorded a lower
+median in both original series A and B. It includes all eight follow-ups
+for those workloads. Focused experiments such as
+[intersections](#discriminants-in-intersections) and
+[inheritance](#inherited-and-merged-fields) use a different sample
+count and are reported separately.
 Each bar shows the percentage of time saved within that series, calculated as
-`100 × (1 − typurs median / TypeScript 7 median)`. The rows are ordered by
-the smaller of the two gains. A short run can be sensitive to startup costs
-and noise even when the direction repeats.
+`100 × (1 − typurs median / TypeScript 7 median)`. Negative values favor
+TypeScript 7. The rows are ordered by the smaller of the original two
+gains. The [follow-up measurements](RESULTS.md#variation-across-runs)
+show how much the results varied, including a live demo where the lead reversed.
 
-The expandable table includes slower workloads, single series and the
+The expandable table uses the original runs and includes slower workloads, single series and the
 Credo projects with installed dependencies. Ratios divide the typurs median
 by the TypeScript 7 median. The [full results](RESULTS.md#repeated-measurements)
 link to the samples. Run `node tools/gen-readme-charts.mjs` to refresh both
@@ -51,8 +59,10 @@ in each outcome and the list of new false acceptances. It regenerates the
 synthetic inputs, compares repeated output hashes and recalculates each
 timing and memory row from individual samples. It verifies Credo's output
 paths, negative controls and input hashes. Add `--local` to check
-the hashes of `bin/typurs` and `tools/.cache/tsc` against those recorded
-for the run. Add `--upstream` to recompute the enum input digest from
+the hashes of `bin/typurs`, the archived `bin/typurs-6954a9af` and
+`tools/.cache/tsc` against the two reports. This also verifies the latest
+source digest over the sorted paths and hashes of PureScript, Rust and
+JavaScript files in `src/`. Add `--upstream` to recompute the enum input digest from
 the pinned Git blobs and the minimal global declarations, and to check
 the selected corpus paths against the upstream checkout. Add
 `--npm-sources` to check the original npm inputs on disk. The flags can
@@ -194,6 +204,57 @@ hex digits of each binary's SHA-256. Update the tables with the medians
 from each run. `node bench/verify.mjs` recalculates those medians and
 checks the full hashes where consecutive comparisons meet.
 
+The [literal type experiment](results/credo-origins.json) uses the same
+probe. Its starting build already prints inferred literal initializers
+and preserves explicit exports. The second build also tracks the origin
+of imported constants and parses lists of ambient variables. The
+[import test](../test/literal-imports.mjs) exercises both changes.
+
+The [import experiment](results/credo-imports.json) compares builds that
+differ only in how they collect bindings, diagnostics and dependency edges.
+The [import tests](../test/import-order.mjs) cover empty and single clauses,
+mixed imports, missing modules, re-exports and declaration consumers.
+The workload here is the full Credo project with installed dependencies.
+
+The [export experiment](results/credo-qualification.json) uses the same
+probe to isolate a change in [exported types](../src/Typurs/Modules.purs).
+The PureScript traversal qualifies local names as it walks each exported
+type. It reuses unchanged fields and arguments. [Tests](../test/qualified-types.mjs)
+vary the position of a private name, shadow it in another module and
+check both branches of a conditional type.
+
+The [name index experiment](results/credo-name-index.json) uses this
+probe on two builds that differ only in how they look up local names
+in exported types. The [index](../src/Typurs/NameIndex.purs) retains the
+last position for each name within a scope. The [tests](../test/qualified-imports.mjs)
+check that private names stay separate across modules and re-exports.
+
+The [namespace experiment](results/credo-demand.json) compares builds
+that differ only in which namespace members they retain when loading
+declarations. Both use the same Rust bindings. [Tests](../test/namespace-demand.mjs)
+check type aliases, shadowing, nested namespaces, re-exports and type
+queries with library checking enabled and disabled.
+
+The [follow-up](results/credo-deferred.json) defers building the set of
+referenced member names until the compiler knows how many members
+the namespace exports. It keeps the full namespace when the number
+of references reaches the number of exported types. The [namespace
+benchmark](#namespace-imports-in-declarations) varies both the number
+of clients and the number of members referenced per client.
+
+The [generic comparison experiment](results/credo-relations.json) uses the
+same paired protocol for a change to the PureScript type checker.
+The isolated build compares generic arguments directly and escapes
+string literals when printing types. The [regression tests](../test/recursive-generics.mjs)
+also exercise signed radix literals, which were fixed after that experiment.
+
+The [scanner experiment](results/credo-scanner.json) uses the same paired
+probe on two typurs builds that differ only in how they read token text.
+Each token stream keeps up to four raw spellings. Tokens longer than
+256 UTF-16 code units bypass the cache. PureScript still decodes escaped
+identifiers. The separate [release comparison](results/credo-pair.json)
+also includes changes to the checker.
+
 The upstream enum command reads 35 generated TypeScript API modules directly
 from the pinned Git objects in `packages/typescript/src/enums`. It compiles
 the modules with both tools, loads the emitted JavaScript in Node, and
@@ -237,7 +298,19 @@ The `diagnostics` field also counts errors in files that both compilers
 reject. The comparison pairs occurrences with the same input, filename,
 position and code. Duplicates count separately. The `missing` and `extra`
 totals track changes in each direction. Inspect `newlyMissing` for
-previously reported errors that typurs now misses.
+previously reported errors that typurs now misses. For inputs rejected
+by both compilers, `rejectedDifferences` groups files with discrepancies.
+It distinguishes only missing diagnostics, only extra diagnostics, matching
+code counts at different locations and all other differences. Matching
+codes alone cannot establish that two errors have the same cause.
+
+The [latest comparison](results/recent-progress.json) uses the same
+two typurs executables as the [Credo timing comparison](results/credo-pair.json).
+Keep both full reports until you have run the comparison. The
+[preceding summary](results/prior-corpus.json) and
+[current summary](results/current/corpus.json) omit the per-file mismatch
+lists. The verifier checks the binary hashes and reconciles each category
+with the recorded transitions.
 
 ## Checking multi-file projects
 
@@ -300,8 +373,13 @@ node --experimental-vm-modules tools/corpus.mjs 4923 4 --emit > tools/.cache/cor
 
 The optional `--emit` probe preserves the diagnostic comparison. For each
 file accepted by both compilers it launches both again with checking enabled
-and requires exactly one JavaScript module from each. Node parses each
-output as an ES module without linking or executing it. If the UTF-8 text differs,
+and requires exactly one JavaScript module from each. Standalone runs pass
+`--target esnext` explicitly to both tools so that modern decorators survive
+emission. Project runs use the target from the project configuration.
+Node tries to parse
+each output as an ES module without linking or executing it. A reference
+that Node cannot parse stays in `unparsedReference` and the separate
+`textComparison` field records whether the outputs matched. If the UTF-8 text differs,
 the pinned TypeScript compiler reprints both JavaScript modules using
 `--allowJs --noCheck --removeComments` with an ESNext target. The runner
 compares the resulting text. The JSON records the Node version, counts and
@@ -324,15 +402,33 @@ category. A failed emission or comparison is recorded separately as
 
 ```sh
 node test/corpus-declarations.mjs
-node tools/corpus-declarations.mjs > tools/.cache/declarations.json
+node tools/corpus-declarations.mjs --values > tools/.cache/declarations.json
+node tools/corpus-declarations.mjs --explicit --values > tools/.cache/explicit-declarations.json
 ```
 
 This separate probe selects standalone inputs containing the word
 `export`, including occurrences in comments. Pass an optional positive
 integer to limit the number of sources. Each compiler checks the file and
 emits only declarations with `--noEmitOnError`. The report distinguishes
-one-sided rejections from files rejected by both compilers. It does not
-compare the diagnostics of the two rejections.
+one-sided rejections from files rejected by both compilers. For shared
+rejections, `rejections` records each exit status and the sorted diagnostics
+by code and position. A difference fails the probe. The comparison ignores
+message wording and the order in which the compilers report errors.
+
+For a subsequent build, store the changed outcomes against a complete
+report. The digest covers all files, including those with no changes.
+Keep the same input selection and always use `--values` in both runs.
+
+```sh
+node bench/declaration-changes.mjs bench/results/declarations.json tools/.cache/declarations.json
+node bench/declaration-changes.mjs bench/results/explicit-declarations.json tools/.cache/explicit-declarations.json
+```
+
+The `--explicit` option selects independent files marked
+`@declaration: true`, including those without an export. The main corpus
+excludes that directive, so the two groups are disjoint. Both runs apply
+the same strict ESNext settings and treat every input as a module. These
+checks cover the normalized sources. Upstream configurations can differ.
 
 For each shared success, TypeScript checks a namespace import of each
 original `.d.ts` separately. Only the default libraries are skipped.
@@ -344,6 +440,21 @@ as declarations using
 and counts as a difference. Reprinting can hide differences and cannot
 establish API equivalence. The command exits with status 1 for differences,
 invalid declarations or failed processes.
+
+With `--values`, TypeScript also assigns the two `typeof import(...)`
+types to each other. This checks exported values on valid pairs, skipping
+pairs of empty module markers. The report separates modules with no value
+exports. First, TypeScript checks two copies of its own declarations.
+If the cross-compiler check fails, it also checks two copies of the
+typurs declarations. A failed control makes the result inconclusive.
+For example, a recursive union can exceed TypeScript's complexity limit
+even across identical copies. Each standalone comparison process has a
+three-minute timeout. A timeout counts as a failed run.
+
+A value mismatch sets exit status 1. Mutual assignability alone can hide
+lost literal types and says little about type-only exports. The
+[inference tests](../test/inferred-options.mjs) also check the types a
+consumer derives from the declarations.
 
 ### Declarations from multi-file projects
 
@@ -417,6 +528,7 @@ pins the SHA-256 digests of the original files. The binary package imports
 the published declaration file and package metadata for the int package.
 
 ```sh
+node tools/showcase.mjs --npm-sources
 node tools/npm-sources.mjs
 node tools/npm-sources.mjs --bench 10 > npm-sources.json
 node tools/npm-sources.mjs --bench 10 > npm-sources-repeat.json
@@ -442,6 +554,39 @@ declarations in isolation. They must accept valid consumers and report the
 expected codes and locations for ten incorrect uses across the three APIs.
 All validation runs outside the timer. These checks do not execute package
 code or prove complete runtime or API equivalence.
+
+### Repeating the two leading workloads
+
+`node tools/showcase.mjs` prints live medians for the generated workloads
+and TypeScript's enum modules. Add `--npm-sources` to run the three packages
+instead. To repeat the [follow-up measurements](RESULTS.md#variation-across-runs),
+run both benchmarks in alternating order. This block uses the default
+temporary directory for the first four series and a directory under
+`/tmp` for the final four. All samples go to a fresh directory.
+
+```sh
+(
+  set -e
+  out=$(mktemp -d)
+  echo "Writing samples to $out"
+  measure_modules() { node bench/check.mjs 20 10 500 --emit > "$out/emit-500-$1.json"; }
+  measure_packages() { node tools/npm-sources.mjs --bench 10 > "$out/npm-sources-$1.json"; }
+  for i in 1 2 3 4 5 6 7 8; do
+    if [ "$i" -eq 5 ]; then
+      TMPDIR=$(mktemp -d /tmp/typurs-XXXXXXXX)
+      export TMPDIR
+    fi
+    if [ "$((i % 2))" -eq 1 ]; then
+      measure_modules "$i"
+      measure_packages "$i"
+    else
+      measure_packages "$i"
+      measure_modules "$i"
+    fi
+  done
+  rmdir "$TMPDIR"
+)
+```
 
 ## Checking a project with five packages
 
@@ -507,6 +652,184 @@ TYPURS=bin/typurs-dev node test/parallel.mjs
 
 To measure the effect of worker count on the same release build, run
 `TYPURS_JOBS=1 node bench/check.mjs 20 10 100` and repeat with the default.
+
+## Import lists
+
+The [scaling experiment](RESULTS.md#import-lists) compares TypeScript 7,
+the current typurs binary and a saved copy of the preceding binary.
+The [generator](imports.mjs) creates one module with a growing list of
+import clauses. Each clause imports a class and a constant under new
+names. The consumer uses all of them in reverse order. One variant
+reuses the same sixteen dependencies. The other reads a separate file
+for every clause.
+
+```sh
+node bench/imports.mjs /path/to/previous/typurs > tools/.cache/imports.json
+```
+
+The compilers check the same minimal globals in strict mode with no
+emit. TypeScript uses `--noLib`. Before timing, each compiler must
+detect incorrect uses of the first, middle and last imports with the
+expected codes and positions. The timed input removes these three lines.
+Each series has one warm-up and six measured processes per compiler.
+The first compiler rotates each round and the second series reverses
+the initial order. Timings include process startup.
+
+The [recorded samples](results/imports.json) include input and binary
+hashes. The [verifier](verify.mjs) regenerates each input, checks the
+negative controls and recomputes the medians. The [Credo comparison](results/credo-imports.json)
+separately measures the change to import collection on a real project.
+
+### Export lookups
+
+```sh
+node test/import-bench.mjs /path/to/previous-typurs
+node test/import-bench.mjs --exports /path/to/previous-typurs
+node bench/imports.mjs --exports /path/to/previous-typurs > tools/.cache/exports.json
+```
+
+The [export lookup experiment](results/exports.json) uses the same minimal
+library, compiler options and process rotation as the import list experiment.
+One client imports individual constants from a single producer. Each producer
+exports either 32 or 1,024 literal constants and stays unchanged across
+clients with 1, 32 or 512 clauses. The compiler discovers the producer
+through the import. The one-clause case includes the cost of publishing a
+module that is barely used.
+
+Each clause binds a fresh local and checks its exact literal type. The
+client visits names in steps of 17, cycling through the full set before
+reusing a name. The negative control assigns the first, middle and last
+bindings to an impossible literal, checking each distinct position once.
+All three compilers must agree on the exit status and exact TS2322 locations.
+The report hashes all three files for the valid input and again for the
+control. The smoke tests run the controls and a positive check without
+collecting timing series.
+
+The timings cover the entire check, including startup, parsing and module
+resolution. A comparison of consecutive builds also includes their other
+compiler changes. This experiment is separate from the main README chart.
+
+## Namespace imports in declarations
+
+```sh
+node bench/namespaces.mjs --smoke /path/to/previous-typurs
+node bench/namespaces.mjs /path/to/previous-typurs > tools/.cache/namespaces.json
+```
+
+The [namespace benchmark](results/namespaces.json) adds `--skipLibCheck`
+to the minimal library setup used for [import lists](#import-lists).
+A single declaration file exports 512 interfaces. Either one or 32
+declaration files import the namespace and expose a view of 1, 32 or
+512 members each. The consumer checks one literal ID per view. This
+keeps the number of checked expressions per client constant as the
+number of referenced types grows.
+
+The negative control assigns IDs from the beginning, middle and end
+of the views to an impossible literal, checking each position once.
+All three binaries must match every diagnostic and its location.
+The report records hashes for both sets of files. It uses the same
+two series and rotating process order as the import list experiment.
+The [Credo comparison](results/credo-demand.json) tests the change
+to namespace handling separately on a project with dependencies.
+
+## Discriminants in intersections
+
+```sh
+node bench/inheritance.mjs --intersections /path/to/previous-typurs > tools/.cache/intersections.json
+```
+
+The [generator](intersections.mjs) puts a literal tag last in two object
+types. The extra numeric properties have distinct names or the same
+names in reverse order. A conditional type reads a required property
+from the intersection when the tags agree. The negative control
+changes one tag so that the intersection reduces to `never`. It also
+assigns an incorrect result to the original conditional type.
+All three binaries must report TS2322 at both expected locations.
+
+The [medians](RESULTS.md#discriminants-in-intersections) include startup,
+parsing and checking in strict ESNext mode with minimal globals and no
+emit. TypeScript 7 uses `--noLib` and typurs keeps its built-in model.
+After one warm-up per compiler, each series rotates the order across
+six fresh processes per binary. The second series reverses the starting
+order. The report hashes the valid and invalid inputs separately.
+
+The [isolated run](results/intersections-index.json) changes only the
+property search in [Structural.purs](../src/Typurs/Check/Structural.purs).
+The [Credo run](results/credo-intersections.json) uses the same builds
+on a project with dependencies. These experiments are separate from
+the README benchmarks.
+
+To isolate the lookup on a new revision, build the same sources twice
+with the same bootstrap. In a separate copy for the baseline, replace
+the `manyLookups ys (A.length xs)` condition inside `contradictory` with
+`false`. This selects the existing linear search for every pair. Pass
+that executable as the previous binary in the command above. Run
+`node test/intersection-fields.mjs tools/.cache/tsc` against each build
+by setting `TYPURS` to its path. Compare the medians within the new run.
+
+## Checking wide object literals
+
+```sh
+node bench/inheritance.mjs --object /path/to/previous-typurs > tools/.cache/object.json
+```
+
+The [generator](inheritance.mjs) declares an interface and assigns an
+object literal to it. Each width runs twice, once in declaration order
+and once in reverse. Names and types stay the same. The second order
+forces structural comparisons to find properties by name.
+
+Before timing, the harness changes the last value to a string and
+assigns numeric properties from the start, middle and end of the
+interface to strings. All three executables must report TS2322 at
+the four expected positions. Each timed input must pass without errors.
+
+The [medians](RESULTS.md#checking-wide-object-literals) cover startup,
+parsing and checking in strict ESNext mode with no emit. Both compilers
+read the same minimal globals. TypeScript 7 uses `--noLib` and typurs
+retains its built-in model. Each series starts with one warm-up per
+binary and rotates the order across six fresh processes per binary.
+The second series reverses the starting order. This synthetic test is
+separate from the workloads in the README chart.
+
+## Inherited and merged fields
+
+```sh
+node bench/inheritance.mjs /path/to/previous-typurs > tools/.cache/inheritance.json
+```
+
+The [generator](inheritance.mjs) adds the same number of numeric fields to
+a base class, a subclass and an interface merged into the subclass. A small
+consumer reads one field from each group. Before timing, a second consumer
+assigns numeric fields to strings. All three binaries must report TS2322 at
+the three expected locations. The probe checks representative reads and
+does not exhaust every field.
+
+Both compilers check the declarations in strict ESNext mode without
+emitting files or skipping library checks. They read the same minimal
+globals. TypeScript uses `--noLib` and typurs retains its built-in model.
+Each series warms up each compiler once, then rotates the order across
+six fresh processes per compiler. The second series reverses the initial
+order. The [medians](RESULTS.md#inherited-and-merged-fields) include
+startup, parsing and the entire check. Other changes between the two
+typurs builds also contribute to these times.
+
+## Recursive type comparisons
+
+```sh
+node bench/recursive.mjs /path/to/previous-typurs > tools/.cache/recursive.json
+```
+
+This [comparison](RESULTS.md#recursive-type-comparisons) measures how long
+two typurs builds take to report the same errors. Each build warms up
+once, then runs in six fresh processes. The first build alternates each
+round. The harness requires an identical exit status, diagnostic codes
+and positions on every pass. Input and executable hashes identify the
+exact files used.
+
+The branching case has a mismatch in the first tuple slot followed by
+two branches at every level. The second input checks rest elements and a
+fixed suffix. The final input comes from the pinned TypeScript checkout.
+TypeScript runs once as a diagnostic control outside the timed series.
 
 ## Timings
 
@@ -691,12 +1014,21 @@ that relies on a re-exported type without spelling its global name.
 Use `node tools/credo-rss.mjs <previous-binary>` to check peak memory
 independently of elapsed time.
 
+Run `node test/qualified-imports.mjs tools/.cache/tsc` after changing
+how exported objects share fields. The test re-exports a nested object
+through a second module. Its caller shadows the setter's parameter type
+and the symbol key. The check also covers access to a protected constructor.
+When profiling `publishScope`, inspect the generated Rust for allocations
+inside the recursive type walk. Passing the depth and type together avoids
+allocating a partially applied function at each step.
+
 ### Checking type resolution
 
 The [indexed payload workload](workload.mjs) reads two tables derived
 from the same tuple. Repeating a property read used to expand a mapped
-type each time. To isolate the cost of that work, use one release binary
-and change only `TYPURS_RESOLUTION_CACHE`.
+type each time. Credo also repeats structural comparisons while resolving
+generic conditional types. Use one release binary and change only
+`TYPURS_RESOLUTION_CACHE` to measure the combined effect of both caches.
 
 ```sh
 TYPURS_RESOLUTION_CACHE=0 node bench/check.mjs 96 10 0 --indexed > indexed-off.json
@@ -710,13 +1042,20 @@ in `resolutionCache`. Compare the minimal-library medians for the generated
 file and the original project configuration for Credo. The two workloads
 exercise different amounts of repeated type resolution.
 
-[PureScript](../src/Typurs/Check/Types.purs) chooses which root calls
-can share results. Each [native worker](../src/Typurs/Parallel.rs) uses
-weak references to identify the input type and its definitions. A new
-scope or type argument can change the answer. Recursive expansion also
-depends on the active alias path and stays outside this cache. Run
-`node test/resolution.mjs tools/.cache/tsc` to check changes in scope,
-assignment and type arguments, then compare the serial and parallel output.
+[PureScript](../src/Typurs/Check/Types.purs) chooses which results can be
+reused. Each [native worker](../src/Typurs/Parallel.rs) keeps up to eight
+recent root resolutions and eight conditional comparisons. Weak references
+identify the input type and its definition map. A conditional comparison
+also checks the target application, source positions, inference mode,
+alias path and recursion depth. Unsupported shapes take the full path.
+
+Run `node test/resolution.mjs tools/.cache/tsc` to compare serial and
+parallel output. The [conditional tests](../test/conditional-cache.mjs)
+vary the subject, scope and target arguments. For an independent check
+on a project, set `TYPURS_VERIFY_COMPARISONS=1` when running typurs.
+Every cache hit in a conditional comparison then triggers a fresh check.
+The compiler reports the number verified on standard error and stops on
+any disagreement. Leave this option unset for timings.
 
 For the [recorded build](RESULTS.md#repeated-type-resolution) the complete
 reports from all three corpus probes were byte-identical with the cache
@@ -731,7 +1070,7 @@ for setting in 0 1; do
   export TYPURS_RESOLUTION_CACHE="$setting"
   node --experimental-vm-modules tools/corpus.mjs 4923 4 --emit > "tools/.cache/files-$setting.json" || test "$?" -eq 1
   node --experimental-vm-modules tools/corpus.mjs 9999 4 --projects --emit > "tools/.cache/projects-$setting.json" || test "$?" -eq 1
-  node tools/corpus-declarations.mjs > "tools/.cache/declarations-$setting.json" || test "$?" -eq 1
+  node tools/corpus-declarations.mjs --values > "tools/.cache/declarations-$setting.json" || test "$?" -eq 1
 done
 for probe in files projects declarations; do
   node -e 'for (const i of [0,1]) require("./tools/.cache/" + process.argv[1] + "-" + i + ".json")' "$probe"
@@ -746,10 +1085,30 @@ Run `node test/retention.mjs` with a mimalloc build. The probe compares
 the median number of allocator pages still in use at process exit for
 32 and 1,024 declarations. It launches three fresh processes at each
 size for inherited methods returning `this`, mapped projections, classes,
-annotated unions and loops. A clean exit matters here because the compiler
-can stop before dropping the syntax tree on errors.
+annotated unions, collection constructors and loops. A clean exit
+matters here because the compiler can stop before dropping the syntax
+tree on errors.
 
-This check caught a recursive closure retaining the symbol table.
+The collection case exercises `Map` and `Set` with readonly entries.
+A recursive function that returned an entry classifier produced a cycle
+of reference-counted closures with purust `52a5b9f`. The [checker](../src/Typurs/Check/Collection.purs)
+now shares one walk through `as const` assertions to identify both
+literal entries and their fields. It uses the original expressions
+for type inference. The generated loop captures no symbol table.
+
+The probe also compares peak resident memory while parsing a single
+interface with 1,201 and 7,201 keys. It tests ordinary fields and a mix
+of fields and computed accessors. Each size runs in three fresh processes.
+The test allows a ninefold increase for six times as many keys to
+accommodate allocator size classes.
+
+An earlier parser copied the accumulated fields on every iteration.
+The copies disappeared by process exit, so the final page counts looked
+normal. In [`typeFields`](../src/Typurs/Parser/Types.purs), the accessor
+lookahead now runs in a helper. The pinned purust compiler emits a loop
+that passes the member array directly to the append operation.
+
+The exit-page check caught a recursive closure retaining the symbol table.
 In the Rust generated by the pinned purust compiler, a partially applied
 local function kept a reference to its recursive caller. Passing all the
 arguments explicitly lets purust generate direct calls. See

@@ -1,0 +1,22 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "054299c0c11c84b939446a2483e13e10f688a7734cb2d7427d36a5bfee18d0c4"
+  },
+  "source": "dd6b8ea8ca9b2ad1b183121a8f1c9979351749bd39d679eddd21485d23bcb7d9",
+  "bootstrap": "52a5b9f851d504f42fb9f1ffb59d8b6d12a3c98d",
+  "digests": {
+    "projects-current": "3852ee326b11168fe3c7acb8d60c84d3da077508004e6a05d8b74aff7eae9640",
+    "project-declarations": "fba22226750cc7fa3ff5ea2a5f16c8d6aed47bd769cdf234ccebc722485a1429",
+    "credo": "6b0f4e1123e8041ba931d72a573fbdaf29862d4976b79c1c371144aafefbc7d3",
+    "credo-emit": "2702884679cfd1648ae0248832e7598a48e0826732602514ff688e4a4d5007da",
+    "credo-types": "7e3052814a61b1837e32f83fb686c605df324daaa23f02cdff2357ec458c4d65"
+  },
+  "hosts": [
+    "337 local cases matched on both hosts",
+    "4923 upstream files matched on both hosts",
+    "742 upstream projects matched on both hosts",
+    "Identical output paths and bytes on both hosts { programs: 2181, js: 2527, maps: 2527, declarations: 2527 }"
+  ]
+}

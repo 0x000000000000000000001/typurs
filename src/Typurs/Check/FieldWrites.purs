@@ -6,7 +6,6 @@ import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Defaults (defaulted)
 import Typurs.Check.Scope (Context, bind)
 import Typurs.Check.Types (inferred, optional, union, unquote, widen)
 import Typurs.Syntax (ClassDecl, ClassMember, Expr(..), Stmt(..), Type(..))
@@ -34,8 +33,8 @@ empty { value: ArrayLit _ [] } = true
 empty _ = false
 
 collect :: (Context -> Expr -> Type) -> (ClassMember -> Context) ->
-  ClassDecl -> Maybe ClassMember -> Array Stmt -> Writes
-collect evaluate context cls ctor body
+  ClassDecl -> Maybe Context -> Array Stmt -> Writes
+collect evaluate context cls ctorScope body
   | A.null body && A.null cls.staticBlocks = Map.empty
   | otherwise =
       let candidates = A.filter eligible cls.members
@@ -44,10 +43,8 @@ collect evaluate context cls ctor body
                 start = { env, current: Just Map.empty, returned: Nothing }
                 end = foldl (step fields) start stmts
             in fromMaybe Map.empty (merge end.current end.returned)
-          instanceWrites = case ctor of
-            Just m@{ty: TFunction _ ps _} | A.any (not <<< _.isStatic) candidates ->
-              let param local p = bind local p.at "parameter" p.name (optional (p.optional && not (defaulted p)) p.ty) true
-              in run false (foldl param (context m) ps) body
+          instanceWrites = case ctorScope of
+            Just local | A.any (not <<< _.isStatic) candidates -> run false local body
             _ -> Map.empty
           staticWrites = case A.find _.isStatic candidates of
             Just m -> foldl (\writes block -> Map.union writes (run true (context m) block.body)) Map.empty cls.staticBlocks

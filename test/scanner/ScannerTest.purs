@@ -14,6 +14,10 @@ invalid text expected pos =
 
 main :: Effect Unit
 main = do
+  check "Unicode 15.1 starts" (S.identifierCode 0x2EBF0 true && not (S.identifierCode 0x1C89 true))
+  check "identifier continuations" (S.identifierCode 0x30FB false && S.identifierCode 0xFF65 false && not (S.identifierCode 0x30FB true))
+  check "identifier limits" (not (S.identifierCode (-1) false) && not (S.identifierCode 0x110000 true))
+
   let empty = S.scan ""
   check "empty source" (S.count empty == 0 && S.kind empty 0 == "eof" && S.position empty 0 == "1,1")
 
@@ -23,6 +27,18 @@ main = do
   check "comment and CRLF" (S.position unicode 5 == "2,5" && S.hasLineBreak unicode 5)
   check "Unicode line separators" (S.position unicode 7 == "4,1" && S.position unicode 8 == "5,1")
   check "EOF" (S.hasLineBreak unicode 9 && S.position unicode 9 == "6,1" && S.kind unicode (-1) == "eof" && S.lexeme unicode 42 == "")
+
+  -- Revisit spellings after lookahead and collisions, including both
+  -- UTF-16 halves of an astral letter and an escaped identifier.
+  let words = S.scan ("α + β + \\u03B3 + 𐐀 + " <> repeated 300)
+      first = S.lexeme words 0
+      decodedName = S.lexeme words 4
+      large = S.lexeme words 8
+  check "token spelling aliases" (first == "α" && decodedName == "γ" && large == repeated 300)
+  check "lookahead revisits" (S.lexeme words 6 == "𐐀" && S.lexeme words 4 == decodedName && S.lexeme words 0 == first)
+  check "raw escaped spelling" (S.slice words (S.start words 4) (S.end words 4) == "\\u03B3")
+  check "lookahead outside source" (S.lexeme words (-1) == "" && S.lexeme words (S.count words) == "" && S.lexeme words 8 == large)
+  check "independent streams" (S.lexeme (S.scan "β") 0 == "β" && S.lexeme words 0 == first)
 
   let numbers = S.scan "0xFe_CA 0o72 0b10_11 12_345n .5 1. 3.14e-2"
   check "numeric bases and suffixes" (S.count numbers == 7 && S.lexeme numbers 3 == "12_345n" && S.kind numbers 6 == "number")
@@ -42,7 +58,7 @@ main = do
   check "nested templates" (S.kind literals 11 == "template" && S.count literals == 12 && S.issue literals == "")
 
   invalid "'dangling\n" 1002 "1,10"
-  invalid "/* no end" 1005 "1,10"
+  invalid "/* no end" 1010 "1,10"
   invalid "/nothing" 1161 "1,1"
   invalid "`bad" 1160 "1,5"
   invalid "'\\x0g'" 1125 "1,5"

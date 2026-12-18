@@ -1,7 +1,8 @@
-module Typurs.Check.ObjectKeys (prepare, kind, expected, label, valueErrors) where
+module Typurs.Check.ObjectKeys (prepare, kind, expected, Targets, targets, contextual, label, valueErrors) where
 
 import Prelude
 import Data.Array as A
+import Data.List (List(..))
 import Data.Maybe (Maybe(..))
 import Data.Map as Map
 import Typurs.Check.Scope (Context, Typed, readValue)
@@ -22,6 +23,7 @@ prepare env infer props = if A.any dynamic props
   dynamic p = case p.keyExpr, p.computed of
     Just _, _ -> true
     _, TQuery _ _ _ -> true
+    _, TLiteral _ _ -> true
     _, _ -> false
   -- Method names use a distinct control-flow container, while retaining
   -- the enclosing receiver and generator. Ordinary property keys use the
@@ -39,9 +41,13 @@ prepare env infer props = if A.any dynamic props
           invalid = if assignable defs ty (TUnion [TString, TNumber, TSymbol]) then []
                     else [diagnostic p.at 2464 "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."]
       in { prop: normalize p ty, errors: errors <> invalid }
+    _, key@(TLiteral _ TBigInt) -> { prop: p, errors: computedKeyErrors defs Method p.at key }
+    -- A literal name in brackets is diagnosed like a named member.
+    -- A variable with the same literal type remains a computed key.
+    _, TLiteral _ _ -> { prop: p { computed = TInfer }, errors: [] }
     _, query@(TQuery at root _) ->
       let read = if root == "this" || Map.member root env.values then (readValue (keyScope p) at root).errors else []
-          errors = computedKeyErrors defs Method query
+          errors = computedKeyErrors defs Method p.at query
       in { prop: normalize p (resolve defs query), errors: if A.null read then errors else read }
     _, _ -> { prop: p, errors: [] }
   normalize p ty =
@@ -50,8 +56,11 @@ prepare env infer props = if A.any dynamic props
                                  TNumber -> true
                                  _ -> false }
     in case ty of
-      TEnumMember _ _ raw base -> literal raw base
+      TEnumMember _ _ { literal: Just raw } base -> literal raw base
       TLiteral raw base -> literal raw base
+      -- An unresolved method result is still a dynamic key. TInfer
+      -- would classify the opening bracket as a named property.
+      TInfer -> p { computed = TAny }
       key -> p { computed = key }
 
 kind :: Property -> FieldKind
@@ -68,6 +77,21 @@ expected defs p = case kind p of
   IndexKey _ key -> indexField (resolve defs) key
   _ -> propertyField defs p.name
 
+-- Keep symbols, index signatures and constructors in their original
+-- order. Only ordinary named fields can be indexed by their spelling.
+data Targets = Direct (Array Field) | Indexed FieldIndex (Array Field)
+
+targets :: Array Field -> Int -> Targets
+targets fields probes
+  | manyLookups fields probes = Indexed (indexByName fields) (A.filter (not <<< isNamed) fields)
+  | otherwise = Direct fields
+
+contextual :: Definitions -> Targets -> Property -> Maybe Field
+contextual defs (Direct fields) p = expected defs p fields
+contextual defs (Indexed names other) p = case kind p of
+  NamedKey | Just (Cons f _) <- Map.lookup p.name names -> Just f
+  _ -> expected defs p other
+
 label :: Property -> String
 label p = case p.computed of
   TUnique _ _ -> "[" <> p.name <> "]"
@@ -76,6 +100,9 @@ label p = case p.computed of
 valueErrors :: Property -> Type -> Type -> Array Diagnostic -> Array Diagnostic
 valueErrors p actual target errors
   | p.method || inferred p.computed || A.null errors = errors
+  -- A broad computed key has no single property to blame. Its type
+  -- participates in the assignment or argument check of the object.
+  | IndexKey _ _ <- kind p = A.filter (\d -> d.at /= p.at || d.code /= 2322) errors
   | otherwise = map translate errors
   where
   translate d

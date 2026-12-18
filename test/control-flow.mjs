@@ -237,6 +237,18 @@ try {
   `, [2871, 2869, 2871, 2871, 2869, 2869, 2869]);
 
   check(`
+    declare let x: string | null | undefined;
+    declare let flag: boolean;
+    const a = (x ??= null) ?? 0;
+    const b = (x ||= null) ?? 0;
+    const c = (x &&= null) ?? 0;
+    const d = (flag ? x ?? null : null) ?? 0;
+    const e = (x ??= "default") ?? 0;
+    const f = (flag, null) ?? 0;
+    function* it() { const n = (yield "next") ?? 1; }
+  `, [2869, 2695, 2871, 7057]);
+
+  check(`
     declare const f: () => void;
     declare const maybe: (() => void) | undefined;
     declare const p: Promise<number>;

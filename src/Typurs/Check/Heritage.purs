@@ -93,6 +93,15 @@ interfaceErrors env at name body
           describeType first <> "' and '" <> describeType base <> "'.\n  Named property '" <> key <> "' of types '" <>
           describeType first <> "' and '" <> describeType base <> "' are not identical.")
         incompatible actual expected = (actual.optional && not expected.optional) || not (assignableMember defs actual.ty expected)
+        -- Public declarations can coincide structurally. Two inherited
+        -- non-public members are the same only when neither path
+        -- redeclares the original symbol.
+        sameVisibility a b = case a.kind, b.kind of
+          ClassProperty _ left x, ClassProperty _ right y | left /= "public" ->
+            left == right && x.declaredBy == y.declaredBy
+          _, _ -> isPublic a && isPublic b
+        identical a b = sameVisibility a b && a.optional == b.optional &&
+          isReadonly a == isReadonly b && sameDeclarationType defs a.ty b.ty
         add state base =
           let fields = fromMaybe [] (fieldsOf defs base)
               -- Own call and construct signatures add overloads. They
@@ -102,7 +111,7 @@ interfaceErrors env at name body
                 Just actual -> acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
                 Nothing -> case A.find (sameField field <<< _.field) state.inherited of
                   Just other | fixedField field ->
-                    if other.field.optional == field.optional && sameDeclarationType defs other.field.ty field.ty then acc
+                    if identical other.field field then acc
                     else acc { errors = A.snoc acc.errors (conflict other.base base (fieldLabel field)) }
                   Just other -> case field.kind of
                     IndexKey _ _ -> acc { bad = acc.bad || incompatible other.field field }
@@ -162,6 +171,10 @@ extendsErrors env cls = case cls.parent of
     | A.elem name ["true", "false", "undefined"] -> [ diagnostic at 2507 ("Type '" <> name <> "' is not a constructor function type.") ]
     | primitive name -> [ diagnostic at 2863 ("A class cannot extend a primitive type like '" <> name <> "'. Classes can only extend constructable values.") ]
     | otherwise -> case parentReference env cls.ambient at name of
+        Just binding
+          | A.any (\e -> e.code == 2708 || e.code == 2339) binding.errors
+          , Just (AliasBody _ _ _ _ true) <- lookupType env.defs name ->
+              [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
         Just binding ->
           -- A declaration references the constructor's type without
           -- evaluating its value at the declaration site.
@@ -226,6 +239,7 @@ extendsErrors env cls = case cls.parent of
               in if not classType && A.any (\d -> d.code == 2314 || d.code == 2315 || d.code == 2707) arguments then
                    [diagnostic at 2508 "No base constructor has the specified number of type arguments."]
                  else invalid <> access <> overloads <> arguments
+            _ | TNull <- actual -> []
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
             _ -> notConstructor
         Nothing -> case Map.lookup name env.defs of

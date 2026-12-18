@@ -1,7 +1,8 @@
-module Typurs.Literal (unquote, decode, synthesized) where
+module Typurs.Literal (unquote, decode, quoted, synthesized, bigInt) where
 
 import Prelude
 import Data.Array as A
+import Data.Foldable (foldl)
 import Data.Char (fromCharCode, toCharCode)
 import Data.List (List(..))
 import Data.List as List
@@ -16,7 +17,8 @@ unquote text =
   let first = CU.take 1 text
   in if (first == "'" || first == "\"" || first == "`") && CU.length text >= 2 then
        let value = CU.dropRight 1 (CU.drop 1 text)
-       in if contains (Pattern "\\") value then decode (CU.toCharArray value) else value
+       in if contains (Pattern "\\") value || first == "`" && contains (Pattern "\r") value
+          then decode (CU.toCharArray value) else value
      else text
 
 decode :: Array Char -> String
@@ -52,6 +54,9 @@ decode units = loop 0 Nil
 
   loop i acc
     | i >= A.length units = CU.fromCharArray (A.fromFoldable (List.reverse acc))
+    -- Raw CR and CRLF in a template both cook to LF. Do this while
+    -- scanning the source, before escaped carriage returns are decoded.
+    | at i == '\r' = loop (if at (i + 1) == '\n' then i + 2 else i + 1) (Cons '\n' acc)
     | at i /= '\\' = loop (i + 1) (Cons (at i) acc)
     | otherwise = case at (i + 1) of
         '\r' | at (i + 2) == '\n' -> loop (i + 3) acc
@@ -64,7 +69,14 @@ decode units = loop 0 Nil
 -- Synthesized JavaScript strings use uppercase UTF-16 escapes. Keep the
 -- original spelling for source tokens and the cooked text for type identity.
 synthesized :: String -> String
-synthesized value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape units)) <> "\""
+synthesized = quote true
+
+-- TypeScript diagnostics preserve printable Unicode in a literal.
+quoted :: String -> String
+quoted = quote false
+
+quote :: Boolean -> String -> String
+quote ascii value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape units)) <> "\""
   where
   units = CU.toCharArray value
   hex n = CU.take 1 (CU.drop (mod n 16) "0123456789ABCDEF")
@@ -79,7 +91,36 @@ synthesized value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape un
     | c == '\t' = ['\\', 't']
     | c == '\n' = ['\\', 'n']
     | c == '\r' = ['\\', 'r']
-    | c < ' ' || c > '\x7F' =
+    | c < ' ' || c == '\x2028' || c == '\x2029' || ascii && c > '\x7F' =
         let n = toCharCode c
         in CU.toCharArray ("\\u" <> hex (n / 4096) <> hex (n / 256) <> hex (n / 16) <> hex n)
     | otherwise = [c]
+
+-- Literal types compare by integer value. Convert radix spellings with
+-- small decimal limbs so neither Number rounding nor signed Int overflow
+-- can conflate distinct values. The emitter retains the original tokens.
+bigInt :: String -> String
+bigInt raw =
+  let negative = CU.take 1 raw == "-"
+      text = CU.dropRight 1 (if negative then CU.drop 1 raw else raw)
+      prefix = CU.take 2 text
+      base
+        | prefix == "0x" || prefix == "0X" = 16
+        | prefix == "0b" || prefix == "0B" = 2
+        | prefix == "0o" || prefix == "0O" = 8
+        | otherwise = 10
+      digits = A.filter (_ /= '_') (CU.toCharArray (if base == 10 then text else CU.drop 2 text))
+      value c
+        | c >= 'a' = toCharCode c - 87
+        | c >= 'A' = toCharCode c - 55
+        | otherwise = toCharCode c - 48
+      step limbs c = advance limbs (value c) Nil
+      advance Nil 0 acc = List.reverse acc
+      advance Nil carry acc = List.reverse (Cons carry acc)
+      advance (Cons x xs) carry acc =
+        let n = base * x + carry
+        in advance xs (n / 10000000) (Cons (mod n 10000000) acc)
+      render Nil = "0"
+      render (Cons x xs) = foldl (\s n -> s <> CU.takeRight 7 ("000000" <> show n)) (show x) xs
+      decimal = if base == 10 then CU.fromCharArray digits else render (List.reverse (foldl step Nil digits))
+  in (if negative && decimal /= "0" then "-" else "") <> decimal <> "n"

@@ -1,4 +1,4 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, extend, extendDeclared, install, blocks, inside, register, lookup, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, blocks, inside, register, lookup, reopened, patternSlot, bind) where
 
 import Prelude
 import Data.Array as A
@@ -23,7 +23,7 @@ import Typurs.Namespaces as Namespaces
 import Typurs.NamespaceMembers as Members
 import Typurs.Parser.Cursor (AttributeConstraint, Cursor(..), Dependency, Namespace(..), history, stream)
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, FieldKind(..), Stmt(..), Type(..))
+import Typurs.Syntax (LiteralOrigin(..), Diagnostic, FieldKind(..), Stmt(..), Type(..))
 
 -- A quoted ambient module owns its imports and exports. Each declaration
 -- contributes to the same module, and a second pass replaces its contribution.
@@ -127,40 +127,90 @@ lookup path attrs registry =
           in map (\m -> Map.filter (equivalent m) m.variants) selected
       -- Keep the references qualified by their original declarations
       -- when a matched path extends an interface from the wildcard.
+      combine variants =
+        let base = collectVariants variants
+        in case Map.lookup (patternSlot path) registry of
+          Just additions | not (Map.member path registry) -> foldl mergeVariant base additions
+          _ -> base
+  in map combine candidates
+
+reopened :: String -> Array AttributeConstraint -> Registry -> Maybe Surface
+reopened slot attrs registry = case Map.lookup slot registry of
+  Just variants | Map.size variants > 1 ->
+    let matching = Map.filter (\v -> v.attributes == attrs) variants
+    in if Map.size matching > 1 then Just (collectVariants matching) else Nothing
+  _ -> Nothing
+
+mergeVariant :: Surface -> Variant -> Surface
+mergeVariant a { surface: b } =
+  let isClassObj (TObject fs) = A.any isClassKey fs
+      isClassObj _ = false
+      classNames pub = Set.fromFoldable (A.mapMaybe (\v -> if not v.typeOnly && isClassObj v.ty then Just v.name else Nothing) pub)
+      defRef item = case item.ty of
+        TNamed _ ref _ -> Just ref
+        _ -> Nothing
+      defBody items item = case defRef item of
+        Just ref -> case A.find (\d -> d.name == ref) items of
+          Just d -> d.ty
+          Nothing -> item.ty
+        Nothing -> item.ty
       joined left right
         | not (A.any _.isInterface left && A.any _.isInterface right) = left <> right
         | otherwise =
-            let index table b = if b.isInterface then Map.insert b.name b table else table
+            let index table item = if item.isInterface then Map.insert item.name item table else table
                 prior = foldl index Map.empty left
-                both b = case Map.lookup b.name prior of
-                  Just other | b.isInterface && map _.name b.params == map _.name other.params ->
-                    b { ty = TIntersection [other.ty, b.ty] }
-                  _ -> b
+                both item = case Map.lookup item.name prior of
+                  Just other | item.isInterface && map _.name item.params == map _.name other.params ->
+                    item { ty = TIntersection [other.ty, item.ty] }
+                  _ -> item
                 additions = foldl index Map.empty right
-            in A.filter (\b -> not (b.isInterface && Map.member b.name additions)) left <> map both right
-      merge a { surface: b } = { shorthand: false, public: joined a.public b.public, definitions: a.definitions <> b.definitions
-                              , origins: Map.union a.origins b.origins, locals: a.locals <> b.locals
-                              , renamed: Map.union a.renamed b.renamed }
-      -- A bodyless first declaration makes the whole module untyped.
-      -- A later shorthand cannot erase an earlier block's signatures.
-      collect variants =
-        let earlier prev v = case prev of
-              Just first | first.order <= v.order -> prev
-              _ -> Just v
-        in case foldl earlier Nothing variants of
-          Just first | first.surface.shorthand ->
-            let result = foldl merge emptySurface variants
-                -- Explicit defaults and export assignments are resolved
-                -- separately from named exports of an untyped module.
-                kept b = b.name == "default" || b.name == "="
-            in result { shorthand = true, public = A.filter kept result.public }
-          _ -> foldl merge emptySurface variants
-      combine variants =
-        let base = collect variants
-        in case Map.lookup (patternSlot path) registry of
-          Just additions | not (Map.member path registry) -> foldl merge base additions
-          _ -> base
-  in map combine candidates
+            in A.filter (\item -> not (item.isInterface && Map.member item.name additions)) left <> map both right
+      defs0 = a.definitions <> b.definitions
+      aIfaces = A.any _.isInterface a.public
+      bIfaces = A.any _.isInterface b.public
+      mergeClassWith clsSide clsDefs ifaceSide ifaceDefs =
+        let classes = classNames clsSide
+            clsTypes = foldl (\m c -> if c.typeOnly && not c.isInterface && Set.member c.name classes then Map.insert c.name c m else m) Map.empty clsSide
+            step acc item = case Map.lookup item.name clsTypes of
+              Just cls | item.typeOnly && item.isInterface && map _.name cls.params == map _.name item.params ->
+                case defRef cls of
+                  Just clsRef ->
+                    let mergedTy = mergeFields (defBody clsDefs cls) (defBody ifaceDefs item)
+                        updates1 = Map.insert clsRef mergedTy acc.updates
+                        updates2 = case defRef item of
+                          Just ifaceRef -> Map.insert ifaceRef mergedTy updates1
+                          Nothing -> updates1
+                    in { updates: updates2, dropped: Set.insert item.name acc.dropped }
+                  Nothing -> acc
+              _ -> acc
+        in if Set.isEmpty classes then { updates: Map.empty, dropped: Set.empty }
+           else foldl step { updates: Map.empty, dropped: Set.empty } ifaceSide
+      fromB = if bIfaces then mergeClassWith a.public a.definitions b.public b.definitions else { updates: Map.empty, dropped: Set.empty }
+      fromA = if aIfaces then mergeClassWith b.public b.definitions a.public a.definitions else { updates: Map.empty, dropped: Set.empty }
+      updates = Map.union fromB.updates fromA.updates
+      aPub = if Set.isEmpty fromA.dropped then a.public else A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name fromA.dropped)) a.public
+      bPub = if Set.isEmpty fromB.dropped then b.public else A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name fromB.dropped)) b.public
+      defs = if Map.isEmpty updates then defs0 else map (\d -> case Map.lookup d.name updates of
+        Just ty -> d { ty = ty }
+        Nothing -> d) defs0
+  in { shorthand: false, public: joined aPub bPub, definitions: defs
+     , origins: Map.union a.origins b.origins, locals: a.locals <> b.locals
+     , renamed: Map.union a.renamed b.renamed }
+
+-- A bodyless first declaration makes the whole module untyped.
+-- A later shorthand cannot erase an earlier block's signatures.
+collectVariants :: Map.Map String Variant -> Surface
+collectVariants variants =
+  let ordered = if Map.size variants <= 1 then A.fromFoldable variants
+                else A.sortWith _.order (A.fromFoldable variants)
+  in case A.head ordered of
+    Just first | first.surface.shorthand ->
+      let result = foldl mergeVariant emptySurface ordered
+          -- Explicit defaults and export assignments are resolved
+          -- separately from named exports of an untyped module.
+          kept b = b.name == "default" || b.name == "="
+      in result { shorthand = true, public = A.filter kept result.public }
+    _ -> foldl mergeVariant emptySurface ordered
 
 -- A barrel can expose an interface owned by another file. Resolve its
 -- declaration identity from the completed graph before rechecking any
@@ -330,7 +380,10 @@ extendAssignment key id part base = case Map.lookup "=" base.origins of
   Just origin | not (invalidAssignment base) ->
     let own b = A.elem b.name part.locals && b.name /= "="
         additions = A.partition _.typeOnly (A.filter own part.public)
-        value b = { name: b.name, ty: b.ty, at: -1, numeric: false, optional: false, kind: NamedKey }
+        kind b = case Map.lookup b.name part.origins of
+          Just entry | entry.immutable -> ReadonlyKey
+          _ -> NamedKey
+        value b = { name: b.name, ty: b.ty, at: -1, numeric: false, optional: false, kind: kind b }
         fields = map value additions.no
         nested f = case f.ty of
           TObject _ | A.any (\b -> b.name == "@namespace#" <> f.name) part.public
@@ -404,12 +457,40 @@ extend key registry surface = case Map.lookup ("@augmentation#" <> key) registry
                   , TObject fields <- item.ty, A.any (named ("@namespace#" <> b.name)) part.public ->
                     b { ty = mergeFields (TObject own) (TObject (A.filter isNamed fields)) }
                 _ -> b
+              -- New declarations in a module augmentation are visible to
+              -- imports of that module. Export lists cannot turn private
+              -- declarations from the containing file into new members.
+              declared b = A.elem b.name part.locals || case A.head (split (Pattern ".") b.name) of
+                Just root -> A.elem root part.locals && A.any (named ("@namespace#" <> root)) part.public
+                _ -> false
+              fresh b = b.name /= "default" && b.name /= "=" && declared b
+                && not (A.any (\old -> old.name == b.name && old.typeOnly == b.typeOnly) base.public)
+              -- Keep a newly exported interface separate from a private
+              -- declaration of the same name. Nested declarations use
+              -- their own namespace's lexical key as well.
+              distinct b
+                | b.typeOnly && b.isInterface, TNamed at ref args <- b.ty
+                , CU.take (CU.length prefix) ref == prefix
+                , ref /= prefix <> b.name || A.any (named ref) base.definitions =
+                    b { ty = TNamed at ("#" <> id <> "#" <> CU.drop (CU.length prefix) ref) args }
+                | otherwise = b
+              added = map distinct (A.filter fresh part.public)
+              definitionFor b
+                | b.typeOnly && b.isInterface, TNamed _ ref _ <- b.ty, ref == prefix <> b.name
+                , Just item <- A.find (named ("#" <> id <> "#" <> b.name)) part.definitions =
+                    Just (item { name = ref })
+                | otherwise = Nothing
+              origin acc b = case Map.lookup b.name part.origins of
+                Just item | not (Map.member b.name acc) ->
+                  Map.insert b.name (item { members = map distinct item.members }) acc
+                _ -> acc
           in if Map.member "=" base.origins then extendAssignment key id part base
-             else base { definitions = map definition base.definitions, public = map extra base.public }
+             else base { definitions = map definition base.definitions <> A.mapMaybe definitionFor added
+                       , public = map extra base.public <> added
+                       , origins = foldl origin base.origins added }
     in foldl add surface (Map.toUnfoldable parts :: Array (Tuple String Variant))
 
--- A named ambient module can gain new exported members, while a
--- module backed by a file keeps the original module's export list.
+-- Named ambient modules can also contribute exports via export lists.
 extendDeclared :: String -> Registry -> Surface -> Surface
 extendDeclared key registry surface = case Map.lookup ("@augmentation#" <> key) registry of
   Nothing -> surface
@@ -441,12 +522,13 @@ bind target pass checking strict file shared cursor (Namespace n) outer imports 
         (h { clauses = n.clauses, exports = n.exports, namespaces = n.children, edits = List.Nil })
       -- An export list in an ambient module can name a global type.
       global spec = case Map.lookup spec.source shared of
-        Just (AliasBody params ty _ _ isInterface) -> Just { name: spec.source, params, ty, isInterface, typeOnly: true }
+        Just (AliasBody params ty _ _ isInterface) -> Just { name: spec.source, params, ty, origin: FixedLiteral, isInterface, typeOnly: true }
         _ | spec.local == "=", Just root <- A.head (split (Pattern ".") spec.source)
           , not (A.any (\b -> b.name == root) checked.bindings) ->
             A.find (\b -> b.name == spec.source && b.typeOnly) outer
         _ -> Nothing
-      accessible = extra.names <> A.mapMaybe global (A.concatMap _.names (A.fromFoldable n.clauses))
+      augmentedNames = extra.published
+      accessible = augmentedNames <> A.mapMaybe global (A.concatMap _.names (A.fromFoldable n.clauses))
       resolved = Exports.resolve checking shared outer (imports <> accessible) checked.bindings (local cursor)
       explicit = any (\c -> c.from >= -1 || c.from == -3) n.clauses
       names = if explicit then A.fromFoldable n.exports else map (Exposed.both <<< _.name) checked.bindings
@@ -472,5 +554,5 @@ bind target pass checking strict file shared cursor (Namespace n) outer imports 
         , Just current <- A.find (\item -> item.name == "#" <> id <> "#" <> b.name) published.surface.definitions =
             A.filter (\d -> d.code == 2717) (mergedFieldErrors shared (previous old) current.ty)
         | otherwise = []
-  in { name, id, surface: withLocals n.body extra.local edges resolved.aliases published.surface, bindings: checked.bindings, globals: extra.names, merge: extra.merge
+  in { name, id, surface: withLocals n.body extra.local edges resolved.aliases published.surface, bindings: checked.bindings, globals: augmentedNames, merge: extra.merge
      , errors: if checking then checked.diagnostics <> extra.diagnostics <> resolved.errors <> published.errors <> A.concatMap conflict checked.bindings else [] }

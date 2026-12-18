@@ -1,0 +1,62 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "054299c0c11c84b939446a2483e13e10f688a7734cb2d7427d36a5bfee18d0c4"
+  },
+  "previous": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+  "tested": 578,
+  "counts": {
+    "bothRejected": 352,
+    "referenceRejected": 0,
+    "typursRejected": 0,
+    "invalidReference": 0,
+    "invalidDeclaration": 0,
+    "markerOnly": 103,
+    "identical": 27,
+    "normalized": 80,
+    "emptyExport": 0,
+    "different": 16,
+    "failedRun": 0
+  },
+  "sha256": "f44dc4b654f41c14558cb00e55a483f6cde1f25cb2d6d8a7a08d0fcec8fd4256",
+  "changes": {
+    "conformance/types/tuple/contextualTypeTupleEnd.ts": {
+      "category": "bothRejected",
+      "rejections": {
+        "expected": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(12,1) TS2345",
+            "case.ts(17,7) TS2322",
+            "case.ts(47,12) TS2339",
+            "case.ts(48,12) TS2339"
+          ]
+        },
+        "actual": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(12,1) TS2345",
+            "case.ts(17,7) TS2322",
+            "case.ts(47,12) TS2339",
+            "case.ts(48,12) TS2339"
+          ]
+        }
+      }
+    },
+    "compiler/genericCallInferenceUsingThisTypeNoInvalidCacheReuseAfterMappedTypeApplication1.ts": {
+      "category": "different",
+      "values": {
+        "outcome": "inconclusive",
+        "stage": "reference",
+        "files": [
+          "case.d.ts"
+        ],
+        "diagnostics": [
+          "case.d.ts right-to-left TS2322",
+          "case.d.ts left-to-right TS2322"
+        ]
+      }
+    }
+  }
+}

@@ -1,18 +1,25 @@
 module Typurs.Check.ClassShape
-  ( constructor, isConstructor, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, abstractNames, protectedOwners, members, PrivateName, privateNames, instanceType, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
+  ( constructor, isConstructor, propertyType, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, receiverSite, abstractNames, protectedOwners, members, PrivateName, privateNames, instanceType, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
 
 import Prelude
 import Data.Array as A
 import Data.String (joinWith)
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Typurs.Check.Async as Async
 import Typurs.Check.Relation (assignable, fieldsOf)
-import Typurs.Check.Types (Definitions, apparent, resolve, fieldNamed, privateField, sameField, sameType, inferred, isNamed, isConstruct, instantiate, substitute)
+import Typurs.Check.Types (Definitions, apparent, resolve, resolveField, fieldNamed, fieldSet, hasField, privateField, sameField, sameType, inferred, isNamed, isConstruct, instantiate, substitute)
 import Typurs.Syntax (FieldKind(..), ClassDecl, ClassMember, ConstructorAccess, Expr(..), Field, Param, Stmt(..), Type(..))
 
 constructor :: ClassDecl -> Maybe ClassMember
 constructor cls = case A.find (\m -> isConstructor m && not (signatureOnly m)) cls.members of
   Just m -> Just m
   Nothing -> A.find isConstructor cls.members
+
+propertyType :: ClassMember -> Type
+propertyType m = case m.accessor, m.ty of
+  "get", TFunction _ _ result -> result
+  "set", TFunction _ [p] _ -> p.ty
+  _, _ -> m.ty
 
 signatureOnly :: ClassMember -> Boolean
 signatureOnly m = case m.value of
@@ -21,7 +28,7 @@ signatureOnly m = case m.value of
 
 sameMethod :: ClassMember -> ClassMember -> Boolean
 sameMethod a b = a.method && b.method && a.accessor == "" && b.accessor == "" &&
-  a.isStatic == b.isStatic && a.name == b.name && (a.access == "private-id") == (b.access == "private-id")
+  a.isStatic == b.isStatic && a.constructor == b.constructor && a.name == b.name && (a.access == "private-id") == (b.access == "private-id")
 
 -- An implementation has a body to check, but contributes no additional
 -- callable signature when the method has explicit overloads.
@@ -30,23 +37,35 @@ surfaceMembers cls =
   let implementation m = case m.value of
         Missing _ -> false
         _ -> m.method && m.accessor == ""
-  in if A.any implementation cls.members then
-       let signatures = A.filter signatureOnly cls.members
+      -- Runtime expressions have no statically nameable member in the
+      -- instance type or in a declaration file.
+      dynamic m = not (isNothing m.keyExpr)
+      named = if A.any dynamic cls.members then A.filter (not <<< dynamic) cls.members else cls.members
+  in if A.any implementation named then
+       let signatures = A.filter signatureOnly named
            visible m = not (implementation m) || not (A.any (sameMethod m) signatures)
-       in if A.null signatures then cls.members else A.filter visible cls.members
-     else cls.members
+       in if A.null signatures then named else A.filter visible named
+     else named
 
 isConstructor :: ClassMember -> Boolean
-isConstructor m = not m.isStatic && m.method && m.accessor == "" && m.name == "constructor" && inferred m.computed
+isConstructor m = m.constructor && not m.isStatic
 
 -- Class fields are initialized on each instance. Methods and accessors
 -- live on the prototype and remain available through super.
 instanceMember :: String -> Boolean -> ClassMember -> FieldKind
 instanceMember owner readonly m = ClassProperty owner m.access
-  { readonly, method: m.method, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic, write: TInfer }
+  { declaredBy: owner, readonly, method: m.method, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic, write: TInfer, writeAccess: m.access }
+
+-- Synthetic type site for the implicit polymorphic class receiver.
+-- Keep it distinct from class instances constructed inside the method.
+receiverSite :: Int
+receiverSite = -4
 
 reference :: ClassDecl -> Type
-reference cls = TNamed cls.at cls.name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) cls.params)
+reference cls = referenceAt cls.at cls
+
+referenceAt :: Int -> ClassDecl -> Type
+referenceAt at cls = TNamed at cls.name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) cls.params)
 
 -- Lexical lookup is independent of the receiver. A nested class can
 -- use an enclosing class's names until it declares the same identifier.
@@ -63,15 +82,23 @@ privateNames cls = A.mapMaybe entry cls.members
             setter = m.accessor == "set" && not (paired "get")
         in Just { owner: cls.name, name: m.name, method: m.method && m.accessor == "", getter, setter, readonly: m.readonly }
 
--- A non-async method without a return has a known result even while
--- checking its own body. Nested functions cannot return from that body.
-methodType :: ClassMember -> Type
-methodType m = case m.ty, m.value of
+-- A forward reference can see literal initializers and methods without
+-- value returns before their declaring class is checked. Mutable members
+-- widen their literals, while readonly properties retain the exact type.
+provisionalType :: ClassMember -> Type
+provisionalType m = case m.ty, m.value of
+  TInfer, Literal _ raw base | not m.method -> case base of
+    TNull -> TNull
+    -- An enclosing binding can shadow the identifier undefined.
+    TUndefined -> TInfer
+    _ -> if m.readonly then TLiteral raw base else base
   TFunction names ps TInfer, Arrow _ _ _ _ spec body
-    | m.method && not spec.async && not spec.generator && not (A.any returns body) -> TFunction names ps TVoid
+    | m.method && not spec.generator && not (A.any returns body) ->
+        TFunction names ps (if spec.async then Async.promise TVoid else TVoid)
   _, _ -> m.ty
   where
   returns = case _ of
+    Return _ (Missing _) -> false
     Return _ _ -> true
     Block nested -> A.any returns nested
     If _ yes no -> A.any returns yes || A.any returns no
@@ -101,20 +128,26 @@ members cls static inherited =
                   | not (inferred m.indexKey) = IndexKey m.readonly m.indexKey
                   | TQuery _ _ _ <- m.computed = ComputedKey readonly m.computed
                   | m.access == "public" && m.method && m.accessor == "" = MethodKey
-                  | otherwise = case instanceMember origin readonly m of
-                      ClassProperty owner visibility info | m.accessor == "get"
-                        , Just { ty: TFunction _ [arg] _ } <- A.find (matches "set" m) cls.members ->
-                        ClassProperty owner visibility (info { write = arg.ty })
+                  | otherwise = case instanceMember cls.name readonly m of
+                      ClassProperty _ visibility info | m.accessor == "get"
+                        , Just setter <- A.find (matches "set" m) cls.members ->
+                        let writeTy = case setter.ty of
+                              TFunction _ [arg] _ -> arg.ty
+                              _ -> info.write
+                        in ClassProperty origin visibility (info { write = writeTy, writeAccess = setter.access })
+                      ClassProperty _ visibility info -> ClassProperty origin visibility info
                       member -> member
                 name = case m.computed of
                   TQuery _ root path -> joinWith "." (A.cons root path)
                   _ -> m.name
+                -- Keep a concrete class reference for structural checks,
+                -- marked just like the result of an inferred return this.
                 ty = case m.accessor, m.ty of
-                  "get", TFunction _ _ (TNamed _ "this" []) | not static -> reference cls
+                  "get", TFunction _ _ (TNamed _ "this" []) | not static -> referenceAt receiverSite cls
                   "get", TFunction _ _ result -> result
-                  _, TFunction names ps (TNamed _ "this" []) | not static -> TFunction names ps (reference cls)
+                  _, TFunction names ps (TNamed _ "this" []) | not static -> TFunction names ps (referenceAt receiverSite cls)
                   "set", TFunction _ [param] _ -> param.ty
-                  _, _ -> methodType m
+                  _, _ -> provisionalType m
             in Just {at: m.at, numeric: m.numeric, kind, name, ty, optional: m.optional}
       matches accessor key m = m.name == key.name && (m.access == "private-id") == (key.access == "private-id")
         && m.isStatic == static && m.accessor == accessor
@@ -122,9 +155,10 @@ members cls static inherited =
       -- A constructor owns its prototype. Inheriting the base field
       -- hides the instance type synthesized by fieldNamed, including
       -- when a built-in or imported class supplied that field explicitly.
+      declared = fieldSet own (A.length inherited)
       keep f = not (isConstruct f)
         && not (static && (privateField f || f.name == "prototype" && isNamed f))
-        && isNothing (A.find (sameField f) own)
+        && not (hasField declared f)
   in if A.null inherited then own else own <> A.filter keep inherited
 
 -- A value alias of a class has no corresponding type declaration. Its
@@ -137,10 +171,38 @@ baseType cls value = case cls.parent, constructSignature value of
       ty -> ty
   _, _ -> cls.parent
 
+-- An explicitly dynamic base permits arbitrary string keys while
+-- preserving the declarations the subclass actually provides. Static
+-- index signatures belong to this constructor alone.
+dynamicFields :: Array Field
+dynamicFields = [{at: -1, numeric: false, kind: IndexKey false TString, name: "key", optional: false, ty: TAny}]
+
 instanceType :: Definitions -> ClassDecl -> Type -> Type
 instanceType defs cls base =
   let parent = baseType cls base
-      shape = TObject (members cls false (fromMaybe [] (fieldsOf defs parent)))
+      -- A member key refers to the declaration scope. A parameter with
+      -- the same name must not change the key seen through this.
+      inherited = case base of
+        TAny -> dynamicFields
+        _ -> fromMaybe [] (fieldsOf defs parent)
+      -- An inherited method keeps its polymorphic return type even if
+      -- a subsequent indexed access or mapped type extracts the method
+      -- before the call. A function copied from another object keeps its
+      -- original lexical receiver.
+      instanceMethod f = case f.kind of
+        MethodKey -> true
+        ComputedMethod _ -> true
+        ClassProperty _ _ info -> info.method
+        _ -> false
+      inherit f = case f.ty of
+        TFunction names ps (TNamed site _ _) | site == receiverSite, instanceMethod f ->
+          f { ty = TFunction names ps (referenceAt receiverSite cls) }
+        _ -> f
+      own = members cls false (map inherit inherited)
+      named f = case f.kind of
+        ComputedKey _ (TQuery _ _ _) -> true
+        _ -> false
+      shape = TObject (if A.any named own then map (resolveField (resolve defs)) own else own)
   in case parent of
     TArray _ -> TIntersection [parent, shape]
     TNamed _ "Function" [] | TNamed (-2) "Function" [] <- resolve defs parent -> TIntersection [parent, shape]
@@ -266,8 +328,15 @@ protectedOwners parent = case constructorAccess parent of
 
 classValue :: ClassDecl -> Type -> Type
 classValue cls parentValue =
-  let inherited = case parentValue of
-        TObject fs -> fs
+  -- A subclass inherits static members and can forward construction.
+  -- Calling its base as a function does not make the subclass callable.
+  let namedStatic f = case f.kind of
+        CallKey -> false
+        IndexKey _ _ -> false
+        _ -> true
+      inherited = case parentValue of
+        TAny -> dynamicFields
+        TObject fs -> A.filter namedStatic fs
         _ -> []
       parameters m = case m.ty of
         TFunction _ ps _ | isConstructor m -> Just ps

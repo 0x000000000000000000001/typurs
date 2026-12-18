@@ -1,0 +1,239 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "054299c0c11c84b939446a2483e13e10f688a7734cb2d7427d36a5bfee18d0c4"
+  },
+  "previous": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+  "explicitDeclaration": true,
+  "tested": 355,
+  "counts": {
+    "bothRejected": 144,
+    "referenceRejected": 0,
+    "typursRejected": 37,
+    "invalidReference": 0,
+    "invalidDeclaration": 0,
+    "markerOnly": 136,
+    "identical": 11,
+    "normalized": 15,
+    "emptyExport": 0,
+    "different": 12,
+    "failedRun": 0
+  },
+  "sha256": "ab8be0d57fb7c1601fe5d01f6d789ce0c22d8f4b80f3161a3be77b5cb6229981",
+  "changes": {
+    "conformance/types/tuple/variadicTuples2.ts": {
+      "category": "bothRejected",
+      "rejections": {
+        "expected": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(11,34) TS1265",
+            "case.ts(12,34) TS1266",
+            "case.ts(120,16) TS2345",
+            "case.ts(121,6) TS2345",
+            "case.ts(124,5) TS2345",
+            "case.ts(125,5) TS2345",
+            "case.ts(13,30) TS1257",
+            "case.ts(130,5) TS2345",
+            "case.ts(131,5) TS2345",
+            "case.ts(141,16) TS2345",
+            "case.ts(142,16) TS2345",
+            "case.ts(143,25) TS2345",
+            "case.ts(15,26) TS1265",
+            "case.ts(16,26) TS1265",
+            "case.ts(17,31) TS1265",
+            "case.ts(18,31) TS1265",
+            "case.ts(51,1) TS2322",
+            "case.ts(57,5) TS2345",
+            "case.ts(60,1) TS2322",
+            "case.ts(62,1) TS2322",
+            "case.ts(65,1) TS2322",
+            "case.ts(66,8) TS2322",
+            "case.ts(67,1) TS2322",
+            "case.ts(70,1) TS2345",
+            "case.ts(72,8) TS2345",
+            "case.ts(75,8) TS2345",
+            "case.ts(76,5) TS2345",
+            "case.ts(77,8) TS2345",
+            "case.ts(80,5) TS2322",
+            "case.ts(81,5) TS2322",
+            "case.ts(82,5) TS2322",
+            "case.ts(83,5) TS2322",
+            "case.ts(88,5) TS2322"
+          ]
+        },
+        "actual": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(11,34) TS1265",
+            "case.ts(12,34) TS1266",
+            "case.ts(120,16) TS2345",
+            "case.ts(121,6) TS2345",
+            "case.ts(124,5) TS2345",
+            "case.ts(125,5) TS2345",
+            "case.ts(13,30) TS1257",
+            "case.ts(130,5) TS2345",
+            "case.ts(131,5) TS2345",
+            "case.ts(139,25) TS2554",
+            "case.ts(140,25) TS2554",
+            "case.ts(141,16) TS2345",
+            "case.ts(142,19) TS2554",
+            "case.ts(143,25) TS2554",
+            "case.ts(15,26) TS1265",
+            "case.ts(16,26) TS1265",
+            "case.ts(17,31) TS1265",
+            "case.ts(18,31) TS1265",
+            "case.ts(51,1) TS2322",
+            "case.ts(57,5) TS2345",
+            "case.ts(60,1) TS2322",
+            "case.ts(62,1) TS2322",
+            "case.ts(65,1) TS2322",
+            "case.ts(66,8) TS2322",
+            "case.ts(67,1) TS2322",
+            "case.ts(70,1) TS2345",
+            "case.ts(72,8) TS2345",
+            "case.ts(75,8) TS2345",
+            "case.ts(76,5) TS2345",
+            "case.ts(77,8) TS2345",
+            "case.ts(80,5) TS2322",
+            "case.ts(81,5) TS2322",
+            "case.ts(82,5) TS2322",
+            "case.ts(83,5) TS2322",
+            "case.ts(88,5) TS2322"
+          ]
+        }
+      }
+    },
+    "conformance/types/tuple/variadicTuples1.ts": {
+      "category": "bothRejected",
+      "rejections": {
+        "expected": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(135,9) TS2344",
+            "case.ts(153,5) TS2322",
+            "case.ts(155,5) TS2322",
+            "case.ts(156,5) TS2322",
+            "case.ts(164,5) TS2322",
+            "case.ts(166,5) TS4104",
+            "case.ts(173,5) TS2322",
+            "case.ts(174,5) TS2322",
+            "case.ts(175,5) TS4104",
+            "case.ts(185,5) TS2322",
+            "case.ts(186,5) TS2322",
+            "case.ts(192,5) TS2322",
+            "case.ts(194,5) TS2322",
+            "case.ts(195,5) TS2322",
+            "case.ts(207,5) TS2322",
+            "case.ts(217,5) TS2322",
+            "case.ts(221,5) TS2322",
+            "case.ts(375,26) TS2322",
+            "case.ts(415,7) TS2322",
+            "case.ts(56,5) TS2555",
+            "case.ts(57,17) TS2345",
+            "case.ts(66,5) TS2345"
+          ]
+        },
+        "actual": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(133,16) TS2345",
+            "case.ts(135,9) TS2344",
+            "case.ts(153,5) TS2322",
+            "case.ts(155,5) TS2322",
+            "case.ts(156,5) TS2322",
+            "case.ts(163,5) TS2322",
+            "case.ts(164,5) TS2322",
+            "case.ts(165,5) TS2322",
+            "case.ts(166,5) TS4104",
+            "case.ts(167,5) TS2322",
+            "case.ts(172,5) TS2322",
+            "case.ts(173,5) TS2322",
+            "case.ts(174,5) TS2322",
+            "case.ts(175,5) TS4104",
+            "case.ts(176,5) TS2322",
+            "case.ts(181,5) TS2322",
+            "case.ts(182,5) TS2322",
+            "case.ts(183,5) TS2322",
+            "case.ts(185,5) TS2322",
+            "case.ts(186,5) TS2322",
+            "case.ts(190,5) TS2322",
+            "case.ts(191,5) TS2322",
+            "case.ts(192,5) TS2322",
+            "case.ts(194,5) TS2322",
+            "case.ts(195,5) TS2322",
+            "case.ts(202,5) TS2322",
+            "case.ts(203,5) TS2322",
+            "case.ts(204,5) TS2322",
+            "case.ts(213,5) TS2322",
+            "case.ts(217,5) TS2322",
+            "case.ts(221,5) TS2322",
+            "case.ts(31,5) TS2322",
+            "case.ts(318,27) TS2556",
+            "case.ts(323,18) TS2345",
+            "case.ts(324,18) TS2345",
+            "case.ts(325,18) TS2345",
+            "case.ts(326,18) TS2345",
+            "case.ts(331,19) TS2345",
+            "case.ts(332,19) TS2345",
+            "case.ts(333,19) TS2345",
+            "case.ts(334,19) TS2345",
+            "case.ts(338,19) TS2345",
+            "case.ts(339,19) TS2345",
+            "case.ts(340,19) TS2345",
+            "case.ts(345,14) TS2556",
+            "case.ts(350,8) TS2345",
+            "case.ts(351,8) TS2345",
+            "case.ts(374,18) TS2345",
+            "case.ts(375,19) TS2322",
+            "case.ts(376,19) TS2322",
+            "case.ts(383,18) TS2769",
+            "case.ts(384,18) TS2769",
+            "case.ts(385,18) TS2769",
+            "case.ts(396,11) TS2684",
+            "case.ts(405,40) TS2556",
+            "case.ts(408,9) TS2345",
+            "case.ts(409,9) TS2345",
+            "case.ts(415,7) TS2322",
+            "case.ts(56,5) TS2555",
+            "case.ts(57,17) TS2345",
+            "case.ts(66,5) TS2345"
+          ]
+        }
+      }
+    },
+    "conformance/types/rest/genericRestParameters1.ts": {
+      "category": "bothRejected",
+      "rejections": {
+        "expected": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(139,23) TS2344",
+            "case.ts(168,1) TS2322"
+          ]
+        },
+        "actual": {
+          "status": 1,
+          "diagnostics": [
+            "case.ts(129,21) TS7006",
+            "case.ts(129,34) TS7006",
+            "case.ts(139,23) TS2344",
+            "case.ts(153,25) TS2554",
+            "case.ts(154,25) TS2554",
+            "case.ts(155,21) TS2345",
+            "case.ts(156,8) TS2554",
+            "case.ts(168,1) TS2322",
+            "case.ts(86,17) TS7006",
+            "case.ts(86,20) TS7006",
+            "case.ts(87,17) TS7006",
+            "case.ts(87,20) TS7006"
+          ]
+        }
+      }
+    },
+    "conformance/types/rest/genericRestParameters2.ts": {
+      "category": "markerOnly"
+    }
+  }
+}

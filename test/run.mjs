@@ -45,7 +45,7 @@ try {
   run(['--noCheck', 'bad.ts'], 2, /TS1109/);
   assert.ok(!existsSync(path('bad.js')));
   put('bad.ts', 'const item = 1 /*');
-  run(['bad.ts'], 2, /TS1005/);
+  run(['bad.ts'], 2, /TS1010/);
   put('bad.ts', 'function fail(a: string) {');
   run(['bad.ts'], 2, /TS1005/);
   put('bad.ts', 'const x = ' + '('.repeat(300) + '1' + ')'.repeat(300));
@@ -152,6 +152,14 @@ try {
   // Removing a cast can remove its parentheses after an assignment.
   // An arrow that returns an object must still return an expression.
   put('asserted.mts', [
+    'export class Box {',
+    '  #value = 0;',
+    '  change(n: number) {',
+    '    (((this.#value as number))) = n;',
+    '    ((this.#value)) += 1;',
+    '    return this.#value;',
+    '  }',
+    '}',
     'export let seen = 0;',
     'export function skip() {',
     '  return',
@@ -174,6 +182,9 @@ try {
   run(['--noEmitOnError', 'asserted.mts']);
   assert.match(read('asserted.mjs'), /seen \} = \{ value: 42 \}/);
   const asserted = await import(pathToFileURL(path('asserted.mjs')));
+  assert.match(read('asserted.mjs'), /^\s*this\.#value\s*= n;/m);
+  assert.match(read('asserted.mjs'), /\(\(this\.#value\)\) \+= 1;/);
+  assert.equal(new asserted.Box().change(41), 42);
   assert.deepEqual([asserted.skip(), asserted.line(), asserted.read()], [undefined, undefined, 3]);
   assert.deepEqual([asserted.seen, asserted.value, asserted.payload().value, asserted.literal().value,
     asserted.direct().value, asserted.nested.field.x], [42, 1, 42, 2, 3, 4]);

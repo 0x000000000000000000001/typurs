@@ -86,8 +86,8 @@ shadows name (Namespace n) = statements n.body || any child n.children
     Destructure _ pat _ value -> pattern pat || expression value
     Function _ id _ ps _ _ body -> id == name || A.any param ps || statements body
     ImportAlias a -> a.name == name
-    Class c -> c.name == name || any expression c.baseExpression ||
-      A.any (expression <<< _.value) c.members || A.any (statements <<< _.body) c.staticBlocks
+    Class c -> c.name == name || any expression c.baseExpression || A.any (expression <<< _.value) c.decorators ||
+      A.any (\m -> expression m.value || A.any (expression <<< _.value) m.decorators) c.members || A.any (statements <<< _.body) c.staticBlocks
     Block body -> statements body
     Return _ e -> expression e
     Expression e -> expression e

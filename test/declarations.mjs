@@ -222,7 +222,7 @@ try {
   assert.match(models, /type Internal = Internals<number>/);
   assert.doesNotMatch(models, /implementation|Unused|return |this\.|=> n \*/);
   assert.match(models, /export declare function id<T>\(value: T\): T;/);
-  assert.match(models, /export declare const label: "typurs";/);
+  assert.match(models, /export declare const label = "typurs";/);
   assert.match(models, /export declare class Box<T>/);
   assert.match(models, /static tested: boolean;/);
   assert.match(models, /export declare class Vault \{\s+#private;\s+read\(\): number;\s+\}/);

@@ -21,7 +21,7 @@ type Names = Set.Set String
 -- unshadowed source occurrences, including object shorthand positions.
 type Site = { at :: Int, name :: String, shorthand :: Boolean }
 
-type EnumValues = Map.Map String (Map.Map String String)
+type EnumValues = Map.Map String (Map.Map String (Maybe String))
 type EnumRead = { at :: Int, name :: String, values :: EnumValues }
 
 data Uses = Names Names | Sites (List Site) | Candidates (Int -> String -> Boolean) Names
@@ -235,15 +235,18 @@ visitStatements locals used body =
                 Just base, _ -> expr locals acc base
                 _, TNamed at name _ -> reference locals acc at false (fromMaybe name (A.head (split (Pattern ".") name)))
                 _, _ -> acc
+              decorated = foldl (\refs d -> expr locals refs d.value) start cls.decorators
               nested = Set.delete "super" locals
-              visitMember refs m =
-                let usedKey = case m.computed of
+              visitMember prior m =
+                let refs = foldl (\used d -> expr locals used d.value) prior m.decorators
+                    usedKey = case m.computed of
+                      _ | Just key <- m.keyExpr, not m.abstract -> expr locals refs key
                       TQuery at root _ | not m.abstract -> reference locals refs at false root
                       _ -> refs
                 -- A nested class owns its own super calls.
                 in expr nested usedKey m.value
               visitBlock refs b = statements nested refs b.body
-          in foldl visitBlock (foldl visitMember start cls.members) cls.staticBlocks
+          in foldl visitBlock (foldl visitMember decorated cls.members) cls.staticBlocks
         _ -> acc
   in case used of
     Candidates _ _ -> foldl visit used body

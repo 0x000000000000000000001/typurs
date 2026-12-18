@@ -1,4 +1,4 @@
-module Typurs.Check.Validation (varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, parameterErrors, argumentErrors, aliasCycles) where
+module Typurs.Check.Validation (constraintSource, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors) where
 
 import Prelude
 import Typurs.Check.Implicit as Implicit
@@ -13,13 +13,34 @@ import Typurs.Check.Bindings (namedFieldErrors, fieldLabel)
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Library as Library
-import Typurs.Check.Relation (assignable)
+import Typurs.Check.Mapped as Mapped
+import Typurs.ExportSuggestion as Suggestion
+import Typurs.Check.Relation (assignable, constraintError)
 import Typurs.Check.Standard as Standard
-import Typurs.Check.Structural (sameArgument)
+import Typurs.Check.Template as Template
 import Typurs.Check.TypedArrays as TypedArrays
+import Typurs.Check.Web as Web
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (FieldKind(..), Field, Param, Diagnostic, Type(..), TypeParam, TypeArg, typeParam)
+import Typurs.Syntax (Expr(..), FieldKind(..), Field, Param, Diagnostic, Type(..), TypeParam, TypeArg, typeParam)
+
+-- A syntactically valid ambient member access must denote an enum value.
+-- A union of some members is not itself the declared enum type.
+ambientReferenceErrors :: Definitions -> Expr -> Type -> Array Diagnostic
+ambientReferenceErrors defs expr ty = case expr of
+  Member _ _ _ -> validate unit
+  Index _ _ _ -> validate unit
+  _ -> []
+  where
+  enumLike t = case t of
+    TEnumMember _ _ _ _ -> true
+    TUnion ts | Just (TEnumMember owner _ _ _) <- A.head ts ->
+      case resolve defs (TNamed (-1) owner []) of
+        TUnion members -> A.length ts == A.length members && A.all (\m -> A.any (sameType m) ts) members
+        _ -> false
+    _ -> false
+  validate _ = if enumLike (resolve defs ty) then [] else
+    [diagnostic (first expr) 1254 "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference."]
 
 -- A projected import names a module member. A value-only export
 -- cannot satisfy a type projection, nor can a type-only declaration
@@ -33,10 +54,6 @@ missingImportMember at name
       if CU.indexOf (Pattern ".") member /= Nothing then Nothing
       else Just (diagnostic at 2694 ("Namespace '" <> owner <> "' has no exported member '" <> member <> "'."))
   | otherwise = Nothing
-
-constraintError :: Int -> Type -> Type -> Diagnostic
-constraintError at actual bound =
-  diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
 
 -- Reading an indexed type parameter uses its constraint, but does not
 -- replace the symbolic indexed type in the declaration itself.
@@ -86,7 +103,12 @@ constraintSource defs = go 0
             TObject _ | isKeyOf defs owner key -> keyType expand source
             TObject fields | A.any indexer fields, originalKey defs owner key -> keyType expand source
             _ -> expand key
-      in case project expand source index of
+          -- An intersection of keys is a subset of each constituent.
+          -- A projection valid for one complete domain bounds the read.
+          read = case index of
+            TIntersection parts -> A.head (A.mapMaybe (project expand source <<< expand) parts)
+            _ -> project expand source index
+      in case read of
         Just result -> fromMaybe result (recursive t result)
         Nothing -> t
     _ -> t
@@ -114,6 +136,12 @@ unbind names proof@(Just fact) | not (A.null names) =
   in if mentions fact.probe || mentions fact.bound then Nothing else proof
 unbind _ proof = proof
 
+-- An extends test supplies an upper bound only for the exact expression
+-- tested, and only while its binders are still in scope.
+established :: Evidence -> Definitions -> Type -> Type -> Boolean
+established (Just fact) defs t bound = sameProbe fact.probe t && assignable defs fact.bound bound
+established Nothing _ _ _ = false
+
 checkArguments :: Evidence -> Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
 checkArguments proof defs params args =
   let table = instantiate params (map _.ty args)
@@ -121,16 +149,17 @@ checkArguments proof defs params args =
         | inferred p.constraint = []
         | otherwise =
             let bound = substitute table p.constraint
-                established = case proof of
-                  Just fact -> sameProbe fact.probe arg.ty && assignable defs fact.bound bound
-                  Nothing -> false
-            in if established || assignable defs arg.ty bound || (case arg.ty of
+            in if established proof defs arg.ty bound || assignable defs arg.ty bound || (case arg.ty of
                  TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
+                 -- A narrowed parameter retains its original bound. Either
+                 -- constituent can establish the entire required constraint.
+                 TNamed _ n [] | Just (Parameter (TIntersection parts)) <- Map.lookup n defs
+                   , A.any (\part -> assignable defs part bound) parts -> true
                  TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs ->
                    assignable defs (constraintSource defs arg.ty) bound
                  TNamed _ _ _ | projection@(TIndexed _ _ _) <- resolve defs arg.ty ->
                    assignable defs (constraintSource defs projection) bound
-                 _ -> deferredBound defs arg.ty bound) then [] else [constraintError arg.at arg.ty bound]
+                 _ -> deferredBound defs arg.ty bound) then [] else [constraintError defs arg.at arg.ty bound]
   in if A.null args || A.all (inferred <<< _.constraint) params then []
      else A.concat (A.zipWith check params args)
 
@@ -246,10 +275,25 @@ validateParameters outer params shared =
                     constraint = substitute (Map.singleton p.name symbol.defaultType) symbol.constraint
                     satisfies = assignable defs symbol.defaultType constraint || case resolve defs symbol.defaultType of
                       projected@(TIndexed _ _ _) -> assignable defs (constraintSource defs projected) constraint
+                      TMapped m | A.null invalid, Mapped.preservesKeys m, not (mappedOptional m.optional false)
+                        , TKeyOf owner <- m.keys
+                        , Just uniform <- Mapped.uniformIndex defs (resolve defs) constraint
+                        , TKeyOf source <- uniform.keys, sameProbe source owner ->
+                          -- Check the value for an arbitrary key. The fresh
+                          -- name must not hide an outer constraint variable.
+                          let fresh = "#mappedDefault" <> show m.at
+                              inner = Map.insert fresh (Parameter m.keys) defs
+                              value = substitute (Map.singleton m.name (TNamed m.at fresh [])) m.value
+                              target = resolve defs uniform.value
+                          in assignable inner value uniform.value || case value of
+                            TNamed _ name _ | closedBound target
+                              , Just (AliasBody ps body@(TObject _) _ _ _) <- Map.lookup name defs ->
+                                assignable (parameters defs ps) body target
+                            _ -> false
                       _ -> false
                 in if not (A.null forward) then forward
                    else if recursive || inferred symbol.constraint || satisfies then invalid
-                   else invalid <> [constraintError p.defaultAt symbol.defaultType constraint]
+                   else invalid <> [constraintError defs p.defaultAt symbol.defaultType constraint]
         in duplicateName <> requiredAfterDefault <> bound <> invalidDefault
   in if A.null params then [] else A.concat (A.mapWithIndex validate params)
 
@@ -431,12 +475,24 @@ conflictingMember defs name alternatives =
 
 indexedErrors :: Definitions -> Int -> Type -> Type -> Array Diagnostic
 indexedErrors defs at base key =
-  if isKeyOf defs base key || originalKey defs base key || filtered 0 key || mappedDomain base
+  if covers base || filtered 0 key || mappedDomain base
     then [] else check (resolve defs key)
   where
+  -- keyof (A & B) includes the keys of either constituent.
+  covers owner@(TIntersection parts) = A.any covers parts || isKeyOf defs owner key
+  covers owner = isKeyOf defs owner key || originalKey defs owner key
   -- A mapping covers its input domain, even if it is only one part of
   -- an intersection. Key remapping can drop or replace these keys.
-  mappedDomain (TMapped m) = inferred m.rename && sameType m.keys key
+  mappedDomain (TMapped m)
+    | inferred m.rename = sameType m.keys key
+    -- A constant remapping fixes the new domain independently of
+    -- the source key, which can still be generic.
+    -- Once the source is concrete it may have no keys at all. In
+    -- that case only its resolved members can establish the read.
+    | TMapped _ <- resolve defs (TMapped m) =
+        not (mayReferTo (_ == m.name) m.rename)
+        && assignable defs key m.rename
+    | otherwise = false
   mappedDomain (TIntersection parts) = A.any (case _ of
     TMapped m -> inferred m.rename && sameType m.keys key
     _ -> false) parts
@@ -476,10 +532,37 @@ indexedErrors defs at base key =
           kept name yes && (isKeyOf defs base input || filtered (depth + 1) input)
         TIntersection parts -> A.any (\part -> isKeyOf defs base part || filtered (depth + 1) part) parts
         t@(TConditional "" _ _ _ _) -> subset t
+        t@(TIndexed _ owner index) | bounded owner index
+          , bound <- constraintSource defs t, not (sameProbe t bound) ->
+          filtered (depth + 1) bound
+        TUnion parts -> A.all (filtered (depth + 1)) parts
         _ -> false
+  -- Extra properties can appear on a generic subtype. A numeric
+  -- sequence index or an explicit index signature bounds every read.
+  bounded owner index = case apparent defs owner of
+    TTuple _ _ -> numeric
+    TArray _ -> numeric
+    TReadonlyArray _ -> numeric
+    TObject fs -> A.any dictionary fs
+    _ -> false
+    where
+    numeric = case apparent defs index of
+      TNumber -> true
+      _ -> false
+    dictionary f = case f.kind of
+      IndexKey _ TString -> true
+      _ -> false
   start = case base of
     TNamed pos _ _ -> pos
     _ -> at - 2
+  -- Validation can enumerate the domain of a generic string key.
+  -- Keep the projection itself symbolic for later assignability checks.
+  stringBound depth t
+    | depth >= 32 = t
+    | otherwise = case apparent defs t of
+        TTemplate h slots -> Template.reduce (stringBound (depth + 1)) h slots
+        TNamed (-3) name [arg] -> Template.intrinsic union name (stringBound (depth + 1) arg.ty)
+        other -> other
   generic t@(TNamed _ "NonNullable" [_]) = Conditional.pending defs t
   generic t = case resolve defs t of
     TNamed _ _ _ -> true
@@ -494,13 +577,28 @@ indexedErrors defs at base key =
           problems = A.concatMap part ts
       in if not (A.null problems) && generic base && A.all (\d -> d.code == 2536) problems
          then [invalidIndex key] else problems
+    -- A deferred conditional index must be valid in both branches.
+    TConditional _ _ test yes no | A.null (inferences test) ->
+      if A.null (check yes) && A.null (check no) then [] else [invalidIndex key]
     _ | isAny k -> []
     _ | isAny (resolve defs base) && not (validKey k) && not (generic k) ->
       [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
     _ | TTuple _ ts <- resolve defs base, Just issue <- tupleIndexError at base ts k -> [issue]
     TLiteral literal _ | TUnion parts <- resolve defs base, conflictingMember defs (unquote literal) parts ->
       [diagnostic at 2339 ("Property '" <> unquote literal <> "' does not exist on type '" <> describeType base <> "'.")]
-    _ | Just _ <- project (resolve defs) (apparent defs (constraintSource defs base)) (apparent defs k) -> []
+    _ | TNamed _ _ [] <- k, Just _ <- Mapped.parameterRead defs (resolve defs) (resolve defs base) k -> []
+    -- A projection used as a key can itself have a readable bound,
+    -- for example the length of a tuple parameter.
+    _ | Just _ <- project (apparent defs) (apparent defs (constraintSource defs base)) (apparent defs (constraintSource defs k)) -> []
+    _ | TConditional binder probe test yes no <- resolve defs base, not (hasInference test)
+      , branch <- if binder == "" then identity else substitute (Map.singleton binder probe)
+      , Just _ <- project (resolve defs) (resolve defs (branch yes)) (apparent defs k)
+      , Just _ <- project (resolve defs) (resolve defs (branch no)) (apparent defs k) -> []
+    _ | Template.isPattern k, Conditional.pending defs k ->
+      case project (resolve defs) (apparent defs (constraintSource defs base)) (stringBound 0 k) of
+        Just _ -> []
+        Nothing -> [invalidIndex k]
+    _ | TTemplate _ _ <- k -> [diagnostic at 2538 ("Type '" <> describeType k <> "' cannot be used as an index type.")]
     _ | generic base, TTuple _ _ <- apparent defs base, Just _ <- tupleIndexName k -> []
     _ | generic base || generic k ->
       [invalidIndex k]
@@ -519,7 +617,7 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
     ComputedKey _ key@(TUnique _ _) -> indexAccepts k key
     _ -> isNamed prop && indexAccepts k (TLiteral (show prop.name) TString)
   location f = case f.kind of
-    IndexKey _ _ -> f.at - 1
+    IndexKey readonly _ -> f.at - if readonly then 2 else 1
     _ -> f.at
   valid = case _ of
     TString -> true
@@ -565,37 +663,47 @@ data KeyContext = InterfaceKey | TypeLiteralKey | ClassField | Method | AmbientM
 
 -- A computed name is an expression in the value namespace. Report an
 -- unresolved reference at its use and an invalid key type on the brackets.
-computedKeyErrors :: Definitions -> KeyContext -> Type -> Array Diagnostic
-computedKeyErrors defs context (TQuery at root path) =
-  let invalid = [diagnostic (at - 1) 2464 "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."]
-      target = queryTarget defs (resolve defs) at root path
-      -- Literal keywords cannot name a declaration. A computed method
-      -- implementation only needs the ordinary property-key type check.
-      literal code where_ = [diagnostic (at - 1) code ("A computed property name in " <> where_ <>
+computedKeyErrors :: Definitions -> KeyContext -> Int -> Type -> Array Diagnostic
+computedKeyErrors defs context site key =
+  let syntax = complexKeyErrors context site
+      invalid = [diagnostic site 2464 "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."]
+  in case key of
+    TLiteral _ TBigInt -> syntax <> invalid
+    TQuery _ root path | A.null path && A.elem root ["null", "true", "false"] -> syntax <> invalid
+    TQuery at root path ->
+      let target = queryTarget defs (resolve defs) at root path
+      in if not (A.null target.errors) then target.errors
+         else if assignable defs (apparent defs target.ty) (TUnion [TString, TNumber, TSymbol]) then []
+         else invalid
+    _ -> []
+
+-- Only method implementations permit arbitrary key expressions.
+complexKeyErrors :: KeyContext -> Int -> Array Diagnostic
+complexKeyErrors context site =
+  let literal code where_ = [diagnostic site code ("A computed property name in " <> where_ <>
         " must refer to an expression whose type is a literal type or a 'unique symbol' type.")]
-      syntax = case context of
-        InterfaceKey -> literal 1169 "an interface"
-        TypeLiteralKey -> literal 1170 "a type literal"
-        ClassField -> [diagnostic (at - 1) 1166 "A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type."]
-        MethodOverload -> literal 1168 "a method overload"
-        AmbientMethod -> literal 1165 "an ambient context"
-        Method -> []
-  in if A.null path && A.elem root ["null", "true", "false"] then syntax <> invalid
-     else if not (A.null target.errors) then target.errors
-     else if assignable defs (apparent defs target.ty) (TUnion [TString, TNumber, TSymbol]) then []
-     else invalid
-computedKeyErrors _ _ _ = []
+  in case context of
+    InterfaceKey -> literal 1169 "an interface"
+    TypeLiteralKey -> literal 1170 "a type literal"
+    ClassField -> [diagnostic site 1166 "A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type."]
+    MethodOverload -> literal 1168 "a method overload"
+    AmbientMethod -> literal 1165 "an ambient context"
+    Method -> []
 
 objectMemberErrors :: Definitions -> KeyContext -> Array Field -> Array Diagnostic
-objectMemberErrors defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
+objectMemberErrors = validateMembers Nothing
+
+validateMembers :: Evidence -> Definitions -> KeyContext -> Array Field -> Array Diagnostic
+validateMembers proof defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
   where
   check f =
     let keyErrors = case f.kind of
-          AccessorKey a | a.getter && not (sameType a.write f.ty) -> typeErrors defs a.write
-          ComputedMethod key -> computedKeyErrors defs context key
-          ComputedKey _ key -> computedKeyErrors defs context key
+          AccessorKey a -> computedKeyErrors defs context f.at a.key <>
+            if a.getter && not (sameType a.write f.ty) then validateType proof defs a.write else []
+          ComputedMethod key -> computedKeyErrors defs context f.at key
+          ComputedKey _ key -> computedKeyErrors defs context f.at key
           _ -> []
-    in keyErrors <> annotationCycle defs f <> typeErrors defs f.ty
+    in keyErrors <> annotationCycle defs f <> validateType proof defs f.ty
 
 -- A guard is a promise about one input, so it may only refine the
 -- declared parameter type. "this" instead denotes the call receiver.
@@ -653,24 +761,33 @@ trueBranch defs probe bound names = parameters narrowed names
           in Map.insert n (Parameter tested) defs
     _ -> defs
 
--- Check deferred conditionals against a fixed primitive or array bound.
+-- A declaration-level proof can be shared across instantiations only
+-- when the target contains no parameters that can be shadowed.
+closedBound :: Type -> Boolean
+closedBound = case _ of
+  TString -> true
+  TNumber -> true
+  TBigInt -> true
+  TBoolean -> true
+  TSymbol -> true
+  TAny -> true
+  TUnknown -> true
+  TLiteral _ t -> closedBound t
+  TUnion parts -> A.all closedBound parts
+  TArray t -> closedBound t
+  TReadonlyArray t -> closedBound t
+  TObject fs -> A.all (\f -> case f.kind of
+    NamedKey -> closedBound f.ty
+    ReadonlyKey -> closedBound f.ty
+    _ -> false) fs
+  _ -> false
+
 -- A recursive call may change all its arguments. Prove the bound once
 -- for the declaration's parameter domain before closing a recursive edge.
 deferredBound :: Definitions -> Type -> Type -> Boolean
 deferredBound defs source target =
-  let closed = case _ of
-        TString -> true
-        TNumber -> true
-        TBoolean -> true
-        TSymbol -> true
-        TAny -> true
-        TUnknown -> true
-        TUnion parts -> A.all closed parts
-        TArray t -> closed t
-        TReadonlyArray t -> closed t
-        _ -> false
-      expected = resolve defs target
-  in closed expected && check 0 [] defs source expected
+  let expected = resolve defs target
+  in closedBound expected && check 0 [] defs source expected
   where
   check depth path scope item expected
     | depth > 32 = false
@@ -705,14 +822,23 @@ deferredBound defs source target =
                        (not (Conditional.pending (Map.insert m.name (Parameter m.keys) scope) value) &&
                         assignable scope value element))
               TInference _ _ _, TReadonlyArray TAny -> true
+              -- A projection over the mapping's whole domain can be
+              -- checked one key at a time without enumerating the keys.
+              TIndexed _ (TMapped m) key, TReadonlyArray TAny
+                | inferred m.rename, not (mappedOptional m.optional false), sameType m.keys key ->
+                  next (Map.insert m.name (Parameter m.keys) scope) m.value expected
               TIndexed _ _ _, _ -> assignable scope (constraintSource scope t) expected
               _, _ -> assignable scope t expected
         in case item of
           TNamed _ name _ | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- Map.lookup name scope
             , Conditional.pending scope item ->
               let visited node = node.name == name && sameType node.expected expected
+              -- First try the declaration for every instantiation.
+              -- If that fails, the supplied arguments may establish
+              -- a narrower result (for example a fallback array type).
               in A.any visited path ||
-                check (depth + 1) (A.cons {name, expected} path) (parameters scope ps) body expected
+                check (depth + 1) (A.cons {name, expected} path) (parameters scope ps) body expected ||
+                (depth > 0 && assignable scope item expected)
           TConditional _ _ _ _ _ -> branch item
           TTuple _ _ -> branch item
           _ -> branch (apparent scope item)
@@ -757,6 +883,54 @@ mappedCycles defs at name params args body =
     TIntersection parts -> projections parts
     _ -> eager body
 
+-- Qualified names, namespaces and query metadata are stored in the
+-- same table as lexical type declarations. They are not candidates for
+-- a bare reference. A value with the exact spelling takes priority below.
+missingType :: Definitions -> Int -> String -> Diagnostic
+missingType defs at name =
+  let visible key
+        | CU.contains (Pattern ".") key = false
+        | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup key defs = false
+        | otherwise = true
+      local = A.filter visible (A.fromFoldable (Map.keys defs))
+      found = case Suggestion.local name local of
+        Just match -> Just match
+        _ -> Suggestion.local name Library.typeNames
+  in case found of
+    Just match -> diagnostic at 2552 ("Cannot find name '" <> name <> "'. Did you mean '" <> match <> "'?")
+    _ -> unknownName at name
+
+-- A deferred conditional provides a signature when every possible
+-- result does. In the positive branch the tested expression itself
+-- satisfies the bound, including an indexed read narrowed by Extract.
+conditionalSignature :: Definitions -> Boolean -> Type -> Boolean
+conditionalSignature defs construct ty = case resolve defs ty of
+  TConditional binder probe bound yes no | not (hasInference bound) ->
+    let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+        positive = subst yes
+        callable t = case signatureResult construct false (apparent defs) (constraintSource defs t) of
+          Just _ -> true
+          Nothing -> false
+    in (callable positive || sameProbe positive probe && callable (subst bound)) && callable (subst no)
+  _ -> false
+
+-- Apply type arguments to an already checked expression or type query.
+-- Overloads with the wrong arity are excluded before constraint checking.
+checkInstantiation :: Definitions -> Type -> Array TypeArg -> { ty :: Type, errors :: Array Diagnostic }
+checkInstantiation defs value args =
+  let result = specialize value args
+      checks = map (\ps -> argumentErrors defs ps args) result.candidates
+      unmatched = A.null checks && not (isAny value)
+      issues = case A.head args, A.head checks of
+        Just a, Nothing | unmatched -> [diagnostic a.at 2635 ("Type '" <> describeType value <> "' has no signatures for which the type argument list is applicable.")]
+        _, Just es | not (A.any A.null checks) -> es
+        _, _ -> []
+      -- A function without applicable signatures is no longer callable.
+      ty = case value of
+        TFunction _ _ _ | unmatched -> TObject []
+        _ -> result.ty
+  in { ty, errors: issues }
+
 typeErrors :: Definitions -> Type -> Array Diagnostic
 typeErrors defs ty = validateType Nothing defs ty
 
@@ -778,9 +952,9 @@ validateType proof defs ty = case ty of
           let parts = split (Pattern ".") name
           in if unresolved parts then []
              else if A.length parts > 1 then [Qualified.missing defs at name]
-             else if Map.member ("@aliasValue#" <> name) defs then
+             else if Map.member ("@aliasValue#" <> name) defs || Map.member (queryKey name) defs then
                [diagnostic at 2749 ("'" <> name <> "' refers to a value, but is being used as a type here. Did you mean 'typeof " <> name <> "'?")]
-             else [unknownName at name]
+             else [missingType defs at name]
         unresolved parts = case A.head parts >>= (flip Map.lookup defs) of
           Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> true
           _ -> false
@@ -803,20 +977,25 @@ validateType proof defs ty = case ty of
                 [diagnostic at 1340 "Module does not refer to a type, but is used as a type here."]
             | Just error <- missingImportMember at name -> [error]
             | Map.member ("@namespace#" <> name) defs -> asNamespace
+            | Just _ <- Library.namespace name -> asNamespace
             | name == "InstanceType" || name == "ConstructorParameters" -> case args of
                 [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []
+                  Nothing | conditionalSignature defs true arg.ty -> []
                   Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint 'abstract new (...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
             | name == "ReturnType" || name == "Parameters" -> case args of
                 [arg] -> case functionResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []
+                  Nothing | conditionalSignature defs false arg.ty -> []
+                  Nothing | Just fact <- proof, sameProbe fact.probe arg.ty
+                    , Just _ <- functionResult (apparent defs) fact.bound -> []
                   Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint '(...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
             | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
                 arity [(typeParam (-1) "S") { constraint = TString }]
             | name == "Extract" || name == "Exclude" -> arity [typeParam (-1) "T", typeParam (-1) "U"]
-            | name == "Partial" || name == "Required" || name == "NonNullable" || name == "Readonly" || name == "NoInfer" -> arity [typeParam (-1) "T"]
+            | name == "Partial" || name == "Required" || name == "NonNullable" || name == "Readonly" || name == "NoInfer" || name == "ThisType" -> arity [typeParam (-1) "T"]
             | name == "Pick" || name == "Omit" || name == "Record" ->
                 let keyBound = TUnion [TString, TNumber, TSymbol]
                     key bound = (typeParam (-1) "K") { constraint = bound }
@@ -825,8 +1004,9 @@ validateType proof defs ty = case ty of
                   "Record" -> arity [key keyBound, t]
                   "Omit" -> arity [t, key keyBound]
                   _ -> arity [t, key (TKeyOf (TNamed (-1) "T" []))]
-            | Standard.typeArity name == 2 -> arity [typeParam (-1) "K", typeParam (-1) "V"]
-            | Standard.typeArity name == 1 -> arity [typeParam (-1) "T"]
+            | Standard.typeArity name > 0 -> arity (Standard.parameters name)
+            | name == "ReadableStreamReadResult" -> arity [typeParam (-1) "T"]
+            | Web.generic name -> arity [(typeParam (-1) "R") { defaultType = TAny }]
             | TypedArrays.generic name -> arity [TypedArrays.parameter name]
             | Iterators.generic name -> arity (Iterators.parameters name)
             | Library.owner name -> arity []
@@ -836,14 +1016,8 @@ validateType proof defs ty = case ty of
                 Nothing -> missing unit
     in errors <> A.concatMap (inspect <<< _.ty) args
   TInstantiation target args ->
-    let value = resolve defs target
-        signatures = (specialize value args).candidates
-        checks = map (\ps -> argumentErrors defs ps args) signatures
-        issues = case A.head args, A.head checks of
-          Just a, Nothing | not (isAny value) -> [diagnostic a.at 2635 ("Type '" <> describeType value <> "' has no signatures for which the type argument list is applicable.")]
-          _, Just es | not (A.any A.null checks) -> es
-          _, _ -> []
-    in inspect target <> A.concatMap (inspect <<< _.ty) args <> issues
+    inspect target <> A.concatMap (inspect <<< _.ty) args <>
+      (checkInstantiation defs (resolve defs target) args).errors
   TQuery at root path ->
     let reported = (queryTarget defs (resolve defs) at root path).errors
         issues = case reported of
@@ -857,37 +1031,85 @@ validateType proof defs ty = case ty of
   TConditional _ probe bound yes no ->
     let names = inferences bound
         pattern = if A.null names then bound else Conditional.replaceInferences (\_ _ t -> if inferred t then TAny else t) bound
-        inner = trueBranch defs probe bound names
+        -- A distributive branch sees one constituent of the parameter.
+        -- Its dependents still range over the original parameter, so
+        -- B extends A no longer proves B extends this constituent of A.
+        distributed = case probe of
+          TNamed at n [] | Just (Parameter prior) <- Map.lookup n defs ->
+            let fresh = "#original" <> show at <> n
+                retain (TNamed _ key []) | n == key = TNamed at fresh []
+                retain (TIntersection parts) = TIntersection (map retain parts)
+                retain t = t
+                preserve (Parameter t) = Parameter (retain t)
+                preserve item = item
+                changed (Parameter t) = dependent t
+                changed _ = false
+                dependent (TNamed _ key []) = n == key
+                dependent (TIntersection parts) = A.any dependent parts
+                dependent _ = false
+            in if Map.any changed defs then Map.insert fresh (Parameter prior) (map preserve defs) else defs
+          _ -> defs
+        inner = trueBranch distributed probe bound names
         fact = case probe of
-          TNamed _ _ [] -> Nothing
-          _ | A.null names && Conditional.pending defs probe -> Just { probe, bound }
+          TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> Nothing
+          _ | A.null names -> Just { probe, bound }
           _ -> Nothing
     in inspect probe <> inspect pattern <> A.concatMap (inspect <<< _.constraint) names
-       <> validateType fact inner yes <> inspect no
+       <> validateType fact inner yes <> validateType proof distributed no
   TInference at _ _ -> [diagnostic at 1338 "'infer' declarations are only permitted in the 'extends' clause of a conditional type."]
   TMapped m ->
     let inner = Map.insert m.name (Parameter m.keys) defs
         renamed = not (inferred m.rename)
         key = if renamed then m.rename else m.keys
         at = if renamed then m.renameAt else m.at + 2
+        explicitIntersection (TIntersection _) = true
+        explicitIntersection _ = false
+        narrowed scope (TNamed _ name []) | Just (Parameter _) <- Map.lookup name scope = true
+        narrowed _ _ = false
         check depth branch scope t
           | depth > 64 = false
           | otherwise = case apparent scope (constraintSource scope t) of
               TUnion choices -> A.all (check (depth + 1) branch scope) choices
               -- Narrowing a key in a conditional branch intersects its
               -- original domain with the additional bound.
-              TIntersection parts | branch -> A.any (check (depth + 1) branch scope) parts
-              TConditional _ probe bound yes no ->
-                check (depth + 1) true (trueBranch scope probe bound (inferences bound)) yes &&
-                  check (depth + 1) true scope no
+              TIntersection parts | branch || explicitIntersection t || narrowed scope t ->
+                A.any (check (depth + 1) true scope) parts
+              -- A deferred distributive alias keeps its original binder
+              -- in both arms. Check the mapped key supplied by the caller,
+              -- respecting any infer declaration shadowing that binder.
+              TConditional binder probe bound yes no ->
+                let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+                    tested = subst bound
+                    names = inferences tested
+                    positive = if A.any (\p -> p.name == binder) names then yes else subst yes
+                in check (depth + 1) true (trueBranch scope probe tested names) positive &&
+                     check (depth + 1) true scope (subst no)
               TEnumMember _ _ _ _ -> true
               t1 -> validKey t1
         errors = if check 0 false (if renamed then inner else defs) key then [] else
           [diagnostic at 2322 ("Type '" <> describeType key <> "' is not assignable to type 'string | number | symbol'.")]
-        local = validateType (unbind [m.name] proof) inner
-    in inspect m.keys <> errors <> local m.rename <> local m.value
+        outer = unbind [m.name] proof
+        -- A homomorphic tuple map visits the elements, not the array's
+        -- methods or length. A remapping may visit those other keys.
+        element owner = case apparent defs owner of
+          TArray t -> Just t
+          TReadonlyArray t -> Just t
+          TTuple _ slots -> Just (tupleElement slots)
+          _ -> Nothing
+        evidence = case m.keys of
+          TKeyOf owner | not renamed, Nothing <- outer, Just bound <- element owner ->
+            Just { probe: TIndexed m.at owner (TNamed m.at m.name []), bound }
+          _ -> outer
+    in inspect m.keys <> errors <> validateType outer inner m.rename <> validateType evidence inner m.value
   TKeyOf t -> inspect t
-  TIndexed at base key -> inspect base <> inspect key <> indexedErrors defs at base key
+  TIndexed at base key ->
+    let access = case proof of
+          -- K extends keyof T proves precisely the read T[K] in this arm.
+          Just fact | TKeyOf owner <- fact.bound, sameProbe owner base, sameProbe fact.probe key -> []
+          Just fact | sameProbe fact.probe key, A.null (indexedErrors defs at base fact.bound) -> []
+          Just fact | sameProbe fact.probe base, A.null (indexedErrors defs at fact.bound key) -> []
+          _ -> indexedErrors defs at base key
+    in inspect base <> inspect key <> access
   TTemplate _ ps ->
     -- Count choices before building strings. Saturation prevents integer
     -- overflow, and a later never still makes the entire product empty.
@@ -927,6 +1149,7 @@ validateType proof defs ty = case ty of
                   TTuple _ _ -> true
                   TArray _ -> true
                   TReadonlyArray _ -> true
+                  _ | established proof defs t (TReadonlyArray TAny) -> true
                   TConditional _ _ _ _ _ -> deferredBound defs t (TReadonlyArray TAny)
                   other -> deferredBound defs other (TReadonlyArray TAny)
                 issue
@@ -946,7 +1169,7 @@ validateType proof defs ty = case ty of
   TObject fs ->
     -- Nested object literals introduce a separate instance scope.
     let local = if Map.member "this" defs then Map.delete "this" defs else defs
-    in objectMemberErrors local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
+    in validateMembers proof local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
   TFunction names ps result ->
     let add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
         local = foldl add (parameters defs names) ps
@@ -961,6 +1184,7 @@ validateType proof defs ty = case ty of
                 -- instantiated. Report only known non-array primitives.
                 in if p.optional then [invalid, optionalRest] else case apparent local p.ty of
                   TNumber -> [invalid]
+                  TBigInt -> [invalid]
                   TString -> [invalid]
                   TBoolean -> [invalid]
                   TSymbol -> [invalid]

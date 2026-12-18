@@ -225,7 +225,10 @@ signature defs async at result target =
       errors = if not explicit then [] else case resolve defs result of
         TVoid -> [diagnostic at 2505 "A generator cannot have a 'void' type annotation."]
         _ -> mismatch defs Assignment at (generatorType async types) result
-  in { explicit, types, errors }
+      -- The third argument may be a raw union from a declared signature
+      -- or a callback context. In either case any absorbs undefined.
+      input = union [types.input]
+  in { explicit, types: types { input = input }, errors }
 
 -- A suspension sends a value out and receives a different type back.
 -- Delegation forwards next arguments and evaluates to the delegate's
@@ -289,11 +292,15 @@ suspend check env context discarded at op operand =
           output = if g.explicit && inferred hint then mismatch env.defs Assignment whereAt adopted.ty g.types.yielded else []
           exact = case operand of
             Cast _ _ _ -> true
-            _ -> false
+            _ -> not g.explicit && not (inferred g.types.yielded) &&
+              not (assignable env.defs (widen adopted.ty) g.types.yielded)
           input = if inferred g.types.input then context else g.types.input
-          implicit = if discarded || g.explicit || not (isAny input) then [] else
+          -- A local annotation contributes to the inferred next() channel,
+          -- while the actual read still has the callback's contextual type.
+          evidence = if not g.explicit && not (inferred context) then context else input
+          implicit = if discarded || g.explicit || not (inferred g.types.input) || not (isAny input) then [] else
             [diagnostic at 7057 "'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation."]
-      in answer adopted.ty input exact (if inferred input then TAny else input)
+      in answer adopted.ty evidence exact (if inferred input then TAny else input)
          (raw.errors <> adopted.errors <> output <> implicit)
 
 -- Collect evidence only for inferred generators, in each statement's

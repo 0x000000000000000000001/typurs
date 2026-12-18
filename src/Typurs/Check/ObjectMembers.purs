@@ -1,4 +1,4 @@
-module Typurs.Check.ObjectMembers (prepare, receiver, localValue, accessor) where
+module Typurs.Check.ObjectMembers (contextualThis, prepare, prepareWith, receiver, localValue, accessor) where
 
 import Prelude hiding (bind)
 import Data.Array as A
@@ -7,6 +7,7 @@ import Data.Maybe (Maybe(..))
 import Typurs.Check.Bindings (bindProperties)
 import Typurs.Check.Classes (accessorErrors)
 import Typurs.Check.ObjectKeys as Keys
+import Typurs.Check.Library as Library
 import Typurs.Check.Scope (Context, Typed, classArguments, bind, provisional)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type(..))
@@ -33,15 +34,46 @@ localValue value = case value of
       _ -> Arrow at names params result (spec { dynamicThis = false }) body
   _ -> value
 
-receiver :: Context -> Context -> Expr -> Context
-receiver _ scope (Arrow _ _ _ _ spec _) | spec.dynamicThis = scope
-receiver env _ _ = env
+receiver :: Context -> Context -> Type -> Expr -> Context
+receiver _ scope expected (Arrow at _ _ _ spec _) | spec.dynamicThis =
+  -- A this parameter in the contextual signature takes precedence over
+  -- a marker on the object. A local annotation still wins in localValue.
+  case resolve scope.defs expected of
+    TFunction _ ps _ | Just p <- A.head ps, p.name == "this" ->
+      bind scope at "this" "this" p.ty true
+    _ -> scope
+receiver env _ _ _ = env
+
+-- Read the marker before ordinary resolution erases it to {}. Follow
+-- only top-level components, never a marker inside a sibling property.
+-- An alias argument belongs to the scope in which it was supplied.
+contextualThis :: Definitions -> Type -> Maybe Type
+contextualThis defs = visit Map.empty []
+  where
+  visit env path ty = case ty of
+    TNamed _ name [] | Just (AliasArgument arg outer active) <- Map.lookup name env ->
+      visit outer active arg
+    TNamed _ "ThisType" [arg] | Library.isLibrary ty || not (Map.member "ThisType" defs) ->
+      Just (materialize env arg.ty)
+    TNamed _ name args | not (A.elem name path)
+      , Just (AliasBody params body _ _ _) <- lookupType defs name ->
+      visit (bindAliasArguments env path params args) (A.cons name path) body
+    TIntersection ts -> A.findMap (visit env path) ts
+    TUnion ts -> case A.mapMaybe (visit env path) ts of
+      [] -> Nothing
+      candidates -> Just (union candidates)
+    _ -> Nothing
 
 -- Build a receiver before entering a method. Never evaluate another
 -- method body while computing its signature.
-prepare :: Context -> Infer -> Type -> Array Property -> { scope :: Context, props :: Array Property
-                    , pairs :: Map.Map Int Property, errors :: Array Diagnostic }
-prepare env infer target props =
+type Prepared = { scope :: Context, props :: Array Property
+                , pairs :: Map.Map Int Property, errors :: Array Diagnostic }
+
+prepare :: Context -> Infer -> Type -> Array Property -> Prepared
+prepare env infer target = prepareWith env infer target Nothing
+
+prepareWith :: Context -> Infer -> Type -> Maybe Type -> Array Property -> Prepared
+prepareWith env infer target marker props =
   let { pairs, errors } = bindProperties props
       method p = case p.value of
         Arrow _ _ _ _ spec _ -> spec.dynamicThis
@@ -67,11 +99,13 @@ prepare env infer target props =
           -- A contextual receiver supplies the type of this, even for
           -- members not declared in the literal. Without a context use
           -- its provisional shape to break recursive inference.
-          self = case resolve env.defs target of
-            TInfer -> TObject (map shape visible)
-            TUnknown -> TObject []
-            TNonPrimitive -> TObject []
-            _ -> target
+          self = case marker of
+            Just receiverType -> receiverType
+            Nothing -> case resolve env.defs target of
+              TInfer -> TObject (map shape visible)
+              TUnknown -> TObject []
+              TNonPrimitive -> TObject []
+              _ -> target
           scope = classArguments (bind (env { values = Map.delete "super" env.values })
                      firstMethod.at "this" "this" self true) firstMethod.at true
       in { scope, props: visible, errors, pairs }

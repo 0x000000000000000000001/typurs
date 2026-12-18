@@ -1,0 +1,50 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "729c32b42c91db0a4a81f1371d776de321cd8c9c2428a0f707cfdcbd529e84fd"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+  },
+  "gained": 3,
+  "lost": 0,
+  "transitions": {
+    "falseReject -> agreement": 3
+  },
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {},
+  "diagnostics": {
+    "missing": {
+      "previous": 706,
+      "current": 706,
+      "added": 0,
+      "removed": 0
+    },
+    "extra": {
+      "previous": 898,
+      "current": 891,
+      "added": 0,
+      "removed": 7
+    },
+    "newlyMissing": []
+  },
+  "rejectedDifferences": {
+    "missingOnly": 87,
+    "extraOnly": 113,
+    "locationsOnly": 24,
+    "mixed": 162
+  },
+  "emission": {
+    "fixed": [],
+    "regressions": [],
+    "newDifferences": [
+      "conformance/esDecorators/esDecorators-contextualTypes.ts"
+    ],
+    "noLongerEmitted": [],
+    "changed": []
+  }
+}

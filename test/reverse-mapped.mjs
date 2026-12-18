@@ -82,6 +82,37 @@ const shape: [[number,string],[string,number]] = channels;
 `;
   verify(channels);
   verify(channels.replaceAll('v.toFixed()', 'v.toUpperCase()'), [2339, 2339]);
+  // A later generic default can depend on a field of the reverse-mapped
+  // candidate. The nested mismatch takes priority over an excess property.
+  const slot = `interface Slot<N extends number> { tag: N; nested?: { generation: N } }
+declare function build<S extends Slot<N>, N extends number = S["tag"]>(
+  config: { [Field in keyof Slot<any> & keyof S]: S[Field] }): [S, N];
+const same = build({tag: 3, nested: {generation: 3}});
+const exact: 3 = same[1];
+const variable: number = Math.random();
+build({tag: variable, nested: {generation: 4}});
+`;
+  verify(slot);
+  verify(slot + `build({tag: 3, nested: {generation: 4}, extra: "x"});
+build({tag: 3, nested: {generation: 3}, extra: "x"});
+`, [2322, 2353]);
+
+  const aliases = `type Link<Key extends string> = { source: Key, target?: Key };
+type Select<T> = { [K in keyof T & keyof Link<any>]: T[K] };
+declare function connect<T extends Link<K>, K extends string = T["source"]>(item: Select<T>): [T,K];
+const exact: "open" = connect({source: "open", target: "open"})[1];
+`;
+  verify(aliases);
+  verify(aliases + `connect({source: "open", target: "close", retry: true});
+connect({source: "open", target: "open", retry: true});
+`, [2322, 2353]);
+
+  // An unconstrained member keeps the usual widening behavior.
+  verify(`type Branch<K> = { code?: K; children?: Record<string, Branch<K>> };
+declare function tree<T extends Branch<K>, K = T["code"] extends string ? T["code"] : string>(
+ input: { [Field in keyof T & keyof Branch<any>]: T[Field] }): T;
+tree({code: "root", children: {left: {code: "other"}}});
+tree({code: "root", children: {left: {code: "other"}}, invalid: 0});`, [2353]);
   console.log('Reverse mapped inference retains tuple positions and contextual callback types.');
 } finally {
   rmSync(cwd, { force: true, recursive: true });

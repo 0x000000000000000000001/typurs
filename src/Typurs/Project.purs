@@ -20,6 +20,7 @@ type Project =
   , mappings :: Array Paths.Rule, issues :: Array { file :: String, errors :: Array String }
   , typePackages :: Array String, typeRoots :: Array String, configFile :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
+  , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
@@ -35,6 +36,7 @@ failure error =
   { files: [], outDir: "", rootDir: ""
   , rootDirs: [], mappings: [], issues: [], typePackages: [], typeRoots: [], configFile: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
+  , target: "", experimentalDecorators: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
   }
@@ -161,6 +163,8 @@ discover file base cfg = do
       , noCheck: cfg.noCheck || not (A.null optionIssues)
       , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly
       , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess
+      , target: cfg.target
+      , experimentalDecorators: cfg.experimentalDecorators
       , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess
       , sourceMap: cfg.sourceMap, error: ""
       }

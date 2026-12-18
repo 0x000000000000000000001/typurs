@@ -57,6 +57,25 @@ The [Spago configuration](spago.yaml) uses the library paths above.
 `bin/purust-native` when present. Use `PURUST_JS=1 make build` to select
 the bundled host explicitly.
 
+### Run the same PureScript on Node
+
+With the workspace dependencies in place, run `make portable` to compile
+the same [entry point](src/Main.purs) with `purs`. Then use
+`./tools/typurs-js.mjs --noEmit --project path/to/tsconfig.json`.
+This serial reference host runs without the Rust caches or workers.
+[Node](src/Typurs/System.js) supplies file and process operations, a
+[Map](src/Typurs/NameIndex.js) stores name offsets, and the [token
+store](src/Typurs/Scanner.js) preserves snapshots across lookahead.
+Both hosts use the [same scanner](src/Typurs/Scanner.purs) and
+[Unicode 15.1 identifier tables](src/Typurs/UnicodeData.purs).
+
+The tables are checked in. To regenerate them, download
+[DerivedCoreProperties.txt](https://www.unicode.org/Public/15.1.0/ucd/DerivedCoreProperties.txt)
+and run `node tools/gen-identifier-data.mjs DerivedCoreProperties.txt > /tmp/UnicodeData.purs`.
+The [generator](tools/gen-identifier-data.mjs) verifies the input hash.
+Compare the result with `src/Typurs/UnicodeData.purs`. See the
+[Unicode data license](docs/UNICODE-LICENSE.txt).
+
 ### Compile a project
 
 Run these commands from the typurs root.
@@ -101,20 +120,28 @@ examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type '
 | --- | --- |
 | `make dev` | Fast native build at `bin/typurs-dev` |
 | `make typecheck` | Independent `purs` type check of compiler sources with CoreFn output |
+| `make test-portable` | Run scanner tests and compare diagnostics, JavaScript, declarations and source maps between Node and native builds. |
+| `node --stack_size=7168 tools/compare-hosts.mjs` | After building both hosts, compare exit status and output streams on local fixtures and the two upstream corpora. Requires the pinned TypeScript checkout. |
+| `node --stack_size=7168 tools/compare-hosts.mjs --emit` | Run both hosts with `--noEmitOnError` on the same inputs. Compare paths and bytes for JavaScript, source maps and declarations. Rejected programs must leave no output. |
 | `make test` | Type check, release binary, CLI and checker regressions, project discovery, parallel output, modules, declarations, maps, native scanner tests |
 | `make compare` | Build pinned TypeScript 7, compare diagnostics and runtime results, and consume the generated declarations in TypeScript |
 | `node tools/corpus.mjs 4923 4 > tools/.cache/corpus.json` | Check eligible single files with four workers after `make compare`. Any difference sets exit status 1. |
 | `node tools/corpus.mjs 9999 4 --projects > tools/.cache/projects.json` | Check [multi-file projects](bench/README.md#checking-multi-file-projects) in isolated directories under one strict ESNext configuration. |
 | `node --experimental-vm-modules tools/corpus.mjs 4923 4 --emit > tools/.cache/corpus.json` | Also parse and compare emitted JavaScript on every input accepted by both compilers. |
 | `node --experimental-vm-modules tools/corpus.mjs 9999 4 --projects --emit > tools/.cache/projects.json` | Compare complete output paths and JavaScript for multi-file projects accepted by both compilers. |
-| `node tools/corpus-declarations.mjs > tools/.cache/declarations.json` | [Check declaration files](bench/README.md#checking-declaration-files) with separate TypeScript consumers and compare the reprinted declarations. |
+| `node tools/corpus-declarations.mjs --values > tools/.cache/declarations.json` | [Check declaration files](bench/README.md#checking-declaration-files) with TypeScript consumers, compare the reprinted declarations and check exported values in both directions. |
+| `node tools/corpus-declarations.mjs --explicit --values` | Check the separate set of upstream files that request declaration emit explicitly. |
 | `node tools/npm-sources.mjs` | Check and emit [three published npm packages](bench/README.md#compiling-published-package-sources) with both compilers and check each set of declarations. |
+| `node tools/showcase.mjs --npm-sources` | Compare live check and emit times for all three packages with minimal libraries. |
 | `node tools/npm-project.mjs` | Compile [five npm packages together](bench/README.md#checking-a-project-with-five-packages) and check consumers of both sets of declarations. |
 | `node tools/credo-web.mjs` | Compile and run two real web modules with both compilers. Requires the adjacent `purescript-credo` checkout and its installed packages. |
 | `node tools/credo-project.mjs` | Compare the full adjacent project with its original config. Exit status 1 reports a difference. |
 | `node --experimental-vm-modules tools/credo-emit.mjs` | Parse and link the full project's emitted modules and compare imports and exported names. |
 | `node tools/credo-types.mjs` | Compare six intentional errors in a consumer of the installed Credo packages. |
 | `node tools/credo-project.mjs --bench 5` | Time five clean checks of the neighboring project per compiler. |
+| `node bench/imports.mjs --exports /path/to/old/typurs` | Measure [named import lookups](bench/README.md#export-lookups) with two native builds and TypeScript 7. |
+| `node bench/inheritance.mjs /path/to/old/typurs` | Check [inherited and merged fields](bench/README.md#inherited-and-merged-fields) at four widths with both native builds and TypeScript 7. |
+| `node bench/recursive.mjs /path/to/old/typurs` | Compare [recursive type checks](bench/README.md#recursive-type-comparisons) between native builds with identical diagnostics. |
 | `make showcase` | Run both demos, reference tests and live comparisons on TypeScript's enum modules and five synthetic workloads |
 | `make bench` | Run the reference checks, then time the default generated input |
 
@@ -235,6 +262,20 @@ and [measurements](bench/RESULTS.md).
   and secondary diagnostics can differ after several re-exports.
   [Generic re-exports](test/generics.mjs) preserve the defining module,
   dependent defaults and argument order through a renamed import.
+  [Generic aliases](test/inferred-options.mjs) can preserve literal options
+  passed to a function. Nested objects and `const` type parameters can
+  still lose precision through an alias.
+  [Contextual receivers](test/this-type.mjs) let `ThisType<T>` supply the
+  type of `this` in object methods, including methods behind a generic alias.
+  A [function assigned to a property](test/ambient-bindings.mjs) can
+  also inherit the receiver's type when its signature leaves `this` open.
+  Diagnostics can differ for an unknown receiver or an arrow that captures
+  the module's `this`.
+  [Constructor tests](test/constructor-signatures.mjs) check that a parameter
+  with a default value can be omitted by callers while its initialized
+  value determines the field type. [Return tests](test/return-declarations.mjs)
+  distinguish a bare return from an explicit `return undefined` in
+  inferred declarations.
   When a type and a value share a name, the [export table](src/Typurs/ExportNames.purs)
   records which declarations the module makes public. [Consumer tests](test/export-facets.mjs)
   check named and default imports from the source and from both compilers'
@@ -263,13 +304,32 @@ and [measurements](bench/RESULTS.md).
   also cover async functions, promises, optional chains, destructuring,
   spreads, labelled and variadic tuples, const assertions, abstract classes,
   index signatures, accessors and ECMAScript private names.
+  [Grammar tests](test/grammar-context.mjs) check error recovery for
+  missing arguments, misplaced modifiers and optional chains in assignment
+  patterns. They also cover legal uses of contextual keywords as names.
+  [Type assertions](test/assertion-comparability.mjs) can compare types
+  in either direction, including unions inside object properties.
+  A [matrix](test/assertion-matrix.mjs) checks each ordered pair against
+  TypeScript in `make compare`. Some constrained unions of literals
+  still reject valid assertions.
+  [Type identity tests](test/type-identity.mjs) check that combining
+  arrays or tuples preserves the distinction between `A & (B | C)`
+  and `(A & B) | C`, in either branch order.
   [Generic calls](test/differential/asserted-arguments.ts) preserve literal
   assertions in direct arguments, local constants and rest tuples. If
   several arguments supply the same type parameter, an ordinary literal
   can still widen the result to its primitive type.
+  [Callback tests](test/context-bindings.mjs) cover inference from a
+  parameter list into a rest tuple, call arity and destructured parameters.
+  Defaults in array patterns can still lose their contextual type.
   [Read and write tests](test/generics.mjs) compare inferred types through
   overloads, tuples and emitted declarations. [Assignment tests](test/differential/literal-writes.ts)
   distinguish copying a literal from assigning an arithmetic result.
+  [BigInt tests](test/bigint.mjs) cover narrowing, mixed arithmetic,
+  binary views and inferred declarations. [Radix tests](test/bigint-radix.mjs)
+  check that different spellings of a large integer have the same literal
+  type and that adjacent values remain distinct. Interpolating a bigint
+  into a string can still produce an overly specific declaration.
   [Structural tests](test/relation-probes.mjs) exercise conditional
   inference, receiver types, overloaded members and recursive aliases.
   [Escaped identifiers](test/unicode-identifiers.mjs) use decoded names
@@ -278,6 +338,9 @@ and [measurements](bench/RESULTS.md).
   keywords remains partial. For [misspelled value names](test/unicode-identifiers.mjs)
   the checker looks for nearby local names, then globals from the built-in
   library subset. It skips suggestions for names over 256 UTF-16 units.
+  [Name resolution tests](test/name-resolution.mjs) compare suggestions
+  for misspelled type names, instance members and indexed reads. A static
+  member accessed on an instance can prompt a correction to the class name.
   [Computed
   keys](test/differential/object-expression-keys.ts) in object literals
   include calls and arithmetic expressions. A [generic function](test/differential/literalInferenceObjectMembers.ts)
@@ -313,6 +376,14 @@ and [measurements](bench/RESULTS.md).
   the whole shape to check for a common property. Conflicting literal
   values on a required discriminant can reduce an intersection to
   `never`. Two optional properties can both be absent.
+  For [wide intersections](bench/README.md#discriminants-in-intersections),
+  the checker indexes the named properties of one side. Each lookup
+  keeps every overload. [Tests](test/intersection-fields.mjs) cover
+  both declaration orders, getters and unrelated private names.
+  [Intersection tests](test/intersection-flow.mjs) check that reading a
+  property shared by multiple branches keeps the possibility of
+  `undefined` when one declaration is optional and another requires
+  `undefined`. A shared tag can still leave several branches in scope.
   [Receiver tests](test/differential/intersection-receiver.ts) cover
   inherited methods, optional properties and the fallback for computed
   keys and intersections with primitive types.
@@ -352,6 +423,10 @@ and [measurements](bench/RESULTS.md).
   lists. [Signature tests](test/union-signatures.mjs) cover inherited
   calls, constructors, rest parameters, `void` and abstract classes. Some
   combinations of generic and overloaded signatures remain unsupported.
+  [Structural comparisons](test/structural-signatures.mjs) use common
+  properties to infer generic return types, including cases where type
+  parameters change order. Deep comparisons have a limit of 100 levels.
+  Some expanding generic types reach a separate limit earlier.
   [Contextual return types](test/contextual-results.mjs) can guide
   inference inside an async callback, including when it returns
   another function. An arrow that always throws can infer `never` while
@@ -362,6 +437,27 @@ and [measurements](bench/RESULTS.md).
   functions and higher-order generic calls still infer overly broad types.
   [Contextual inference](test/differential/contextual-call-inference.ts)
   uses the expected result to fill type arguments left open by the inputs.
+  [Inference tests](test/inference-evidence.mjs) cover literal returns,
+  nested tuple keys and callbacks that share a type parameter. A bad
+  property in a union argument can still produce TS2322 on the property
+  where TypeScript reports TS2345 on the argument.
+  [Argument tests](test/argument-inference.mjs) distinguish spreads
+  inside a single array literal from separate arguments to a variadic
+  call. A default value on a generic parameter can still lack a
+  secondary diagnostic.
+  [Spread tests](test/flow-patterns.mjs) cover forwarding a generic
+  tuple, copying a readonly array and returning object literals with
+  different sets of properties.
+  For a [variadic tuple](test/variadic-tuples.mjs) such as
+  `[string, ...T, () => void]`, the checker uses the last argument to
+  type the callback and infers `T` from the intervening arguments.
+  A spread of unknown length cannot guarantee a required final argument.
+  A [nested generic call](test/contextual-factories.mjs) can infer a
+  result from a nullable context or an earlier argument. A later
+  argument can arrive too late to guide inference through `keyof T`.
+  [Callback factories](test/contextual-maps.mjs) can infer inputs from
+  an expected call signature. A type parameter declared by the returned
+  function can shadow one declared by the factory.
   [`NoInfer<T>`](test/differential/no-infer.ts) checks an argument against
   the chosen type without letting that argument determine it. A local
   [type alias](test/differential/no-infer-shadow.ts) can shadow the intrinsic.
@@ -387,11 +483,20 @@ and [measurements](bench/RESULTS.md).
   that information. Arbitrary computed keys remain partially supported.
   [Comma expressions](test/comma-flow.mjs) apply assignments in order,
   including when a loop initializes several variables in its header.
+  [Conditional assignments](test/diagnostic-recovery.mjs) use the
+  guard on each branch before merging the results. Nested short circuits
+  can still produce a spurious use-before-assignment error.
+  For [simple loops](test/web-context.mjs), the checker can narrow a
+  union using its initial value and assignments in the body. It checks
+  that the inferred type also holds at the start of the next iteration.
+  Nested assignments and explicit iteration steps still limit this analysis.
   [Member and statement tests](test/member-grammar.mjs) cover missing
   separators, invalid index signatures, indexing with `any` and strict
   mode errors in `with` statements. Under `--noCheck` the parser still
   validates the syntax of a property initializer in an interface.
-  Error recovery can stop at the first malformed object in a declaration.
+  The [object parser](test/object-recovery.mjs) recovers after stray
+  commas and unbracketed template keys. Other malformed keys can still
+  stop the parser at the first error.
   [Destructured bindings](test/destructured-globals.mjs) retain the
   relationship between a discriminant and its payload across scripts.
   This covers direct `const` bindings and unmodified parameters, including
@@ -404,8 +509,34 @@ and [measurements](bench/RESULTS.md).
   statement or inside a callback.
 - [Class construction](test/class-construction.mjs) covers parameter
   properties, overloads, class expressions and static initialization blocks.
+  The ESNext emitter preserves [auto-accessors](test/auto-accessors.mjs).
+  Running that output requires a JavaScript engine with `accessor` support.
+  The same tests check distinct read and write types on symbol keys.
+  [Inheritance and constraint tests](test/constraint-heritage.mjs) cover
+  protected members across aliases, diamond inheritance, missing fields
+  in generic arguments and constructor assignment patterns.
+  The checker tracks [computed field initialization](test/computed-initialization.mjs)
+  through symbol aliases and distinguishes shadowed keys.
+  [Computed key tests](test/computed-key-expressions.mjs) check that
+  method and destructuring keys run once in source order. Some class
+  fields with dynamic names still miss index signature errors.
+  For [protected members](test/protected-receivers.mjs), typurs checks
+  both the enclosing class and the type of the receiver. A protected
+  override can restrict which subclasses may access the member.
+  For [class](test/decorators.mjs) and [member decorators](test/member-decorator-context.mjs),
+  typurs checks the target, context and replacement type. For example,
+  a field decorator receives `undefined` and can return an initializer.
+  The context distinguishes static members, instance members and private
+  identifiers. Decorators can take type arguments immediately before
+  a generator method. [JavaScript emission](test/member-decorator-emit.mjs)
+  requires an explicit `--target esnext` and a runtime that supports the
+  preserved syntax. Declaration files omit decorators. Parameter decorators
+  and the legacy `experimentalDecorators` mode remain unsupported.
   Each derived constructor exposes its own instance through `prototype`.
   The checker uses that type when narrowing with `instanceof`.
+  [`new.target`](test/new-target.mjs) refers to the enclosing function
+  or class constructor. Nested arrows capture that binding. Runtime
+  tests exercise both direct calls and construction with a subclass.
   [Generic mixins](test/mixins.mjs) retain inherited constructor parameters
   and instance members when a factory returns a class. A consumer can
   extend the result through its emitted declaration. Nested factories
@@ -413,8 +544,13 @@ and [measurements](bench/RESULTS.md).
   Tagged templates pass a `TemplateStringsArray`
   to the tag and preserve the native JavaScript template site.
   The scanner reports legacy octal literals and forbidden escapes inside
-  strings and untagged templates. Recovery from malformed syntax can
-  still change which diagnostics appear in the rest of the project.
+  strings and untagged templates. [Syntax tests](test/parser-diagnostics.mjs)
+  cover merge markers, missing operands, invalid characters and bare
+  `super` expressions. The emitter converts U+0085 between tokens to a
+  space while preserving the character inside literals and comments.
+  [Syntax recovery](test/type-recovery.mjs)
+  handles invalid member access after a literal type. A later syntax
+  error can still be suppressed after the parser recovers.
 - [Iteration](src/Typurs/Check/Iteration.purs) includes existing variables
   and destructuring in loop headers. The checker tracks [element types](src/Typurs/Check/Evolving.purs)
   of local arrays initialized with `[]` across writes and branches.
@@ -433,9 +569,41 @@ and [measurements](bench/RESULTS.md).
   [Generic call tests](test/mapped-constraints.mjs) cover recursive
   constraints, tuple arguments and the `Parameters` and
   `ConstructorParameters` utilities.
+  [Conditional type tests](test/conditional-bounds.mjs) check recursive
+  tuple patterns, calls through a narrowed key and functions chosen
+  by a discriminant.
+  [Recursive paths](test/recursive-template-paths.mjs) split a string at
+  a literal separator supplied by a type parameter. A [client](test/recursive-declaration-client.mjs)
+  checks valid and invalid paths against declarations from both compilers.
+  [Generic signature tests](test/contextual-signature-bounds.mjs) distinguish
+  call and construct signatures in conditional branches.
+  [Object tests](test/conditional-structures.mjs) cover excess properties
+  when the target intersects a conditional type.
+  When a conditional type [infers a property from an intersection](test/conditional-infer-intersections.mjs),
+  the checker combines overlapping declarations before capturing the type.
+  [Constraint tests](test/conditional-constraints.mjs) check how a
+  distributive conditional narrows a type parameter when other
+  parameters depend on it. The [union tests](test/distributive-constraints.mjs)
+  include conditionals whose branches match different members of the
+  target union and cases where only one member fits.
+  [Reverse mapped types](test/reverse-context.mjs)
+  let a tuple element supply the input type for a callback in the same
+  argument, even through a chain of aliases.
+  [Recursive tuple tests](test/mapped-recursive-context.mjs) check that
+  nested callbacks retain their inferred return types. When an argument
+  refines a generic object, [intersection inference](test/intersection-inference.mjs)
+  uses the combined property types.
   [Indexed access tests](test/projected-constraints.mjs) check which
   filtered keys still belong to the original object. An optional
   mapping can add `undefined` to the keys and invalidate a lookup.
+  [Generic indexing](test/indexed-constraints.mjs) follows the constraints
+  of an object and its key. Inference through intersected key sets can
+  recover tuples from simple nested array literals. More complex mappings
+  can still produce extra property errors.
+  [Assignment tests](test/constraint-inference.mjs) map constrained
+  tuples, arrays and dictionaries with different `readonly` and optional
+  modifiers. Conditional mappings of dictionary keys can still cause
+  false rejections.
   Recursive mappings and remapped arrays can still produce extra errors.
   [Reverse inference](test/reverse-mapped.mjs) can recover a tuple
   from mapped arguments and use each position to type a callback.
@@ -444,11 +612,24 @@ and [measurements](bench/RESULTS.md).
   [Function components](test/components.mjs) can acquire properties
   through assignments to a named arrow function. Simple higher-order
   calls can preserve a returned callback's generic parameters.
-  Variadic callbacks and assignments in other scopes remain limited.
+  The [contextual signature tests](test/contextual-action-signatures.mjs)
+  cover generic callbacks whose input depends on the expected result.
+  A [variadic callback](test/variadic-callbacks.mjs) can pass its type
+  parameters and constraints through a function factory into a declaration
+  file. [Captured variables](test/generic-capture.mjs) keep their outer
+  types when a callback reuses the same type parameter name. Some local
+  aliases can still lose their type when a function returns a closure.
+  [Receiver tests](test/receiver-inference.mjs) check that reversing two
+  calls preserves the type of `this` for each one. The pinned TypeScript
+  build can reuse the first receiver when it infers a generic property
+  through nested functions. Explicit signatures agree in both orders.
   [Indexed generic references](test/differential/infer-indexed-generic.ts)
   can retain arguments absent from the interface's public members.
-  The checker also handles
-  literal template types, unique symbols, predicates, assertion functions,
+  [Template literal tests](test/template-key-relations.mjs) cover key
+  remapping, constrained captures, adjacent Unicode characters and
+  indexing with a narrower string pattern. Inference between two
+  symbolic patterns can still lose the type of a placeholder.
+  The checker also handles unique symbols, predicates, assertion functions,
   `const` type parameters and basic variance annotations. Inference for
   recursive and overloaded signatures is incomplete. Large template products
   remain symbolic beyond 4,096 combinations. The checker reports TS2590
@@ -458,6 +639,9 @@ and [measurements](bench/RESULTS.md).
   projections](test/differential/tuple-mapped-cycles.ts) through mapped
   types report the cycle at each affected container. Indexed object
   properties and nested aliases can still omit related errors.
+  [Equality and ordering tests](test/comparison-overlap.mjs) cover
+  objects with generic methods and intersections of constrained types.
+  Intersections involving `void` can still produce different diagnostics.
   [Large union comparisons](src/Typurs/Check/Complexity.purs) cover a
   finite set of literal intersections. Their complexity estimates do
   not model TypeScript's entire relation cache.
@@ -484,12 +668,17 @@ and [measurements](bench/RESULTS.md).
   files and binds their exported signatures, literal values and classes
   without validating every type. In [independent declaration scopes](test/declaration-scopes.mjs),
   the binder keeps imports that can collide with declarations and child
-  namespaces. The linker still sees every import when it qualifies exported
-  types. Multiple export names and `typeof` queries can share the same
-  qualified local declaration. Signatures that need no names rewritten
+  namespaces. For simple signatures in a standalone module, the linker
+  can limit [namespace imports](test/namespace-demand.mjs) to the type
+  members named in annotations. It keeps the full namespace for
+  re-exports, `typeof` queries and imports with at least as many
+  references as exported types. Multiple export names and queries
+  can share the same qualified local declaration. Signatures that need no names rewritten
   can share their original representation. [Accessor tests](test/qualified-imports.mjs)
   check that a setter resolves private names in its declaring module
   even when the consumer declares a type with the same name.
+  [Re-export tests](test/qualified-types.mjs) check that conditional
+  types preserve the identity of the selected declaration in diagnostics.
   The [binder](test/binder-context.mjs) can collect independent annotated
   declarations directly. It still checks for conflicts with module imports
   and preserves both the instance and constructor types of classes.
@@ -508,14 +697,21 @@ and [measurements](bench/RESULTS.md).
   [Merged declarations](test/differential/enum-merge.ts) can use constants
   from earlier blocks of the same enum. Folded string concatenations have a
   limit of 1,048,576 UTF-16 code units. [Block-scoped enums](test/enum.mjs)
-  get a fresh object on every loop iteration. The checker still rejects
-  some valid merged declarations. The [emitter](src/Typurs/ConstEnumEmit.purs)
+  get a fresh object on every loop iteration. [Enum identity tests](test/enum-identity.mjs)
+  cover shadowed bindings, namespace members and ambient enums whose
+  numeric values are unknown. [Computed members](test/enum-merging.mjs)
+  can read parameters or call functions when the enum is initialized.
+  Numeric members get reverse mappings. Merged enums with computed
+  initializers still have gaps, especially in declaration files.
+  The [emitter](src/Typurs/ConstEnumEmit.purs)
   substitutes static reads of local and imported `const enum` members,
   including through named, default and namespace imports. Declaration files
   retain the constants. Some inferred declaration types involving aliases
   still fail. When emitting with `--noCheck`, typurs resolves ordinary
   enum values used by initializers across named imports and re-exports.
-  Other runtime reads still access the emitted object.
+  Other runtime reads still access the emitted object. A nonconstant
+  initializer in a `const enum` normally triggers TS2474. Skipping that
+  check can leave a reference to the erased enum in JavaScript.
 - The emitter retains modern JavaScript syntax, erases type spans, prunes
   type-only imports and emits enum initializers. [Import tests](test/import-elision.mjs)
   check that a type import can share its name with a local value. Without
@@ -536,6 +732,13 @@ and [measurements](bench/RESULTS.md).
   enum scaffolding maps to the beginning of the declaration.
   [Declaration tests](test/declarations.mjs) check computed properties,
   inferred index signatures and a key imported through a default export.
+  [Export tests](test/declaration-exports.mjs) check statement order and
+  the empty export that keeps private helpers out of the public API.
+  A mutable copy of `const n = 1` can take a new value, while a copy of
+  `const n = 1 as const` retains the literal type. The [checker](src/Typurs/Check/LiteralOrigin.purs)
+  tracks this distinction across modules. [Import tests](test/literal-imports.mjs)
+  run both readers against source files and both sets of declarations.
+  They cover grouped declarations, renamed exports and namespace imports.
   The [name resolver](src/Typurs/DeclarationNames.purs) looks for an
   import alias or a public path to the type, including through re-exports.
   The emitter can copy a [private mapped type](test/mapped-declarations.mjs)
@@ -560,15 +763,20 @@ and [measurements](bench/RESULTS.md).
   `Array.every` and formatted parts from `Intl.DateTimeFormat` and
   `Intl.NumberFormat`. The [Intl model](src/Typurs/Check/Intl.purs)
   covers a subset of options and return types.
+  [Collection tests](test/standard-collections.mjs) exercise `Map` and
+  `Set` constructors, weak keys and `matchAll` iterators. The checker
+  infers map keys and values separately. Error locations can still
+  differ for incompatible entries in arrays marked `as const`.
   [Library tests](test/differential/regexp-library.ts)
   cover the RegExp constructor, match indices, URI conversions and
   `PropertyKey`. The [web tests](test/differential/web-buffers.ts)
   cover text encoding and decoding, `Crypto.getRandomValues` and
   `Crypto.randomUUID`. The [negative cases](test/differential/web-buffers-errors.ts)
-  distinguish shared buffers from ordinary buffers. The DOM model is
-  partial and leaves out `SubtleCrypto`. Node globals, Node built-in modules,
+  distinguish shared buffers from ordinary buffers. [DOM tests](test/web-context.mjs)
+  cover selected element queries and event callbacks. The DOM model
+  is partial and leaves out `SubtleCrypto`. Node globals, Node built-in modules,
   BigInt typed arrays and regular expression checks are incomplete. Other
-  gaps include project references, incremental builds, JSX, decorators,
+  gaps include project references, incremental builds, JSX,
   CommonJS emission and older JavaScript targets.
   Some valid programs are rejected and some invalid programs pass.
   Keep checking production code with TypeScript.
@@ -581,7 +789,9 @@ and source edits. [Compiler](src/Typurs/Compiler.purs) resolves module
 dependencies, supplies imported bindings to the [checker](src/Typurs/Checker.purs)
 and collects outputs before writing files. [Emit](src/Typurs/Emit.purs)
 and [Declarations](src/Typurs/Declarations.purs) handle JavaScript and
-public type signatures. Native Rust FFI handles source storage, filesystem
+public type signatures. [Modules](src/Typurs/Modules.purs) resolves local
+names in exported types using an immutable [index](src/Typurs/NameIndex.purs).
+Native Rust FFI handles index storage, source storage, filesystem
 access, process operations, worker threads and the per-worker
 [resolution cache](bench/README.md#checking-type-resolution).
 The Go compiler is a test dependency.

@@ -50,6 +50,8 @@ project opts path = do
     , noEmit = opts.noEmit || cfg.noEmit
     , noEmitOnError = opts.noEmitOnError || cfg.noEmitOnError
     , noCheck = opts.noCheck || cfg.noCheck
+    , target = if opts.target == "" then cfg.target else opts.target
+    , experimentalDecorators = if opts.decoratorsSpecified then opts.experimentalDecorators else cfg.experimentalDecorators
     , allowUmdGlobalAccess = if opts.umdSpecified then opts.allowUmdGlobalAccess else cfg.allowUmdGlobalAccess
     , noUncheckedIndexedAccess = if opts.checkedIndexSpecified then opts.noUncheckedIndexedAccess else cfg.noUncheckedIndexedAccess
     , sourceMap = if opts.sourceMapSpecified then opts.sourceMap else cfg.sourceMap
@@ -65,13 +67,17 @@ failUsage message = do
 run :: Array { file :: String, errors :: Array String } -> Options -> Effect Unit
 run configIssues opts = do
   let incompatible = moduleErrors opts
-  unless (A.null incompatible) do
+  if not (A.null incompatible) then do
     for_ configIssues \d -> for_ d.errors IO.stderr
     for_ incompatible (IO.stderr <<< ("error " <> _))
     IO.exitStatus (if opts.noEmitOnError then 1 else 2)
-  when (opts.emitDeclarationOnly && not opts.declaration) do
+  else if opts.emitDeclarationOnly && not opts.declaration then do
     IO.stderr "error TS5069: Option 'emitDeclarationOnly' cannot be specified without specifying option 'declaration' or option 'composite'."
     IO.exitStatus 2
+  else compileAndEmit configIssues opts
+
+compileAndEmit :: Array { file :: String, errors :: Array String } -> Options -> Effect Unit
+compileAndEmit configIssues opts = do
   results <- compile opts
   if A.null configIssues then for_ results \r -> for_ r.output.errors IO.stderr
   else do
@@ -101,7 +107,10 @@ run configIssues opts = do
       failUsage "TS5056: Cannot write file because it would be overwritten by multiple input files."
     else do
       writeFailed <- foldM writeResult false outputs
-      when (errors || writeFailed) (IO.exitStatus 2)
+      -- A failed declaration emit skips that output even when the
+      -- JavaScript file has already been written.
+      let skipped = opts.declaration && any (\r -> r.output.declarationError /= "") emitted
+      when (errors || writeFailed) (IO.exitStatus (if skipped then 1 else 2))
   where
   plan cwd root file result =
     let mts = CU.takeRight 4 file == ".mts"

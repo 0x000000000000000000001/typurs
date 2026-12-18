@@ -1,8 +1,8 @@
 module Typurs.Check.Types
-  ( module Model, minimumArguments, resolve, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, includesSymbol, propertyField, isKeyOf ) where
+  ( module Model, minimumArguments, resolve, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, includesSymbol, propertyField, isKeyOf ) where
 
 import Prelude
-import Typurs.Parallel (reuseResolution)
+import Typurs.Memo (ComparisonInput(..), reuseComparison, reuseExpansion, reuseResolution)
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
@@ -11,6 +11,7 @@ import Typurs.Check.Async as Async
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Standard as Standard
 import Typurs.Check.TypedArrays as TypedArrays
+import Typurs.Check.Web as Web
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Library as Library
 import Typurs.Check.Template as Template
@@ -19,23 +20,8 @@ import Typurs.Check.TypeModel as Model
 import Typurs.Check.TypeModel
 import Typurs.Syntax (Type(..), Field, FieldKind(..), Param)
 
--- Void accepts omission at the end of a parameter list. This includes
--- an alias or union containing void but not undefined alone. Signature
--- assignability still uses the syntactic required count.
 minimumArguments :: Definitions -> Array Param -> Int
-minimumArguments defs ps = trim (required ps)
-  where
-  hasVoid depth t
-    | depth >= 64 = false
-    | otherwise = case t of
-        TVoid -> true
-        TUnion xs -> A.any (hasVoid (depth + 1)) xs
-        TNamed _ name _ | Just (AliasBody _ _ _ _ _) <- Map.lookup name defs ->
-          hasVoid (depth + 1) (resolve defs t)
-        _ -> false
-  trim n = case A.index ps (n - 1) of
-    Just p | hasVoid 0 p.ty -> trim (n - 1)
-    _ -> n
+minimumArguments = minimumArgumentsWith resolve
 
 propertyField :: Definitions -> String -> Array Field -> Maybe Field
 propertyField defs name fields = case fieldNamed name fields of
@@ -51,6 +37,10 @@ isKeyOf defs owner key = case apparent defs key of
 -- Once the key is resolved, lookups only need its type and writability.
 resolveField :: (Type -> Type) -> Field -> Field
 resolveField expand f = case f.kind of
+  AccessorKey a | TQuery _ _ _ <- a.key ->
+    case computed (AccessorKey (a { key = TInfer })) false a.key of
+      current@{ kind: ComputedKey _ key } -> current { kind = AccessorKey (a { key = key }) }
+      current -> current
   ComputedMethod q -> computed MethodKey false q
   ComputedKey ro q -> computed (if ro then ReadonlyKey else NamedKey) ro q
   _ -> f
@@ -61,7 +51,7 @@ resolveField expand f = case f.kind of
                               TNumber -> true
                               _ -> false }
     in case expand q of
-      TEnumMember _ _ raw base -> prop raw base
+      TEnumMember _ _ { literal: Just raw } base -> prop raw base
       TLiteral raw TString -> prop raw TString
       TLiteral raw TNumber -> prop raw TNumber
       key@(TUnique _ _) -> f { kind = ComputedKey ro key }
@@ -96,8 +86,12 @@ projectionOwner _ _ other = other
 -- ordinary symbolic intersection is still available to the relation.
 objectProduct :: Definitions -> Array Type -> Maybe Type
 objectProduct defs parts =
-  if A.length parts <= 64 && A.any choice parts then map (TUnion <<< map TIntersection) (cross 0 parts) else Nothing
+  if A.length parts <= 64 && A.any choice parts then map combine (cross 0 parts) else Nothing
   where
+  combine rows = case A.filter (Structural.viableProduct defs) rows of
+    [] -> TNever
+    [only] -> TIntersection only
+    many -> TUnion (map TIntersection many)
   choice (TUnion _) = true
   choice (TNamed _ name []) | Just (AliasBody [] (TUnion _) _ _ _) <- Map.lookup name defs = true
   choice _ = false
@@ -144,6 +138,9 @@ resolve defs ty = case ty of
   TIndexed _ _ _ -> reuseResolution defs ty resolveRoot
   TConditional _ _ _ _ _ -> reuseResolution defs ty resolveRoot
   TMapped _ -> reuseResolution defs ty resolveRoot
+  TIntersection _ -> reuseResolution defs ty resolveRoot
+  TQuery _ _ _ -> reuseResolution defs ty resolveRoot
+  TInstantiation _ _ -> reuseResolution defs ty resolveRoot
   _ -> resolveRoot defs ty
 
 resolveRoot :: Definitions -> Type -> Type
@@ -167,7 +164,28 @@ inferencePattern :: Definitions -> Type -> Type
 inferencePattern = resolveAt true 0 []
 
 resolveAt :: Boolean -> Int -> Array String -> Definitions -> Type -> Type
-resolveAt matching initial active defs input = resolveUsing identity matching initial active defs input
+resolveAt matching initial active defs input = resolveUsing Expand matching initial active defs input
+
+-- Only the result of a conditional may keep a reference for display.
+-- Evaluate the test and gather evidence exactly as for a type check,
+-- including defaults on indexed generic arguments. Otherwise an infer
+-- binder can escape its scope into a diagnostic.
+data Selection = Expand | SelectMember String | PreserveReference
+
+diagnosticType :: Definitions -> Type -> Type
+diagnosticType defs ty = case ty of
+  TNamed _ name _ | Just (AliasBody _ (TConditional _ _ _ _ _) _ _ _) <- lookupType defs name -> selected ty
+  TConditional _ _ _ _ _ -> selected ty
+  _ -> ty
+  where
+  selected t = case resolveUsing PreserveReference false 0 [] defs t of
+    named@(TNamed _ name _) | Map.member name defs -> named
+    value@(TLiteral _ _) -> value
+    TString -> TString
+    TBoolean -> TBoolean
+    TNumber -> TNumber
+    TBigInt -> TBigInt
+    _ -> ty
 
 -- In a single-property comparison of an intersection, a base without
 -- that name can still make the intersection impossible. Keep literal
@@ -180,6 +198,7 @@ memberShape name = case _ of
   t -> narrow t
   where
   full f = f.name == name || case f.kind of
+    AccessorKey a -> not (inferred a.key)
     ComputedKey _ _ -> true
     ComputedMethod _ -> true
     _ -> false
@@ -195,6 +214,7 @@ memberShape name = case _ of
     TUnion _ -> true
     TString -> true
     TNumber -> true
+    TBigInt -> true
     TBoolean -> true
     TSymbol -> true
     _ -> false
@@ -207,21 +227,101 @@ memberShape name = case _ of
     | otherwise = t
   narrow t = t
 
+-- Compare the original syntax, including declaration locations, before
+-- expanding a fresh application of the same conditional pattern. Keep
+-- symbols, queries, complex arguments and deeply nested types distinct.
+sameComparison :: ComparisonInput -> ComparisonInput -> Boolean
+sameComparison (ComparisonInput m d path a) (ComparisonInput n e other b) =
+  d == e && m == n && path == other && exact 0 a b
+  where
+  exact depth _ _ | depth >= 16 = false
+  exact depth left right = case left, right of
+    TNamed i x xs, TNamed j y ys -> i == j && x == y && A.length xs == A.length ys &&
+      A.all identity (A.zipWith (\p q -> p.at == q.at && exact (depth + 1) p.ty q.ty) xs ys)
+    TLiteral x p, TLiteral y q -> x == y && exact (depth + 1) p q
+    TArray p, TArray q -> exact (depth + 1) p q
+    TReadonlyArray p, TReadonlyArray q -> exact (depth + 1) p q
+    TTuple p xs, TTuple q ys -> p.readonly == q.readonly && A.length xs == A.length ys &&
+      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
+    TSlot _ a1 o1 r1 p, TSlot _ a2 o2 r2 q ->
+      a1 == a2 && o1 == o2 && r1 == r2 && exact (depth + 1) p q
+    TUnion xs, TUnion ys -> A.length xs == A.length ys &&
+      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
+    TIntersection xs, TIntersection ys -> A.length xs == A.length ys &&
+      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
+    TKeyOf p, TKeyOf q -> exact (depth + 1) p q
+    TIndexed _ a1 b1, TIndexed _ a2 b2 -> exact (depth + 1) a1 a2 && exact (depth + 1) b1 b2
+    TString, TString -> true
+    TNumber, TNumber -> true
+    TBigInt, TBigInt -> true
+    TBoolean, TBoolean -> true
+    TNull, TNull -> true
+    TUndefined, TUndefined -> true
+    TAny, TAny -> true
+    TUnknown, TUnknown -> true
+    TNever, TNever -> true
+    TVoid, TVoid -> true
+    TSymbol, TSymbol -> true
+    TNonPrimitive, TNonPrimitive -> true
+    _, _ -> false
+
+expandApplication :: Definitions -> ComparisonInput -> Type
+expandApplication defs (ComparisonInput matching depth path target) =
+  resolveAt matching depth path defs target
+
+-- A cache miss recomputes the target from its key. Neither the expanded
+-- object nor a closure over the current substitution escapes the check.
+compareApplication :: Definitions -> Type -> ComparisonInput -> Boolean
+compareApplication defs subject (ComparisonInput matching depth path target) =
+  let resolveInner d t = case t of
+        TNamed _ name _ -> reuseExpansion d name (ComparisonInput false depth path t) sameComparison expandApplication
+        _ -> resolveAt false depth path d t
+      project key = resolveUsing (SelectMember key) false depth path
+      expanded = case target of
+        TNamed _ name _ -> reuseExpansion defs name (ComparisonInput matching depth path target) sameComparison expandApplication
+        _ -> resolveAt matching depth path defs target
+  in Structural.assignableUsing (Just project) resolveInner defs subject expanded
+
+compareTarget :: Definitions -> Type -> ComparisonInput -> Boolean
+compareTarget defs subject (ComparisonInput _ depth path target) =
+  let resolveInner d t = case t of
+        TNamed _ name _ -> reuseExpansion d name (ComparisonInput false depth path t) sameComparison expandApplication
+        _ -> resolveAt false depth path d t
+      project key = resolveUsing (SelectMember key) false depth path
+  in Structural.assignableUsing (Just project) resolveInner defs subject target
+
 -- Propagate the selection through transparent aliases and non-null
 -- intersections after the cycle check. Nested operations on arguments,
 -- mapped types and conditions still need their complete inputs.
-resolveUsing :: (Type -> Type) -> Boolean -> Int -> Array String -> Definitions -> Type -> Type
+resolveUsing :: Selection -> Boolean -> Int -> Array String -> Definitions -> Type -> Type
 resolveUsing select matching initial active defs input = step select initial Map.empty active input
   where
   -- Keep the recursive call fully applied so purust can compile the
   -- mutually recursive workers without a cycle retaining the symbol table.
-  conditional depth path original ty =
-    let resolve = resolveAt false (depth + 1) path
-        project key = resolveUsing (memberShape key) false (depth + 1) path
-    in Conditional.reduce defs (go (depth + 1) Map.empty path)
-         (resolveAt true (depth + 1) path defs)
-         (Structural.assignableUsing (Just project) resolve defs)
-         (Structural.distributedSubject project resolve defs) original ty
+  conditional selection depth path original ty =
+    let resolveInner d t = case t of
+          TNamed _ name _ -> reuseExpansion d name (ComparisonInput false (depth + 1) path t) sameComparison expandApplication
+          _ -> resolveAt false (depth + 1) path d t
+        project key = resolveUsing (SelectMember key) false (depth + 1) path
+        compatible subject target = case target of
+          TNamed _ _ _ ->
+            reuseComparison defs subject (ComparisonInput false (depth + 1) path target) sameComparison compareTarget
+          _ -> Structural.assignableUsing (Just project) resolveInner defs subject target
+        objects subject target expanded = case target of
+          TNamed _ _ _ ->
+            reuseComparison defs subject (ComparisonInput matching (depth + 1) path target) sameComparison compareApplication
+          _ -> Structural.assignableUsing (Just project) resolveInner defs subject expanded
+        expand t = case t of
+          TNamed _ name _ -> reuseExpansion defs name (ComparisonInput matching (depth + 1) path t) sameComparison expandApplication
+          _ -> go (depth + 1) Map.empty path t
+        match t = case t of
+          TNamed _ name _ -> reuseExpansion defs name (ComparisonInput true (depth + 1) path t) sameComparison expandApplication
+          _ -> resolveAt true (depth + 1) path defs t
+        prepare = Structural.distributedSubject project resolveInner defs
+        finish = case selection of
+          PreserveReference -> identity
+          _ -> expand
+    in Conditional.reduce defs { expand, match, finish, compatible, objects, prepare } original ty
   -- A distributive binder is local to the alias. An argument supplied
   -- for a different parameter can refer to an outer type parameter
   -- with the same spelling. Rename the local binder before substituting
@@ -237,9 +337,35 @@ resolveUsing select matching initial active defs input = step select initial Map
     where
     clashes (AliasArgument (TNamed _ key []) _ _) = key == name
     clashes _ = false
+  -- A progress tuple can pass through a helper's argument before
+  -- reaching the next recursive instantiation.
+  variadic (TNamed _ _ args) = A.any (variadic <<< _.ty) args
   variadic (TTuple _ slots) = A.any restSlot slots
   variadic _ = false
+  -- Nested distributions can produce a new call to the same helper
+  -- through a union member. A formula containing only parameters and
+  -- primitives cannot call itself. Any reference to another declaration
+  -- or a projection must still pass the ordinary cycle guard.
+  closedFormula params = closed
+    where
+    closed = case _ of
+      TNamed _ n [] -> A.any (\p -> p.name == n) params
+      TConditional _ test bound yes no -> closed test && closed bound && closed yes && closed no
+      TTemplate _ slots -> A.all (closed <<< _.ty) slots
+      TUnion parts -> A.all closed parts
+      TIntersection parts -> A.all closed parts
+      TLiteral _ _ -> true
+      TString -> true
+      TNumber -> true
+      TBoolean -> true
+      TBigInt -> true
+      TNever -> true
+      TUnknown -> true
+      TNull -> true
+      TUndefined -> true
+      _ -> false
   computed f = case f.kind of
+    AccessorKey a -> not (inferred a.key)
     ComputedKey _ _ -> true
     ComputedMethod _ -> true
     _ -> false
@@ -250,7 +376,7 @@ resolveUsing select matching initial active defs input = step select initial Map
     TNamed _ _ _ -> Nothing
     TConditional _ _ _ _ _ -> Nothing
     obj -> case go (depth + 1) env path key of
-      TNamed _ _ _ -> Nothing
+      k@(TNamed _ _ _) -> Mapped.parameterRead defs (go (depth + 1) Map.empty path) obj k
       k ->
         let access = go (depth + 1) Map.empty path
             source = case obj of
@@ -260,6 +386,9 @@ resolveUsing select matching initial active defs input = step select initial Map
         in case project access source k of
           Just result | usesReceiver result -> Just (receiverType (materialize env owner) result)
           Just result -> Just result
+          -- A key such as `prefix-${K}` still depends on the caller.
+          -- Its constraint validates the read without replacing the key.
+          Nothing | TTemplate _ _ <- k, Conditional.pending defs k -> Nothing
           Nothing | TTuple _ _ <- source, Just _ <- tupleIndexName k -> Just TUndefined
           Nothing -> Just TAny
   -- Use the argument's original scope and path. Expanding a projected
@@ -276,33 +405,52 @@ resolveUsing select matching initial active defs input = step select initial Map
         in { original, tested: go (depth + 1) Map.empty path item }
       Nothing -> { original: raw, tested: materialize env ty }
     _ -> { original: raw, tested: go depth env path ty }
-  go depth env path ty = step identity depth env path ty
+  -- Key remapping commonly restricts a key to its string part. Once
+  -- instantiated, reduce that intersection before interpolating or
+  -- applying an intrinsic. Unresolved and branded operands stay symbolic.
+  stringOperand depth env path ty = case go depth env path ty of
+    TUnion ts -> union ts
+    TIntersection [x, y] | depth < 64 ->
+      let operand = stringOperand (depth + 1) Map.empty path
+      in intersectTypes [operand x, operand y]
+    value -> value
+  go depth env path ty = step Expand depth env path ty
+  selectBody (SelectMember key) = memberShape key
+  selectBody _ = identity
   step shape depth env path ty = case ty of
     TNonNullUnknown -> TObject []
     TNamed _ name args
       | Just (AliasArgument t parent outer) <- Map.lookup name env -> go depth parent outer t
-      | name == "NoInfer", [t] <- args, Library.isLibrary ty || not (Map.member name defs) ->
-          if matching then materialize env ty else go depth env path t.ty
-      | Library.isLibrary ty && Standard.typeArity name > 0 -> Standard.application name (map (materialize env <<< _.ty) args)
-      | Library.isLibrary ty && TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
-      | Library.isLibrary ty && Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
-      | Library.isLibrary ty && Async.recognized name -> materialize env ty
-      | name == "ImportMeta" && Library.isLibrary ty
-      , Just (AliasBody _ extension _ _ _) <- Map.lookup "@global#ImportMeta" defs ->
-          go (depth + 1) env path (TIntersection [Library.definition name, extension])
-      -- Ambient.install preserves the built-in object as the first
-      -- part of each augmented global interface, even under local shadowing.
-      | Library.isLibrary ty && A.null args
-      , Just (AliasBody [] combined@(TIntersection _) _ _ true) <- Map.lookup ("#global#" <> name) defs
-      , TObject _ <- Library.definition name ->
-          go (depth + 1) env path combined
-      | Library.isLibrary ty -> Library.definition name
+      | Library.isLibrary ty ->
+          case name, args of
+            -- The library marker contributes no structural members. Its
+            -- argument is read separately when checking an object literal.
+            "ThisType", [_] -> TObject []
+            "NoInfer", [t] -> if matching then materialize env ty else go depth env path t.ty
+            "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
+            _, _
+              | Standard.typeArity name > 0 -> Standard.application name (map (materialize env <<< _.ty) args)
+              | Web.generic name -> Web.application name (map (materialize env <<< _.ty) args)
+              | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
+              | Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
+              | Async.recognized name -> materialize env ty
+              | name == "ImportMeta"
+              , Just (AliasBody _ extension _ _ _) <- Map.lookup "@global#ImportMeta" defs ->
+                  go (depth + 1) env path (TIntersection [Library.definition name, extension])
+              -- Ambient.install preserves the built-in object as the first
+              -- part of each augmented global interface, even under local shadowing.
+              | A.null args
+              , Just (AliasBody [] combined@(TIntersection _) _ _ true) <- Map.lookup ("#global#" <> name) defs
+              , TObject _ <- Library.definition name ->
+                  go (depth + 1) env path combined
+              | otherwise -> Library.definition name
       | A.elem name path ->
-          -- Only resume a recursive conditional after reducing its
-          -- variadic arguments. A compact tuple lets the next length
-          -- test run without substituting a growing expression tree.
           case Map.lookup name defs of
             Just (AliasBody names body@(TConditional _ test _ _ _) _ _ _)
+              | depth < 64, A.length args == A.length names, closedFormula names body ->
+                step shape depth (bindAliasArguments env path names args) path body
+              -- For a recursive conditional, a compact tuple lets the next
+              -- length test run without substituting a growing expression.
               | depth < 64, A.any (variadic <<< _.ty) args ->
                 let normalize a = if variadic a.ty then a { ty = go (depth + 1) env path a.ty } else a
                     reduced = map normalize args
@@ -327,8 +475,10 @@ resolveUsing select matching initial active defs input = step select initial Map
             case body of
               TUnion _ | circularUnder defs names name body -> TAny
               TIntersection _ | circularUnder defs names name body -> TAny
-              _ -> step shape depth (bindAliasArguments env path names args) (A.cons name path) (shape body)
+              _ -> step shape depth (bindAliasArguments env path names args) (A.cons name path) (selectBody shape body)
           Nothing -> case name, args of
+            "ThisType", [_] -> TObject []
+            "NoInfer", [t] -> if matching then materialize env ty else go depth env path t.ty
             _, _ | Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
             "Array", [t] -> TArray (materialize env t.ty)
             "ReadonlyArray", [t] -> TReadonlyArray (materialize env t.ty)
@@ -339,13 +489,13 @@ resolveUsing select matching initial active defs input = step select initial Map
             _, [t, excluded] | name == "Exclude" || name == "Extract" ->
               let v = TNamed (-1) "@element" []
                   takeYes = name == "Extract"
-              in conditional depth path Nothing (TConditional "@element" (materialize env t.ty) (materialize env excluded.ty)
+              in conditional Expand depth path Nothing (TConditional "@element" (materialize env t.ty) (materialize env excluded.ty)
                 (if takeYes then v else TNever) (if takeYes then TNever else v))
             "NonNullable", [t] ->
-              conditional depth path Nothing (TConditional "@element" (materialize env t.ty) (TUnion [TNull, TUndefined])
+              conditional Expand depth path Nothing (TConditional "@element" (materialize env t.ty) (TUnion [TNull, TUndefined])
                 TNever (TNamed (-1) "@element" []))
             _, [t] | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
-              Template.intrinsic union name (go (depth + 1) env path t.ty)
+              Template.intrinsic union name (stringOperand (depth + 1) env path t.ty)
             "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
             "Record", [k, t] -> recordType (go (depth + 1) Map.empty path) (materialize env k.ty) (materialize env t.ty)
             _, [fn] | A.elem name ["ReturnType", "InstanceType", "Parameters", "ConstructorParameters"] ->
@@ -372,13 +522,25 @@ resolveUsing select matching initial active defs input = step select initial Map
                 other -> other
             _, [t, k] | name == "Pick" || name == "Omit" ->
               let owner = projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) env path t.ty)
-              in selectFields (go (depth + 1) Map.empty path) (name == "Pick") owner (materialize env k.ty)
+                  -- An object rest binding retains its Omit<T, K>
+                  -- declaration, while reads see the remaining members
+                  -- guaranteed by T's current constraint.
+                  visible = case owner of
+                    TNamed _ n [] | name == "Omit", depth < 64
+                      , Just (Parameter constraint) <- Map.lookup n defs, not (inferred constraint) ->
+                        go (depth + 1) Map.empty path constraint
+                    _ -> owner
+              in selectFields (go (depth + 1) Map.empty path) (name == "Pick") visible (materialize env k.ty)
             _, _ | Standard.typeArity name > 0 -> Standard.application name (map (materialize env <<< _.ty) args)
+            _, _ | Web.generic name -> Web.application name (map (materialize env <<< _.ty) args)
             _, _ | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
             _, _ | Library.owner name -> Library.definition name
             _, _ -> fromMaybe TAny (qualified defs name)
+    -- During inference the placeholders are the evidence sites.
+    -- Resolving an unbound name here would erase it before matching.
+    TTemplate _ _ | matching -> materialize env ty
     TTemplate head ps | depth < 64 ->
-      Template.reduce (go (depth + 1) env path) head ps
+      Template.reduce (stringOperand (depth + 1) env path) head ps
     TObject fs | depth < 64 && A.any computed fs ->
       let field f = resolveField (go (depth + 1) Map.empty path) (mapField (materialize env) f)
       in TObject (map field fs)
@@ -433,8 +595,8 @@ resolveUsing select matching initial active defs input = step select initial Map
           -- A nested application such as Strip<Strip<S>> belongs to
           -- the argument's original alias path, not the outer body.
           let found = evidence (depth + 1) env path raw probe
-          in conditional depth path (Just found.original) (TConditional binder found.tested pat yes no)
-      | otherwise -> conditional depth path Nothing (materialize env ty)
+          in conditional shape depth path (Just found.original) (TConditional binder found.tested pat yes no)
+      | otherwise -> conditional shape depth path Nothing (materialize env ty)
     TInstantiation _ _ | depth >= 64 -> TAny
     TInstantiation target args ->
       let value = go (depth + 1) env path target
@@ -498,10 +660,4 @@ includesSymbol defs = go []
 -- Read operations may use a type parameter's constraint. Assignment into
 -- that same parameter still requires the exact type selected by the caller.
 apparent :: Definitions -> Type -> Type
-apparent defs = go []
-  where
-  go path t = case resolve defs t of
-    ref@(TNamed _ name _) -> case Map.lookup name defs of
-      Just (Parameter bound) | not (inferred bound) && not (A.elem name path) -> go (A.cons name path) bound
-      _ -> ref
-    ty -> ty
+apparent = Structural.apparentWith resolve

@@ -8,6 +8,7 @@ import Data.List as List
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Tuple (Tuple(..))
 import Data.Number as Number
+import Data.Set as Set
 import Data.Map as Map
 import Data.String (Pattern(..), joinWith)
 import Data.String.CodeUnits as CU
@@ -15,20 +16,46 @@ import Typurs.Parser.EnumConstant (EnumValue(..), initializer, literal)
 import Typurs.Parser.EnumConstant (decimal, parseNumber) as Numbers
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-  ( Cursor(..), EnumEntry, Parsed, addExport, done, eat, eof, expect, failed, history, index, issueAt
-  , kind, name, next, peek, problem, replaceSpan, token, unsupported
+  ( Cursor(..), EnumEntry, Parsed, Span, addExport, done, eat, eof, expect, failed, history, index, issueAt
+  , kind, name, next, peek, problem, syntaxError, token, unsupported
   )
 import Typurs.Scanner as S
+import Typurs.References (namespaceSites)
 import Typurs.Literal as Literal
-import Typurs.Syntax (FieldKind(..), Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (Param, FieldKind(..), Expr(..), Stmt(..), Type(..))
+
+type Runtime = { first :: Int, last :: Int, expr :: Expr }
 
 type Member =
-  { at :: Int, key :: String, quoted :: String, literal :: String, numeric :: Boolean }
+  { at :: Int, key :: String, quoted :: String, value :: EnumValue, numeric :: Boolean, runtime :: Maybe Runtime }
+
+-- Only bindings established in this very statement list are safe at
+-- parse time. An outer name can be shadowed by a later local declaration.
+-- A type annotation can widen a const, making its initializer computed.
+localValue :: Array Param -> List Stmt -> String -> String -> Maybe EnumValue
+localValue params previous owner key
+  | owner == key || A.elem key ["Infinity", "NaN", "undefined", "arguments"] = Nothing
+  | otherwise = find previous
+  where
+  find Nil
+    | A.any (\p -> p.name == key && p.name /= "this") params = Just (Dynamic key)
+    | otherwise = Nothing
+  find (Cons (Var _ storage name ty value) _) | name == key =
+    case storage, ty, value of
+      "const", TInfer, Literal _ raw TNumber -> map Numeric (Numbers.parseNumber raw)
+      "const", TInfer, Literal _ raw TString -> Just (Text (Literal.unquote raw))
+      "const", TInfer, Unary _ "-" (Literal _ raw TNumber) -> map (Numeric <<< negate) (Numbers.parseNumber raw)
+      "const", TNumber, _ -> Just (Dynamic key)
+      "const", TString, _ -> Just (Dynamic key)
+      "let", _, _ -> Just (Dynamic key)
+      "var", _, _ -> Just (Dynamic key)
+      _, _, _ -> Nothing
+  find (Cons _ rest) = find rest
 
 -- An enum binds both a type alias and an initialized, read-only value. The
 -- replacement edit owns the actual JavaScript initializer and reverse mapping.
-enumDecl :: Int -> Boolean -> Cursor -> Cursor -> Parsed (Array Stmt)
-enumDecl scope runtime start id =
+enumDecl :: (Cursor -> Parsed Expr) -> Array Param -> List Stmt -> Int -> Boolean -> Cursor -> Cursor -> Parsed (Array Stmt)
+enumDecl parse params previous scope runtime start id =
   let owner = token id
       at = index id
       exported = token start == "export"
@@ -61,7 +88,7 @@ enumDecl scope runtime start id =
         Cursor s _ _ _ _, Cons old rest | (S.lexeme s (old - 2) == "const") /= constant ->
           incompatible at (if List.null rest then incompatible old visible else visible)
         _, _ -> visible
-      parsed = members scope constant owner compatible (Just 0.0) prior.values Nil
+      parsed = members parse (localValue params previous owner) scope constant (not (runtime || constant)) owner compatible (Just 0.0) prior.values Nil
       remember (Cursor s i d keep info) =
         let group = local
               { values = if published then local.values else parsed.node.values
@@ -72,23 +99,43 @@ enumDecl scope runtime start id =
             groups = if published then Map.insert publicKey (prior { values = parsed.node.values, implicit = prior.implicit || implicit }) locals else locals
         in Cursor s i d keep (info { enumGroups = groups, hasConstEnums = info.hasConstEnums || constant })
       after = remember parsed.rest
-      field m =
-        let ty = TEnumMember ((history start).namespacePath <> owner) m.key m.literal (if m.numeric then TNumber else TString)
-        in { at: m.at, numeric: false, kind: ReadonlyKey, name: m.key, ty, optional: false }
+      memberType key v =
+        let known = case v of
+              Dynamic _ -> Nothing
+              _ -> Just (literal v)
+            base = case v of
+              Text _ -> TString
+              _ -> TNumber
+        in TEnumMember (h.namespacePath <> owner) key { constant, exported, literal: known } base
+      field m = { at: m.at, numeric: false, kind: ReadonlyKey, name: m.key
+                , ty: memberType m.key m.value, optional: false }
       fields = map field parsed.node.items
       alias = Alias at owner [] { at, ty: TUnion (map _.ty fields) } false
       storage = if constant then "const-enum" else if runtime then "enum" else "ambient-enum"
       value = Var at storage owner (TObject fields) (Missing at)
-      -- The namespace emitter supplies one binding for all runtime
-      -- declarations of the same name. Each initializer stays in place.
+      -- Member names are in scope throughout an initializer, including in
+      -- calls. Use the normal lexical reference walker so that nested
+      -- parameters and object keys never become enum member accesses.
+      expressions = A.mapMaybe _.runtime parsed.node.items
+      check e = Expression (if runtime then Unary e.first "enum-initializer" e.expr else e.expr)
+      checks = map check expressions
+      sites = if A.null checks then Nil else namespaceSites (Map.keys parsed.node.values) checks
+      bindMember name = do
+        entry <- Map.lookup name parsed.node.values
+        pure (Var entry.at "ambient" name (memberType name entry.value) (Missing entry.at))
+      scoped = if List.null sites then checks else
+        [Block (A.mapMaybe bindMember (Set.toUnfoldable (Set.fromFoldable (map _.name sites))) <> checks)]
       edited = case after of
-        Cursor s i d true info | runtime ->
+        Cursor s i d true info | runtime && not (failed after) ->
           let site = { scope, name: owner, first: index start, last: i - 1 }
-              cursor = Cursor s i d true (info { enums = Cons site info.enums })
-          in replaceSpan start cursor (emitEnum published owner parsed.node.items)
+              qualify ref =
+                let prefix = if ref.shorthand then ref.name <> ": " else ""
+                in { lo: S.start s ref.at, hi: S.end s ref.at, text: prefix <> owner <> "." <> ref.name }
+              spans = emitEnum s site.first site.last published owner parsed.node.items
+          in Cursor s i d true (info { enums = Cons site info.enums, edits = spans <> map qualify sites <> info.edits })
         _ -> after
   in if failed parsed.rest then recoverReference start owner parsed.rest
-     else done [alias, value] (if exported then addExport owner edited else edited)
+     else done ([alias, value] <> scoped) (if exported then addExport owner edited else edited)
 
 -- An unresolved constant might be a valid reference outside the enum.
 -- Keep its location in the original lexical scope for the checker, then
@@ -98,14 +145,16 @@ recoverReference (Cursor s _ depth keep h) owner failure =
   let issue = (history failure).problem
       start = Cursor s issue.at depth keep h
       key = token start
-      close c
-        | eof c || token c == "{" = done [] failure
+      close nested c
+        | eof c = done [] failure
+        | token c == "{" = close (nested + 1) (next c)
+        | token c == "}" && nested > 0 = close (nested - 1) (next c)
         | token c == "}" = done [Expression (Identifier issue.at key)]
             (issueAt issue.at issue.code issue.message (next c))
-        | otherwise = close (next c)
+        | otherwise = close nested (next c)
   in if issue.code == 90001 && kind start == "identifier" && key /= owner &&
            not (Names.keyword key || CU.contains (Pattern "\\") key || A.elem (peek start) ["(", ".", "["])
-     then close (next start)
+     then close 0 (next start)
      else done [] failure
 
 -- The emitted binding is a JavaScript identifier in strict mode. A keyword
@@ -125,19 +174,57 @@ type Members = { items :: Array Member, values :: Map.Map String EnumEntry }
 invalidMembers :: Cursor -> Parsed Members
 invalidMembers = done { items: [], values: Map.empty }
 
-members :: Int -> Boolean -> String -> Cursor -> Maybe Number -> Map.Map String EnumEntry -> List Member -> Parsed Members
-members scope constant owner c auto names acc
+members :: (Cursor -> Parsed Expr) -> (String -> Maybe EnumValue) -> Int -> Boolean -> Boolean -> String -> Cursor -> Maybe Number -> Map.Map String EnumEntry -> List Member -> Parsed Members
+members parse binding scope constant ambient owner c auto names acc
   | failed c = invalidMembers c
   | token c == "}" = done { items: A.fromFoldable (List.reverse acc), values: names } (next c)
   | eof c = invalidMembers (expect "}" c)
-  | kind c == "number" = invalidMembers (problem 2452 "An enum member cannot have a numeric name." c)
-  | kind c /= "identifier" && kind c /= "string" = invalidMembers (problem 1132 "Enum member expected." c)
+  | token c == "[" =
+      let key = parse (next c)
+          afterKey = expect "]" key.rest
+          hasInit = token afterKey == "="
+          afterInit = if hasInit then (parse (next afterKey)).rest else afterKey
+          diagnosed = issueAt (index c) 1164 "Computed property names are not allowed in enums." afterInit
+      in if failed diagnosed then invalidMembers diagnosed
+         else if token diagnosed /= "," && token diagnosed /= "}" then invalidMembers (expect "}" diagnosed)
+         else members parse binding scope constant ambient owner (eat "," diagnosed) auto names acc
+  | kind c /= "identifier" && kind c /= "string" && kind c /= "number" = invalidMembers (problem 1132 "Enum member expected." c)
   | otherwise =
       let raw = token c
           quoted = kind c == "string"
           key = if quoted then Literal.unquote raw else raw
-          parsed = initializer { scope, owner, current: key, values: names } auto c
+          folded = initializer ambient { binding, scope, owner, current: key, values: names } auto c
+          code = (history folded.rest).problem.code
+          incomplete = if failed folded.rest then A.elem code [90001, 1005, 1109, 18033]
+                       else not (A.elem (token folded.rest) [",", "}"])
+          dynamic = case folded.node of
+            Dynamic _ -> true
+            _ -> false
+          runtime = if peek c == "=" && (incomplete || dynamic) then
+              let start = next (next c)
+                  result = parse start
+                  extended = code == 0 && index result.rest > index folded.rest
+              in if not (failed result.rest) && (dynamic || computed result.node || extended || code == 18033) then
+                   Just { first: index start, last: index result.rest - 1, expr: result.node, rest: result.rest }
+                 else Nothing
+            else Nothing
+          parsed = case runtime of
+            Just expr ->
+              -- A provisional property read may fold after imported enum
+              -- bindings are linked. The first pass still parses the file.
+              let resumed = case expr.rest of
+                    Cursor s i d keep h | scope == 0 && code == 90001
+                      , A.elem (S.lexeme s ((history folded.rest).problem.at + 1)) [".", "["] ->
+                        Cursor s i d keep (h { retryEnums = true })
+                    other -> other
+              in done (Dynamic "") resumed
+            Nothing | code == 1061 -> done (Dynamic "void 0") (issueAt (index c) 1061 "Enum member must have initializer." (next c))
+            Nothing -> folded
           after = case parsed.node of
+            Dynamic _ | constant && peek c == "=" ->
+              issueAt (index c + 2) 2474 "const enum member initializers must be constant expressions." parsed.rest
+            Dynamic _ | ambient && peek c == "=" ->
+              issueAt (index c + 2) 1066 "In ambient enum declarations member initializer must be constant expression." parsed.rest
             _ | constant && failed parsed.rest, token (next c) == "="
               , (history parsed.rest).problem.code == 18033 || ((history parsed.rest).problem.code == 90001 && invocation parsed.rest) ->
                 problem 2474 "const enum member initializers must be constant expressions." (next (next c))
@@ -148,8 +235,11 @@ members scope constant owner c auto names acc
             _ -> parsed.rest
           spelling = Literal.synthesized key
           more numeric =
-            Cons { at: index c, key, quoted: spelling, literal: literal parsed.node, numeric } acc
-          rest = eat "," after
+            let expression e = { first: e.first, last: e.last, expr: e.expr }
+            in Cons { at: index c, key, quoted: spelling, value: parsed.node, numeric, runtime: map expression runtime } acc
+          rest = if kind c == "number" || quoted && numericName key then
+                   issueAt (index c) 2452 "An enum member cannot have a numeric name." (eat "," after)
+                 else eat "," after
           duplicate pos = issueAt pos 2300 ("Duplicate identifier '" <> key <> "'.")
           previous = Map.lookup key names
           diagnosed = case previous of
@@ -161,16 +251,42 @@ members scope constant owner c auto names acc
           seen = Map.insert key entry names
       in if not quoted && CU.take 1 key == "#" then
            invalidMembers (problem 18024 "An enum member cannot be named with a private identifier." c)
-         else if quoted && numericName key then invalidMembers (problem 2452 "An enum member cannot have a numeric name." c)
          else if failed after then invalidMembers after
          else if eof after then invalidMembers (expect "}" after)
          else if token after /= "," && token after /= "}" then
-           if token (next c) == "=" then invalidMembers (unsupported "computed enum initializers" after)
-           else invalidMembers (problem 1357 "An enum member name must be followed by a ',', '=', or '}'." after)
+           -- Resume a malformed comma-separated list at the next member.
+           -- An initializer can instead end in an unsupported operator.
+           let starts = A.elem (kind after) ["identifier", "string", "number"]
+               report = syntaxError 1357 "An enum member name must be followed by a ',', '=', or '}'." after
+               resume = if starts then report else next report
+           in if peek c == "=" && not (A.elem (token after) [";", ":"] || starts && not (A.elem (token after) ["as", "satisfies", "in", "instanceof"]))
+              then invalidMembers (unsupported "computed enum initializers" after)
+              else members parse binding scope constant ambient owner resume auto names acc
          else case parsed.node of
-           Text _ -> members scope constant owner diagnosed Nothing seen (more false)
-           Numeric n -> members scope constant owner diagnosed (Just (n + 1.0)) seen (more true)
+           Text _ -> members parse binding scope constant ambient owner diagnosed Nothing seen (more false)
+           Dynamic _ -> members parse binding scope constant ambient owner diagnosed Nothing seen (more true)
+           Numeric n -> members parse binding scope constant ambient owner diagnosed (Just (n + 1.0)) seen (more true)
 
+
+-- A bare identifier may still fold to a constant after linking. Keep
+-- that recovery separate from expressions requiring runtime evaluation.
+computed :: Expr -> Boolean
+computed = case _ of
+  Literal _ _ TBigInt -> true
+  Call _ _ _ _ -> true
+  Member _ _ _ -> true
+  Index _ _ _ -> true
+  New _ _ _ _ -> true
+  ObjectLit _ _ -> true
+  ArrayLit _ _ -> true
+  Optional x -> computed x
+  Chain _ _ x -> computed x
+  Cast _ x _ -> computed x
+  Satisfies _ x _ -> computed x
+  Unary _ _ x -> computed x
+  Binary _ _ _ a b -> computed a || computed b
+  Conditional _ _ _ _ -> true
+  _ -> false
 
 -- A failed reference may denote an imported enum. Only a call is
 -- unambiguously nonconstant before linking the enclosing file.
@@ -187,15 +303,24 @@ numericName key = case Number.fromString key of
 
 -- Numeric members receive both mappings, including last-writer-wins for
 -- repeated values. Strings receive only the forward mapping.
-emitEnum :: Boolean -> String -> Array Member -> String
-emitEnum published owner items =
-  let assign m =
-        let forward = owner <> "[" <> m.quoted <> "] = " <> m.literal
-        in if m.numeric then "    " <> owner <> "[" <> forward <> "] = " <> m.quoted <> ";"
-           else "    " <> forward <> ";"
-      -- The namespace emitter supplies the argument once it has chosen
-      -- a collision-free name for the enclosing namespace parameter.
+-- Split the replacement around each runtime expression. Its original
+-- source is retained exactly once, with type erasures, namespace edits
+-- and const-enum substitutions still applied at their own positions.
+emitEnum :: S.Stream -> Int -> Int -> Boolean -> String -> Array Member -> List Span
+emitEnum s start end published owner items =
+  let add state m =
+        let forward = owner <> "[" <> m.quoted <> "] = "
+            prefix = if m.numeric then owner <> "[" <> forward else forward
+            suffix = if m.numeric then "] = " <> m.quoted <> ";" else ";"
+            head = Cons ("\n    " <> prefix) state.parts
+        in case m.runtime of
+          Nothing -> state { parts = Cons (literal m.value <> suffix) head }
+          Just expr ->
+            let span = { lo: state.lo, hi: S.start s expr.first, text: render head }
+            in { lo: S.end s expr.last, parts: Cons suffix Nil, spans: Cons span state.spans }
+      render parts = joinWith "" (A.fromFoldable (List.reverse parts))
+      initial = { lo: S.start s start, parts: Cons ("(function (" <> owner <> ") {") Nil, spans: Nil }
+      final = foldl add initial items
       argument = if published then "" else owner <> " || (" <> owner <> " = {}));"
-  in "(function (" <> owner <> ") {\n"
-      <> joinWith "\n" (map assign items)
-      <> "\n})(" <> argument
+      close = { lo: final.lo, hi: S.end s end, text: render final.parts <> "\n})(" <> argument }
+  in Cons close final.spans

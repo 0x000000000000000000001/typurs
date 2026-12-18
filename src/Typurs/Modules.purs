@@ -1,29 +1,35 @@
-module Typurs.Modules (Surface, Edge, Origin, Publication, NamespaceTypes, namespaces, namespaceMarker, emptySurface, withLocals, expose, exposeAmbient, exposeScope, link, unresolved, BindingIndex, bindingIndex, lookupBindings) where
+module Typurs.Modules (Surface, Edge, Origin, Publication, NamespaceTypes, namespaces, namespaceMarker, emptySurface, withLocals, expose, exposeAmbient, exposeScope, exposeNested, link, linkWith, linkWithIndex, unresolved, BindingIndex, bindingIndex, lookupBindings) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.List (List)
+import Data.List as List
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.Map as Map
 import Data.Tuple (Tuple(..))
+import Data.Traversable (traverse)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Implicit as Implicit
 import Typurs.ExportNames as Exposed
 import Typurs.Check.Qualified as Qualified
 import Typurs.Checker (Binding)
 import Typurs.ExportSuggestion as Suggestion
-import Typurs.Check.Types (isCall, isConstruct, isClassKey, fieldNamed, inferences, project, isNamed, isPublic, mapBound, mapField, queryKey)
+import Typurs.Check.Relation (fieldsOf)
+import Typurs.Check.Types as Types
+import Typurs.Check.Types (Definitions, optional, receiverType, isCall, isConstruct, isClassKey, fieldNamed, isNamed, isPublic, queryKey)
+import Typurs.Modules.Qualification as Qualification
+import Typurs.NameIndex as Names
 import Typurs.NamespaceMembers as Members
 import Typurs.Parser.Cursor (Dependency, Namespace(..), Specifier)
 import Typurs.Scanner as S
-import Typurs.Syntax (FieldKind(..), Stmt(..), Type(..), Diagnostic)
+import Typurs.Syntax (LiteralOrigin(..), Field, FieldKind(..), Stmt(..), Type(..), Diagnostic)
 
 -- Exports and named imports may request many names from the same table.
 -- Keep every match in declaration order, including both sides of classes.
--- Short clauses use a direct scan so one import from a large library does
--- not need an index of all its declarations.
+-- Transient scopes use the number of requested names. For a published
+-- module the compiler uses its export count and shares the index.
 data BindingIndex = Direct (Array Binding) | Indexed (Array Binding)
 
 bindingIndex :: Int -> Array Binding -> BindingIndex
@@ -79,7 +85,7 @@ namespaceMarker :: String -> String -> Type -> Binding
 namespaceMarker = namespaceMarkerAt (-1)
 
 namespaceMarkerAt :: Int -> String -> String -> Type -> Binding
-namespaceMarkerAt at name label value = { name: "@namespace#" <> name, ty: Qualified.markerAt at label value, isInterface: false, typeOnly: true, params: [] }
+namespaceMarkerAt at name label value = { name: "@namespace#" <> name, ty: Qualified.markerAt at label value, origin: FixedLiteral, isInterface: false, typeOnly: true, params: [] }
 
 namespaces :: Surface -> Array Binding
 namespaces surface =
@@ -228,27 +234,35 @@ publishStars surface edges =
        in { surface: surface { public = public, origins = origins }, errors: invalidStars <> result.errors }
 
 expose :: Array Stmt -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-expose body globals = publishScope body true Nothing globals Set.empty []
+expose body globals = publishScope false body true Nothing globals Set.empty []
 
 -- Imports of a quoted ambient module come from link and already refer
 -- to their declaring file. Its enclosing declarations can be re-exported.
 exposeAmbient :: Maybe String -> Array Stmt -> Array Binding -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeAmbient target body globals = publishScope body true target globals Set.empty
+exposeAmbient target body globals = publishScope false body true target globals Set.empty
 
 -- An ambient namespace resolves aliases against the enclosing declarations.
 -- Only names declared in its own scope are captured and renamed here.
 exposeScope :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeScope = publishScope [] false Nothing []
+exposeScope = publishScope false [] false Nothing []
+
+-- Nested namespaces inside the same file already assign file-unique keys
+-- based on their token offset. Keep descendant private definitions under
+-- their existing keys until the enclosing module or global boundary.
+exposeNested :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+exposeNested = publishScope true [] false Nothing []
 
 -- At a module boundary every imported type has already been qualified
 -- in its declaring module. A second walk would capture unrelated names
 -- from the importer, for example a private alias shadowing Array.
 -- Lexical peers in namespaces still need their enclosing scope.
-publishScope :: Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-publishScope body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
+publishScope :: Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+publishScope keepPrivate body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
   let byType = A.partition (\b -> b.typeOnly && CU.charAt 0 b.name == Just '@' && CU.take 8 b.name == "@typeof#") imports
       importedAliases = A.filter namespaceType byType.no
       localAliases = A.filter namespaceType locals
+      isPrivate b = CU.charAt 0 b.name == Just '#'
+      namedLocalAliases = if keepPrivate then A.filter (not <<< isPrivate) localAliases else localAliases
       exportedNames = Exposed.index exports
       visible b = Exposed.allows exportedNames b.name (if b.typeOnly then Exposed.TypeName else Exposed.ValueName)
       prefix = "#" <> file <> "#"
@@ -276,7 +290,8 @@ publishScope body linked targetFile globals globalInterfaces enclosing queries f
           Tuple b.name (private target)
         Just target -> Tuple b.name target
         Nothing -> Tuple b.name (private b.name)
-      localNames = Map.fromFoldable (map alias importedAliases <> map own localAliases)
+      localNames = Names.fromPairs (map alias importedAliases <> map own namedLocalAliases)
+      hasPrivate = A.any isPrivate importedAliases || (not keepPrivate && A.any isPrivate localAliases)
       -- A public alias can refer to an unexported value. Capture its type
       -- in the originating module, including the value side of type imports.
       selected values = if Set.isEmpty queries then [] else
@@ -289,112 +304,7 @@ publishScope body linked targetFile globals globalInterfaces enclosing queries f
       localValues = selected locals
       typeValues = if Set.isEmpty queries then [] else map (\b -> b { name = CU.drop 8 b.name }) byType.yes
       queryNames = Set.fromFoldable (map _.name (globalValues <> importedValues <> localValues <> typeValues))
-      -- A closed signature or application can share its original shape.
-      -- Overestimate scope dependence under binders. Any name that can
-      -- move, or a construct with its own identity, takes the full path.
-      -- Limit speculative descent. If a deep reference must change,
-      -- testing its ancestors must not scan the remaining suffix at
-      -- every level of a nested application.
-      closed = stable 0
-      stable depth _ | depth >= 16 = false
-      stable depth t = case t of
-        TNamed _ n args -> n /= "NoInfer" && not (Map.member n localNames) &&
-          A.all (next <<< _.ty) args
-        TFunction names ps ret -> next ret && A.all (next <<< _.ty) ps &&
-          A.all (\p -> next p.constraint && next p.defaultType) names
-        TArray el -> next el
-        TReadonlyArray el -> next el
-        TKeyOf owner -> next owner
-        TIndexed _ owner key -> next owner && next key
-        TPredicate _ _ _ _ result -> next result
-        TUnion types -> A.all next types
-        TIntersection types -> A.all next types
-        TTuple _ types -> A.all next types
-        TSlot _ _ _ _ item -> next item
-        TLiteral _ _ -> true
-        TString -> true
-        TNumber -> true
-        TBoolean -> true
-        TSymbol -> true
-        TUndefined -> true
-        TNull -> true
-        TAny -> true
-        TUnknown -> true
-        TNever -> true
-        TVoid -> true
-        TInfer -> true
-        _ -> false
-        where
-        next = stable (depth + 1)
-      qualify bound t = case t of
-        TInstantiation v args -> TInstantiation (qualify bound v) (map (\a -> a { ty = qualify bound a.ty }) args)
-        TQuery at n path | at /= -2 && Set.member n queryNames -> TQuery at (private n) path
-        -- A member can outlive the local spelling of its enum. Carry its
-        -- declaration identity through nested objects and later re-exports.
-        TEnumMember owner key raw base
-          | linked, Just target <- Map.lookup owner localNames ->
-            TEnumMember target key raw base
-        TNamed at n args ->
-          let reuse = A.null args || A.all (closed <<< _.ty) args
-              updated = if reuse then args else map (\arg -> arg { ty = qualify bound arg.ty }) args
-          in case Map.lookup n localNames of
-            -- A library intrinsic keeps its origin across imports, even
-            -- when a consumer declares its own type of the same name.
-            _ | n == "NoInfer" && at == -2 -> TNamed at n updated
-            Just target | A.null bound || not (A.elem n bound) ->
-              -- References from an augmentation follow the merged interface.
-              TNamed at (if Set.member n globalInterfaces then "#global#" <> n else target) updated
-            Nothing | n == "NoInfer" && not (A.null args) && not (A.elem n bound) -> TNamed (-2) n updated
-            _ -> if reuse then t else TNamed at n updated
-        TArray el -> TArray (qualify bound el)
-        TReadonlyArray el -> TReadonlyArray (qualify bound el)
-        TUnique at "" -> TUnique at file
-        TTemplate h ps -> TTemplate h (map (\p -> p { ty = qualify bound p.ty }) ps)
-        TSlot at n o r ty -> TSlot at n o r (qualify bound ty)
-        TTuple ro ts -> TTuple ro (map (qualify bound) ts)
-        TConditional n check constraint yes no ->
-          let outer = if n == "" then bound else A.cons n bound
-              names = map _.name (inferences constraint)
-          in TConditional n (qualify bound check) (qualify outer constraint) (qualify (names <> outer) yes) (qualify outer no)
-        TInference at n constraint -> TInference at n (qualify bound constraint)
-        TMapped m ->
-          let inner = qualify (A.cons m.name bound)
-          in TMapped (m { keys = qualify bound m.keys, rename = inner m.rename, value = inner m.value })
-        TPredicate at n i assertion target -> TPredicate at n i assertion (qualify bound target)
-        TKeyOf base -> TKeyOf (qualify bound base)
-        TIndexed at base key -> TIndexed at (qualify bound base) (qualify bound key)
-        TUnion members -> TUnion (map (qualify bound) members)
-        TIntersection members -> TIntersection (map (qualify bound) members)
-        TObject fields ->
-          let owner n = fromMaybe n (Map.lookup n localNames)
-              access info = info { owner = owner info.owner, protectedOwners = map owner info.protectedOwners }
-              -- Fields share the same lexical scope. Capture its mapper
-              -- once for the whole object, including computed keys.
-              remap = mapField (qualify bound)
-              member f =
-                let part = remap f
-                -- Keep the qualified setter type when rewriting the
-                -- declaring class. Its name can be shadowed by a caller.
-                in case part.kind of
-                  ClassProperty n visibility info -> part { kind = ClassProperty (owner n) visibility info }
-                  ClassConstructor info -> part { kind = ClassConstructor (access info) }
-                  AbstractClass info pending -> part { kind = AbstractClass (access info) pending }
-                  _ -> part
-          in TObject (map member fields)
-        TFunction _ _ _ | closed t -> t
-        -- Without type parameters a signature introduces no new scope.
-        TFunction names ps ret | A.null names ->
-          let parameters = if A.null ps then ps else map (\p -> p { ty = qualify bound p.ty }) ps
-          in TFunction names parameters (qualify bound ret)
-        TFunction names ps ret ->
-          let inner = qualify (map _.name names <> bound)
-          in TFunction (map (mapBound inner) names) (map (\p -> p { ty = inner p.ty }) ps) (inner ret)
-        _ -> t
-      exported b
-        | A.null b.params = b { ty = qualify [] b.ty }
-        | otherwise =
-            let local = qualify (map _.name b.params)
-            in b { ty = local b.ty, params = map (mapBound local) b.params }
+      exported = Qualification.binding { file, prefix, linked, hasPrivate, localNames, queryNames, globalInterfaces }
       -- The public binding and its hidden definition share the qualified
       -- body. Preserve declaration order and both meanings of a class.
       -- Export lists may select a declaration repeatedly, also through
@@ -406,7 +316,7 @@ publishScope body linked targetFile globals globalInterfaces enclosing queries f
       captured = map qualifyLocal locals
       qualifyOuter b = if Set.member b.name sources then exported b else b
       imported = if linked then identity else exported
-      hidden capture b = (capture b) { name = private b.name }
+      hidden capture b = if keepPrivate && isPrivate b then capture b else (capture b) { name = private b.name }
       retained b = case directAlias b of
         Just _ -> Nothing
         Nothing -> Just (hidden (case targetFile of
@@ -433,7 +343,7 @@ publishScope body linked targetFile globals globalInterfaces enclosing queries f
         _ -> b
       publish capture b
         | linked && not b.typeOnly = withPrototype (capture b)
-        | b.typeOnly && sharedShape b, Just target <- Map.lookup b.name localNames =
+        | b.typeOnly && sharedShape b, Just target <- Names.lookup b.name localNames =
             let arg p = { at: -1, ty: TNamed (-1) p.name [] }
                 local = capture b
             in local { ty = TNamed (-1) target (map arg local.params) }
@@ -508,17 +418,91 @@ unresolved :: Specifier -> Array Binding
 unresolved spec
   | spec.local == "*" = []
   | otherwise =
-      let binding name typeOnly = { name, typeOnly, ty: TNamed (-1) "@unresolved" [], params: [], isInterface: false }
+      let binding name typeOnly = { name, typeOnly, ty: TNamed (-1) "@unresolved" [], params: [], origin: FixedLiteral, isInterface: false }
           value = if spec.typeOnly then binding (queryKey spec.local) true else binding spec.local false
       in [binding spec.local true, value]
 
+-- A named import can combine a value property of an export assignment
+-- with an interface declared in its namespace. The resulting symbol is
+-- distinct from the original interface. Its own declarations still read
+-- the original this parameter, while inherited members bind as usual.
+mergedInterface :: Definitions -> String -> Binding -> Array Binding
+mergedInterface defs key binding = case unit of
+  _ | binding.typeOnly && binding.isInterface
+    , body <- declared binding.ty
+    , own body ->
+      let private name = "#receiver#" <> key <> "#" <> name
+          parameter name = TNamed (-1) (private name) []
+          bind name bound = { name: private name, ty: bound, typeOnly: true, origin: FixedLiteral, isInterface: false, params: [] }
+          scope = Types.instantiate binding.params (map (parameter <<< _.name) binding.params)
+          capture p = bind p.name (Types.substitute scope p.constraint)
+          ty = Types.replaceParams (\n -> if n == "this" then Just (parameter n) else Nothing) body
+          self = bind "this" (Types.substitute scope ty)
+      in [binding { ty = ty }, self] <> map capture binding.params
+  _ -> [binding]
+  where
+  -- Preserve the boundary between the extends list and the interface's
+  -- own fields. Full structural resolution can flatten the two together.
+  declared (TNamed _ name args) | Just (Types.AliasBody ps body _ _ true) <- Map.lookup name defs =
+    Types.substitute (Types.instantiate ps (map _.ty args)) body
+  declared ty = ty
+  own (TObject fields) = A.any (Types.usesReceiver <<< _.ty) fields
+  own (TIntersection parts) = A.any own parts
+  own _ = false
+
+-- An export assignment exposes the properties of its declared value,
+-- including members inherited through aliases and bases. Keep the
+-- original value as receiver for polymorphic methods.
+assignmentShape :: Definitions -> Binding -> Maybe { value :: Binding, plain :: Boolean, fields :: Array Field }
+assignmentShape defs value
+  | value.typeOnly = Nothing
+  | otherwise = case fieldsOf defs value.ty of
+      Just fields -> Just (inspect value.ty fields)
+      Nothing | TUnion parts <- Types.resolve defs value.ty -> do
+        branches <- traverse (\ty -> map (inspect ty) (fieldsOf defs ty)) parts
+        { head, tail } <- A.uncons branches
+        pure { value, plain: A.all _.plain branches, fields: A.mapMaybe (shared tail) head.fields }
+      _ -> Nothing
+  where
+  exposed f = isNamed f && isPublic f
+  wraps f = isCall f || isConstruct f || isNamed f && f.name == "default"
+  inspect owner fields =
+    let bind f = f { ty = receiverType owner f.ty }
+    in { value, plain: not (A.any wraps fields), fields: map bind (A.filter exposed fields) }
+  -- Every branch must explicitly declare a named export. An inherited
+  -- Object method or an index signature does not create one.
+  shared rest first = do
+    others <- traverse (fieldNamed first.name <<< _.fields) rest
+    let fields = A.cons first others
+    pure (first { optional = A.any _.optional fields, ty = Types.union (map _.ty fields) })
+
 link :: S.Stream -> Boolean -> Maybe String -> Dependency -> Surface -> { bindings :: Array Binding, errors :: Array Diagnostic }
 link stream commonJs file dep surface =
-  let restricted name = case Map.lookup name surface.origins of
+  let linked = linkWith Map.empty stream commonJs file dep surface
+  in { bindings: linked.bindings, errors: linked.errors }
+
+linkWith :: Definitions -> S.Stream -> Boolean -> Maybe String -> Dependency -> Surface ->
+  { bindings :: Array Binding, errors :: Array Diagnostic, shared :: Definitions, added :: Array Binding }
+linkWith defs stream commonJs file dep surface =
+  linkWithIndex (const Nothing) (bindingIndex (A.length dep.names) surface.public) defs stream commonJs file dep surface
+
+-- Callers linking multiple clauses can share an index. Ambient overlays
+-- and transient views still use linkWith on their own current surface.
+linkWithIndex :: (String -> Maybe (List String)) -> BindingIndex -> Definitions -> S.Stream -> Boolean -> Maybe String -> Dependency -> Surface ->
+  { bindings :: Array Binding, errors :: Array Diagnostic, shared :: Definitions, added :: Array Binding }
+linkWithIndex requested index defs stream commonJs file dep surface =
+  let activeSpecs = A.filter (\spec -> spec.local /= "*") dep.names
+  in if A.null activeSpecs then { bindings: [], errors: [], shared: defs, added: [] }
+     else
+  let isAssigned = assigned surface
+      restricted name = case Map.lookup name surface.origins of
         Just item -> item.restricted
         Nothing -> false
-      hasDefault = A.any (\b -> b.name == "default") surface.public
-      synthetic = (commonJs || file == Nothing) && not hasDefault && not (A.any (\b -> b.name == "__esModule") surface.public)
+      has name = case index of
+        Direct items -> A.any (\b -> b.name == name) items
+        Indexed _ -> not (A.null (lookupBindings index name))
+      hasDefault = has "default"
+      synthetic = (commonJs || file == Nothing) && not hasDefault && not (has "__esModule")
       -- The namespace value retains each declaration's own mutability.
       -- The stricter rule for writes through import * is receiver-specific.
       field b =
@@ -527,76 +511,59 @@ link stream commonJs file dep surface =
               Nothing -> false
             name = if CU.take 1 b.name == "\x00" then CU.drop 1 b.name else b.name
         in { at: -1, numeric: false, kind: if frozen then ReadonlyKey else NamedKey, name, ty: b.ty, optional: false }
-      index = bindingIndex (A.length dep.names) surface.public
-      assignment = lookupBindings index "="
-      contents b = case b.ty of
-        TObject fields | not b.typeOnly -> A.filter (\f -> isNamed f && isPublic f) fields
-        _ -> []
-      -- Plain objects retain their declaration shape when consumed by
-      -- require-style namespace imports. A callable, constructor or a
-      -- module with an explicit default uses a namespace wrapper.
-      plain b = not b.typeOnly && case b.ty of
-        TObject fields -> not (A.any (\f -> isCall f || isConstruct f || isNamed f && f.name == "default") fields)
-        _ -> false
-      properties = A.concatMap contents assignment
-      members = map (\f -> { name: f.name, ty: f.ty, params: [], isInterface: false, typeOnly: false }) properties
-      -- A named import from a union-valued assignment must be
-      -- declared on every alternative. An inherited Object method or
-      -- an index signature does not create an exported name.
-      unionMember key b = case b.ty of
-        TUnion parts | not b.typeOnly ->
-          let declared (TObject fields) = case fieldNamed key fields of
-                Just f -> isPublic f
-                _ -> false
-              declared _ = false
-          in if A.all declared parts then map (\ty -> b { name = key, ty = ty })
-               (project identity b.ty (TLiteral (show key) TString))
-             else Nothing
-        _ -> Nothing
-      typesOf key = case Map.lookup key surface.origins of
-        Just item -> item.members
-        Nothing -> []
-      declaredTypes = assignmentDeclarations surface
-      assignmentTypes = typesOf "=" <> declaredTypes
+      assignment = if isAssigned then lookupBindings index "=" else []
       keyFor spec
         -- A type-only export assignment has no runtime namespace to
         -- wrap. Direct star imports retain the assigned type's identity.
-        | not dep.forward && spec.source == "*" && assigned surface
+        | not dep.forward && spec.source == "*" && isAssigned
         , not (A.null assignment) && A.all _.typeOnly assignment = "="
-        | dep.forward && spec.typeOnly && CU.take 7 spec.local == "import(" && spec.source == "*" && assigned surface = "="
+        | dep.forward && spec.typeOnly && CU.take 7 spec.local == "import(" && spec.source == "*" && isAssigned = "="
         | otherwise = importKey surface spec.source
+      needShapes = isAssigned && A.any (\spec -> keyFor spec /= "=") activeSpecs
+      shapes = if needShapes then A.mapMaybe (assignmentShape defs) assignment else []
+      properties = if A.null shapes then [] else A.concatMap _.fields shapes
+      members = if A.null properties then [] else map (\f -> { name: f.name, ty: optional f.optional f.ty, params: [], origin: FixedLiteral, isInterface: false, typeOnly: false }) properties
+      typesOf key = case Map.lookup key surface.origins of
+        Just item -> item.members
+        Nothing -> []
+      declaredTypes = if isAssigned then assignmentDeclarations surface else []
+      assignmentTypes = if isAssigned then typesOf "=" <> declaredTypes else []
       untyped spec = surface.shorthand && not (spec.source == "default" && hasDefault ||
-        assigned surface && (spec.source == "*" || keyFor spec == "="))
+        isAssigned && (spec.source == "*" || keyFor spec == "="))
       find spec
         -- A shorthand module supplies arbitrary runtime values, but
         -- an import type projection still requests a declared member.
         | surface.shorthand && spec.source /= "*" && CU.take 7 spec.local == "import(" = []
         | untyped spec =
-            [{ name: spec.source, ty: TAny, isInterface: false, typeOnly: false, params: [] }]
-        | assigned surface && keyFor spec == "=" = assignment
-        | assigned surface && spec.source == "*" =
+            [{ name: spec.source, ty: TAny, origin: FixedLiteral, isInterface: false, typeOnly: false, params: [] }]
+        | isAssigned && keyFor spec == "=" = assignment
+        | isAssigned && spec.source == "*" =
             let defaults = map (\b -> b { name = "default" }) (A.filter (not <<< _.typeOnly) assignment)
                 -- Synthetic CommonJS members are mutable copies. Accessing
                 -- the underlying object via default retains its readonly fields.
                 own = map (\f -> f { kind = NamedKey }) (A.filter (\f -> f.name /= "default") properties)
                 wrapped = CU.take 7 spec.local == "import(" || commonJs && file /= Nothing
-            in case A.find plain assignment of
-              Just value | not wrapped -> [value]
-              _ -> [{ name: "*", ty: TObject (map field defaults <> own), isInterface: false, typeOnly: false, params: [] }]
-        | assigned surface =
+            in case A.find _.plain shapes of
+              Just shape | not wrapped -> [shape.value]
+              _ -> [{ name: "*", ty: TObject (map field defaults <> own), origin: FixedLiteral, isInterface: false, typeOnly: false, params: [] }]
+        | isAssigned =
             -- An export assignment exposes its own members. Separate
             -- type declarations may coexist with that value, but an
             -- ordinary named value in a source module may not.
             let namedTypes = if A.null declaredTypes then typesOf "=" else declaredTypes
-                own = A.filter (\b -> b.name == spec.source) (namedTypes <> members) <>
-                      A.mapMaybe (unionMember spec.source) assignment
+                own = A.filter (\b -> b.name == spec.source) (namedTypes <> members)
                 other = lookupBindings index spec.source
             in if file == Nothing && A.any (not <<< _.typeOnly) other then other
                else if not (A.null own) then own
                else if file == Nothing || A.all _.typeOnly other then other else []
         | keyFor spec == "*" || synthetic && spec.source == "default" =
-            let exportedFields = map field (A.filter (\b -> not b.typeOnly && not (restricted b.name)) surface.public)
-            in [{ name: spec.source, ty: TObject exportedFields, isInterface: false, typeOnly: false, params: [] }]
+            let values = A.filter (\b -> not b.typeOnly && not (restricted b.name)) surface.public
+                capture table b = case b.origin of
+                  FixedLiteral -> table
+                  _ -> Map.insert b.name b.origin table
+                members = foldl capture Map.empty values
+                info = if Map.isEmpty members then FixedLiteral else NamespaceLiterals members
+            in [{ name: spec.source, ty: TObject (map field values), origin: info, isInterface: false, typeOnly: false, params: [] }]
         | otherwise = lookupBindings index spec.source
       resolve spec = case find spec of
         [] ->
@@ -613,13 +580,13 @@ link stream commonJs file dep surface =
               error
                 | CU.take 7 spec.local == "import(" =
                     { at: spec.at, site: -1, code: 2694, message: "Namespace '\"" <> dep.path <> "\"' has no exported member '" <> spec.source <> "'." }
-                | not spec.defaultImport && not (assigned surface)
+                | not spec.defaultImport && not isAssigned
                 , Just similar <- Suggestion.suggest spec.source (map _.name surface.public) =
                     { at: spec.at, site: -1, code: 2724, message: "'\"" <> dep.path <> "\"' has no exported member named '" <>
                         spec.source <> "'. Did you mean '" <> similar <> "'?" }
-                | code == 2305 && assigned surface && Map.lookup spec.source surface.renamed == Just "=" =
+                | code == 2305 && isAssigned && Map.lookup spec.source surface.renamed == Just "=" =
                     { at: spec.at, site: -1, code: 2595, message: "'" <> spec.source <> "' can only be imported by using a default import." }
-                | code == 2305 && not (assigned surface) && A.elem spec.source surface.locals =
+                | code == 2305 && not isAssigned && A.elem spec.source surface.locals =
                     case Map.lookup spec.source surface.renamed of
                       Just alias | alias /= spec.source ->
                         { at: spec.at, site: -1, code: 2460, message: local <> "exported as '" <> alias <> "'." }
@@ -643,12 +610,19 @@ link stream commonJs file dep surface =
                       ty = case kind of
                         Implicit.Scalar -> "any"
                         Implicit.Elements -> "any[]"
-                  in [{ name: "@implicit#" <> spec.local, ty: TNamed at ty [], params: [], isInterface: false, typeOnly: true }]
+                  in [{ name: "@implicit#" <> spec.local, ty: TNamed at ty [], params: [], origin: FixedLiteral, isInterface: false, typeOnly: true }]
                 _ -> []
+              req = if not dep.forward && not isAssigned then requested spec.local else Nothing
+              -- Skip building the full namespace table when a star import
+              -- needs zero qualified types in a passive declaration file.
+              skipStarTypes = keyFor spec == "*" && case req of
+                Just List.Nil -> true
+                _ -> false
               types
-                | assigned surface && (spec.source == "*" || keyFor spec == "=") = assignmentTypes
+                | isAssigned && (spec.source == "*" || keyFor spec == "=") = assignmentTypes
+                | skipStarTypes = []
                 | keyFor spec == "*" = namespaces surface
-                | assigned surface && A.null (typesOf (keyFor spec)) =
+                | isAssigned && A.null (typesOf (keyFor spec)) =
                     -- Named namespace imports also retain nested types
                     -- after an import-equals / export-equals forwarding hop.
                     let prefix = spec.source <> "."
@@ -657,12 +631,24 @@ link stream commonJs file dep surface =
                         child _ = Nothing
                     in A.mapMaybe child assignmentTypes
                 | otherwise = typesOf (keyFor spec)
-              qualified = map (\b -> b { name = spec.local <> "." <> b.name }) types
+              -- A forwarded namespace must expose all its members. Keep
+              -- the namespace value and marker independent of type usage.
+              qualified
+                | A.null types = []
+                | otherwise =
+                    let qualify b = b { name = spec.local <> "." <> b.name }
+                    in case req of
+                      -- If the file contains at least one use per member on
+                      -- average, it is cheaper to keep the full namespace.
+                      Just uses | List.length uses < A.length types ->
+                        let used = Set.fromFoldable uses
+                        in A.mapMaybe (\b -> if Set.member b.name used then Just (qualify b) else Nothing) types
+                      _ -> map qualify types
               fromImport = case sourceOrigin of
                 Just item -> item.importedOnly
                 _ -> false
               marker = if exportedType && not fromImport && not spec.typeOnly && A.any (not <<< _.typeOnly) matches then
-                         [{ name: "@typeExport#" <> spec.local, ty: TAny, params: [], isInterface: false, typeOnly: true }]
+                         [{ name: "@typeExport#" <> spec.local, ty: TAny, params: [], origin: FixedLiteral, isInterface: false, typeOnly: true }]
                        else []
               source = case sourceOrigin of
                 Just item -> item.namespace
@@ -676,7 +662,7 @@ link stream commonJs file dep surface =
                 | otherwise = []
               -- Keep wrong-space diagnostics distinct from a missing name.
               -- A type-only import of a value can still appear in typeof.
-              hint prefix = [{ name: prefix <> spec.local, ty: TAny, params: [], isInterface: false, typeOnly: true }]
+              hint prefix = [{ name: prefix <> spec.local, ty: TAny, params: [], origin: FixedLiteral, isInterface: false, typeOnly: true }]
               meaning
                 | dep.forward || not (A.null namespace) = []
                 | A.all _.typeOnly matches = hint "@aliasType#"
@@ -692,9 +678,23 @@ link stream commonJs file dep surface =
                 _ -> Nothing
               hidden = if keyFor spec == "*" && not dep.forward && not (Map.isEmpty surface.origins)
                        then A.mapMaybe member surface.public else []
-              renamed = map rename matches <> qualified <> marker <> namespace <> meaning <> hidden <> implicit
+              visible = map rename matches
+              combined = case Map.lookup "=" surface.origins of
+                Just origin' | spec.source /= "*" && keyFor spec /= "="
+                  , A.any (not <<< _.typeOnly) matches && A.any _.isInterface matches ->
+                    A.concatMap (mergedInterface defs (origin'.id <> "#" <> spec.source)) visible
+                _ -> visible
+              renamed = combined <> qualified <> marker <> namespace <> meaning <> hidden <> implicit
           in { bindings: renamed, errors: [] }
-      resolved = map resolve (A.filter (\spec -> spec.local /= "*") dep.names)
-  in { bindings: A.concatMap _.bindings resolved
+      resolved = map resolve activeSpecs
+      bindings = A.concatMap _.bindings resolved
+      -- A later consumer of a re-export must resolve the same parameter
+      -- even if it never imported the original interface directly.
+      private b = b.typeOnly && CU.take 10 b.name == "#receiver#"
+      split = if isAssigned then A.partition private bindings else { yes: [], no: bindings }
+      retain acc b = Map.insert b.name (Types.Parameter b.ty) acc
+  in { bindings: split.no
      , errors: A.concatMap _.errors resolved
+     , shared: foldl retain defs split.yes
+     , added: split.yes
      }

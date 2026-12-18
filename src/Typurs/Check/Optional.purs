@@ -9,7 +9,7 @@ import Typurs.Check.Assertion as Assertion
 import Typurs.Check.Calls (invoke)
 import Typurs.Check.Operators as Ops
 import Typurs.Check.Relation (Use(..), assignable, mismatch)
-import Typurs.Check.Scope (Context, Typed, guarded, invalid, narrow, ok)
+import Typurs.Check.Scope (Context, Typed, accessPath, guarded, invalid, narrow, ok, pathType)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Type(..))
 
@@ -19,7 +19,7 @@ type Step = { env :: Context, result :: Typed, receiver :: Type, skipped :: Bool
 -- Keep the skipped branch distinct from a property whose declared type
 -- includes undefined. Only the latter is observable inside the same chain.
 split :: Definitions -> Type -> { ty :: Type, nullable :: Boolean, undef :: Boolean }
-split defs ty = case apparent defs ty of
+split defs ty = case Ops.readReceiver defs ty of
   TNull -> { ty: TNever, nullable: true, undef: false }
   TUndefined -> { ty: TNever, nullable: false, undef: true }
   TUnion ts ->
@@ -44,20 +44,34 @@ split defs ty = case apparent defs ty of
 
 path :: Expr -> Maybe String
 path = case _ of
+  Identifier _ "this" -> Nothing
   Identifier _ name -> Just name
   Member _ obj name -> map (\s -> s <> "." <> name) (path obj)
   Optional obj -> path obj
   Chain _ false obj -> path obj
   _ -> Nothing
 
--- A definitely nullish callee has no signature. Check its
--- arguments independently and retain their diagnostics.
-callTarget :: Expr -> Typed -> Typed
-callTarget expr value =
-  let missing nullable = { ty: TInfer, errors: A.snoc value.errors (callProblem (first expr) nullable (not nullable)) }
+-- Check arguments against the non-null signatures even when invoking
+-- the callee itself is unsafe. A wholly absent callee has no signature.
+callTarget :: Context -> Int -> Expr -> Typed -> Typed
+callTarget env at expr value =
+  let inspect _ =
+        let parts = split env.defs value.ty
+            missing ty = { ty, errors: A.snoc value.errors (callProblem at parts.nullable parts.undef) }
+        in case parts.ty of
+          _ | not (parts.nullable || parts.undef) -> value
+          -- A generic key can select both the signature and its argument.
+          -- Preserve that indexed call for ordinary overload resolution.
+          TUnion _ | Index _ _ key <- expr
+            , Just path <- accessPath env key, Just (TNamed _ name []) <- pathType env path
+            , Just (Parameter _) <- Map.lookup name env.defs -> value
+          TNever -> missing TInfer
+          t -> missing t
   in case value.ty of
-    TNull -> missing true
-    TUndefined -> missing false
+    TNull -> inspect unit
+    TUndefined -> inspect unit
+    TUnion _ -> inspect unit
+    TNamed _ _ _ -> inspect unit
     _ -> value
 
 callProblem :: Int -> Boolean -> Boolean -> Diagnostic
@@ -182,7 +196,7 @@ remove check env keyword operand =
         in owner.errors <> index.errors <> private <> problems
       defs = env.defs
       invalidName = case target of
-        Identifier _ name -> name /= "this" && name /= "super"
+        Identifier _ name -> name /= "this" && name /= "super" && name /= "new.target"
         Literal _ _ TUndefined -> true
         _ -> false
       errors = case target of
@@ -204,7 +218,7 @@ write env op lhs value =
       result = if op == "=" then value else requiredValue env false lhs value
       error = if update then diagnostic (first lhs) 2777 "The operand of an increment or decrement operator may not be an optional property access."
               else diagnostic (first lhs) 2779 "The left-hand side of an assignment expression may not be an optional property access."
-  in if update && not (assignable env.defs result.ty TNumber) then result
+  in if update && not (assignable env.defs result.ty (TUnion [TNumber, TBigInt])) then result
      else { ty: TAny, errors: A.snoc result.errors error }
 
 -- Arithmetic and ordering require a value even outside optional chains.
@@ -220,6 +234,7 @@ numeric env at expr value =
           _ -> result
   in case value.ty of
     TNumber -> value
+    TBigInt -> value
     TString -> value
     TBoolean -> value
     TLiteral _ _ -> value
@@ -248,7 +263,11 @@ binaryWith env target start rightAt raw a left b right =
         _ -> false
       needsValue = case op of
         "+" -> not concatenates
-        _ -> A.elem op ["-", "*", "**", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "<", ">", "<=", ">="]
+        -- Relational operators reject a symbol before requiring either
+        -- operand to be non-null. Preserve errors inside both expressions.
+        _ | A.elem op ["<", ">", "<=", ">="] ->
+          not (includesSymbol env.defs left.ty || includesSymbol env.defs right.ty)
+        _ -> A.elem op ["-", "*", "**", "/", "%", "&", "|", "^", "<<", ">>", ">>>"]
       operand at expr value
         | op == "in" || needsValue = numeric env at expr value
         | otherwise = value
@@ -257,8 +276,16 @@ binaryWith env target start rightAt raw a left b right =
       result = Ops.binary env.defs start rightAt raw a x.ty b y.ty
       -- A failed arithmetic operation only produced a recovery type.
       -- Only a successful operation needs a separate assignment check.
+      -- A compound operation promotes a literal to its primitive domain.
+      -- Keep the actual setter type for every non-literal destination.
+      promoted dest = case resolve env.defs dest of
+        TLiteral _ base -> base
+        TUnion arms -> union (map (case _ of
+          TLiteral _ base -> base
+          t -> t) arms)
+        _ -> dest
       errors = case target of
-        Just dest | A.null result.errors -> mismatch env.defs Assignment (first a) result.ty dest
+        Just dest | A.null result.errors -> mismatch env.defs Assignment (first a) result.ty (promoted dest)
         _ -> []
   in result { errors = x.errors <> y.errors <> result.errors <> errors }
 

@@ -9,8 +9,8 @@ import Data.String (Pattern(..), joinWith, split, toLower)
 import Data.String.CodeUnits as CU
 import Effect (Effect)
 import Typurs.Literal (unquote)
-import Typurs.SourceMap (relativePath)
-import Typurs.ModuleResolution (fileMode, isDeclaration, isJavaScript, resolveFile)
+import Typurs.SourceMap as SourceMap
+import Typurs.ModuleResolution (fileMode, isDeclaration, isJavaScript, resolveFile, relativePath)
 import Typurs.Options (Options)
 import Typurs.Project (resolvePath)
 import Typurs.Scanner as S
@@ -72,7 +72,7 @@ declarationText output destination refs body =
   let parts = split (Pattern "/")
       directory = A.dropEnd 1 (parts output)
       name r = if r.kind /= "path" then r.name else
-        relativePath directory (parts (if isDeclaration r.name then r.name else destination r.name))
+        SourceMap.relativePath directory (parts (if isDeclaration r.name then r.name else destination r.name))
       line r =
         let mode = if A.elem r.mode ["import", "require"] then " resolution-mode=" <> show r.mode else ""
         in "/// <reference " <> r.kind <> "=" <> show (name r) <> mode <> " preserve=\"true\" />\n"
@@ -85,7 +85,7 @@ declarationText output destination refs body =
 
 resolvePathReference :: String -> String -> Effect (Maybe String)
 resolvePathReference parent name =
-  let base = IO.relativeTo parent name
+  let base = relativePath parent name
       search paths = case A.uncons paths of
         Nothing -> pure Nothing
         Just { head, tail } -> do

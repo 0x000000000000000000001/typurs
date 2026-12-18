@@ -1,4 +1,4 @@
-module Typurs.Check.Relation (Use(..), assignable, assignableMember, reductionOverflow, mismatch, fieldsOf, intersect) where
+module Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, reductionOverflow, mismatch, failedRelation, constraintError, fieldsOf, intersect) where
 
 import Prelude
 import Data.Array as A
@@ -9,6 +9,7 @@ import Data.Maybe (Maybe(..), isNothing)
 import Data.String.Common (joinWith)
 import Typurs.Check.Complexity as Complexity
 import Typurs.Check.Library as Library
+import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Field, Type(..))
@@ -16,42 +17,75 @@ import Typurs.Syntax (Diagnostic, Field, Type(..))
 data Use = Assignment | Argument | Satisfaction
 
 fieldsOf :: Definitions -> Type -> Maybe (Array Field)
-fieldsOf defs ty = case apparent defs ty of
-  TObject fs -> Just fs
-  TIntersection ts | TNamed _ name _ <- ty, Just (AliasBody _ _ _ level true) <- Map.lookup name defs, level >= 0 ->
-    interfaceFields defs ts
-  TIntersection ts -> case intersect defs ts of
-    TObject fs -> Just fs
-    _ -> Nothing
-  _ -> Nothing
-
--- The parser stores each extends list together with the declared fields.
--- An interface gives priority to its own declarations, then to the first
--- base providing each name. Heritage checking reports conflicts separately.
--- An explicit intersection type still combines all property constraints.
-interfaceFields :: Definitions -> Array Type -> Maybe (Array Field)
-interfaceFields defs members =
-  let flatten (TIntersection parts) = A.concatMap flatten parts
-      flatten t = [t]
-      own (TObject _) = true
-      own _ = false
-      groups = A.partition own (A.concatMap flatten members)
-      inherited t = case resolve defs t of
+fieldsOf defs ty = fields [] ty (apparent defs ty)
+  where
+  -- The parser records each extends list together with the declared
+  -- fields. An interface gives priority to its own declarations, then
+  -- to the first base providing each name. Preserve this distinction
+  -- across namespaces and imports, and at every level of inheritance.
+  fields _ _ (TObject fs) = Just fs
+  fields path original (TIntersection members)
+    | TNamed _ name _ <- original
+    , Just (AliasBody _ _ _ level true) <- Map.lookup name defs =
+        if A.elem name path || A.length path >= 64 then Nothing
+        else
+          let groups = A.partition own (A.concatMap flatten members)
+              inherited t = fields (A.cons name path) t (resolve defs t)
+          in do
+            parents <- traverse inherited groups.no
+            pure (A.foldl add (declared level groups.yes) parents)
+    -- Explicit intersections combine all property constraints.
+    | otherwise = case intersect defs members of
         TObject fs -> Just fs
-        TIntersection parts -> case intersect defs parts of
-          TObject fs -> Just fs
-          _ -> Nothing
         _ -> Nothing
-      add fields fs =
-        let visible f = not (isNamed f) || not (A.any (sameField f) fields)
-        in fields <> A.filter visible fs
-  in do
-    direct <- traverse inherited groups.yes
-    parents <- traverse inherited groups.no
-    pure (A.foldl add (A.concat direct) parents)
+  fields _ _ _ = Nothing
+  flatten (TIntersection parts) = A.concatMap flatten parts
+  flatten t = [t]
+  own (TObject _) = true
+  own _ = false
+  -- Ambient.install combines external declarations, including built-in
+  -- objects and their augmentations. Intersect these fragments before
+  -- applying inheritance so the declared properties keep both constraints.
+  declared level objects
+    | level < 0 && A.length objects > 1 = direct (intersect defs objects)
+    | otherwise = A.concatMap direct objects
+  direct (TObject fs) = fs
+  direct _ = []
+  add fieldsSoFar fs =
+    let declared = fieldSet fieldsSoFar (A.length fs)
+        visible f = not (isNamed f) || not (hasField declared f)
+    in fieldsSoFar <> A.filter visible fs
 
 intersect :: Definitions -> Array Type -> Type
 intersect = Structural.intersectWith resolve
+
+mutableArray :: Type -> Boolean
+mutableArray (TTuple { readonly: false } _) = true
+mutableArray (TArray _) = true
+mutableArray _ = false
+
+readonlyMismatch :: Int -> String -> String -> Diagnostic
+readonlyMismatch at actual expected =
+  diagnostic at 4104 ("The type '" <> actual <> "' is 'readonly' and cannot be assigned to the mutable type '" <> expected <> "'.")
+
+-- Widen only the expression's outer literal types, including literals
+-- behind aliases. Nested discriminants retain their original values.
+assertionMismatch :: Definitions -> Int -> Type -> Type -> Array Diagnostic
+assertionMismatch defs at actual target =
+  let base _ (TTemplate _ _) = TString
+      base _ (TNamed (-3) _ _) = TString
+      base _ t@(TLiteral _ _) = widen t
+      base _ t@(TEnumMember _ _ _ _) = widen t
+      base original _ = original
+      source = case resolve defs actual of
+        TUnion choices -> union (map (\t -> base t (resolve defs t)) choices)
+        other -> base actual other
+  in if Structural.comparableWith resolve defs source target then []
+     else if mutableArray (resolve defs target) && isReadonlyArray (resolve defs source) then
+       [readonlyMismatch at (describeType source) (describeType target)]
+     else
+       [diagnostic at 2352 ("Conversion of type '" <> describeType source <> "' to type '" <> describeType target <>
+         "' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.")]
 
 assignable :: Definitions -> Type -> Type -> Boolean
 assignable = Structural.assignableWith resolve
@@ -107,15 +141,35 @@ mismatch defs use at source target = case Complexity.compareIntersection defs so
   Complexity.Exceeded ->
       [diagnostic at 2859 ("Excessive complexity comparing types '" <> describeType source <> "' and '" <> describeType target <> "'.")]
   _ | assignable defs source target -> []
-  _ ->
-      let actual = case resolve defs target of
-            TLiteral _ _ -> describeType source
-            TEnumMember _ _ _ _ -> describeType source
-            TUnion _ -> describeType source
-            _ -> describeType (widen source)
-          expected = case target of
+  _ -> [failedRelation defs use at source target]
+
+-- Constraint failures on concrete objects carry the more specific
+-- property diagnostic, including weak types. A parameter or tuple must
+-- retain the generic constraint diagnostic, even if its apparent type
+-- could have provided a candidate property list.
+constraintError :: Definitions -> Int -> Type -> Type -> Diagnostic
+constraintError defs at actual bound =
+  let symbolic t = case resolve defs t of
+        TTuple _ _ -> true
+        TNamed _ key [] | Just (Parameter _) <- Map.lookup key defs -> true
+        _ -> false
+      generic = diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
+  in if symbolic actual || symbolic bound then generic else
+       let failure = failedRelation defs Assignment at actual bound
+       in if A.elem failure.code [2559, 2560, 2739, 2740, 2741] then failure else generic
+
+failedRelation :: Definitions -> Use -> Int -> Type -> Type -> Diagnostic
+failedRelation defs use at source target =
+      let sourceType = diagnosticType defs source
+          targetType = diagnosticType defs target
+          actual = case resolve defs target of
+            TLiteral _ _ -> describeType sourceType
+            TEnumMember _ _ _ _ -> describeType sourceType
+            TUnion _ -> describeType sourceType
+            _ -> describeType (widen sourceType)
+          expected = case targetType of
             TNamed _ "NoInfer" [a] | Library.isLibrary target || not (Map.member "NoInfer" defs) -> describeType a.ty
-            _ -> describeType target
+            _ -> describeType targetType
           targetFields = fieldsOf defs target
           missing = case fieldsOf defs source, targetFields of
             Just fs, Just gs ->
@@ -144,10 +198,7 @@ mismatch defs use at source target = case Complexity.compareIntersection defs so
                 TTuple { readonly: ro } ts -> fromArray (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
                 _ -> []
             _, _ -> []
-          mutable = case resolve defs target of
-            TTuple { readonly: false } _ -> true
-            TArray _ -> true
-            _ -> false
+          mutable = mutableArray (resolve defs target)
           weak = case targetFields of
             Just fs -> case apparent defs source of
               TIntersection parts | A.all _.optional fs -> Structural.disjointWeak (intersect defs parts) fs
@@ -163,26 +214,53 @@ mismatch defs use at source target = case Complexity.compareIntersection defs so
           unqualified name = case Map.lookup name defs of
             Just (AliasBody _ _ pos level _) | level < 0 -> pos == hiddenDeclaration
             _ -> true
+          literal t = case resolve defs t of
+            TLiteral raw TString -> Just (unquote raw)
+            _ -> Nothing
+          -- An intersection can narrow a finite spelling list. Only
+          -- suggest literals that survive all its constraints.
+          -- A template or generic application in a union can contribute
+          -- several literal alternatives after substitution.
+          alternatives t = case resolve defs t of
+            TUnion choices -> A.mapMaybe literal choices
+            TLiteral raw TString -> [unquote raw]
+            _ -> []
+          spellings t = case resolve defs t of
+            TUnion choices -> A.concatMap alternatives choices
+            TIntersection parts ->
+              let domain part = case resolve defs part of
+                    TUnion choices | A.all (not <<< isNothing <<< literal) choices -> Just choices
+                    _ -> Nothing
+              in case A.head (A.mapMaybe domain parts) of
+                Just choices | remaining <- A.filter (\c -> assignable defs c t) choices
+                             , A.length remaining > 1 -> A.mapMaybe literal remaining
+                _ -> []
+            _ -> []
           fallback = case use of
             _ | weak && callable -> diagnostic at 2560 ("Value of type '" <> actual <> "'" <> common <> " Did you mean to call it?")
             _ | weak -> diagnostic at 2559 ("Type '" <> actual <> "'" <> common)
             Assignment | mutable && isReadonlyArray (resolve defs source) ->
-              diagnostic at 4104 ("The type '" <> actual <> "' is 'readonly' and cannot be assigned to the mutable type '" <> expected <> "'.")
+              readonlyMismatch at actual expected
             -- Diagnostic formatting hides our module prefixes. Require
             -- distinct declared names, since two printed signatures may
             -- also look alike when generic constraints are omitted.
             Assignment
-              | TNamed _ left _ <- source, TNamed _ right _ <- target
+              | TNamed _ left _ <- sourceType, TNamed _ right _ <- targetType
               , left /= right && actual == expected && unqualified left && unqualified right ->
               diagnostic at 2719 ("Type '" <> actual <> "' is not assignable to type '" <> expected <>
                 "'. Two different types with this name exist, but they are unrelated.")
+            Assignment
+              | Just text <- literal source, candidates <- spellings target
+              , not (A.null candidates) && A.length candidates <= 1000
+              , Just match <- Suggestion.suggest text candidates ->
+              diagnostic at 2820 ("Type '" <> actual <> "' is not assignable to type '" <> expected <>
+                "'. Did you mean '" <> show match <> "'?")
             Assignment -> diagnostic at 2322 ("Type '" <> actual <> "' is not assignable to type '" <> expected <> "'.")
             Argument -> diagnostic at 2345 ("Argument of type '" <> actual <> "' is not assignable to parameter of type '" <> expected <> "'.")
             Satisfaction -> diagnostic at 1360 ("Type '" <> actual <> "' does not satisfy the expected type '" <> expected <> "'.")
-      in [ case missing of
+      in case missing of
              [] -> fallback
              [name] -> diagnostic at 2741 ("Property '" <> name <> "' is missing in type '" <> actual <> "' but required in type '" <> expected <> "'.")
              ns | A.length ns > 5 -> diagnostic at 2740 ("Type '" <> actual <> "' is missing the following properties from type '" <> expected <> "': " <>
                joinWith ", " (A.take 4 ns) <> ", and " <> show (A.length ns - 4) <> " more.")
              ns -> diagnostic at 2739 ("Type '" <> actual <> "' is missing the following properties from type '" <> expected <> "': " <> joinWith ", " ns)
-         ]

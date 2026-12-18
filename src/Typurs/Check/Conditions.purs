@@ -16,6 +16,7 @@ import Typurs.Syntax (Diagnostic, Expr(..), Stmt, Type(..))
 constant :: Context -> Expr -> Maybe Boolean
 constant env = case _ of
   Literal _ raw TNumber | Just n <- parseNumber raw, n /= 0.0 && n /= 1.0 -> Just true
+  Literal _ _ TBigInt -> Just true
   Literal _ raw TString -> Just (unquote raw /= "")
   Literal _ _ TNull -> Just false
   Literal _ _ TUndefined | not (Map.member "undefined" env.values) -> Just false
@@ -93,9 +94,10 @@ known env expr body value =
           , TObject fs <- resolve env.defs t -> enumName fs == Just owner
         _ -> false
   in case resolve env.defs value.ty of
-    TEnumMember owner _ raw base | enumReference owner ->
+    TEnumMember owner _ { literal: Just raw } base | enumReference owner ->
       let truth = case base of
             TNumber -> parseNumber raw /= Just 0.0
+            TBigInt -> raw /= "0n"
             _ -> unquote raw /= ""
       in add 2845 ("This condition will always return '" <> show truth <> "'.")
     _ | Member _ (Cast _ _ _) _ <- expr -> value
@@ -119,16 +121,17 @@ outcome env = case _ of
   New _ _ _ _ -> Sometimes
   Chain _ _ _ -> Sometimes
   Unary _ "nonNull" inner -> outcome env inner
-  Unary _ "await" _ -> Sometimes
+  Unary _ op _ | op == "await" || op == "yield" || op == "yield*" -> Sometimes
   Cast _ value _ -> outcome env value
   Satisfies _ value _ -> outcome env value
-  Binary _ _ "??" a b -> case outcome env a, outcome env b of
-    Never, _ -> Never
-    _, Never -> Never
-    Always, Always -> Always
-    _, _ -> Sometimes
-  Binary _ _ "=" _ value -> outcome env value
-  Binary _ _ op _ _ | op == "||" || op == "&&" -> Sometimes
+  Binary _ _ op a b | op == "??" || op == "??=" -> case outcome env a of
+    Never -> Never
+    Always -> outcome env b
+    Sometimes -> case outcome env b of
+      Never -> Never
+      _ -> Sometimes
+  Binary _ _ op _ value | op == "=" || op == "," -> outcome env value
+  Binary _ _ op _ _ | op == "||" || op == "&&" || op == "||=" || op == "&&=" -> Sometimes
   Conditional _ _ a b -> case outcome env a, outcome env b of
     Never, Never -> Never
     Always, Always -> Always

@@ -1,5 +1,5 @@
 module Typurs.Check.Library
-  ( global, globalNames, parent, arrayKeys, arrayMember, fresh, reference, definition, isLibrary, wrapper, owner, member, restType, isPredicate, isEnumeration, hasOverloads, bindCall ) where
+  ( global, namespace, globalNames, typeNames, parent, stringKeys, arrayKeys, arrayMember, fresh, reference, definition, isLibrary, wrapper, owner, member, restType, isPredicate, isEnumeration, hasOverloads, bindCall ) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -28,12 +28,13 @@ wrapper :: String -> Maybe Type
 wrapper = case _ of
   "String" -> Just TString
   "Number" -> Just TNumber
+  "BigInt" -> Just TBigInt
   "Symbol" -> Just TSymbol
   "Boolean" -> Just TBoolean
   _ -> Nothing
 
 conversions :: Array String
-conversions = ["Symbol", "String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
+conversions = ["BigInt", "BigIntConstructor", "Symbol", "String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
 
 owner :: String -> Boolean
 owner name = A.elem name conversions || A.elem name ["ImportMeta", "ImportCallOptions", "ImportAttributes", "ImportAssertions", "TemplateStringsArray", "IArguments", "Object", "Function", "FunctionConstructor", "SymbolConstructor", "IteratorConstructor", "ObjectConstructor", "ArrayConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "RegExpConstructor", "RegExpMatchArray", "RegExpExecArray", "RegExpIndicesArray", "PropertyKey", "ErrorOptions"] ||
@@ -81,6 +82,11 @@ definition name
           groups = TObject [field (IndexKey false TString) "" pair false]
       in TIntersection [TArray (maybeType pair), TObject [field NamedKey "groups" groups true]]
   | Just _ <- wrapper name = reference name
+  | name == "BigIntConstructor" =
+      let convert = fn [TUnion [TString, TNumber, TBigInt, TBoolean]] [] TBigInt
+          narrow = fn [TNumber, TBigInt] [] TBigInt
+      in TObject [field CallKey "" convert false, field ReadonlyKey "prototype" (reference "BigInt") false
+                 ,field MethodKey "asIntN" narrow false, field MethodKey "asUintN" narrow false]
   | A.elem name conversions = conversion (CU.dropRight 11 name)
   | name == "SymbolConstructor" = Iterators.symbolConstructor
   | name == "IteratorConstructor" = Iterators.constructor
@@ -113,11 +119,15 @@ regexpValue =
        , field ReadonlyKey "prototype" instanceTy false
        , field MethodKey "escape" (fn [TString] [] TString) false ]
 
+matchIterator :: Type
+matchIterator = Standard.ref "RegExpStringIterator" [reference "RegExpExecArray"]
+
 regexpInstance :: Type
 regexpInstance =
   let flag key = field ReadonlyKey key TBoolean false
   in TObject
        ([ field MethodKey "exec" (fn [TString] [] (TUnion [reference "RegExpExecArray", TNull])) false
+        , field (ComputedKey false (Iterators.symbol "matchAll")) "Symbol.matchAll" (fn [TString] [] matchIterator) false
         , field MethodKey "test" (fn [TString] [] TBoolean) false
         , field MethodKey "compile" (fn [TString] [TString] (reference "RegExp")) false
         , field ReadonlyKey "source" TString false, field ReadonlyKey "flags" TString false
@@ -259,12 +269,74 @@ objectConstructor =
           , TFunction [] [param "target" TNonPrimitive, restParam "sources" TAny] TAny ])
        ]
 
+-- Reflect is a value namespace. Keep the precise signatures first so
+-- the permissive overloads are used only when an invocation fails them.
+reflect :: Type
+reflect =
+  let method name ty = field MethodKey name ty false
+      variable name = TNamed (-1) name []
+      target = variable "T"
+      key = variable "P"
+      keys = TUnion [TString, TNumber, TSymbol]
+      propertyParams =
+        [ (typeParam (-1) "T") { constraint = TNonPrimitive }
+        , (typeParam (-1) "P") { constraint = keys } ]
+      property = TConditional "P" key (TKeyOf target) (TIndexed (-1) target key) TAny
+      access extra output = TFunction propertyParams
+        ([param "target" target, param "propertyKey" key] <> extra) output
+      receiver t = (param "receiver" t) { optional = true }
+      args = (typeParam (-1) "A") { constraint = TReadonlyArray TAny }
+      rest = (param "args" (variable "A")) { rest = true }
+      list = param "argumentsList" (Standard.ref "Readonly" [variable "A"])
+      result = variable "R"
+      returns = typeParam (-1) "R"
+      callable = TFunction [] [param "this" target, rest] result
+      constructor p t = TObject [field ClassKey "" (TFunction [] [p] t) false]
+      newTarget = (param "newTarget" (constructor ((param "args" TAny) { rest = true }) TAny)) { optional = true }
+      arrayLike = Standard.ref "ArrayLike" [TAny]
+      function = reference "Function"
+      descriptor = TIntersection [reference "PropertyDescriptor", Standard.ref "ThisType" [TAny]]
+      proto = TUnion [TNonPrimitive, TNull]
+  in TObject
+       [ method "apply" (TIntersection
+          [ TFunction [typeParam (-1) "T", args, returns]
+              [param "target" callable, param "thisArgument" target, list] result
+          , fn [function, TAny, arrayLike] [] TAny ])
+       , method "construct" (TIntersection
+          [ TFunction [args, returns] [param "target" (constructor rest result), list, newTarget] result
+          , fn [function, arrayLike] [function] TAny ])
+       , method "defineProperty" (fn [TNonPrimitive, keys, descriptor] [] TBoolean)
+       , method "deleteProperty" (fn [TNonPrimitive, keys] [] TBoolean)
+       , method "get" (access [receiver TUnknown] property)
+       , method "getOwnPropertyDescriptor" (access [] (maybeType (Standard.ref "TypedPropertyDescriptor" [property])))
+       , method "getPrototypeOf" (fn [TNonPrimitive] [] proto)
+       , method "has" (fn [TNonPrimitive, keys] [] TBoolean)
+       , method "isExtensible" (fn [TNonPrimitive] [] TBoolean)
+       , method "ownKeys" (fn [TNonPrimitive] [] (TArray (TUnion [TString, TSymbol])))
+       , method "preventExtensions" (fn [TNonPrimitive] [] TBoolean)
+       , method "set" (TIntersection
+          [ access [param "value" property, receiver TAny] TBoolean
+          , fn [TNonPrimitive, keys, TAny] [TAny] TBoolean ])
+       , method "setPrototypeOf" (fn [TNonPrimitive, proto] [] TBoolean)
+       ]
+
 isEnumeration :: Param -> Boolean
 isEnumeration p = p.at == -1 && p.name == "o"
 
 -- Reuse the existing value signatures for property access and for
 -- structural checks such as typeof globalThis in declaration libraries.
 -- References to the object itself remain lazy through the library marker.
+-- Type annotations may refer to a type-only library symbol. Globals
+-- with no type facet (e.g. console) must not compete with type names.
+typeNames :: Array String
+typeNames =
+  [ "Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited", "Record", "Pick", "Omit", "Partial"
+  , "Required", "Readonly", "Parameters", "ReturnType", "InstanceType", "ConstructorParameters"
+  , "NonNullable", "NoInfer", "ThisType", "Extract", "Exclude", "Capitalize", "Uncapitalize", "Uppercase", "Lowercase"
+  , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
+  , "Symbol", "Object", "Function", "RegExp", "Math", "Console", "PropertyKey", "ErrorOptions" ]
+  <> conversions <> Standard.names <> Web.names <> TypedArrays.names <> Iterators.names
+
 globalNames :: Array String
 globalNames = case globalObject of
   TObject fs -> map _.name fs
@@ -272,13 +344,13 @@ globalNames = case globalObject of
 
 globalObject :: Type
 globalObject =
-  let names = [ "globalThis", "window", "self", "Object", "Function", "Array", "Symbol", "Iterator", "Promise", "Intl", "Math", "console"
-              , "String", "Boolean", "Number", "RegExp", "eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"
+  let names = [ "globalThis", "window", "self", "Object", "Function", "Array", "Symbol", "Iterator", "Promise", "Intl", "Reflect", "Math", "console"
+              , "String", "Boolean", "Number", "BigInt", "RegExp", "eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"
               , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
-              , "fetch", "crypto" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
+              , "alert", "fetch", "crypto", "localStorage", "sessionStorage", "document" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
       memberOf key = map (\ty -> field NamedKey key ty false) (global key)
   in TObject ([ field NamedKey "undefined" TUndefined false, field NamedKey "NaN" TNumber false
-               , field NamedKey "Infinity" TNumber false ] <> A.mapMaybe memberOf names)
+               , field NamedKey "Infinity" TNumber false ] <> Web.eventTarget <> A.mapMaybe memberOf names)
 
 -- Ordinary references preserve a constructor's public type name for
 -- declaration emit. Class heritage needs its construct signatures.
@@ -286,6 +358,14 @@ parent :: String -> Maybe Type
 parent name = case global name of
   Just (TNamed (-2) key []) -> Just (definition key)
   value -> value
+
+-- Ambient namespaces contribute both a global value and a scope for
+-- qualified references and import assignments, but no instance type.
+namespace :: String -> Maybe Type
+namespace = case _ of
+  "Reflect" -> Just reflect
+  "Intl" -> Just Intl.global
+  _ -> Nothing
 
 global :: String -> Maybe Type
 global = case _ of
@@ -296,7 +376,7 @@ global = case _ of
   "Object" -> Just (reference "ObjectConstructor")
   "Function" -> Just (reference "FunctionConstructor")
   "Array" -> Just arrayConstructor
-  "Intl" -> Just Intl.global
+  name | Just value <- namespace name -> Just value
   "Promise" -> Just (reference "PromiseConstructor")
   "Math" -> Just (reference "Math")
   "console" -> Just (reference "Console")
@@ -377,6 +457,7 @@ inherited receiver name = case receiver of
       TString -> TString
       TBoolean -> TBoolean
       TNumber -> TNumber
+      TBigInt -> TBigInt
       TSymbol -> TSymbol
       _ -> TNonPrimitive))
     "isPrototypeOf" -> Just (fn [TNonPrimitive] [] TBoolean)
@@ -483,6 +564,8 @@ ownMember receiver name = case receiver of
   TTemplate _ _ -> stringMember name
   TNamed (-3) _ _ -> stringMember name
   TSymbol | name == "description" -> Just (maybeType TString)
+  TBigInt | name == "toString" -> Just (fn [] [TNumber] TString)
+  TBigInt | name == "toLocaleString" -> Just (fn [] [TUnion [TString, TArray TString], reference "Intl.NumberFormatOptions"] TString)
   TNumber | name == "toLocaleString" -> Just (fn [] [TUnion [TString, TArray TString], reference "Intl.NumberFormatOptions"] TString)
   TNumber | A.elem name ["toString", "toFixed", "toExponential", "toPrecision"] -> Just (fn [] [TNumber] TString)
   TNamed _ "Math" [] -> mathMember name
@@ -519,11 +602,29 @@ patternMethod name result =
       method = field (ComputedKey false key) ("Symbol." <> name) (fn [TString] [] result) false
   in TIntersection [fn [TUnion [TString, reference "RegExp"]] [] result, fn [TObject [method]] [] result]
 
+stringKeys :: Array String
+stringKeys =
+  [ "length", "toString", "charAt", "charCodeAt", "concat", "indexOf", "lastIndexOf", "localeCompare"
+  , "match", "replace", "search", "slice", "split", "substring", "toLowerCase", "toLocaleLowerCase"
+  , "toUpperCase", "toLocaleUpperCase", "trim", "substr", "valueOf", "at", "codePointAt", "includes"
+  , "endsWith", "normalize", "repeat", "startsWith", "anchor", "big", "blink", "bold", "fixed"
+  , "fontcolor", "fontsize", "italics", "link", "small", "strike", "sub", "sup", "padStart", "padEnd"
+  , "trimStart", "trimEnd", "trimLeft", "trimRight", "matchAll", "replaceAll", "isWellFormed", "toWellFormed" ]
+
 stringMember :: String -> Maybe Type
 stringMember name = case name of
   "length" -> Just TNumber
   "at" -> Just (fn [TNumber] [] (maybeType TString))
   "normalize" -> Just (fn [] [TString] TString)
+  "matchAll" -> Just (fn [reference "RegExp"] [] matchIterator)
+  "isWellFormed" -> Just (fn [] [] TBoolean)
+  _ | name == "toLocaleLowerCase" || name == "toLocaleUpperCase" ->
+    let locales list = fn [] [TUnion [TString, list]] TString
+    in Just (TIntersection [locales (TReadonlyArray TString), locales (TArray TString)])
+  _ | A.elem name ["anchor", "link", "fontcolor"] -> Just (fn [TString] [] TString)
+  "fontsize" -> Just (TIntersection [fn [TNumber] [] TString, fn [TString] [] TString])
+  _ | A.elem name ["big", "blink", "bold", "fixed", "italics", "small", "strike", "sub", "sup",
+                   "trimLeft", "trimRight", "toWellFormed"] -> Just (fn [] [] TString)
   "charAt" -> Just (fn [TNumber] [] TString)
   "charCodeAt" -> Just (fn [TNumber] [] TNumber)
   "localeCompare" ->

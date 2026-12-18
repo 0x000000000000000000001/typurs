@@ -23,3 +23,18 @@ function test(k: Tag) {
  const input: Tag = k;
  return k.length;
 }
+
+declare function numeric(value: `${number}`): void;
+numeric("10a");
+numeric("1e+");
+numeric("1_000");
+numeric("0x");
+numeric("0b12");
+numeric("-0xF");
+numeric("1e309");
+numeric("");
+numeric(" ");
+numeric("  +.25e-2 ");
+numeric("01.");
+numeric("0o17");
+numeric("0x20000000000000");

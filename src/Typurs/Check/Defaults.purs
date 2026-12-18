@@ -10,7 +10,7 @@ import Typurs.Check.Scope as Scope
 import Typurs.Check.Spread (isSpread, withoutUndefined)
 import Typurs.Check.Types (diagnostic, first, inferred, optional, resolve, union, widen)
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (Diagnostic, Expr(..), Param, Type(..), syntheticTuple)
+import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Param, Type(..), syntheticTuple)
 
 defaulted :: Param -> Boolean
 defaulted p = case p.pattern of
@@ -74,6 +74,30 @@ parameters check bind env raw ps =
       publicShape p = case p.pattern, p.ty of
         Just pattern@(ArrayLit _ _), TInfer | not p.rest -> p { ty = implied pattern }
         _, _ -> p
+      -- A contextual unknown cannot describe a destructuring pattern.
+      -- Use its implied input shape for inference and for the eventual
+      -- callback comparison. Written annotations remain authoritative.
+      shape (ObjectLit _ fields) =
+        let member f =
+              let value = case f.value of
+                    Binary _ _ "=" _ _ -> true
+                    _ -> false
+              in { at: f.at, name: f.name, numeric: f.numeric, kind: NamedKey
+                 , optional: value, ty: shape f.value }
+        in TObject (map member fields)
+      shape (ArrayLit _ items) = syntheticTuple false (map shape items)
+      shape (Binary _ _ "=" _ (Literal _ _ base)) = base
+      shape _ = TAny
+      contextual p i = case p.pattern, p.ty, A.index raw i of
+        Just pattern, TUnknown, Just original | inferred original.ty ->
+          let apply value = case value of
+                ObjectLit _ _ -> p { ty = shape value }
+                ArrayLit _ _ -> p { ty = shape value }
+                _ -> p
+          in case pattern of
+            Binary _ _ "=" lhs _ -> apply lhs
+            _ -> apply pattern
+        _, _, _ -> p
       required p = not p.optional && not p.rest
       -- A binding pattern gives a fresh array initializer positional
       -- context. Only nested array patterns give their elements the same
@@ -121,7 +145,7 @@ parameters check bind env raw ps =
                 _ -> false
               checked = if expand then check localScope Assignment p.at TInfer rhs else initial
               hidden d = A.any (\e -> e.at == d.at && (e.code == 2372 || e.code == 2373)) issues
-              input = if expand || inferred p.ty then widen checked.ty else p.ty
+              input = if expand || inferred p.ty then widen checked.ty else (contextual p (A.length state.params)).ty
               local = if assignable env.defs TUndefined checked.ty then input else case resolve env.defs input of
                 TUnion ts -> withoutUndefined (TUnion ts)
                 _ -> input
@@ -134,6 +158,8 @@ parameters check bind env raw ps =
               public = p { pattern = pattern, ty = optional (not trailing) input, optional = trailing }
           in { scope: scope { errors = scope.errors <> issues <> A.filter (not <<< hidden) checked.errors }
              , params: A.snoc state.params public }
-        _ -> { scope: bind state.scope p, params: A.snoc state.params (publicShape p) }
+        _ -> let parameter = contextual p (A.length state.params)
+             in { scope: bind state.scope parameter, params: A.snoc state.params (publicShape parameter) }
   in if A.any defaulted ps then foldl step {scope: start, params: []} ps
-     else { scope: foldl bind start ps, params: map publicShape ps }
+     else let inputs = A.mapWithIndex (flip contextual) ps
+          in { scope: foldl bind start inputs, params: map publicShape inputs }

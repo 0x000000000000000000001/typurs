@@ -9,8 +9,10 @@ import Data.Set as Set
 import Data.String.CodeUnits as CU
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.FieldWrites (Writes)
-import Typurs.Check.Types (Definitions, diagnostic, inferred, unquote)
-import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
+import Typurs.Check.Scope (Context, foldVars, isEnum)
+import Typurs.Check.Types (Definition(..), Definitions, diagnostic, first, inferred, queryKey, resolve, unquote)
+import Typurs.Pattern (bindings)
+import Typurs.Syntax (LiteralOrigin(..), ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
 
 type Analysis =
   { pending :: Set.Set Int
@@ -18,29 +20,46 @@ type Analysis =
   , dependencies :: Map.Map Int (Array Int)
   }
 
+data Key = Property String | SymbolKey Int String
+
+derive instance eqKey :: Eq Key
+
+-- Only a singleton known at the declaration can identify a named field.
+-- Symbols use their declaration and origin, even across imports.
+keyOf :: Type -> Maybe Key
+keyOf = case _ of
+  TLiteral raw TString -> Just (Property (unquote raw))
+  TLiteral raw TNumber -> Just (Property raw)
+  TUnique at owner -> Just (SymbolKey at owner)
+  TEnumMember _ _ { literal: Just raw } _ -> Just (Property (unquote raw))
+  _ -> Nothing
+
+type Locals = Map.Map String { stable :: Boolean, key :: Maybe Key, initializer :: Maybe Key }
+
 -- Store source positions so a quoted "#x" and a private #x never share
 -- an initialization state. A return completes a construction, a throw does
 -- not. Both end the path on which later assignments could take effect.
 type Flow =
-  { pending :: Set.Set Int, returned :: Set.Set Int, exits :: Boolean
+  { locals :: Locals
+  , pending :: Set.Set Int, returned :: Set.Set Int, exits :: Boolean
   , beforeSuper :: Boolean, callsSuper :: Boolean
   , errors :: Array Diagnostic, reads :: Set.Set Int
   }
 
 start :: Flow
-start = { pending: Set.empty, returned: Set.empty, exits: false, beforeSuper: false
+start = { locals: Map.empty, pending: Set.empty, returned: Set.empty, exits: false, beforeSuper: false
         , callsSuper: false, errors: [], reads: Set.empty }
 
 merge :: Flow -> Flow -> Flow
 merge a b =
   let live s = if s.exits then Set.empty else s.pending
-  in { pending: Set.union (live a) (live b), returned: Set.union a.returned b.returned
+  in { locals: a.locals, pending: Set.union (live a) (live b), returned: Set.union a.returned b.returned
      , exits: a.exits && b.exits, beforeSuper: (not a.exits && a.beforeSuper) || (not b.exits && b.beforeSuper)
      , callsSuper: a.callsSuper || b.callsSuper, errors: a.errors <> b.errors
      , reads: Set.union a.reads b.reads }
 
-analyze :: Definitions -> ClassDecl -> Maybe ClassMember -> Array Stmt -> Writes -> Analysis
-analyze defs cls constructor body writes =
+analyze :: Context -> Definitions -> ClassDecl -> Maybe ClassMember -> Array Stmt -> Writes -> Analysis
+analyze env defs cls constructor body writes =
   let required m = m.parameter < 0 && not cls.ambient && not m.isStatic && not m.method && not m.declared &&
         not m.abstract && inferred m.indexKey && not m.optional && not m.definite &&
         missing m.value && not (assignable defs TUndefined m.ty)
@@ -64,10 +83,18 @@ analyze defs cls constructor body writes =
                 _ -> []
           in A.concatMap checkDefault ps
         _ -> []
-      end = foldl (statement Nothing) (start { pending = pending, beforeSuper = derived }) body
+      params = case constructor of
+        Just { value: Arrow _ _ ps _ _ _ } ->
+          let add locals p = case p.pattern of
+                Just pattern -> hidePattern locals pattern
+                Nothing -> Map.insert p.name { stable: false, initializer: Nothing, key: declaredKey locals p.ty } locals
+          in foldl add Map.empty ps
+        _ -> Map.empty
+      shadows = foldl (foldVars (\local _ name _ -> hide name local)) params body
+      end = block Nothing (start { pending = pending, beforeSuper = derived, locals = shadows }) body
       static b =
         let source = Just { at: b.at, parameter: -1, isStatic: true }
-        in (foldl (statement source) start b.body).errors
+        in (block source start b.body).errors
       requiredCall = case constructor of
         Just m | derived && not end.callsSuper ->
           [diagnostic m.at 2377 "Constructors for derived classes must contain a 'super' call."]
@@ -95,20 +122,74 @@ analyze defs cls constructor body writes =
     Identifier _ name -> name
     _ -> ""
 
+  hide name = Map.insert name { stable: false, initializer: Nothing, key: Nothing }
+  hidePattern locals pattern = foldl (\acc b -> hide b.name acc) locals (bindings pattern)
+  shadow locals = case _ of
+    Var _ _ name _ _ -> hide name locals
+    Destructure _ pattern _ _ -> hidePattern locals pattern
+    Function _ name _ _ _ _ _ -> hide name locals
+    Class c -> hide c.name locals
+    _ -> locals
+
+  -- A local query must not pick up a hidden outer symbol from defs.
+  declaredKey locals ty = case ty of
+    TInfer -> Nothing
+    TQuery _ name path | Just local <- Map.lookup name locals ->
+      if A.null path then local.key else Nothing
+    _ -> keyOf (resolve defs ty)
+
+  -- A const initializer may name another constant. Parameter and mutable
+  -- bindings can identify a read but cannot establish a definite write.
+  indexKey locals write value = case value of
+    Literal _ raw TString -> Just (Property (unquote raw))
+    Literal _ raw TNumber -> Just (Property raw)
+    _ -> entity [] value
+    where
+    entity path (Member _ parent child) = entity (A.cons child path) parent
+    entity path (Identifier at name) = case Map.lookup name locals of
+      Just local | A.null path && not write -> local.key
+      Just local | A.null path && local.stable -> local.initializer
+      Just _ | A.null path || not write -> Nothing
+      -- A qualified write resolves its prefix in the namespace space,
+      -- independently of a same-named local value.
+      _ -> case Map.lookup name env.values of
+        Just b | write && A.null path, WidenedKey ty <- b.origin -> keyOf ty
+        Just b | A.null path ->
+          if not write || b.storage == "const" || b.storage == "ambient" || b.storage == "import"
+          then keyOf (resolve defs b.declared) else Nothing
+        Just b | not write || b.storage == "namespace" || b.storage == "import" || isEnum b.storage ->
+          let table = Map.insert (queryKey name) (AliasBody [] b.declared b.at b.level false) defs
+          in keyOf (resolve table (TQuery at name path))
+        Nothing | not write -> keyOf (resolve defs (TQuery at name path))
+        _ -> Nothing
+    entity _ _ = Nothing
+  fieldKey m = case m.computed of
+    query@(TQuery _ _ _) -> keyOf (resolve defs query)
+    _ -> Just (Property m.name)
+  block source state stmts =
+    let local = state { locals = foldl shadow state.locals stmts }
+    in (foldl (statement source) local stmts) { locals = state.locals }
+
   -- Initializers execute in source order. Even when a base class created
   -- a property of the same name, a derived declaration owns a fresh field.
-  access source write dot at obj name state =
+  access source write dot at obj key state =
     let root = receiver obj
         static = root == cls.name || case source of
           Just current -> current.isStatic
           Nothing -> false
-        private = dot && CU.take 1 name == "#"
-        matches m = not m.method && inferred m.indexKey && m.isStatic == static &&
-          m.name == name && (m.access == "private-id") == private
+        private = case key of
+          Property name -> dot && CU.take 1 name == "#"
+          _ -> false
+        -- Instance accessors already exist on the prototype. Static
+        -- getters and setters participate in the declaration-order check.
+        matches m = (not m.method || static && m.accessor /= "") &&
+          inferred m.indexKey && m.isStatic == static &&
+          (m.access == "private-id") == private && fieldKey m == Just key
     in if root /= "this" && root /= cls.name then state else case A.find matches cls.members of
       Nothing -> state
       Just target ->
-        let problem code text = [diagnostic at code text]
+        let name = target.name
+            problem code text = [diagnostic at code text]
             abstract = if target.abstract && dot then problem 2715
               ("Abstract property '" <> name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.") else []
             label = "Property '" <> name <> "' is used before "
@@ -118,13 +199,15 @@ analyze defs cls constructor body writes =
                   ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.") else []
             in state { errors = state.errors <> map (\d -> d { at = current.parameter }) errors }
           Just current ->
-            let early = dot && not write && (target.parameter >= 0 || not target.optional &&
+            -- An eager write can also be overwritten by the later
+            -- field definition. Constructor writes are handled below.
+            let early = dot && (target.parameter >= 0 || not target.optional &&
                   (target.at >= current.at || missing target.value && not target.definite && not current.isStatic))
                 errors = if early then problem 2729 (label <> "its initialization.") else []
                 reads = if not write && inferred target.ty then Set.insert target.at state.reads else state.reads
             in state { reads = reads, errors = state.errors <> abstract <> errors }
           Nothing ->
-            let errors = if not write && dot && Set.member target.at state.pending
+            let errors = if not write && Set.member target.at state.pending
                          then problem 2565 (label <> "being assigned.") else []
             in state { pending = if write then Set.delete target.at state.pending else state.pending
                      , errors = state.errors <> abstract <> errors }
@@ -135,18 +218,32 @@ analyze defs cls constructor body writes =
     let visit = expression source
         many = foldl visit
         issue at code text = state { errors = A.snoc state.errors (diagnostic at code text) }
-        member write obj key after = case key of
-          Literal pos raw TString -> access source write false pos obj (unquote raw) after
-          Literal pos raw TNumber -> access source write false pos obj raw after
-          _ -> after
+        member write obj key after
+          | receiver obj /= "this" && receiver obj /= cls.name = after
+          | Just known <- indexKey state.locals write key = access source write false (first key) obj known after
+          | otherwise = after
+        -- For a destructuring assignment, evaluate the source first.
+        -- Computed keys and defaults can read fields. Targets establish
+        -- writes in order, even when nested in a rest binding.
+        target after lhs = case lhs of
+          Member at obj name -> access source true true at obj (Property name) (visit after obj)
+          Index _ obj key -> member true obj key (visit (visit after obj) key)
+          ObjectLit _ props -> foldl (\s prop -> target (foldl visit s prop.keyExpr) prop.value) after props
+          ArrayLit _ slots -> foldl target after slots
+          Spread _ nested -> target after nested
+          Binary _ _ "=" nested fallback ->
+            target (merge after (visit (after { errors = [] }) fallback)) nested
+          _ -> visit after lhs
     in case value of
       Identifier at "this" | state.beforeSuper ->
         issue at 17009 "'super' must be called before accessing 'this' in the constructor of a derived class."
       Identifier at "super" | state.beforeSuper ->
         issue at 17011 "'super' must be called before accessing a property of 'super' in the constructor of a derived class."
-      Member at obj name -> access source false true at obj name (visit state obj)
+      Member at obj name -> access source false true at obj (Property name) (visit state obj)
       Index _ obj key -> member false obj key (visit (visit state obj) key)
-      Binary _ _ "=" (Member at obj name) rhs -> access source true true at obj name (visit (visit state obj) rhs)
+      Binary _ _ "=" pattern@(ObjectLit _ _) rhs -> target (visit state rhs) pattern
+      Binary _ _ "=" pattern@(ArrayLit _ _) rhs -> target (visit state rhs) pattern
+      Binary _ _ "=" (Member at obj name) rhs -> access source true true at obj (Property name) (visit (visit state obj) rhs)
       Binary _ _ "=" (Index _ obj key) rhs -> member true obj key (visit (visit (visit state obj) key) rhs)
       Binary _ _ op a b | op == "&&" || op == "||" || op == "??" ->
         let left = visit state a
@@ -173,12 +270,26 @@ analyze defs cls constructor body writes =
 
   statement source state stmt =
     let visit = expression source
-        block = foldl (statement source)
+        nestedBlock = block source
     in case stmt of
       Expression value -> visit state value
-      Var _ _ _ _ value -> visit state value
+      Var _ kind name ty value ->
+        let after = visit state value
+            declared = declaredKey state.locals ty
+            stable = kind == "const"
+            initializer = case declared of
+              Nothing | stable -> indexKey state.locals false value
+              _ -> declared
+            -- An inferred alias of a unique symbol widens to symbol.
+            -- It can initialize the field directly, but a second alias
+            -- sees only the widened type.
+            key = case initializer of
+              Just (Property _) | inferred ty -> initializer
+              _ -> declared
+            local = { stable, key, initializer }
+        in after { locals = Map.insert name local state.locals }
       Destructure _ _ _ value -> visit state value
-      Block body' -> block state body'
+      Block body' -> nestedBlock state body'
       Throw value -> (visit state value) { exits = true }
       Return at value ->
         let done = visit state value
@@ -188,28 +299,28 @@ analyze defs cls constructor body writes =
         in done { exits = true, returned = Set.union done.returned done.pending, errors = errors }
       If {expr: condition} yes no ->
         let branch = visit state condition
-            a = block branch yes
-            b = block (branch { errors = [] }) no
+            a = nestedBlock branch yes
+            b = nestedBlock (branch { errors = [] }) no
             selected = case condition of
               Literal _ "true" TBoolean -> a
               Literal _ "false" TBoolean -> b
               _ -> merge a b
         in selected { errors = a.errors <> b.errors, callsSuper = a.callsSuper || b.callsSuper }
       Loop init {expr: test} step nested ->
-        let base = visit (block state init) test
-        in merge base (visit (block (base { errors = [] }) nested) step)
-      ForEach _ _ _ _ _ collection nested ->
+        let base = visit (foldl (statement source) state init) test
+        in (merge base (visit (nestedBlock (base { errors = [] }) nested) step)) { locals = state.locals }
+      ForEach _ _ _ target _ collection nested ->
         let base = visit state collection
-        in merge base (block (base { errors = [] }) nested)
+        in merge base (nestedBlock (base { errors = [], locals = hidePattern base.locals target }) nested)
       Switch test clauses ->
-        let branch acc clause = merge acc (block (visit (state { errors = [] }) clause.test) clause.body)
+        let branch acc clause = merge acc (nestedBlock (visit (state { errors = [] }) clause.test) clause.body)
         in foldl branch (visit state test) clauses
       Try attempt handler cleanup ->
-        let tried = block state attempt
+        let tried = nestedBlock state attempt
             caught = case handler of
-              Just h -> merge tried (block (state { errors = [] }) h.body)
+              Just h -> merge tried (nestedBlock (state { errors = [], locals = hide h.name state.locals }) h.body)
               Nothing -> tried
-        in block caught cleanup
+        in nestedBlock caught cleanup
       Labelled _ _ nested -> statement source state nested
       _ -> state
 

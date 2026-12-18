@@ -1,7 +1,7 @@
 PURUST ?= $(if $(wildcard ../purust/purust/bin/purust),../purust/purust/bin/purust,purust)
 SPAGO ?= spago
 
-.PHONY: all build dev typecheck test reference compare bench demo showcase
+.PHONY: all build dev typecheck portable test-portable test reference compare bench demo showcase
 all: build
 
 .spago/typurs-ready: spago.yaml spago.lock
@@ -20,6 +20,12 @@ dev: .spago/typurs-ready
 
 typecheck: .spago/typurs-ready
 	sh tools/typecheck.sh
+
+portable: .spago/typurs-ready
+	sh tools/typecheck.sh --portable
+
+test-portable: portable build
+	node test/portable.mjs
 
 test: typecheck build
 	node test/run.mjs
@@ -72,6 +78,73 @@ test: typecheck build
 	node test/import-writes.mjs
 	node test/export-assignments.mjs
 	node test/qualified-imports.mjs
+	node test/recursive-generics.mjs
+	node test/union-any-receiver.mjs
+	node test/export-index.mjs
+	node test/comparison-overlap.mjs
+	node test/computed-key-expressions.mjs
+	node test/contextual-factories.mjs
+	node test/object-recovery.mjs
+	node test/protected-receivers.mjs
+	node test/constraint-heritage.mjs
+	node test/member-decorator-context.mjs
+	node test/member-decorator-emit.mjs
+	node test/intersection-inference.mjs
+	node test/contextual-action-signatures.mjs
+	node test/mapped-recursive-context.mjs
+	node test/declaration-exports.mjs
+	node test/literal-imports.mjs
+	node test/conditional-structures.mjs
+	node test/recursive-template-paths.mjs
+	node test/contextual-signature-bounds.mjs
+	node test/intersection-fields.mjs
+	node test/diagnostic-recovery.mjs
+	node test/distributive-constraints.mjs
+	node test/contextual-maps.mjs
+	node test/type-identity.mjs
+	node test/flow-patterns.mjs
+	node test/conditional-constraints.mjs
+	node test/reverse-context.mjs
+	node test/web-context.mjs
+	node test/conditional-bounds.mjs
+	node test/argument-inference.mjs
+	node test/generic-capture.mjs
+	node test/variadic-callbacks.mjs
+	node test/variadic-tuples.mjs
+	node test/conditional-infer-intersections.mjs
+	node test/receiver-inference.mjs
+	node test/namespace-demand.mjs
+	node test/forward-queries.mjs
+	node test/mapped-key-filters.mjs
+	node test/ambient-bindings.mjs
+	node test/structural-signatures.mjs
+	node test/inference-evidence.mjs
+	node test/instance-fields.mjs
+	node test/reflect-library.mjs
+	node test/contextual-signatures.mjs
+	node test/declaration-readers.mjs
+	node test/generic-closers.mjs
+	node test/async-context.mjs
+	node test/class-assignments.mjs
+	node test/mapped-index-relations.mjs
+	node test/grammar-context.mjs
+	node test/qualified-types.mjs
+	node test/template-key-relations.mjs
+	node test/standard-collections.mjs
+	node test/field-lookup.mjs
+	node test/fixed-arguments.mjs
+	node test/optional-call-flow.mjs
+	node test/class-heritage-recovery.mjs
+	node test/conditional-projections.mjs
+	node test/call-context.mjs
+	node test/declaration-precedence.mjs
+	node test/class-initialization-overrides.mjs
+	node test/literal-record-declarations.mjs
+	node test/declaration-this.mjs
+	node test/import-order.mjs
+	node test/this-type.mjs
+	node test/indexed-constraints.mjs
+	node test/intersection-flow.mjs
 	node test/export-facets.mjs
 	node test/namespaces.mjs
 	node test/ambient.mjs
@@ -97,6 +170,27 @@ test: typecheck build
 	node test/flow-implications.mjs
 	node test/type-reduction.mjs
 	node test/inference-candidates.mjs
+	node test/umd-augment.mjs
+	node test/merged-arguments.mjs
+	node test/inference-cycles.mjs
+	node test/conditional-cache.mjs
+	node test/computed-initialization.mjs
+	node test/contextual-recursion.mjs
+	node test/decorators.mjs
+	node test/inferred-options.mjs
+	node test/return-declarations.mjs
+	node test/constructor-signatures.mjs
+	node test/parser-diagnostics.mjs
+	node test/name-resolution.mjs
+	node test/constraint-inference.mjs
+	node test/bigint.mjs
+	node test/enum-merging.mjs
+	node test/assertion-comparability.mjs
+	node test/new-target.mjs
+	node test/auto-accessors.mjs
+	node test/type-recovery.mjs
+	node test/context-bindings.mjs
+	node test/enum-identity.mjs
 	node test/functions.mjs
 	node test/overloads.mjs
 	node test/contextual-results.mjs
@@ -119,6 +213,11 @@ compare: build reference
 	node --experimental-vm-modules test/corpus-emit.mjs
 	node --experimental-vm-modules test/corpus-project-emit.mjs
 	node test/corpus-declarations.mjs
+	node test/import-bench.mjs "$${TYPURS:-bin/typurs}"
+	node test/inheritance-bench.mjs
+	node test/import-bench.mjs --exports "$${TYPURS:-bin/typurs}"
+	node bench/namespaces.mjs --smoke "$${TYPURS:-bin/typurs}"
+	node bench/checker.mjs --smoke "$${TYPURS:-bin/typurs}"
 	node test/corpus-project-declarations.mjs
 	node test/corpus-projects.mjs
 	node tools/project.mjs
@@ -168,6 +267,75 @@ compare: build reference
 	node test/import-writes.mjs tools/.cache/tsc
 	node test/export-assignments.mjs tools/.cache/tsc
 	node test/qualified-imports.mjs tools/.cache/tsc
+	node test/recursive-generics.mjs tools/.cache/tsc
+	node test/union-any-receiver.mjs tools/.cache/tsc
+	node test/export-index.mjs tools/.cache/tsc
+	node test/comparison-overlap.mjs tools/.cache/tsc
+	node test/computed-key-expressions.mjs tools/.cache/tsc
+	node test/contextual-factories.mjs tools/.cache/tsc
+	node test/object-recovery.mjs tools/.cache/tsc
+	node test/protected-receivers.mjs tools/.cache/tsc
+	node test/constraint-heritage.mjs tools/.cache/tsc
+	node test/member-decorator-context.mjs tools/.cache/tsc
+	node test/member-decorator-emit.mjs tools/.cache/tsc
+	node test/intersection-inference.mjs tools/.cache/tsc
+	node test/contextual-action-signatures.mjs tools/.cache/tsc
+	node test/mapped-recursive-context.mjs tools/.cache/tsc
+	node test/declaration-exports.mjs tools/.cache/tsc
+	node test/literal-imports.mjs tools/.cache/tsc
+	node test/conditional-structures.mjs tools/.cache/tsc
+	node test/recursive-template-paths.mjs tools/.cache/tsc
+	node test/contextual-signature-bounds.mjs tools/.cache/tsc
+	node test/intersection-fields.mjs tools/.cache/tsc
+	node test/diagnostic-recovery.mjs tools/.cache/tsc
+	node test/distributive-constraints.mjs tools/.cache/tsc
+	node test/recursive-declaration-client.mjs tools/.cache/tsc
+	node test/contextual-maps.mjs tools/.cache/tsc
+	node test/type-identity.mjs tools/.cache/tsc
+	node test/flow-patterns.mjs tools/.cache/tsc
+	node test/conditional-constraints.mjs tools/.cache/tsc
+	node test/reverse-context.mjs tools/.cache/tsc
+	node test/web-context.mjs tools/.cache/tsc
+	node test/conditional-bounds.mjs tools/.cache/tsc
+	node test/argument-inference.mjs tools/.cache/tsc
+	node test/generic-capture.mjs tools/.cache/tsc
+	node test/variadic-callbacks.mjs tools/.cache/tsc
+	node test/variadic-tuples.mjs tools/.cache/tsc
+	node test/conditional-infer-intersections.mjs tools/.cache/tsc
+	node test/receiver-inference.mjs tools/.cache/tsc
+	node test/namespace-demand.mjs tools/.cache/tsc
+	node test/forward-queries.mjs tools/.cache/tsc
+	node test/mapped-key-filters.mjs tools/.cache/tsc
+	node test/ambient-bindings.mjs tools/.cache/tsc
+	node test/structural-signatures.mjs tools/.cache/tsc
+	node test/inference-evidence.mjs tools/.cache/tsc
+	node test/instance-fields.mjs tools/.cache/tsc
+	node test/reflect-library.mjs tools/.cache/tsc
+	node test/contextual-signatures.mjs tools/.cache/tsc
+	node test/declaration-readers.mjs tools/.cache/tsc
+	node test/generic-closers.mjs tools/.cache/tsc
+	node test/async-context.mjs tools/.cache/tsc
+	node test/class-assignments.mjs tools/.cache/tsc
+	node test/mapped-index-relations.mjs tools/.cache/tsc
+	node test/grammar-context.mjs tools/.cache/tsc
+	node test/qualified-types.mjs tools/.cache/tsc
+	node test/template-key-relations.mjs tools/.cache/tsc
+	node test/standard-collections.mjs tools/.cache/tsc
+	node test/field-lookup.mjs tools/.cache/tsc
+	node test/fixed-arguments.mjs tools/.cache/tsc
+	node test/optional-call-flow.mjs tools/.cache/tsc
+	node test/class-heritage-recovery.mjs tools/.cache/tsc
+	node test/conditional-projections.mjs tools/.cache/tsc
+	node test/call-context.mjs tools/.cache/tsc
+	node test/declaration-precedence.mjs tools/.cache/tsc
+	node test/parser-recovery.mjs tools/.cache/tsc
+	node test/class-initialization-overrides.mjs tools/.cache/tsc
+	node test/literal-record-declarations.mjs tools/.cache/tsc
+	node test/declaration-this.mjs tools/.cache/tsc
+	node test/import-order.mjs tools/.cache/tsc
+	node test/this-type.mjs tools/.cache/tsc
+	node test/indexed-constraints.mjs tools/.cache/tsc
+	node test/intersection-flow.mjs tools/.cache/tsc
 	node test/export-facets.mjs tools/.cache/tsc
 	node test/namespaces.mjs tools/.cache/tsc
 	node test/ambient.mjs tools/.cache/tsc
@@ -194,6 +362,29 @@ compare: build reference
 	node test/flow-implications.mjs tools/.cache/tsc
 	node test/type-reduction.mjs tools/.cache/tsc
 	node test/inference-candidates.mjs tools/.cache/tsc
+	node test/umd-augment.mjs tools/.cache/tsc
+	node test/merged-arguments.mjs tools/.cache/tsc
+	node test/inference-cycles.mjs tools/.cache/tsc
+	node test/conditional-cache.mjs tools/.cache/tsc
+	node test/computed-initialization.mjs tools/.cache/tsc
+	node test/contextual-recursion.mjs tools/.cache/tsc
+	node test/decorators.mjs tools/.cache/tsc
+	node test/inferred-options.mjs tools/.cache/tsc
+	node test/return-declarations.mjs tools/.cache/tsc
+	node test/constructor-signatures.mjs tools/.cache/tsc
+	node test/parser-diagnostics.mjs tools/.cache/tsc
+	node test/name-resolution.mjs tools/.cache/tsc
+	node test/constraint-inference.mjs tools/.cache/tsc
+	node test/bigint.mjs tools/.cache/tsc
+	node test/enum-merging.mjs tools/.cache/tsc
+	node test/assertion-comparability.mjs tools/.cache/tsc
+	node test/assertion-matrix.mjs
+	node test/bigint-radix.mjs
+	node test/new-target.mjs tools/.cache/tsc
+	node test/auto-accessors.mjs tools/.cache/tsc
+	node test/type-recovery.mjs tools/.cache/tsc
+	node test/context-bindings.mjs tools/.cache/tsc
+	node test/enum-identity.mjs tools/.cache/tsc
 	node test/functions.mjs tools/.cache/tsc
 	node test/overloads.mjs tools/.cache/tsc
 	node test/contextual-results.mjs tools/.cache/tsc

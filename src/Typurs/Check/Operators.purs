@@ -1,4 +1,4 @@
-module Typurs.Check.Operators (binary, unary, unused, enumIndex, member, privateWrite, index, comparable, reaches) where
+module Typurs.Check.Operators (readReceiver, binary, unary, includesBigInt, unused, enumIndex, member, memberFor, privateWrite, index, comparable, reaches) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -8,11 +8,30 @@ import Typurs.Parser.Enum (decimal, parseNumber)
 import Data.Maybe (Maybe(..), isJust)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
-import Typurs.Check.ClassShape (abstractNames)
+import Typurs.Check.Mapped as Mapped
+import Typurs.Check.PropertySuggestion as Suggest
+import Typurs.Check.ClassShape (abstractNames, receiverSite)
 import Typurs.Check.Relation (assignable, fieldsOf)
-import Typurs.Check.Scope (Context, Typed, invalid, isEnum, namespaceClass, ok)
+import Typurs.Check.Structural as Structural
+import Typurs.Check.Scope (Context, Typed, classInstance, derivedClass, invalid, isEnum, namespaceClass, ok)
+import Typurs.Check.Validation (constraintSource)
 import Typurs.Check.Types
 import Typurs.Syntax (FieldKind(..), Expr(..), Type(..))
+
+-- A generic constraint can contain bigint even when the operand
+-- itself is a named type. Follow unions and intersections without
+-- expanding a recursive alias twice along the same path.
+includesBigInt :: Definitions -> Type -> Boolean
+includesBigInt defs = visit []
+  where
+  visit path t = case t of
+    TBigInt -> true
+    TLiteral _ TBigInt -> true
+    TUnion ts -> A.any (visit path) ts
+    TIntersection ts -> A.any (visit path) ts
+    TNamed _ name _ | not (A.elem name path), A.length path < 64 ->
+      visit (A.cons name path) (apparent defs t)
+    _ -> false
 
 unary :: Definitions -> String -> Type -> Type
 unary defs op operand = case op of
@@ -35,6 +54,9 @@ unary defs op operand = case op of
     ["bigint", "boolean", "function", "number", "object", "string", "symbol", "undefined"])
   "void" -> TUndefined
   "delete" -> TBoolean
+  "+" -> TNumber
+  _ | includesBigInt defs operand ->
+    if assignable defs operand TBigInt then TBigInt else TUnion [TNumber, TBigInt]
   _ -> TNumber
 
 -- A discarded comma operand may be intentional when it performs a
@@ -71,7 +93,7 @@ comparable defs x y =
         TLiteral raw TNumber | Just n <- parseNumber raw -> TLiteral (decimal n) TNumber
         TNamed _ name _ | Just (Parameter TInfer) <- Map.lookup name defs -> TUnknown
         _ -> t
-      overlap a b = assignable defs a b || assignable defs b a
+      overlap = Structural.comparableWith resolve defs
       ys = map normalize (members y)
   -- Two type parameters are unrelated even when their constraints agree.
   -- A declared relationship such as U extends T still establishes overlap.
@@ -97,12 +119,14 @@ part defs op keep t =
     TVoid -> select (op == "&&")
     TLiteral raw TBoolean -> test (raw == "true")
     TLiteral raw TNumber -> numeric raw
-    TEnumMember _ _ raw TNumber -> numeric raw
+    TLiteral raw TBigInt -> test (raw /= "0n")
+    TEnumMember _ _ { literal: Just raw } TNumber -> numeric raw
     TLiteral raw TString -> test (unquote raw /= "")
-    TEnumMember _ _ raw TString -> test (unquote raw /= "")
+    TEnumMember _ _ { literal: Just raw } TString -> test (unquote raw /= "")
     TBoolean | op /= "??" -> TLiteral (if keep == (op == "||") then "true" else "false") TBoolean
     TString -> broad (TLiteral "\"\"" TString)
     TNumber -> broad (TLiteral "0" TNumber)
+    TBigInt -> broad (TLiteral "0n" TBigInt)
     TAny -> t
     TUnknown -> t
     TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> t
@@ -133,14 +157,17 @@ binary defs start rightAt op a x b y =
         | includesSymbol defs right = { ty, errors: [symbol rightAt] }
         | otherwise = ok ty
       numeric t = assignable defs t TNumber
+      big t = assignable defs t TBigInt
+      arithmeticType t = numeric t || includesBigInt defs t && assignable defs t (TUnion [TNumber, TBigInt])
       boolean t = not (isAny t) && assignable defs t TBoolean
   in case op of
     _ | op == "+" || op == "+=" -> case left, right of
       TString, _ -> converted TString
       _, TString -> converted TString
       _, _ | isAny left || isAny right -> converted TAny
-      _, _ | assignable defs left TString || assignable defs right TString -> converted TString
       _, _ | numeric left && numeric right -> ok TNumber
+      _, _ | big left && big right -> ok TBigInt
+      _, _ | assignable defs left TString || assignable defs right TString -> converted TString
       _, _ -> unsupported
     _ | op == "&&" || op == "||" || op == "??" ->
         ok (if reaches defs op x then union [part defs op true x, y] else x)
@@ -171,8 +198,8 @@ binary defs start rightAt op a x b y =
            else { ty: TBoolean, errors: [ diagnostic start 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
     _ | A.elem op ["<", ">", "<=", ">="] ->
         let result = converted TBoolean
-            n = numeric left
-            m = numeric right
+            n = arithmeticType left
+            m = arithmeticType right
             -- Every alternative must be numeric when the other operand is.
             -- Other ordered types need overlap after literal widening.
             base (TUnion ts) = union (map widen ts)
@@ -219,9 +246,16 @@ binary defs start rightAt op a x b y =
             _ -> "!=="
       in { ty: TNumber, errors: [diagnostic (rightAt - 1) 2447 ("The '" <> op <> "' operator is not allowed for boolean types. Consider using '" <> suggestion <> "' instead.")] }
     _ ->
-      let lhs = if numeric left then [] else [arithmetic "left" start 2362]
-          rhs = if numeric right then [] else [arithmetic "right" rightAt 2363]
-      in { ty: TNumber, errors: lhs <> rhs }
+      let lhs = if arithmeticType left then [] else [arithmetic "left" start 2362]
+          rhs = if arithmeticType right then [] else [arithmetic "right" rightAt 2363]
+          -- Bitwise and arithmetic operations cannot mix the two numeric
+          -- domains. Unsigned right shift has no bigint representation.
+          result
+            | not (includesBigInt defs left || includesBigInt defs right) = ok TNumber
+            | not (big left && big right) = unsupported
+            | op == ">>>" || op == ">>>=" = unsupported { ty = TBigInt }
+            | otherwise = ok TBigInt
+      in result { errors = lhs <> rhs <> result.errors }
 
 privateWrite :: Context -> Expr -> Int -> String -> Typed -> Typed
 privateWrite env obj at name result =
@@ -229,22 +263,89 @@ privateWrite env obj at name result =
         Identifier _ "this" -> env.constructorFn == env.fn && owner == env.className
         _ -> false
   in if not (A.null result.errors) then result else case A.find (\m -> m.name == name) env.privateNames of
-    Just m | m.method -> invalid (diagnostic at 2803 ("Cannot assign to private method '" <> name <> "'. Private methods are not writable."))
+    -- Retain the method's call signature. TypeScript also checks
+    -- compatibility and contextual types on the right-hand side.
+    Just m | m.method -> result { errors = [diagnostic at 2803 ("Cannot assign to private method '" <> name <> "'. Private methods are not writable.")] }
     Just m | m.getter || m.readonly && not (initializing m.owner) ->
       invalid (diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property."))
     _ -> result
 
+-- A fixed property of a constrained parameter supplies a readable
+-- upper bound. A generic key may still depend on mapped modifiers.
+-- Keep the symbolic receiver itself for 'this' and write checking.
+readReceiver :: Definitions -> Type -> Type
+readReceiver defs ty = case apparent defs ty of
+  t@(TIndexed _ _ key) -> case resolve defs key of
+    TLiteral _ _ -> apparent defs (constraintSource defs t)
+    TUnique _ _ -> apparent defs (constraintSource defs t)
+    _ -> t
+  t -> t
+
+-- Union construction preserves names. An alias can therefore hide
+-- the absorbing any constituent until lookup. Collapse it before
+-- checking nullability or requiring a property on every member.
+accessReceiver :: Definitions -> Type -> Type
+accessReceiver defs ty = case readReceiver defs ty of
+  TUnion parts | A.any (dynamic []) parts -> TAny
+  t -> t
+  where
+  -- A generic alias can reveal another union after substitution.
+  -- Follow names only along the current path to bound recursive aliases.
+  dynamic path (TNamed _ name _) | A.elem name path || A.length path >= 64 = false
+  dynamic path t = case resolve defs t of
+    TAny -> true
+    TUnion parts | TNamed _ name _ <- t -> A.any (dynamic (A.cons name path)) parts
+    _ -> false
+
+-- Only an instance of the original class or a subtype can supply
+-- its polymorphic receiver. Copying a function to an unrelated object
+-- leaves the original receiver intact.
+inherits :: Context -> Int -> Array String -> Type -> Boolean
+inherits env parent seen (TIntersection parts) = A.any (inherits env parent seen) parts
+inherits env parent seen ref@(TNamed _ key args) | not (A.elem key seen) =
+  case classInstance env ref of
+    Just actual -> derivedClass env actual.at parent
+    Nothing -> case Map.lookup key env.defs of
+      Just (Parameter bound) -> inherits env parent (A.cons key seen) bound
+      Just (AliasBody ps body _ _ _) ->
+        inherits env parent (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
+      _ -> false
+inherits _ _ _ _ = false
+
+-- Exported shapes retain the qualified class reference but have no
+-- entry in the local declaration graph. Check the published instance
+-- type before specializing a method obtained through an import.
+suppliesReceiver :: Context -> Type -> Type -> Boolean
+suppliesReceiver env receiver result = case classInstance env result of
+  Just parent -> inherits env parent.at [] receiver
+  Nothing -> assignable env.defs receiver result
+
+-- A method returning this retains the subtype of its caller. A super
+-- lookup selects the base method on the current instance.
+memberType :: Context -> Expr -> Type -> Type -> Type
+memberType env obj receiver (TFunction names ps result@(TNamed site _ _))
+  | site == receiverSite, suppliesReceiver env receiver result =
+  let self = case obj of
+        Identifier _ "super" | Just binding <- Map.lookup "this" env.values -> binding.ty
+        _ -> receiver
+  in receiverType self (TFunction names ps self)
+memberType _ _ receiver ty = receiverType receiver ty
+
 member :: Context -> Boolean -> Int -> Expr -> Type -> String -> Typed
-member env strict at obj root name =
-  let receiver = apparent defs root
+member = memberFor false
+
+memberFor :: Boolean -> Context -> Boolean -> Int -> Expr -> Type -> String -> Typed
+memberFor writing env strict at obj root name =
+  let receiver = accessReceiver defs root
       label = case obj of
+        Identifier _ "this" -> "Object"
         Identifier _ n -> "'" <> n <> "'"
         Member _ (Identifier _ n) key -> "'" <> n <> "." <> key <> "'"
         _ -> "Object"
       problem code suffix =
         let named = case _ of
               Member _ parent _ -> named parent
-              Identifier _ _ -> true
+              Identifier _ n -> n /= "this"
               _ -> false
             actual | named obj = code
                    | code == 18047 = 2531
@@ -263,6 +364,11 @@ member env strict at obj root name =
            else if hasNull then problem 18047 " is possibly 'null'."
            else if hasUndefined then problem 18048 " is possibly 'undefined'."
            else accessResolved 0 root receiver
+      -- Do the spelling search only once, after all constituents were
+      -- checked. A missing property of a union can have fewer alternatives.
+      suggest checked = case checked.errors of
+        [{ code: 2339 }] | Just d <- Suggest.member env root at name -> invalid d
+        _ -> checked
   in case receiver of
     TNull | Literal _ _ TNull <- obj -> invalid (diagnostic (first obj) 18050 "The value 'null' cannot be used here.")
     TUndefined | Literal _ _ TUndefined <- obj -> invalid (diagnostic (first obj) 18050 "The value 'undefined' cannot be used here.")
@@ -270,13 +376,14 @@ member env strict at obj root name =
     _ | Identifier _ "super" <- obj, TNamed _ owner _ <- root,
         Just binding <- Map.lookup owner env.values, A.elem name (abstractNames binding.ty) ->
       invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
-    TUnion ts -> nullish ts
+    TUnion ts -> suggest (nullish ts)
+    TIntersection _ | impossible receiver -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
     TUnknown ->
       let unknown = problem 18046 " is of type 'unknown'."
       in if privateId then unknown { errors = unknown.errors <> (access 0 TAny).errors } else unknown
     TNull -> problem 18047 " is possibly 'null'."
     TUndefined -> problem 18048 " is possibly 'undefined'."
-    _ -> accessResolved 0 root receiver
+    _ -> suggest (accessResolved 0 root receiver)
   where
   defs = env.defs
   privateId = CU.take 1 name == "#"
@@ -295,13 +402,6 @@ member env strict at obj root name =
               invalid (diagnostic at 18014 ("The property '" <> name <> "' cannot be accessed on type '" <> describeType root <> "' within this class because it is shadowed by another private identifier with the same spelling."))
           | otherwise -> invalid (diagnostic at 18013 ("Property '" <> name <> "' is not accessible outside class '" <> owner <> "' because it has a private identifier."))
         _ -> error
-  inherited owner = case Map.lookup "this" env.values of
-    Just binding | env.className /= "" -> case apparent defs binding.ty of
-      TObject fs -> A.any (\f -> case f.kind of
-        ClassProperty base _ _ -> base == owner
-        _ -> false) fs
-      _ -> false
-    _ -> false
   -- Preserve the intrinsic global object's identity through aliases.
   -- A local binding named globalThis can still be an ordinary object.
   global = case root of
@@ -312,9 +412,39 @@ member env strict at obj root name =
   error
     | global = invalid (diagnostic at 7017 "Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.")
     | otherwise = invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType root <> "'."))
+  -- Conflicting discriminants reduce an intersection to never.
+  -- A direct read fails, but a union drops impossible alternatives
+  -- before checking the members shared by the remaining branches.
+  impossible part = case Structural.distributedSubject (const resolve) resolve defs part TInfer of
+    TNever -> true
+    _ -> false
   access depth ty
     | depth > 64 = error
-    | otherwise = accessResolved depth ty (apparent defs ty)
+    | otherwise = accessResolved depth ty (readReceiver defs ty)
+  classLabel owner = case Map.lookup owner defs of
+    Just (AliasBody params _ _ _ _) | not (A.null params) ->
+      describeType (TNamed 0 owner (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) params))
+    _ -> owner
+  -- Undo transparent aliases and constraints before testing the actual
+  -- receiver. An intersection can inherit from any constituent. An
+  -- interface inherits only via its bases, never by structural likeness.
+  receiverBase seen ty@(TNamed _ key args)
+    | not (A.elem key seen) = case Map.lookup key defs of
+        Just (Parameter bound) -> receiverBase (A.cons key seen) bound
+        Just (AliasBody ps body _ _ false) | Nothing <- classInstance env ty ->
+          receiverBase (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
+        _ -> ty
+  receiverBase _ ty = ty
+  protectedAccess ty owner static = case obj of
+    Identifier _ "super" -> Nothing
+    _ -> case Suggest.protectedContext env owner static of
+      Nothing -> Just (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> classLabel owner <> "' and its subclasses."))
+      Just cls | not static, not (inherits env cls.at [] ty) ->
+        let actual = case classInstance env ty of
+              Just ref -> ref.ty
+              Nothing -> receiverBase [] ty
+        in Just (diagnostic at 2446 ("Property '" <> name <> "' is protected and only accessible through an instance of class '" <> classLabel cls.name <> "'. This is an instance of class '" <> describeType actual <> "'."))
+      _ -> Nothing
   -- Reuse the apparent receiver from the nullability check. Keep its
   -- original type for class visibility, inherited fields and diagnostics.
   accessResolved depth ty apparentType =
@@ -331,29 +461,54 @@ member env strict at obj root name =
         TTuple { readonly: ro } ts -> access (depth + 1) (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
         TObject fs | privateId -> privateAccess fs
         object@(TObject fs) -> case readField name fs of
-          Just {kind: ClassProperty owner "private" _} | env.className /= owner ->
+          Just {kind: ClassProperty owner visibility info}
+            | (if writing then info.writeAccess else visibility) == "private" && env.className /= owner ->
             invalid (diagnostic at 2341 ("Property '" <> name <> "' is private and only accessible within class '" <> owner <> "'."))
-          Just {kind: ClassProperty owner "protected" _} | env.className /= owner && not (inherited owner) ->
-            invalid (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> owner <> "' and its subclasses."))
-          Just field@{kind: ClassProperty _ _ { method: false, isStatic: false, abstract: false }}
+          Just {kind: ClassProperty _ visibility info}
+            | (if writing then info.writeAccess else visibility) == "protected"
+            , Just d <- protectedAccess ty info.declaredBy info.isStatic -> invalid d
+          Just field@{kind: ClassProperty _ _ { method: false, accessor: false, isStatic: false, abstract: false }}
             | Identifier _ "super" <- obj ->
               { ty: optional field.optional field.ty
               , errors: [diagnostic at 2855 ("Class field '" <> name <> "' defined by the parent class is not accessible in the child class via super.")] }
-          Just field -> { ty: optional field.optional (receiverType ty field.ty), errors: namespaceClass env at obj field }
+          -- A field inferred from this is polymorphic in the actual
+          -- receiver, including a distinct instance of the same class.
+          Just field@{kind: ClassProperty owner _ _}
+            | TNamed site nameOfClass _ <- field.ty, site == receiverSite, nameOfClass == owner ->
+              { ty: optional field.optional ty, errors: namespaceClass env at obj field }
+          Just field -> { ty: optional field.optional (memberType env obj ty field.ty), errors: namespaceClass env at obj field }
           Nothing | Just t <- Library.member object name -> ok t
           Nothing -> case indexField (resolve defs) (TLiteral (show name) TString) fs of
-            Just field -> ok (optional (strict || field.optional) (receiverType ty field.ty))
-            Nothing -> error
+            Just field -> ok (optional (strict || field.optional) (memberType env obj ty field.ty))
+            Nothing -> case Mapped.knownMember (resolve defs) (apparent defs) object (TLiteral (show name) TString) of
+              Just value -> ok (optional (strict && value.indexed) value.ty)
+              Nothing -> error
+        mapped@(TMapped _) | Just value <- Mapped.knownMember (resolve defs) (apparent defs) mapped (TLiteral (show name) TString) -> ok (optional (strict && value.indexed) value.ty)
         TUnion ts ->
-          let results = map (access (depth + 1)) ts
+          let branch part =
+                let view = readReceiver defs part
+                in if impossible view then Nothing
+                   else Just (if depth >= 64 then error else accessResolved (depth + 1) part view)
+              results = A.mapMaybe branch ts
               errors = A.concatMap _.errors results
+              protected part = case fieldsOf defs part of
+                Just fs | Just { kind: ClassProperty _ visibility info } <- readField name fs
+                        , (if writing then info.writeAccess else visibility) == "protected" ->
+                  Just { owner: info.declaredBy, static: info.isStatic }
+                _ -> Nothing
+              shared = case A.uncons ts of
+                Just { head, tail } | Just member <- protected head, A.all (\p -> protected p == Just member) tail ->
+                  protectedAccess ty member.owner member.static
+                _ -> Nothing
           in case A.head errors of
+            _ | A.null results -> error
+            _ | Just issue <- shared -> invalid issue
             Nothing -> ok (union (map _.ty results))
             Just d | privateId && A.length errors == A.length results && A.all (\e -> e.message == d.message) errors -> invalid d
             _ -> error
         TIntersection ts -> case fieldsOf defs ty of
           Just fs -> accessResolved (depth + 1) ty (TObject fs)
-          _ | not privateId, Just t <- project (resolve defs) (TIntersection ts) (TLiteral (show name) TString) -> ok (receiverType ty t)
+          _ | not privateId, Just t <- project (apparent defs) (TIntersection ts) (TLiteral (show name) TString) -> ok (memberType env obj ty t)
           _ -> error
         receiver -> case Library.member receiver name of
           Just builtin -> ok builtin
@@ -370,7 +525,8 @@ member env strict at obj root name =
 enumIndex :: Context -> Expr -> Type -> Type -> Boolean
 enumIndex env receiver owner key = case apparent env.defs owner of
   TObject fs | numericKey -> case fs, receiver of
-    [], Identifier _ name | Just b <- Map.lookup name env.values -> isEnum b.storage
+    _, Identifier _ name | Just b <- Map.lookup name env.values, isEnum b.storage ->
+      A.null fs || A.any numericMember fs
     _, _ -> isJust (enumName fs) && A.any numericMember fs
   _ -> false
   where
@@ -382,9 +538,11 @@ enumIndex env receiver owner key = case apparent env.defs owner of
     _ -> assignable env.defs key TNumber
 
 index :: Context -> Boolean -> Int -> Expr -> Expr -> Type -> Type -> Typed
-index env strict at receiver key obj (TEnumMember _ _ raw primitive) =
+index env strict at receiver key obj (TEnumMember _ _ { literal: Just raw } primitive) =
   index env strict at receiver key obj (TLiteral raw primitive)
-index env strict at receiver key obj ty = case widen (apparent defs obj) of
+index env strict at receiver key obj (TEnumMember _ _ { literal: Nothing } TNumber) =
+  index env strict at receiver key obj TNumber
+index env strict at receiver key obj ty = case widen (accessReceiver defs obj) of
   TAny -> ok TAny
   TInfer -> ok TInfer
   TUnknown -> unavailable
@@ -408,12 +566,25 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
     ok (TIndexed (first key) obj ty)
   TIntersection ts | A.any (\t -> isKeyOf defs t ty) ts ->
     ok (TIndexed (first key) obj ty)
+  _ | TBigInt <- widen (apparent defs ty) -> badIndex
   _ | isKeyOf defs obj ty -> ok (TIndexed (first key) obj ty)
-  base | Just t <- project (resolve defs) base (apparent defs ty) -> ok (optional (strict && unchecked base (apparent defs ty)) (receiverType obj t))
+  _ | Just t <- correlatedRead obj -> ok (memberType env receiver obj t)
+  base@(TIntersection _) | Just t <- project (apparent defs) base (apparent defs ty) ->
+    ok (optional (strict && unchecked base (apparent defs ty)) (memberType env receiver obj t))
+  base | Just t <- project (resolve defs) base (apparent defs ty) -> ok (optional (strict && unchecked base (apparent defs ty)) (memberType env receiver obj t))
+  base | Just t <- Mapped.knownMember (resolve defs) (apparent defs) base ty -> ok (optional (strict && t.indexed) t.ty)
+  TMapped _ | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs ->
+    invalid (diagnostic at 2536 ("Type '" <> describeType ty <> "' cannot be used to index type '" <> describeType obj <> "'."))
   _ | ObjectLit _ _ <- receiver, TLiteral raw _ <- ty ->
     invalid (diagnostic at 2339 ("Property '" <> unquote raw <> "' does not exist on type '" <> describeType obj <> "'."))
   _ | not (validKey (apparent defs ty)) -> badIndex
   TTuple _ ts -> atNumber (tupleElement ts)
+  TObject fs | includesSymbol defs ty, Just _ <- indexField (resolve defs) TString fs -> badIndex
+  base@(TObject fs) | numericOnlyMismatch (widen (apparent defs ty))
+    , isJust (indexField (resolve defs) TNumber fs) || enumIndex env receiver base TNumber ->
+    invalid (diagnostic (first key) 7015 "Element implicitly has an 'any' type because index expression is not of type 'number'.")
+  _ | TLiteral raw TString <- apparent defs ty
+    , Just d <- Suggest.element env obj at (unquote raw) key -> invalid d
   _ -> invalid (diagnostic at 7053 ("Element implicitly has an 'any' type because expression of type '" <> describeType (widen ty) <> "' can't be used to index type '" <> describeType obj <> "'."))
   where
   nullish t = case resolve defs t of
@@ -421,7 +592,38 @@ index env strict at receiver key obj ty = case widen (apparent defs obj) of
     TUndefined -> true
     _ -> false
   defs = env.defs
+  -- Preserve the same parameter in a mapped value when indexing with K.
+  -- Distribution over discriminants can spell K as (K & A) | (K & B).
+  -- Only recover K if every arm agrees and together they cover its bound.
+  partition (TIntersection [k@(TNamed _ _ []), value]) = Just { k, value }
+  partition (TIntersection [value, k@(TNamed _ _ [])]) = Just { k, value }
+  partition _ = Nothing
+  parameter k@(TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs = Just k
+  parameter (TUnion parts) =
+    let rows = A.mapMaybe partition parts
+    in case A.head rows of
+      Just row | A.length rows == A.length parts, A.all (sameArgument row.k <<< _.k) rows
+        , assignable defs (apparent defs row.k) (union (map _.value rows)) -> parameter row.k
+      _ -> Nothing
+  parameter selected@(TIntersection _) | Just row <- partition selected
+    , Just _ <- parameter row.k = Just selected
+  parameter _ = Nothing
+  -- Homomorphic maps inherit optionality from their source properties.
+  -- Leave their reads to the fully resolved fields below.
+  correlatedRead (TMapped {keys: TKeyOf _}) = Nothing
+  correlatedRead (TNamed _ name args) | Just (AliasBody ps body@(TMapped _) _ _ _) <- Map.lookup name defs =
+    correlatedRead (substitute (instantiate ps (map _.ty args)) body)
+  correlatedRead (TMapped m) | Mapped.preservesKeys m, Just k <- parameter ty
+    , assignable defs (apparent defs k) (resolve defs m.keys) =
+      Just (optional (mappedOptional m.optional false) (substitute (Map.singleton m.name k) m.value))
+  correlatedRead _ = Nothing
   unavailable = member env strict at receiver obj ""
+  numericOnlyMismatch TString = true
+  numericOnlyMismatch (TTemplate _ _) = true
+  numericOnlyMismatch (TNamed (-3) _ _) = true
+  numericOnlyMismatch TSymbol = true
+  numericOnlyMismatch (TUnique _ _) = true
+  numericOnlyMismatch _ = false
   unchecked base k = case base, k of
     _, TUnion keys -> A.any (unchecked base) keys
     TUnion parts, _ -> A.any (\p -> unchecked (resolve defs p) k) parts

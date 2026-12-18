@@ -1,0 +1,56 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "tested": 4923,
+  "previous": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+  },
+  "current": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "054299c0c11c84b939446a2483e13e10f688a7734cb2d7427d36a5bfee18d0c4"
+  },
+  "gained": 6,
+  "lost": 0,
+  "transitions": {
+    "differentDiagnostics -> agreement": 6
+  },
+  "improvements": [
+    "conformance/es6/memberFunctionDeclarations/MemberFunctionDeclaration6_es6.ts",
+    "conformance/es6/spread/arraySpreadInCall.ts",
+    "conformance/expressions/functionCalls/callWithSpread2.ts",
+    "conformance/expressions/functionCalls/callWithSpread3.ts",
+    "conformance/types/tuple/contextualTypeTupleEnd.ts",
+    "conformance/types/typeParameters/typeParameterLists/typeParameterConstModifiers.ts"
+  ],
+  "regressions": [],
+  "newFalseAccepts": [],
+  "missedErrors": {},
+  "diagnostics": {
+    "missing": {
+      "previous": 706,
+      "current": 697,
+      "added": 0,
+      "removed": 9
+    },
+    "extra": {
+      "previous": 891,
+      "current": 840,
+      "added": 0,
+      "removed": 51
+    },
+    "newlyMissing": []
+  },
+  "rejectedDifferences": {
+    "missingOnly": 87,
+    "extraOnly": 111,
+    "locationsOnly": 24,
+    "mixed": 158
+  },
+  "emission": {
+    "fixed": [],
+    "regressions": [],
+    "newDifferences": [],
+    "noLongerEmitted": [],
+    "changed": []
+  }
+}

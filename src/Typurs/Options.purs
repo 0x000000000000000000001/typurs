@@ -40,9 +40,10 @@ help = joinWith "\n"
 
 type Options =
   { files :: Array String, outDir :: String, rootDir :: String, project :: String
+  , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
-  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean
+  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, decoratorsSpecified :: Boolean
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
   , rootDirs :: Array String, clearRootDirs :: Boolean
@@ -55,12 +56,13 @@ type Options =
 options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
+  , target: "", experimentalDecorators: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false, skipLibSpecified: false
   , rootDirs: [], clearRootDirs: false
   , mappings: [], clearPaths: false, clearBaseUrl: false
   , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
-  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, action: "", error: "", ignoreConfig: false }
+  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, decoratorsSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
     | i >= A.length args =
@@ -111,7 +113,7 @@ options args = loop 0
           "-p" -> consume (opts { project = value })
           "--project" -> consume (opts { project = value })
           "--pretty" -> if value == "false" then consume opts else invalid
-          "--target" -> if A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] then consume opts else invalid
+          "--target" -> if A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] then consume (opts { target = toLower value }) else invalid
           "--module" | validModule (toLower value) || value == "" -> consume (opts { moduleKind = toLower value })
           "--module" -> invalid
           "--moduledetection" | validDetection (toLower value) || value == "" || startsDash value ->
@@ -123,7 +125,9 @@ options args = loop 0
             let enabled = opts { skipLibCheck = value /= "false", skipLibSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
           -- There is no transform to select until decorators are supported.
-          "--experimentaldecorators" -> if value == "true" || value == "false" then consume opts else again opts
+          "--experimentaldecorators" ->
+            let enabled = opts { experimentalDecorators = value /= "false", decoratorsSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
           _ | startsDash arg -> opts { error = "TS5023: Unknown compiler option '" <> arg <> "'." }
             | not (suffix ".ts" arg || suffix ".mts" arg || suffix ".cts" arg) ->
                 opts { error = "Expected a .ts, .mts or .cts source file, got '" <> arg <> "'." }

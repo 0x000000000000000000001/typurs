@@ -1,39 +1,18 @@
-module Typurs.Check.Interpolation (evaluate, fresh, contextual, stringConstraint) where
+module Typurs.Check.Interpolation (evaluate, contextual, stringConstraint) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
-import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), Replacement(..), replaceAll)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Scope (Context, LiteralOrigin(..), Typed, ok)
+import Typurs.Check.LiteralOrigin (fresh)
+import Typurs.Check.Scope (Context, Typed, ok)
 import Typurs.Check.Template as Template
 import Typurs.Check.Types
 import Typurs.Literal (unquote)
 import Typurs.Parser.EnumConstant (EnumValue(..), decimal, literal, parseNumber)
 import Typurs.Syntax (Expr(..), Type(..), TemplateExpression)
-
--- Plain interpolations fold fresh string and numeric literals. A literal
--- retained by a type annotation or assertion instead needs a literal context.
-fresh :: Context -> Expr -> Type -> Boolean
-fresh env value ty = case ty of
-  TLiteral _ TString -> source
-  TLiteral _ TNumber -> source
-  TEnumMember _ _ _ _ -> source
-  _ -> false
-  where
-  source = case value of
-    Identifier _ name -> case Map.lookup name env.values of
-      Just { origin: FreshLiteral } -> true
-      _ -> false
-    Literal _ _ _ -> true
-    Template _ _ -> true
-    Unary _ "-" (Literal _ _ TNumber) -> true
-    Member _ _ _ -> case ty of
-      TEnumMember _ _ _ _ -> true
-      _ -> false
-    _ -> false
 
 contextual :: Definitions -> Type -> Boolean
 contextual = literalContext false
@@ -95,8 +74,9 @@ compact (TTemplate head slots) =
       step state slot =
         let merge text = append state 2 (escaped text <> CU.drop 1 slot.tail)
         in case slot.ty of
+          TLiteral raw TBigInt -> merge (CU.dropRight 1 raw)
           TLiteral raw _ -> merge (unquote raw)
-          TEnumMember _ _ raw _ -> merge (unquote raw)
+          TEnumMember _ _ { literal: Just raw } _ -> merge (unquote raw)
           TNull -> merge "null"
           TUndefined -> merge "undefined"
           TTemplate start parts ->

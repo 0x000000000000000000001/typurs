@@ -7,13 +7,13 @@
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "2d642dd8c07e3551904dbcfc1db8ea550a4be7f9d48c2c393c2e0b92d9490c49"
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
   },
-  "gained": 642,
+  "gained": 1128,
   "lost": 0,
   "transitions": {
-    "falseReject -> agreement": 202,
-    "differentDiagnostics -> agreement": 440
+    "falseReject -> agreement": 358,
+    "differentDiagnostics -> agreement": 770
   },
   "regressions": [],
   "newFalseAccepts": [],
@@ -21,28 +21,29 @@
   "diagnostics": {
     "missing": {
       "previous": 3779,
-      "current": 1566,
-      "added": 2,
-      "removed": 2215
+      "current": 706,
+      "added": 1,
+      "removed": 3074
     },
     "extra": {
       "previous": 4349,
-      "current": 2242,
-      "added": 104,
-      "removed": 2211
+      "current": 891,
+      "added": 48,
+      "removed": 3506
     },
     "newlyMissing": [
       {
         "name": "compiler/infiniteConstraints.ts",
         "message": "case.ts(7,37) TS2536",
         "count": 1
-      },
-      {
-        "name": "conformance/parser/ecmascript5/ErrorRecovery/ObjectLiterals/parserErrorRecovery_ObjectLiteral3.ts",
-        "message": "case.ts(3,7) TS1005",
-        "count": 1
       }
     ]
+  },
+  "rejectedDifferences": {
+    "missingOnly": 87,
+    "extraOnly": 113,
+    "locationsOnly": 24,
+    "mixed": 162
   },
   "emission": {
     "fixed": [
@@ -50,7 +51,12 @@
       "compiler/commentOnAmbientVariable1.ts"
     ],
     "regressions": [],
-    "newDifferences": [],
+    "newDifferences": [
+      "compiler/classAttributeInferenceTemplate.ts",
+      "compiler/classFieldSuperAccessible.ts",
+      "compiler/propertyAndAccessorMerging.ts",
+      "conformance/esDecorators/esDecorators-contextualTypes.ts"
+    ],
     "noLongerEmitted": [],
     "changed": []
   }

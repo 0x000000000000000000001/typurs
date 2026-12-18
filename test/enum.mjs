@@ -231,10 +231,10 @@ try {
   run('enum Invalid { A = 2 << 32 }', 6807);
   run('enum Invalid { A = "a" + 2, B }', 1061);
   run('enum Invalid { A = 1 + }', 1109);
-  // A local binding can shadow a global name. Leave external constants
-  // unsupported until the evaluator has access to their defining scope.
+  // A parameter is a live read. Imports, globals and declarations not
+  // yet bound in this scope still need conservative recovery.
   run('enum Invalid { A = missingBit + 1 }', 2304);
-  run('function flag(bit: number) { enum Local { A = bit } }', 90001);
+  run('function flag(bit: number) { enum Local { A = bit } }', 0, 'parameter');
   run('enum Local { A = bit } const bit = 2;', 90001);
   run('enum First { A = Later } enum Later { B = unknownBit }', 90001);
   run('import { bit } from "./bits"; enum Local { A = bit }', 90001);
@@ -245,7 +245,10 @@ try {
   assert.match(blocked.stdout + blocked.stderr, /TS90001:/);
   assert.ok(!existsSync(join(cwd, 'unresolved.mjs')));
   run('const Infinity = 3; enum External { A = Infinity }', 90001);
-  run('enum NotImplemented { Computed = Math.random() }', 90001);
+  run('export enum Sample { Computed = Math.random() }', 0, 'sample');
+  const { Sample } = await import(pathToFileURL(join(cwd, 'sample.mjs')));
+  assert.equal(typeof Sample.Computed, 'number');
+  assert.equal(Sample[Sample.Computed], 'Computed');
   run('enum Deep { A = ' + '('.repeat(256) + '1' + ')'.repeat(256) + ' }', 90002);
   const copies = Array.from({ length: 24 }, (_, i) => `x${i + 1} = x${i} + x${i}`);
   run('enum Expansion { x0 = "ab", ' + copies.join(', ') + ' }', 90002);

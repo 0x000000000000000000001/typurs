@@ -39,7 +39,7 @@ emit node wantMap external bindings body c =
   s = stream c
   loop high edits imports parts changes = case edits, imports of
     Nil, Nil ->
-      { text: joinWith "" (A.fromFoldable (Cons (S.slice s 0 high) parts))
+      { text: S.javascriptWhitespace (joinWith "" (A.fromFoldable (Cons (S.slice s 0 high) parts)))
       , mappings: if wantMap then SourceMap.mappings s changes else ""
       }
     Cons e es, Cons dep _ | e.lo > dep.lo -> loop e.lo es imports (retain high e parts) (record e changes)

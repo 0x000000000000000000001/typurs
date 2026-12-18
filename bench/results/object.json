@@ -1,0 +1,1327 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+    "before": "729c32b42c91db0a4a81f1371d776de321cd8c9c2428a0f707cfdcbd529e84fd"
+  },
+  "args": {
+    "tsc": [
+      "--ignoreConfig",
+      "--noEmit",
+      "--strict",
+      "--module",
+      "esnext",
+      "--target",
+      "esnext",
+      "--pretty",
+      "false",
+      "--moduleDetection",
+      "legacy",
+      "--noLib",
+      "globals.ts",
+      "wide.d.ts"
+    ],
+    "typurs": [
+      "--ignoreConfig",
+      "--noEmit",
+      "--strict",
+      "--module",
+      "esnext",
+      "--target",
+      "esnext",
+      "--pretty",
+      "false",
+      "--moduleDetection",
+      "legacy",
+      "globals.ts",
+      "wide.d.ts"
+    ]
+  },
+  "cpu": "Apple M4 Pro",
+  "rounds": 6,
+  "warmupRounds": 1,
+  "mode": "object",
+  "runs": [
+    {
+      "width": 64,
+      "order": "forward",
+      "input": "e08ff8d5aab87340543f10e2a26ad305339d50031250dc0c03a4f7d23f909937",
+      "controlInput": "3e5845cb77a68e2c099009170152c19876416ab6f2fe020bd5b8454ff64e1d8b",
+      "diagnostics": [
+        "read.ts(65,3) TS2322",
+        "read.ts(67,7) TS2322",
+        "read.ts(68,7) TS2322",
+        "read.ts(69,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 5.9201455,
+            "minMs": 5.605875,
+            "maxMs": 6.297583,
+            "samplesMs": [
+              6.062541,
+              6.297583,
+              5.77775,
+              5.689375,
+              6.151083,
+              5.605875
+            ]
+          },
+          "typurs": {
+            "medianMs": 4.6984794999999995,
+            "minMs": 4.424834,
+            "maxMs": 4.917917,
+            "samplesMs": [
+              4.5895,
+              4.424834,
+              4.917917,
+              4.650125,
+              4.809875,
+              4.746834
+            ]
+          },
+          "before": {
+            "medianMs": 4.600416,
+            "minMs": 4.409459,
+            "maxMs": 5.081084,
+            "samplesMs": [
+              4.653166,
+              4.52175,
+              5.081084,
+              5.000667,
+              4.547666,
+              4.409459
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 5.665063,
+            "minMs": 5.627042,
+            "maxMs": 6.29125,
+            "samplesMs": [
+              5.668667,
+              6.17925,
+              5.65075,
+              6.29125,
+              5.627042,
+              5.661459
+            ]
+          },
+          "typurs": {
+            "medianMs": 4.583833500000001,
+            "minMs": 4.411625,
+            "maxMs": 4.9335,
+            "samplesMs": [
+              4.487709,
+              4.545333,
+              4.775875,
+              4.622334,
+              4.411625,
+              4.9335
+            ]
+          },
+          "before": {
+            "medianMs": 4.603667,
+            "minMs": 4.434292,
+            "maxMs": 4.983666,
+            "samplesMs": [
+              4.560666,
+              4.983666,
+              4.434292,
+              4.596667,
+              4.706875,
+              4.610667
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 64,
+      "order": "reverse",
+      "input": "e08a917dc10f0fc02917d9e7cb683c4a515725dd984dcb649f9668efae85e3fc",
+      "controlInput": "48d80363423c3eb13df7be96d158e06f68a54700250e9b2f82d40985b2e56383",
+      "diagnostics": [
+        "read.ts(65,3) TS2322",
+        "read.ts(67,7) TS2322",
+        "read.ts(68,7) TS2322",
+        "read.ts(69,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 5.8945835,
+            "minMs": 5.562042,
+            "maxMs": 6.067125,
+            "samplesMs": [
+              6.006208,
+              5.978208,
+              5.810959,
+              5.562042,
+              6.067125,
+              5.770583
+            ]
+          },
+          "typurs": {
+            "medianMs": 4.6508544999999994,
+            "minMs": 4.253667,
+            "maxMs": 4.891,
+            "samplesMs": [
+              4.757334,
+              4.253667,
+              4.891,
+              4.312167,
+              4.544375,
+              4.801875
+            ]
+          },
+          "before": {
+            "medianMs": 4.546396,
+            "minMs": 4.260041,
+            "maxMs": 4.998083,
+            "samplesMs": [
+              4.541,
+              4.260041,
+              4.998083,
+              4.629584,
+              4.452542,
+              4.551792
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 5.897625,
+            "minMs": 5.54875,
+            "maxMs": 6.368209,
+            "samplesMs": [
+              6.093,
+              6.178167,
+              5.54875,
+              6.368209,
+              5.617625,
+              5.70225
+            ]
+          },
+          "typurs": {
+            "medianMs": 4.5887085,
+            "minMs": 4.353542,
+            "maxMs": 5.527833,
+            "samplesMs": [
+              5.527833,
+              4.438917,
+              4.692042,
+              4.353542,
+              4.485375,
+              4.949375
+            ]
+          },
+          "before": {
+            "medianMs": 4.6677295,
+            "minMs": 4.186417,
+            "maxMs": 5.102708,
+            "samplesMs": [
+              5.102708,
+              4.826542,
+              4.3205,
+              4.186417,
+              4.834542,
+              4.508917
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "order": "forward",
+      "input": "2c8d4bbde6c63bb53d2d92a4c4f49fbe7e0f406225e59ea8ef9922afb7cbaef5",
+      "controlInput": "20e6086564020fb0ff618b7923689550c3e5c41d367760ef8c742bf6b76448af",
+      "diagnostics": [
+        "read.ts(513,3) TS2322",
+        "read.ts(515,7) TS2322",
+        "read.ts(516,7) TS2322",
+        "read.ts(517,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 6.382229499999999,
+            "minMs": 6.064708,
+            "maxMs": 6.689375,
+            "samplesMs": [
+              6.385,
+              6.689375,
+              6.064708,
+              6.379459,
+              6.569667,
+              6.215792
+            ]
+          },
+          "typurs": {
+            "medianMs": 6.971896,
+            "minMs": 6.864417,
+            "maxMs": 7.308375,
+            "samplesMs": [
+              6.864417,
+              7.165667,
+              7.028334,
+              6.890916,
+              6.915458,
+              7.308375
+            ]
+          },
+          "before": {
+            "medianMs": 6.7003125,
+            "minMs": 6.577084,
+            "maxMs": 7.046166,
+            "samplesMs": [
+              6.764875,
+              6.577084,
+              6.668625,
+              7.046166,
+              6.706166,
+              6.694459
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 6.5412704999999995,
+            "minMs": 6.046,
+            "maxMs": 6.674458,
+            "samplesMs": [
+              6.637084,
+              6.366667,
+              6.046,
+              6.628958,
+              6.674458,
+              6.453583
+            ]
+          },
+          "typurs": {
+            "medianMs": 6.986625,
+            "minMs": 6.786791,
+            "maxMs": 7.311625,
+            "samplesMs": [
+              7.04,
+              6.786791,
+              6.93325,
+              6.860167,
+              7.182041,
+              7.311625
+            ]
+          },
+          "before": {
+            "medianMs": 7.020125,
+            "minMs": 6.498417,
+            "maxMs": 7.591584,
+            "samplesMs": [
+              6.764333,
+              7.103708,
+              7.095459,
+              6.498417,
+              7.591584,
+              6.944791
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "order": "reverse",
+      "input": "0ec1a4fe9785948f16fa87e6e79038d82517056d0dbaad57a5c874b141f36e44",
+      "controlInput": "d9e004ae454fafa07ed7cf0da62bf5fc07d1354913dda21dc9c122c69cb86f61",
+      "diagnostics": [
+        "read.ts(513,3) TS2322",
+        "read.ts(515,7) TS2322",
+        "read.ts(516,7) TS2322",
+        "read.ts(517,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 6.4235625,
+            "minMs": 6.037208,
+            "maxMs": 6.606292,
+            "samplesMs": [
+              6.37525,
+              6.566542,
+              6.471875,
+              6.148583,
+              6.606292,
+              6.037208
+            ]
+          },
+          "typurs": {
+            "medianMs": 7.0081665,
+            "minMs": 6.619917,
+            "maxMs": 7.317125,
+            "samplesMs": [
+              7.048583,
+              6.619917,
+              7.101125,
+              6.675834,
+              6.96775,
+              7.317125
+            ]
+          },
+          "before": {
+            "medianMs": 6.8748125,
+            "minMs": 6.554416,
+            "maxMs": 7.163833,
+            "samplesMs": [
+              7.038667,
+              6.70425,
+              6.809458,
+              7.163833,
+              6.554416,
+              6.940167
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 6.4802085,
+            "minMs": 6.168291,
+            "maxMs": 6.601875,
+            "samplesMs": [
+              6.601875,
+              6.168291,
+              6.565667,
+              6.600875,
+              6.39475,
+              6.38425
+            ]
+          },
+          "typurs": {
+            "medianMs": 6.987604,
+            "minMs": 6.778542,
+            "maxMs": 7.199541,
+            "samplesMs": [
+              6.987083,
+              6.882709,
+              7.199541,
+              6.988125,
+              6.778542,
+              7.118875
+            ]
+          },
+          "before": {
+            "medianMs": 7.0429585,
+            "minMs": 6.756917,
+            "maxMs": 7.244834,
+            "samplesMs": [
+              7.074125,
+              7.244834,
+              6.756917,
+              7.112209,
+              7.011792,
+              6.868708
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 2048,
+      "order": "forward",
+      "input": "1f0d078a359c65b52d18407f5d5f85113fa7fea3beb2a0cb3b09c9a2f3efed3a",
+      "controlInput": "9f7975d4c0cec11bd24154b1d6604108ca377d75a4f9ea2ed5cac47c91b6e5fd",
+      "diagnostics": [
+        "read.ts(2049,3) TS2322",
+        "read.ts(2051,7) TS2322",
+        "read.ts(2052,7) TS2322",
+        "read.ts(2053,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 9.098792,
+            "minMs": 8.71425,
+            "maxMs": 9.449917,
+            "samplesMs": [
+              9.144209,
+              9.449917,
+              8.84525,
+              9.09975,
+              8.71425,
+              9.097834
+            ]
+          },
+          "typurs": {
+            "medianMs": 14.8615,
+            "minMs": 14.626875,
+            "maxMs": 15.3445,
+            "samplesMs": [
+              14.920083,
+              14.951,
+              15.3445,
+              14.802917,
+              14.626875,
+              14.736291
+            ]
+          },
+          "before": {
+            "medianMs": 14.7826045,
+            "minMs": 14.444833,
+            "maxMs": 14.963209,
+            "samplesMs": [
+              14.963209,
+              14.684959,
+              14.677084,
+              14.913459,
+              14.88025,
+              14.444833
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 8.9862705,
+            "minMs": 8.80975,
+            "maxMs": 9.383666,
+            "samplesMs": [
+              9.383666,
+              8.912291,
+              8.80975,
+              9.043875,
+              8.9825,
+              8.990041
+            ]
+          },
+          "typurs": {
+            "medianMs": 14.868520499999999,
+            "minMs": 14.73825,
+            "maxMs": 15.272667,
+            "samplesMs": [
+              14.859416,
+              14.837917,
+              15.272667,
+              14.877625,
+              14.73825,
+              15.081542
+            ]
+          },
+          "before": {
+            "medianMs": 14.7586665,
+            "minMs": 14.407083,
+            "maxMs": 15.178083,
+            "samplesMs": [
+              15.178083,
+              14.74975,
+              14.703,
+              14.407083,
+              14.773167,
+              14.767583
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 2048,
+      "order": "reverse",
+      "input": "f2bc906c53d7be9908388be535d7b5bcd847fa37159560169d03795e363fef3e",
+      "controlInput": "354720a63464dc72862c8cb4d41ddc556bee46d135b7f706e65f3584698f8a18",
+      "diagnostics": [
+        "read.ts(2049,3) TS2322",
+        "read.ts(2051,7) TS2322",
+        "read.ts(2052,7) TS2322",
+        "read.ts(2053,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 8.9187295,
+            "minMs": 8.710667,
+            "maxMs": 9.251667,
+            "samplesMs": [
+              9.251667,
+              8.946375,
+              8.710667,
+              8.888,
+              9.082708,
+              8.891084
+            ]
+          },
+          "typurs": {
+            "medianMs": 15.1204795,
+            "minMs": 14.826875,
+            "maxMs": 15.328625,
+            "samplesMs": [
+              15.328625,
+              14.826875,
+              14.888167,
+              15.147292,
+              15.093667,
+              15.301583
+            ]
+          },
+          "before": {
+            "medianMs": 14.8294375,
+            "minMs": 14.647791,
+            "maxMs": 15.06175,
+            "samplesMs": [
+              14.948042,
+              14.969125,
+              14.647791,
+              15.06175,
+              14.710833,
+              14.650833
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 8.9977705,
+            "minMs": 8.845333,
+            "maxMs": 9.238,
+            "samplesMs": [
+              8.914791,
+              9.238,
+              9.124375,
+              8.845333,
+              9.011833,
+              8.983708
+            ]
+          },
+          "typurs": {
+            "medianMs": 15.0295205,
+            "minMs": 14.81,
+            "maxMs": 15.424583,
+            "samplesMs": [
+              15.424583,
+              15.019666,
+              15.238958,
+              14.81,
+              14.929959,
+              15.039375
+            ]
+          },
+          "before": {
+            "medianMs": 14.9543125,
+            "minMs": 14.8395,
+            "maxMs": 15.101917,
+            "samplesMs": [
+              15.029167,
+              15.072333,
+              14.879458,
+              14.8395,
+              15.101917,
+              14.8765
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 4096,
+      "order": "forward",
+      "input": "30cdb7552894c5b6273003b1d21eab91aa765bfcee498b172fc14e967a665b5d",
+      "controlInput": "b0a28620fa87d0611245622601441da9e718945269b1bb3f26bab44e9cf2fdd0",
+      "diagnostics": [
+        "read.ts(4097,3) TS2322",
+        "read.ts(4099,7) TS2322",
+        "read.ts(4100,7) TS2322",
+        "read.ts(4101,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 11.9623125,
+            "minMs": 11.479,
+            "maxMs": 12.328708,
+            "samplesMs": [
+              12.061041,
+              11.625417,
+              12.328708,
+              12.054875,
+              11.86975,
+              11.479
+            ]
+          },
+          "typurs": {
+            "medianMs": 25.374042000000003,
+            "minMs": 25.246875,
+            "maxMs": 25.8765,
+            "samplesMs": [
+              25.456084,
+              25.8765,
+              25.7835,
+              25.246875,
+              25.261167,
+              25.292
+            ]
+          },
+          "before": {
+            "medianMs": 25.221874999999997,
+            "minMs": 24.907417,
+            "maxMs": 25.317667,
+            "samplesMs": [
+              25.156667,
+              25.287083,
+              25.317667,
+              25.017708,
+              24.907417,
+              25.291292
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 12.113708500000001,
+            "minMs": 11.792208,
+            "maxMs": 13.31075,
+            "samplesMs": [
+              12.972042,
+              13.31075,
+              12.002375,
+              12.00375,
+              12.223667,
+              11.792208
+            ]
+          },
+          "typurs": {
+            "medianMs": 25.7719165,
+            "minMs": 25.378208,
+            "maxMs": 27.446334,
+            "samplesMs": [
+              26.841958,
+              27.446334,
+              25.378208,
+              25.890833,
+              25.652625,
+              25.653
+            ]
+          },
+          "before": {
+            "medianMs": 25.2811875,
+            "minMs": 24.956333,
+            "maxMs": 26.403125,
+            "samplesMs": [
+              26.403125,
+              25.860084,
+              25.073542,
+              25.400708,
+              25.161667,
+              24.956333
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 4096,
+      "order": "reverse",
+      "input": "f5c1c642c5537b64a2e035b82480ac2739d755cd5f04c047e448a29b5ab88743",
+      "controlInput": "90234f178295ea426369971d94a563da322ba4f90133c3703be3214fbe52fafe",
+      "diagnostics": [
+        "read.ts(4097,3) TS2322",
+        "read.ts(4099,7) TS2322",
+        "read.ts(4100,7) TS2322",
+        "read.ts(4101,7) TS2322"
+      ],
+      "series": [
+        {
+          "order": [
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ],
+            [
+              "tsc",
+              "typurs",
+              "before"
+            ],
+            [
+              "typurs",
+              "before",
+              "tsc"
+            ],
+            [
+              "before",
+              "tsc",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 12.078645999999999,
+            "minMs": 11.523625,
+            "maxMs": 12.242084,
+            "samplesMs": [
+              12.124042,
+              12.03325,
+              11.9065,
+              11.523625,
+              12.242084,
+              12.231583
+            ]
+          },
+          "typurs": {
+            "medianMs": 26.079125,
+            "minMs": 25.809208,
+            "maxMs": 26.300583,
+            "samplesMs": [
+              26.103,
+              25.809208,
+              26.148959,
+              26.300583,
+              26.05525,
+              25.930583
+            ]
+          },
+          "before": {
+            "medianMs": 25.4811665,
+            "minMs": 25.24875,
+            "maxMs": 25.815167,
+            "samplesMs": [
+              25.815167,
+              25.351833,
+              25.24875,
+              25.315917,
+              25.80275,
+              25.6105
+            ]
+          }
+        },
+        {
+          "order": [
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ],
+            [
+              "before",
+              "typurs",
+              "tsc"
+            ],
+            [
+              "typurs",
+              "tsc",
+              "before"
+            ],
+            [
+              "tsc",
+              "before",
+              "typurs"
+            ]
+          ],
+          "tsc": {
+            "medianMs": 11.827979500000001,
+            "minMs": 11.564709,
+            "maxMs": 12.129334,
+            "samplesMs": [
+              11.568833,
+              11.896375,
+              11.990125,
+              11.564709,
+              12.129334,
+              11.759584
+            ]
+          },
+          "typurs": {
+            "medianMs": 25.974396,
+            "minMs": 25.794416,
+            "maxMs": 26.131667,
+            "samplesMs": [
+              26.04875,
+              26.014292,
+              25.9345,
+              25.845584,
+              25.794416,
+              26.131667
+            ]
+          },
+          "before": {
+            "medianMs": 25.513354,
+            "minMs": 25.426458,
+            "maxMs": 25.976834,
+            "samplesMs": [
+              25.505833,
+              25.976834,
+              25.434167,
+              25.426458,
+              25.520875,
+              25.621334
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

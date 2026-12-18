@@ -1,0 +1,154 @@
+{
+  "scope": "Synthetic check and emit subset, fresh processes, warm file cache. No compiler-wide speed claim.",
+  "shape": "independent reports",
+  "size": 20,
+  "modules": 500,
+  "file": "tsconfig.json",
+  "rounds": 10,
+  "warmupRounds": 1,
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "node": "v24.8.0",
+  "resolutionCache": true,
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+  },
+  "minimal": {
+    "outputs": {
+      "files": 503,
+      "outputHashes": {
+        "tsc": "a8ff146906c419bb666a5bb1fccd5fb6db51f0f7c4815724795726eda412db49",
+        "typurs": "bf2571d2fbfc7539fac6a90a3c7686ddac5b55a65fc94ebb84d0d4a0589bd748"
+      },
+      "verifiedExports": 10000,
+      "valuesSha256": "8288fea3837eb72b58b0572a9cfcbe4fc2a5006f8ad33b8e21754927a74b333d"
+    },
+    "description": "Ten empty global interfaces. TypeScript uses --noLib.",
+    "bytes": 1035384,
+    "sha256": "902d9827f644d427a9a5104f1f0b42fef70bc8befae9db511c04e9f51d251f1c",
+    "negativeDiagnostic": "src/reports/part499.ts(41,49) TS2345",
+    "tsc": {
+      "args": [
+        "--outDir",
+        "tsc",
+        "--moduleDetection",
+        "legacy",
+        "--noLib",
+        "--project"
+      ],
+      "medianMs": 68.1635,
+      "minMs": 65.157708,
+      "maxMs": 91.408334,
+      "samplesMs": [
+        71.987334,
+        68.025583,
+        66.342208,
+        67.749292,
+        68.301417,
+        80.394791,
+        67.374917,
+        91.408334,
+        65.157708,
+        68.956584
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--outDir",
+        "typurs",
+        "--moduleDetection",
+        "legacy",
+        "--project"
+      ],
+      "medianMs": 74.112229,
+      "minMs": 70.31375,
+      "maxMs": 82.214416,
+      "samplesMs": [
+        82.214416,
+        76.849583,
+        76.304917,
+        81.426459,
+        71.496416,
+        70.31375,
+        70.355458,
+        72.224375,
+        75.834958,
+        72.3895
+      ]
+    }
+  },
+  "defaultLib": {
+    "outputs": {
+      "files": 502,
+      "outputHashes": {
+        "tsc": "c606b3a8ae4d60d30431ee5d4354363cf824a339547f84c84a27b9cfcb761275",
+        "typurs": "502dd51b0842fa4e4edecce932f16e35cb6c971b98b2a2059fd1d4c910379713"
+      },
+      "verifiedExports": 10000,
+      "valuesSha256": "8288fea3837eb72b58b0572a9cfcbe4fc2a5006f8ad33b8e21754927a74b333d"
+    },
+    "description": "Default TypeScript libs and --skipLibCheck. Typurs does not load those libs.",
+    "bytes": 1035156,
+    "sha256": "9bb2e51baba346fe3f2acb1bd2bd5f1119b4d087cc9325e5bdc8dc355b5e9eb4",
+    "negativeDiagnostic": "src/reports/part499.ts(41,49) TS2345",
+    "tsc": {
+      "args": [
+        "--outDir",
+        "tsc",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 81.24808300000001,
+      "minMs": 75.679667,
+      "maxMs": 94.352458,
+      "samplesMs": [
+        75.679667,
+        81.489166,
+        81.007,
+        80.000417,
+        77.862542,
+        85.685916,
+        79.221958,
+        94.352458,
+        84.006958,
+        84.389792
+      ]
+    },
+    "typurs": {
+      "args": [
+        "--outDir",
+        "typurs",
+        "--moduleDetection",
+        "force",
+        "--project"
+      ],
+      "medianMs": 65.029708,
+      "minMs": 60.342667,
+      "maxMs": 90.690708,
+      "samplesMs": [
+        60.342667,
+        81.983542,
+        63.282375,
+        90.690708,
+        61.47975,
+        63.715417,
+        65.133208,
+        64.926208,
+        68.267958,
+        87.477417
+      ]
+    }
+  }
+}

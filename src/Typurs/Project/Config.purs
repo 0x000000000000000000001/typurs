@@ -21,6 +21,7 @@ type Config =
   , hasFiles :: Boolean, hasInclude :: Boolean
   , outDir :: String, rootDir :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
+  , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
@@ -34,6 +35,7 @@ defaults =
   , baseUrl: "", baseUrlSite: { file: "", index: 0, position: "" }
   , outDir: "", rootDir: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
+  , target: "", experimentalDecorators: false
   , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
@@ -150,13 +152,13 @@ option cfg key raw =
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
     "skipLibCheck" | bool -> cfg { skipLibCheck = flag }
-    "experimentalDecorators" | bool -> cfg
+    "experimentalDecorators" | bool -> cfg { experimentalDecorators = flag }
     "pretty" | raw == "false" -> cfg
     "module" | validModule (toLower value) -> cfg { moduleKind = toLower value }
     "moduleDetection" | validDetection (toLower value) -> cfg { moduleDetection = toLower value }
     "moduleDetection" -> cfg { error = "error TS6046: Argument for '--moduleDetection' option must be: 'auto', 'legacy', 'force'." }
     "moduleResolution" | validResolution (toLower value) -> cfg { moduleResolution = toLower value }
-    "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg
+    "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg { target = toLower value }
     _ | raw == "false" && A.elem key ["declarationMap", "allowJs", "checkJs", "composite", "incremental"] -> cfg
     _ -> unsupported
 
@@ -255,6 +257,8 @@ overlay parent child =
      , moduleResolution: pick "moduleResolution" child.moduleResolution parent.moduleResolution
      , skipLibCheck: pick "skipLibCheck" child.skipLibCheck parent.skipLibCheck
      , noEmit: pick "noEmit" child.noEmit parent.noEmit
+     , target: pick "target" child.target parent.target
+     , experimentalDecorators: pick "experimentalDecorators" child.experimentalDecorators parent.experimentalDecorators
      , allowUmdGlobalAccess: pick "allowUmdGlobalAccess" child.allowUmdGlobalAccess parent.allowUmdGlobalAccess
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
      , noCheck: pick "noCheck" child.noCheck parent.noCheck

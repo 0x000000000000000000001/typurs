@@ -1,0 +1,257 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+    "before": "729c32b42c91db0a4a81f1371d776de321cd8c9c2428a0f707cfdcbd529e84fd"
+  },
+  "cpu": "Apple M4 Pro",
+  "args": [
+    "--ignoreConfig",
+    "--strict",
+    "--module",
+    "esnext",
+    "--target",
+    "esnext",
+    "--moduleDetection",
+    "force",
+    "--skipLibCheck",
+    "--pretty",
+    "false",
+    "--noEmit"
+  ],
+  "rounds": 6,
+  "warmupRounds": 1,
+  "runs": [
+    {
+      "name": "branching",
+      "input": "e8204f610fdc29f60cbf99f3e210b7eef5be3a40b8cfc8b7a440debc4435c2ae",
+      "expected": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(16,1) TS2322",
+          "case.ts(16,15) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(16,1) TS2322",
+          "case.ts(16,15) TS2322"
+        ]
+      },
+      "order": [
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ]
+      ],
+      "before": {
+        "medianMs": 3.725146,
+        "minMs": 3.525542,
+        "maxMs": 4.026625,
+        "samplesMs": [
+          3.611166,
+          3.936542,
+          3.525542,
+          4.026625,
+          3.61375,
+          3.836542
+        ]
+      },
+      "typurs": {
+        "medianMs": 3.7107289999999997,
+        "minMs": 3.531292,
+        "maxMs": 4.1365,
+        "samplesMs": [
+          4.135125,
+          3.61075,
+          3.810708,
+          3.585292,
+          4.1365,
+          3.531292
+        ]
+      }
+    },
+    {
+      "name": "suffix",
+      "input": "3a0223b0c324b148ae2d499b7b957e96f558aa0ede9db7ecf40847f8f922b6ed",
+      "expected": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(7,1) TS2322",
+          "case.ts(8,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(7,1) TS2322",
+          "case.ts(8,1) TS2322"
+        ]
+      },
+      "order": [
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ]
+      ],
+      "before": {
+        "medianMs": 3.48975,
+        "minMs": 3.237125,
+        "maxMs": 3.872708,
+        "samplesMs": [
+          3.872708,
+          3.529458,
+          3.253375,
+          3.470583,
+          3.237125,
+          3.508917
+        ]
+      },
+      "typurs": {
+        "medianMs": 3.444083,
+        "minMs": 3.170333,
+        "maxMs": 3.75575,
+        "samplesMs": [
+          3.754583,
+          3.244042,
+          3.75575,
+          3.445041,
+          3.443125,
+          3.170333
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/conditional/conditionalTypes2.ts",
+      "input": "2135185beb31e82190ec5def5f7bdbf80b237e87a091c55ebe2c53d57f015516",
+      "expected": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(19,5) TS2322",
+          "case.ts(23,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(77,12) TS2345",
+          "case.ts(78,12) TS2345",
+          "case.ts(79,12) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 2,
+        "diagnostics": [
+          "case.ts(121,19) TS2345",
+          "case.ts(122,19) TS2345",
+          "case.ts(18,5) TS2322",
+          "case.ts(19,5) TS2322",
+          "case.ts(23,5) TS2322",
+          "case.ts(24,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(46,15) TS2322",
+          "case.ts(71,12) TS2345",
+          "case.ts(72,12) TS2345",
+          "case.ts(73,12) TS2345",
+          "case.ts(77,12) TS2345",
+          "case.ts(78,12) TS2345",
+          "case.ts(79,12) TS2345",
+          "case.ts(95,5) TS2416",
+          "case.ts(98,5) TS2394"
+        ]
+      },
+      "order": [
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ]
+      ],
+      "before": {
+        "medianMs": 353.3621665,
+        "minMs": 351.076125,
+        "maxMs": 357.895417,
+        "samplesMs": [
+          352.049917,
+          353.981958,
+          356.936,
+          352.742375,
+          351.076125,
+          357.895417
+        ]
+      },
+      "typurs": {
+        "medianMs": 351.58425,
+        "minMs": 351.007667,
+        "maxMs": 355.937167,
+        "samplesMs": [
+          351.007667,
+          351.499042,
+          352.492917,
+          351.531,
+          351.6375,
+          355.937167
+        ]
+      }
+    }
+  ]
+}

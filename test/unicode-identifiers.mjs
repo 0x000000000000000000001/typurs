@@ -32,6 +32,13 @@ function check(source, codes, flags = []) {
 }
 
 try {
+  // Unicode 15.1 admits both middle dots in continuations, including
+  // escapes, and the first ideograph of CJK Extension I at the start.
+  check('const a・b = 1, a･c = 2, 𮯰 = 3; a・b + a･c + 𮯰;', []);
+  check(raw`const a\u30fbb = 1, c\uff65d = 2; a・b + c･d;`, []);
+  // U+1C89 first appeared in 16.0.
+  check('Ᲊ', [1127]);
+
   // Check spelling at a read, a write and inside a nested scope.
   // Case changes cost less than replacing a letter.
   check(`declare function schedule(s: string): void;

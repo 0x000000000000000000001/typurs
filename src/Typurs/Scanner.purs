@@ -1,10 +1,12 @@
 module Typurs.Scanner
   ( Stream, scan, scanProgram, scanSource, templateErrors, count, lexeme, escapedIdentifier, kind, start, end, position, lineStart, slice, hasLineBreak
-  , issue, issueAt, issueCode, positionAt
+  , issue, issueAt, issueCode, positionAt, javascriptWhitespace
   , declarationRange, white, regexAt, unitAt, codePoint, identifierCode, digit, hexValue, hexEscape
   ) where
 
 import Prelude
+import Data.Array as A
+import Data.String (Pattern(..), contains, joinWith)
 import Data.Int (hexadecimal, toStringAs)
 import Data.List (List(..))
 import Data.List as List
@@ -12,6 +14,7 @@ import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Typurs.Literal as Literal
 import Typurs.Syntax (Diagnostic)
+import Typurs.Unicode as Unicode
 
 -- Offsets count UTF-16 code units. Token indices exclude trivia, and index
 -- (count s) is a zero-width EOF token, even in an empty source file.
@@ -30,11 +33,11 @@ foreign import appendToken :: Stream -> Int -> Int -> Int -> Stream
 foreign import markRegex :: Stream -> Stream
 foreign import regexAt :: Stream -> Int -> Int
 foreign import stopAt :: Stream -> Int -> Int -> Stream
+foreign import tokenText :: Stream -> Int -> String
 foreign import tokenTag :: Stream -> Int -> Int
 foreign import unitAt :: Stream -> Int -> Char
 foreign import size :: Stream -> Int
 foreign import codePoint :: Stream -> Int -> Int
-foreign import unicodeIdentifier :: Int -> Boolean -> Boolean
 
 position :: Stream -> Int -> String
 position s i = positionAt s (start s i)
@@ -46,7 +49,7 @@ escapedIdentifier s i = tokenTag s i == 10
 
 lexeme :: Stream -> Int -> String
 lexeme s i =
-  let raw = slice s (start s i) (end s i)
+  let raw = tokenText s i
   in if escapedIdentifier s i then Literal.decode (CU.toCharArray raw) else raw
 
 kind :: Stream -> Int -> String
@@ -61,6 +64,7 @@ kind s i = case tokenTag s i of
   7 -> "templateHead"
   8 -> "templateMiddle"
   9 -> "templateTail"
+  11 -> "invalid"
   _ -> "eof"
 
 issueAt :: Stream -> Int
@@ -72,13 +76,15 @@ issue s = message s (start s (count s)) (issueCode s)
 message :: Stream -> Int -> Int -> String
 message s at = case _ of
   1002 -> "Unterminated string literal."
-  1005 -> "'*/' expected."
+  1010 -> "'*/' expected."
   1121 -> "Octal literals are not allowed. Use the syntax '0o" <> octalText s at <> "'."
   1124 -> "Digit expected."
   1125 -> "Hexadecimal digit expected."
+  1126 -> "Unexpected end of text."
   1127 -> "Invalid character."
   1160 -> "Unterminated template literal."
   1161 -> "Unterminated regular expression literal."
+  1185 -> "Merge conflict marker encountered."
   1198 -> "An extended Unicode escape value must be between 0x0 and 0x10FFFF inclusive."
   1199 -> "Unterminated Unicode escape sequence."
   1177 -> "Binary digit expected."
@@ -120,11 +126,14 @@ tokenize s i depth outer recover errors
       let c = unitAt s i
           next = unitAt s (i + 1)
       in if white c then tokenize s (i + 1) depth outer recover errors
+         else if c == next && marker s i c then
+           if recover then tokenize s (skipMarker s i c) depth outer recover (report s i 1185 errors)
+           else { stream: stopAt s i 1185, errors }
          else if c == '/' && next == '/' || i == 0 && c == '#' && next == '!' then
            tokenize s (lineEnd s (i + 2)) depth outer recover errors
          else if c == '/' && next == '*' then
            let j = blockEnd s (i + 2)
-           in if j < 0 then { stream: stopAt s (size s) 1005, errors } else tokenize s j depth outer recover errors
+           in if j < 0 then { stream: stopAt s (size s) 1010, errors } else tokenize s j depth outer recover errors
          else if c == '"' || c == '\'' then
            let j = quotedEnd s (i + 1) c
            in if j.error == 0 then tokenize (appendToken s i j.at 3) j.at depth outer recover errors
@@ -137,7 +146,9 @@ tokenize s i depth outer recover errors
            in if j < 0 then { stream: stopAt s (size s) 1160, errors } else tokenize (appendToken s i j 4) j depth outer recover errors
          else if c == '`' || c == '}' && depth == 0 then
            let stop = templateChunk s (i + 1)
-           in if stop == 0 then { stream: stopAt s (size s) 1160, errors }
+           in if stop == 0 then
+                let code = if dangling s (size s - 1) false then 1126 else 1160
+                in { stream: stopAt s (size s) code, errors }
               else if stop < 0 then
                 let j = -stop
                     tag = if c == '`' then 7 else 8
@@ -172,7 +183,36 @@ tokenize s i depth outer recover errors
                          else if c == '}' then depth - 1
                          else depth
            in tokenize (appendToken s i j 6) j nesting outer recover errors
+         else if recover then
+           let width = if codePoint s i > 65535 then 2 else 1
+           in tokenize (appendToken s i (i + width) 11) (i + width) depth outer recover (report s i 1127 errors)
          else { stream: stopAt s i 1127, errors }
+
+-- Only recognize a merge marker at the beginning of a physical line.
+-- Opening and closing labels require a space. The separator does not.
+marker :: Stream -> Int -> Char -> Boolean
+marker s i c =
+  (c == '<' || c == '=' || c == '>' || c == '|') &&
+  (i == 0 || newline (unitAt s (i - 1))) && i + 7 < size s &&
+  (c == '=' || unitAt s (i + 7) == ' ') && same (i + 1)
+  where
+  same j
+    | j == i + 7 = true
+    | unitAt s j /= c = false
+    | otherwise = same (j + 1)
+
+-- Keep the first side for parsing. Base and incoming sections can
+-- contain unmatched quotes, comments or braces. Read them as raw text.
+skipMarker :: Stream -> Int -> Char -> Int
+skipMarker s i c
+  | c == '<' || c == '>' = lineEnd s (i + 7)
+  | otherwise = skip (i + 7)
+  where
+  skip j
+    | j >= size s = size s
+    | otherwise =
+        let ch = unitAt s j
+        in if (ch == '>' || ch == '=' && c == '|') && marker s j ch then j else skip (j + 1)
 
 newline :: Char -> Boolean
 newline c = c == '\n' || c == '\r' || c == '\x2028' || c == '\x2029'
@@ -180,7 +220,7 @@ newline c = c == '\n' || c == '\r' || c == '\x2028' || c == '\x2029'
 white :: Char -> Boolean
 white c =
   c == ' ' || c >= '\x09' && c <= '\x0D' || c == '\xA0' ||
-  c == '\x1680' || c >= '\x2000' && c <= '\x200A' ||
+  c == '\x85' || c == '\x1680' || c >= '\x2000' && c <= '\x200A' ||
   c == '\x2028' || c == '\x2029' || c == '\x202F' ||
   c == '\x205F' || c == '\x3000' || c == '\xFEFF'
 
@@ -194,6 +234,28 @@ blockEnd s i
   | i >= size s = -1
   | unitAt s i == '*' && unitAt s (i + 1) == '/' = i + 2
   | otherwise = blockEnd s (i + 1)
+
+-- TypeScript accepts NEXT LINE as horizontal whitespace. JavaScript
+-- engines do not. Replace only trivia in the emitted program, preserving
+-- strings, template text, regular expressions, comments and UTF-16 spans.
+javascriptWhitespace :: String -> String
+javascriptWhitespace text
+  | not (contains (Pattern "\x85") text) = text
+  | otherwise =
+      let s = scanProgram text
+          walk token i from pieces
+            | i >= size s || i >= start s (count s) =
+                joinWith "" (A.fromFoldable (List.reverse (Cons (slice s from (size s)) pieces)))
+            | i == start s token = walk (token + 1) (end s token) from pieces
+            | unitAt s i == '\x85' =
+                walk token (i + 1) (i + 1) (Cons " " (Cons (slice s from i) pieces))
+            | unitAt s i == '/' && unitAt s (i + 1) == '/' || i == 0 && unitAt s i == '#' =
+                walk token (lineEnd s (i + 2)) from pieces
+            | unitAt s i == '/' && unitAt s (i + 1) == '*' =
+                let stop = blockEnd s (i + 2)
+                in walk token (if stop < 0 then size s else stop) from pieces
+            | otherwise = walk token (i + 1) from pieces
+      in walk 0 0 0 Nil
 
 -- A declaration owns its same-line trailing comments and leading
 -- comments starting on their own line. At the start of the file the
@@ -241,7 +303,7 @@ asciiStart c =
 identifierCode :: Int -> Boolean -> Boolean
 identifierCode cp first =
   cp == 36 || cp == 95 || not first && (cp == 8204 || cp == 8205) ||
-  unicodeIdentifier cp first
+  Unicode.identifier cp first
 
 idStart :: Stream -> Int -> Boolean
 idStart s i =
@@ -351,7 +413,7 @@ numeric s i =
      else if radix /= 10 then
        let whole = digits s (i + 2) radix (i + 2) Nil
        in if noDigits (i + 2) whole.at then
-            { at: whole.at, errors: report s whole.at (if radix == 2 then 1177 else if radix == 8 then 1178 else 1125) whole.errors }
+            { at: if unitAt s whole.at == 'n' then whole.at + 1 else whole.at, errors: report s whole.at (if radix == 2 then 1177 else if radix == 8 then 1178 else 1125) whole.errors }
           else boundary (if unitAt s whole.at == 'n' then whole.at + 1 else whole.at) whole.errors
      else
        let initial = if first == '0' && next == '_' && (digit (unitAt s (i + 2)) || unitAt s (i + 2) == '_')
@@ -368,6 +430,7 @@ numeric s i =
   -- decimal (containing 8 or 9) can still have a fraction or exponent.
   legacy j octal
     | digit (unitAt s j) = legacy (j + 1) (octal && unitAt s j <= '7')
+    | octal && unitAt s j == 'n' = { at: j, errors: report s i 1121 Nil }
     | octal = boundary j (report s i 1121 Nil)
     | otherwise = decimal j true (report s i 1489 Nil)
 
@@ -434,7 +497,8 @@ octalEscape s begin = loop begin 0
 recoverQuote :: Stream -> Char -> ScanEnd -> List Diagnostic -> LiteralEnd
 recoverQuote s quote result errors
   | result.error == 0 = { at: result.at, errors }
-  | result.error == 1002 = { at: result.at, errors: quoteError s result.at 1002 errors }
+  | result.error == 1002 || result.error == 1126 =
+      { at: result.at, errors: quoteError s result.at result.error errors }
   | result.error == 1198 =
       -- Overflow stops accumulation before the end of the escape.
       -- A missing closing brace is an independent fault at its end.
@@ -470,6 +534,7 @@ quotedEnd s i quote =
      else if quote == '`' && c == '$' && unitAt s (i + 1) == '{' then { at: i + 2, error: 0 }
      else if quote /= '`' && (c == '\n' || c == '\r') then { at: i, error: 1002 }
      else if c /= '\\' then quotedEnd s (i + 1) quote
+     else if i + 1 == size s then { at: i + 1, error: 1126 }
      else case unitAt s (i + 1) of
        '\r' | unitAt s (i + 2) == '\n' -> quotedEnd s (i + 3) quote
        'u' | unitAt s (i + 2) == '{' ->
@@ -477,6 +542,7 @@ quotedEnd s i quote =
              digits = hexEscape s first (size s) 0
          in if digits.at == first then { at: first, error: 1125 }
             else if digits.value > 1114111 then { at: first, error: 1198 }
+            else if digits.at == size s then { at: digits.at, error: 1126 }
             else if unitAt s digits.at /= '}' then { at: digits.at, error: 1199 }
             else quotedEnd s (digits.at + 1) quote
        escape | escape == 'u' || escape == 'x' ->
@@ -487,6 +553,11 @@ quotedEnd s i quote =
        escape | escape == '8' || escape == '9' -> { at: i, error: 1488 }
        escape | digit escape && (escape /= '0' || digit (unitAt s (i + 2))) -> { at: i, error: 1487 }
        _ -> quotedEnd s (i + 2) quote
+
+dangling :: Stream -> Int -> Boolean -> Boolean
+dangling s i odd
+  | i < 0 || unitAt s i /= '\\' = odd
+  | otherwise = dangling s (i - 1) (not odd)
 
 -- Positive offsets end at a closing backtick. A negative offset follows
 -- a substitution opener. Zero is reserved for an unterminated raw chunk.
@@ -527,8 +598,27 @@ templateEnd s i braces outer
          else if c == '/' && next == '/' then templateEnd s (lineEnd s (i + 2)) braces outer
          else templateEnd s (i + 1) braces outer
 
--- A slash starts a regex in expression-prefix contexts. A full parser can
--- also disambiguate statement boundaries after a closing ')' or '}'.
+-- A slash after a control header starts a new statement. Match the
+-- preceding parenthesis pair without confusing a call like x.if() or
+-- a nested call in the condition with the statement boundary.
+controlHeader :: Stream -> Int -> Boolean
+controlHeader s endToken = seek (endToken - 1) 0
+  where
+  seek i depth
+    | i < 0 = false
+    | tokenTag s i /= 6 = seek (i - 1) depth
+    | otherwise = case lexeme s i of
+        ")" -> seek (i - 1) (depth + 1)
+        "(" | depth > 0 -> seek (i - 1) (depth - 1)
+        "(" ->
+          let kw = if lexeme s (i - 1) == "await" && lexeme s (i - 2) == "for" then i - 2 else i - 1
+              word = lexeme s kw
+              prev = lexeme s (kw - 1)
+          in (word == "if" || word == "while" || word == "for" || word == "with") &&
+             prev /= "." && prev /= "?."
+        _ -> seek (i - 1) depth
+
+-- A slash starts a regex in expression-prefix contexts.
 beginsRegex :: Stream -> Boolean
 beginsRegex s =
   let prev = count s - 1
@@ -540,7 +630,8 @@ beginsRegex s =
     1 -> text == "return" || text == "throw" || text == "case" || text == "void" ||
          text == "typeof" || text == "delete" || text == "in" || text == "of" ||
          text == "yield" || text == "await" || text == "instanceof" || text == "default"
-    6 -> text /= ")" && text /= "]" && text /= "}" && text /= "++" && text /= "--" && text /= "."
+    6 | text == ")" -> controlHeader s prev
+    6 -> text /= "]" && text /= "}" && text /= "++" && text /= "--" && text /= "."
     _ -> false
 
 regexEnd :: Stream -> Int -> Boolean -> Int
@@ -557,8 +648,8 @@ punct c =
   c >= '!' && c <= '/' || c >= ':' && c <= '@' ||
   c == '[' || c == ']' || c == '^' || c == '{' || c == '|' || c == '}' || c == '~'
 
--- Adjacent angle brackets remain separate so Foo<Bar<Baz>> closes twice.
--- The parser can combine contiguous brackets in expression context.
+-- A closing angle always stands alone. In Box<Box<T>>=x the equals
+-- starts the initializer, while an expression can rescan the same tokens.
 opWidth :: Stream -> Int -> Char -> Char -> Int
 opWidth s i c next =
   let third = unitAt s (i + 2)
@@ -570,8 +661,7 @@ opWidth s i c next =
        if third == '=' then 3 else 2
      else if (c == '!' || c == '=') && next == '=' then
        if third == '=' then 3 else 2
-     else if c == '>' && next == '>' && third == '>' && unitAt s (i + 3) == '=' then 4
-     else if (c == '>' || c == '<') && c == next && third == '=' then 3
+     else if c == '<' && c == next && third == '=' then 3
      else if next == '=' && (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' ||
-             c == '&' || c == '|' || c == '^' || c == '<' || c == '>') then 2
+             c == '&' || c == '|' || c == '^' || c == '<') then 2
      else 1

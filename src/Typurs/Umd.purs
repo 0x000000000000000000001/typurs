@@ -1,26 +1,94 @@
-module Typurs.Umd (Registry, publish, visible) where
+module Typurs.Umd (Registry, publish, visible, extend, overlay, reopens) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (foldl)
+import Data.Foldable (any, foldl)
 import Data.List (List)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.String (Pattern(..), contains)
-import Typurs.Check.Types (queryKey, umdAccess)
+import Typurs.Ambient (extendAssignment, mergeFields)
+import Typurs.Check.Qualified as Qualified
+import Typurs.Check.Types (Definition(..), Definitions, isNamed, isPublic, isReadonly, queryKey, umdAccess)
 import Typurs.ScriptMerge as Merge
 import Typurs.Checker (Binding)
-import Typurs.Modules (Surface, link)
+import Typurs.Modules (Surface, emptySurface, link)
 import Typurs.NamespaceMembers as Members
 import Typurs.Parser.Cursor (ExportClause, History, Namespace(..))
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, Stmt, Type(..), FieldKind(..))
+import Typurs.Syntax (LiteralOrigin(..), Diagnostic, Stmt, Type(..), FieldKind(..))
 
 -- An export-as-namespace declaration aliases its external module, including
 -- export assignments. First declaration wins across libraries. Replace
 -- that same owner's projection if another graph pass updates its exports.
 type Registry = Map.Map String { owner :: String, name :: String, bindings :: Array Binding, sites :: Array Merge.Site }
+
+-- Reopening the global namespace also affects imports of its owner.
+-- Publish the global members with the rest of that module on retry.
+reopens :: Registry -> List Namespace -> Boolean
+reopens registry spaces = not (Map.isEmpty registry) && any (\(Namespace n) -> Map.member n.name registry) spaces
+
+extend :: String -> S.Stream -> History -> Registry -> Map.Map String String -> Array Binding -> Definitions -> Surface -> Surface
+extend owner s history registry members globals shared surface
+  | Map.isEmpty members = surface
+  | otherwise = foldl reopen surface history.globals
+  where
+  reopen base at =
+    let name = S.lexeme s (at + 3)
+        prefix = name <> "."
+        missing typeOnly key = not (A.any (\b -> b.typeOnly == typeOnly && b.name == key) base.public)
+        selected f = isNamed f && isPublic f && Map.member (prefix <> f.name) members && missing false f.name
+        fields = case A.find (\b -> not b.typeOnly && b.name == name) globals of
+          Just { ty: TObject fs } -> A.filter selected fs
+          _ -> []
+        binding f = { name: f.name, ty: f.ty, params: [], typeOnly: false, origin: FixedLiteral, isInterface: false }
+        origin acc f = Map.insert f.name
+          { id: "#global#" <> prefix <> f.name, immutable: isReadonly f, namespace: "", restricted: false
+          , importedOnly: false, constEnum: false, implicit: Nothing, members: [] } acc
+        member { name: key, definition: AliasBody params ty _ _ isInterface } =
+          Just { name: key, ty, params, typeOnly: true, origin: FixedLiteral, isInterface }
+        member _ = Nothing
+        types = A.mapMaybe member (Qualified.members shared name)
+        added = A.filter (missing true <<< _.name) types
+        private key = "#" <> owner <> "#" <> key
+        distinct item = item.isInterface && not (A.any (\b -> b.name == private item.name) base.definitions)
+        -- Keep a single owner-qualified shape for its imports, the
+        -- global name, and subsequent declare-module blocks.
+        publishType item
+          | distinct item =
+              let arg p = { at: -1, ty: TNamed (-1) p.name [] }
+              in item { ty = TNamed (-1) (private item.name) (map arg item.params) }
+          | otherwise = item
+        retain item = item { name = private item.name }
+        appendType item
+          | item.isInterface
+          , Just part <- A.find (\b -> b.isInterface && item.name == private b.name && not (missing true b.name)) types
+          , map _.name part.params == map _.name item.params =
+              item { ty = mergeFields item.ty part.ty }
+          | otherwise = item
+    in case Map.lookup name registry of
+      Just old | old.owner /= owner -> base
+      _ | Map.lookup name members /= Just "namespace" -> base
+      _ | Map.member "=" base.origins ->
+        let entries = map binding fields <> types
+            part = emptySurface { public = entries, locals = map _.name entries, origins = foldl origin Map.empty fields }
+        in extendAssignment owner ("#global#" <> name) part base
+      _ -> base { public = base.public <> map binding fields <> map publishType added
+                , definitions = map appendType base.definitions <> map retain (A.filter distinct added)
+                , origins = foldl origin base.origins fields }
+
+-- The published namespace already includes its global augmentation.
+-- A second binding containing only the added members would hide it.
+overlay :: Map.Map String String -> Array Binding -> Array Binding -> Array Binding
+overlay members aliases globals
+  | A.null aliases || Map.isEmpty members = aliases <> globals
+  | otherwise = aliases <> A.filter keep globals
+  where
+  keep b
+    | b.typeOnly = not (A.any (\u -> u.name == b.name && u.typeOnly) aliases)
+    | otherwise = Map.lookup b.name members /= Just "namespace"
+        || not (A.any (\u -> u.name == b.name && not u.typeOnly) aliases)
 
 publish :: String -> String -> S.Stream -> Boolean -> History -> Array Stmt -> Surface -> Registry -> Registry
 publish owner file s skip history body surface registry = foldl register registry history.globals
@@ -66,12 +134,23 @@ visible s skip script allow key imports body spaces clauses registry =
   -- Imports and module-local declarations shadow UMD names. Only value
   -- accesses in external modules need the diagnostic. Types remain visible.
   resolve candidates =
-      let names = map _.name imports <> A.fromFoldable (Map.keys (Members.kinds body))
-          namespaces = Set.fromFoldable (map (\(Namespace n) -> n.name) spaces)
-          hidden = Set.fromFoldable names
-          include entry = entry.owner /= key && not (Set.member entry.name hidden || Set.member (queryKey entry.name) hidden)
-            && (script || not (Set.member entry.name namespaces))
-          entries = A.filter include candidates
+      let namespaces = Set.fromFoldable (map (\(Namespace n) -> n.name) spaces)
+          available entry = entry.owner /= key && (script || not (Set.member entry.name namespaces))
+          -- For one candidate, check for shadowing directly. Imports can
+          -- include thousands of qualified names that never need sorting.
+          entries = case A.filter available candidates of
+            [] -> []
+            one@[entry] ->
+              let query = queryKey entry.name
+                  matches name = name == entry.name || name == query
+                  shadows m = m.storage /= "type" && matches m.name
+              in if A.any (matches <<< _.name) imports || A.any (A.any shadows <<< Members.declared) body
+                 then [] else one
+            many ->
+              let names = map _.name imports <> A.fromFoldable (Map.keys (Members.kinds body))
+                  hidden = Set.fromFoldable names
+                  include entry = not (Set.member entry.name hidden || Set.member (queryKey entry.name) hidden)
+              in A.filter include many
           storage = if script || allow then "import" else "umd"
           -- A script can reopen the namespace. Keep the existing binding
           -- at the script's level so the ordinary namespace merge applies.

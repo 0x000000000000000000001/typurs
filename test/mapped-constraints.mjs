@@ -30,6 +30,26 @@ type Item = Copy<{ x: number } | { y: string }>;
 const yes: Item = { y: "ok" };
 const no: Item = { y: 1 };`, [2536, 2322]);
 
+  // Alias parameters may share a name with an unrelated outer parameter.
+  verify(`type Keep<X extends PropertyKey> = {} extends Record<X, unknown> ? never : X;
+type Filter<X extends PropertyKey> = X extends unknown ? Keep<X> : never;
+type Reverse<X> = X extends string ? never : X;
+type Shadow<X> = X extends infer X extends number ? X : "other";
+type WithFallback<X, Y> = X extends string ? X : Y;
+type Invalid<X> = X extends symbol ? X : object;
+type InvalidTrue<X> = X extends string ? { bad: X } : never;
+type NeedsText<P extends string> = P;
+type TooBroad<X extends PropertyKey> = X extends unknown ? NeedsText<X> : never;
+function check<X extends boolean, O>() {
+  type Named = { [K in keyof O as Filter<K>]: O[K] };
+  type NonText = { [K in keyof O as Reverse<K>]: O[K] };
+  type Numbers = { [K in keyof O as Shadow<K>]: O[K] };
+  type Valid = { [K in keyof O as WithFallback<K, number>]: O[K] };
+  type Outer = { [K in keyof O as WithFallback<K, X>]: O[K] };
+  type Bad = { [K in keyof O as Invalid<K>]: O[K] };
+  type BadTrue = { [K in keyof O as InvalidTrue<K>]: O[K] };
+}`, [2344, 2322, 2322, 2322]);
+
   put('contracts.ts', `type Handlers = Record<string, (...values: unknown[]) => unknown>;
 export type Registry<T extends Handlers> = { [P in keyof T]: T[P] };`);
   verify(`import { Registry } from "./contracts";

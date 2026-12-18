@@ -2,8 +2,8 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "2d642dd8c07e3551904dbcfc1db8ea550a4be7f9d48c2c393c2e0b92d9490c49",
-    "before": "236b819c08fabf0d0ac7f44444b8d854bde2bdd6df000d52f03a05f737fced18"
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+    "before": "729c32b42c91db0a4a81f1371d776de321cd8c9c2428a0f707cfdcbd529e84fd"
   },
   "sources": {
     "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
@@ -52,46 +52,46 @@
       "samples": {
         "before": [
           {
-            "ms": 1549.520291,
-            "peakMiB": 346.9
+            "ms": 1327.8495,
+            "peakMiB": 323.3
           },
           {
-            "ms": 1707.181417,
-            "peakMiB": 347
+            "ms": 1331.691167,
+            "peakMiB": 323.2
           },
           {
-            "ms": 1659.196708,
-            "peakMiB": 346.7
+            "ms": 1330.575209,
+            "peakMiB": 323.7
           },
           {
-            "ms": 1648.489792,
-            "peakMiB": 347
+            "ms": 1335.697042,
+            "peakMiB": 323
           },
           {
-            "ms": 1621.250459,
-            "peakMiB": 347.5
+            "ms": 1329.205792,
+            "peakMiB": 323.5
           }
         ],
         "typurs": [
           {
-            "ms": 1671.519208,
-            "peakMiB": 347.9
+            "ms": 1333.555,
+            "peakMiB": 325
           },
           {
-            "ms": 1684.294542,
-            "peakMiB": 347.4
+            "ms": 1346.444167,
+            "peakMiB": 323.6
           },
           {
-            "ms": 1813.005167,
-            "peakMiB": 347.9
+            "ms": 1332.783917,
+            "peakMiB": 324.4
           },
           {
-            "ms": 1689.895042,
-            "peakMiB": 348.6
+            "ms": 1336.327167,
+            "peakMiB": 324.3
           },
           {
-            "ms": 1588.271958,
-            "peakMiB": 347.9
+            "ms": 1336.771666,
+            "peakMiB": 324.2
           }
         ]
       }
@@ -122,46 +122,46 @@
       "samples": {
         "before": [
           {
-            "ms": 1585.715791,
-            "peakMiB": 346.9
+            "ms": 1337.685959,
+            "peakMiB": 322.9
           },
           {
-            "ms": 1557.75125,
-            "peakMiB": 346.8
+            "ms": 1348.379792,
+            "peakMiB": 323.5
           },
           {
-            "ms": 1649.044875,
-            "peakMiB": 344
+            "ms": 1332.431083,
+            "peakMiB": 323.2
           },
           {
-            "ms": 1699.069625,
-            "peakMiB": 347.4
+            "ms": 1325.755416,
+            "peakMiB": 323.4
           },
           {
-            "ms": 1674.810625,
-            "peakMiB": 346.8
+            "ms": 1337.467833,
+            "peakMiB": 323.4
           }
         ],
         "typurs": [
           {
-            "ms": 1615.276209,
-            "peakMiB": 348.1
+            "ms": 1340.174708,
+            "peakMiB": 325.6
           },
           {
-            "ms": 1547.975708,
-            "peakMiB": 347.9
+            "ms": 1334.739625,
+            "peakMiB": 324.5
           },
           {
-            "ms": 1562.060458,
-            "peakMiB": 348.3
+            "ms": 1327.938792,
+            "peakMiB": 325.3
           },
           {
-            "ms": 1651.06275,
-            "peakMiB": 347.9
+            "ms": 1328.966917,
+            "peakMiB": 324.6
           },
           {
-            "ms": 1682.897625,
-            "peakMiB": 348.4
+            "ms": 1329.559458,
+            "peakMiB": 324.2
           }
         ]
       }

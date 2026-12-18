@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Render paired benchmark medians and stamp the local README references.
 import assert from "node:assert/strict";
+import { followUps } from "../bench/follow-ups.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -42,7 +43,7 @@ function median(series) {
 function workload(file, label, action, repeat, pkg) {
   const reports = [read(file)];
   if (repeat) reports.push(read(file + "-repeat"));
-  const series = reports.map(report => {
+  const measure = report => {
     for (const key of ["revision", "host", "binaries"]) assert.deepEqual(report[key], baseline[key], file);
     const data = pkg ? report.packages.find(p => p.name === pkg) : report.minimal ?? report;
     const typurs = median(data.typurs);
@@ -50,12 +51,16 @@ function workload(file, label, action, repeat, pkg) {
     const input = data.sha256 ?? data.inputSha256 ?? data.dependencySha256;
     assert.ok(input && data.typurs.samplesMs.length === report.rounds && data.tsc.samplesMs.length === report.rounds, file);
     return { input, typurs, tsc, ratio: typurs / tsc, saving: 100 * (1 - typurs / tsc) };
-  });
+  };
+  const series = reports.map(measure);
   if (repeat) {
     for (const key of ["sources", "command", "rounds"]) assert.deepEqual(reports[0][key], reports[1][key], file);
     assert.equal(series[0].input, series[1].input, file);
   }
-  return { label, action, series, rounds: reports[0].rounds,
+  const extra = file === "current/emit-500" ? "emit" : pkg ? "npm" : null;
+  const samples = extra ? series.concat(followUps.map(pair => measure(pair[extra].report))) : series;
+  assert.ok(samples.every(s => s.input === series[0].input), file);
+  return { label, action, series, samples, rounds: reports[0].rounds,
     minSaving: Math.min(...series.map(s => s.saving)) };
 }
 
@@ -73,17 +78,17 @@ const wins = repeated.filter(d => d.minSaving > 0);
 assert.ok(repeated.every(d => d.rounds === baseline.rounds));
 const machine = baseline.host.at(-1);
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const percent = n => n > 0 && n < 0.05 ? "<0.1%" : n.toFixed(1) + "%";
+const percent = n => (n < 0 ? "−" : "") + (Math.abs(n) < 0.05 && n !== 0 ? "<0.1" : Math.abs(n).toFixed(1)) + "%";
 const CHARTS = [{ id: "bench-gains", draw: highlights }, { id: "bench-ratio-ts7", draw: comparison }];
 
 const themes = {
   light: {
     bg: "#ffffff", ink: "#142434", dim: "#506376", line: "#dce4ec", band: "#f2f6fa",
-    a: "#018570", b: "#4266d3", gain: "#00705b", loss: "#a34a14",
+    gain: "#00705b", loss: "#a34a14",
   },
   dark: {
     bg: "#0d1117", ink: "#f0f6fc", dim: "#a3b4c6", line: "#2b3847", band: "#161f2b",
-    a: "#51dbb3", b: "#8daaff", gain: "#51dbb3", loss: "#ffb17a",
+    gain: "#51dbb3", loss: "#ffb17a",
   },
 };
 
@@ -104,39 +109,39 @@ function canvas(mode, title, description, height) {
 
 function highlights(mode) {
   const title = "Median time saved vs TypeScript 7";
-  const height = 145 + Math.max(1, wins.length) * 61;
-  const desc = wins.map(d => d.label + ", " + d.action + ", " + d.series.map(s => percent(s.saving)).join(" and ")).join(". ");
+  const values = wins.flatMap(d => d.samples.map(s => s.saving));
+  const scale = 52 / Math.max(1, ...values.map(Math.abs));
+  const column = 57, start = 350;
+  const step = 100 + Math.ceil(Math.max(0, ...values.map(n => -n)) * scale);
+  const height = 160 + Math.max(1, wins.length) * step;
+  const desc = wins.map(d => d.label + ", " + d.action + ", " + d.samples.map(s => percent(s.saving)).join(", ")).join(". ");
   const { c, text, rect, finish } = canvas(mode, title, desc, height);
   text(27, 38, title, 24, c.ink, 700);
   text(891, 36, "typurs  ·  PureScript via purust", 16, c.dim, 600, "end");
-  text(27, 64, `Faster in both series on ${wins.length} of ${repeated.length} repeated workloads with minimal libraries`, 15);
-  const start = 342, width = 342;
-  const peak = Math.max(1, ...wins.flatMap(d => d.series.map(s => s.saving)));
-  const step = [1, 2, 5, 10, 20].find(n => peak <= n * 6);
-  const ticks = Math.max(3, Math.ceil(peak / step));
-  for (let i = 0; i <= ticks; i++) {
-    const x = start + i * width / ticks;
-    text(x, 97, i * step + "%", 13, c.dim, 500, "middle");
-    rect(x, 108, 1, height - 157, c.line);
-  }
-  text(27, 97, "Workload", 14, c.dim, 600);
-  for (const [i, color] of [c.a, c.b].entries()) {
-    rect(721 + 96 * i, 86, 11, 11, color, 3);
-    text(739 + 96 * i, 97, i ? "Series B" : "Series A", 14, c.dim, 600);
-  }
+  text(27, 64, `Lower median in both original series on ${wins.length} of ${repeated.length} repeated workloads with minimal libraries`, 15);
+  text(27, 98, "Workload", 14, c.dim, 600);
+  const labels = ["A", "B", ...followUps.map(r => String(r.index))];
+  labels.forEach((label, i) => text(start + i * column, 98, label, 14, c.dim, 600, "middle"));
+  // Separate the main pair and the two batches of four follow-ups.
+  for (const boundary of [2, 6]) rect(start + column * (boundary - 0.5), 83, 1, height - 132, c.line);
   wins.forEach((d, row) => {
-    const y = 133 + row * 61;
-    text(27, y, d.label, 17, c.ink, 650);
-    text(27, y + 20, d.action, 14);
-    d.series.forEach((s, i) => {
-      const color = i ? c.b : c.a;
-      rect(start, y - 10 + i * 14, +(width * s.saving / (step * ticks)).toFixed(2), 10, color, 3);
-      text(794 + 96 * i, y + 10, percent(s.saving), 18, color, 700, "end", true);
+    const y = 181 + row * step;
+    const faster = d.samples.filter(s => s.saving > 0).length;
+    text(27, y - 41, d.label, 18, c.ink, 650);
+    text(27, y - 19, d.action, 14);
+    text(27, y + 9, `Faster in ${faster} of ${d.samples.length} series`, 16, c.gain, 650);
+    rect(start - column / 2, y, labels.length * column, 1, c.line);
+    d.samples.forEach((s, i) => {
+      const x = start + i * column;
+      const h = Math.abs(s.saving) * scale, gain = s.saving > 0;
+      const color = gain ? c.gain : c.loss;
+      rect(x - 16, gain ? y - h : y + 1, 32, h, color, 3);
+      text(x, gain ? y - h - 7 : y + h + 16, percent(s.saving), 13, color, 650, "middle", true);
     });
   });
   if (!wins.length) text(27, 142, "No workload had a lower median in both series.", 16, c.ink);
   rect(27, height - 44, 864, 1, c.line);
-  text(27, height - 17, `${machine}    ·    ${baseline.rounds} fresh processes per compiler in each series    ·    Startup included`, 14);
+  text(27, height - 17, `${machine}    ·    ${baseline.rounds} fresh processes per compiler per series    ·    A and B are the original runs    ·    Negative values favor TS7`, 14);
   return finish();
 }
 function comparison(mode) {

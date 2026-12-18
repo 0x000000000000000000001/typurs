@@ -5,10 +5,11 @@ import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel
-import Typurs.Check.Structural (sameArgument)
+import Typurs.Check.Structural (intersectWith)
 import Typurs.Check.Template as Template
-import Typurs.Syntax (syntheticTuple, Type(..))
+import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
 
 -- An unresolved check remains symbolic until the caller instantiates it.
 -- In particular, a constraint is not the eventual choice of the caller.
@@ -17,6 +18,7 @@ pending defs = case _ of
   TNamed _ n args -> case Map.lookup n defs of
     Just (Parameter _) -> true
     _ -> A.any (pending defs <<< _.ty) args
+  TTemplate _ slots -> A.any (pending defs <<< _.ty) slots
   TConditional _ _ _ _ _ -> true
   TMapped _ -> true
   TKeyOf _ -> true
@@ -37,6 +39,8 @@ replaceInferences f = go
   go = case _ of
     TInference at n bound -> f at n bound
     TNamed at n args -> TNamed at n (map (\p -> p { ty = go p.ty }) args)
+    TKeyOf owner -> TKeyOf (go owner)
+    TMapped m -> TMapped (m { keys = go m.keys, value = go m.value })
     TArray t -> TArray (go t)
     TReadonlyArray t -> TReadonlyArray (go t)
     TTemplate h ps -> TTemplate h (map (\p -> p { ty = go p.ty }) ps)
@@ -50,9 +54,9 @@ replaceInferences f = go
 
 -- Gather candidates, then check the instantiated pattern using the ordinary
 -- relation. A matching field alone cannot satisfy unrelated requirements.
-inferPattern :: (Type -> Type) -> (Type -> Type) -> Type -> Type -> Substitution
-inferPattern expand match pattern actual =
-  map (\t -> if inferred t then TUnknown else t) (go 0 pattern actual Map.empty)
+inferPattern :: Definitions -> (Type -> Type) -> (Type -> Type) -> Type -> Type -> Substitution
+inferPattern defs expand match pattern actual =
+  go 0 pattern actual Map.empty
   where
   go depth pat src table
     | depth > 64 = table
@@ -71,9 +75,37 @@ inferPattern expand match pattern actual =
               _ -> t) table
         in case pat, src of
           TInference _ n _, _ -> remember n src
-          TTemplate h ps, TLiteral raw TString -> case Template.splitLiteral h ps (unquote raw) of
-            Just values -> pairs (map _.ty ps) (map (\v -> TLiteral (show v) TString) values)
+          -- Reverse keyof inference uses string names. A broad string
+          -- yields an index signature, a literal yields a named property.
+          TKeyOf (TInference _ n _), _ -> case expand src of
+            TString -> remember n (recordType expand TString (TObject []))
+            key@(TLiteral _ TString) -> remember n (recordType expand key TAny)
             _ -> table
+          TMapped m, _ | TInference _ n _ <- m.keys, inferred m.rename ->
+            let keys = keyType expand (expand src)
+                concrete = TMapped (m { keys = keys })
+            in case keys of
+              TNever -> collect m.value TNever (remember n keys)
+              _ -> collect concrete src (remember n keys)
+          -- Matching maps infer from the concrete named properties first.
+          -- Index signatures still have to satisfy the resulting pattern.
+          -- On an empty domain use the source template at the empty key.
+          TMapped target, TMapped source
+            | inferred target.rename, inferred source.rename, sameType source.keys target.keys
+            , TInference _ n _ <- target.value, TObject fields <- expand src ->
+              case A.filter isNamed fields of
+                [] | A.null fields -> remember n (substitute (Map.singleton source.name TNever) source.value)
+                [] -> collect pat (expand src) table
+                named -> remember n (union (map _.ty named))
+          TTemplate h ps, TLiteral raw TString ->
+            let -- Expand a separator alias without erasing any infer sites.
+                slot p = if hasInference p.ty then p else p { ty = expand p.ty }
+                capture p text = case p.ty of
+                  TInference _ _ bound -> Template.capture expand bound text
+                  _ -> TLiteral (show text) TString
+            in case Template.splitLiteral h (map slot ps) (unquote raw) of
+              Just values -> pairs (map _.ty ps) (A.zipWith capture ps values)
+              _ -> table
           TNamed _ n ps, TNamed _ m vs | n == m -> pairs (map _.ty ps) (map _.ty vs)
           _, _ -> case match pat, expand src of
             TNamed _ "NoInfer" [_], _ -> foldl blocked table (inferences pat)
@@ -94,13 +126,29 @@ inferPattern expand match pattern actual =
             TFunction _ ps r, TFunction ns qs t ->
               let project = substitute (signatureBounds ns)
               in collect r (project t) (pairs (map _.ty ps) (map (project <<< _.ty) qs))
-            TObject fs, TObject gs ->
-              -- Only fields containing an infer declaration can provide
-              -- evidence. Keep the final structural check of every field.
-              let capture m p
+            TObject fs, source ->
+              -- The same property can be declared by several constituents.
+              -- Merge the declarations before collecting candidates so
+              -- their types intersect instead of forming a candidate union.
+              let members = case source of
+                    TIntersection parts -> intersectWith (const expand) defs parts
+                    _ -> source
+                  field p = case members of
+                    TObject gs -> map _.ty (A.find (sameField p) gs)
+                    -- An array, function or primitive with extra properties
+                    -- need not have an object-only intersection shape.
+                    TIntersection _ | isNamed p -> project expand source (TLiteral (show p.name) TString)
+                    _ -> Nothing
+                  capture m p
                     | not (hasInference p.ty) = m
-                    | otherwise = case A.find (sameField p) gs of
-                        Just g -> collect p.ty g.ty m
+                    | otherwise = case field p of
+                        -- Match the optional marker before inferring the
+                        -- value. A standalone undefined is still evidence.
+                        Just ty | p.optional, TUnion parts <- expand ty
+                          , A.any (sameType TUndefined) parts ->
+                            collect p.ty (union (A.filter (not <<< sameType TUndefined) parts)) m
+                        Just ty -> collect p.ty ty m
+                        Nothing | p.optional -> foldl blocked m (inferences p.ty)
                         Nothing -> m
               in foldl capture table fs
             TIntersection ps, t -> foldl (\m p -> collect p t m) table ps
@@ -125,10 +173,22 @@ reference defs (TNamed _ target _) raw fallback = go [] raw
     , Just (AliasBody params body@(TNamed _ _ _) _ _ _) <- Map.lookup name defs =
         go (A.cons name path) (substitute (instantiate params (map _.ty args)) body)
   go _ _ = fallback
+reference _ (TMapped _) raw@(TMapped _) _ = raw
 reference _ _ _ fallback = fallback
 
-reduce :: Definitions -> (Type -> Type) -> (Type -> Type) -> (Type -> Type -> Boolean) -> (Type -> Type -> Type) -> Maybe Type -> Type -> Type
-reduce defs expand match compatible prepare raw = case _ of
+-- A relation needs the expanded result. A diagnostic needs the name
+-- selected by the same test, before the branch loses its declaration.
+type Reduction =
+  { expand :: Type -> Type
+  , match :: Type -> Type
+  , finish :: Type -> Type
+  , compatible :: Type -> Type -> Boolean
+  , objects :: Type -> Type -> Type -> Boolean
+  , prepare :: Type -> Type -> Type
+  }
+
+reduce :: Definitions -> Reduction -> Maybe Type -> Type -> Type
+reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _ of
   original@(TConditional binder test pattern yes no) ->
     let value = expand test
         distribute = binder /= ""
@@ -141,21 +201,90 @@ reduce defs expand match compatible prepare raw = case _ of
           let env = if distribute then Map.singleton binder t else Map.empty
               pat = substitute env pattern
               captures = inferences pat
-              subject = if A.null captures then evidence else reference defs pat evidence t
-              choices = if A.null captures then Map.empty else inferPattern expand match pat subject
+              -- Use the projected object for a single required member,
+              -- but keep the full subject for the distributed binder.
+              subject = if A.null captures then evidence else reference defs pat evidence tested
+              -- A missing optional field or NoInfer contributes no
+              -- candidate. Use its bound only after checking every
+              -- occurrence for positive evidence.
+              defaultChoice table p = case Map.lookup p.name table of
+                Just TInfer -> Map.insert p.name (if inferred p.constraint then TUnknown else p.constraint) table
+                _ -> table
+              choices = if A.null captures then Map.empty
+                        else foldl defaultChoice (inferPattern defs expand match pat subject) captures
               pick n = fromMaybe TUnknown (Map.lookup n choices)
               fill _ n _ = pick n
               possible p = inferred p.constraint || compatible (pick p.name) (substitute choices p.constraint)
               target = if A.null captures then pat else replaceInferences fill pat
-              positive _ = expand (substitute (Map.union choices env) yes)
-              negative _ = expand (substitute env no)
+              -- Substitution erases the difference between a map over
+              -- keyof T and a concrete declaration over keyof string.
+              -- Preserve the primitive before that distinction is lost.
+              selected bindings arm = case arm of
+                TMapped m | TKeyOf (TNamed _ name []) <- m.keys
+                  , Just owner <- Map.lookup name bindings, Mapped.primitive owner -> owner
+                _ -> finish (substitute bindings arm)
+              positive _ = selected (Map.union choices env) yes
+              negative _ = selected env no
               expanded = expand target
-              -- The pending test already expanded the pattern. With two
-              -- object shapes there are no source alias or method rules
-              -- left to check, so reuse it for the structural relation.
+              -- Once both sides are objects the relation can reuse a
+              -- comparison keyed by the original target application.
+              -- A mapped value can vary by key. Named properties and
+              -- their covering index signatures must admit a common
+              -- capture even when each looks compatible in isolation.
+              consistent fields index = case index.kind of
+                IndexKey _ domain ->
+                  let covers f = isNamed f && indexAccepts (expand domain) (TLiteral (show f.name) TString)
+                  in A.all (\f -> not (covers f) || compatible f.ty index.ty) fields
+                _ -> true
               matches _ = case tested, expanded of
-                TObject _, TObject _ -> compatible tested expanded
+                TObject fields, TObject _ ->
+                  let valid = case subject, pat of
+                        TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
+                        _, _ -> true
+                  in valid && objects tested target expanded
                 _, _ -> compatible tested target
+              -- A template with a single choice per slot can be
+              -- compared as a string pattern even when its parameters
+              -- still matter for indexed access. A union in a slot
+              -- may distribute to several patterns on instantiation.
+              deferred (TTemplate _ slots) = A.any unsettled slots
+              -- Tuple wrapping disables distribution. It must not keep
+              -- a concrete indexed read deferred after instantiation.
+              deferred (TTuple _ slots) = A.any deferred slots
+              deferred (TSlot _ _ _ _ slot) = deferred slot
+              deferred read@(TIndexed _ _ _) = pending defs (expand read)
+              -- Members of a projected mapped type can be conditional
+              -- expressions in their own right. Recheck them after key
+              -- substitution before deferring the whole union.
+              deferred choice@(TConditional _ _ _ _ _) = case expand choice of
+                TConditional _ _ _ _ _ -> true
+                TUnion parts -> A.any (pending defs <<< expand) parts
+                other -> pending defs other
+              deferred (TIntersection parts) = A.any deferred parts
+              -- A key query in a union can reduce to a concrete domain
+              -- after substitution, including an empty set of keys.
+              deferred key@(TKeyOf _) = pending defs (expand key)
+              deferred (TUnion parts) = A.any deferredMember parts
+              deferred other = pending defs other
+              -- Substitution can close a projected key domain. An object or
+              -- signature can still contain open parameters after expansion.
+              deferredMember t@(TNamed _ _ args) | not (A.null args) && pending defs t =
+                not (literalDomain (expand t))
+              deferredMember other = deferred other
+              literalDomain = case _ of
+                TNever -> true
+                TLiteral _ _ -> true
+                TUnion ts -> A.all literalDomain ts
+                _ -> false
+              unsettled { ty: alternatives@(TUnion _) } = pending defs alternatives
+              unsettled _ = false
+              -- One fixed alternative may cover every instantiation,
+              -- even if another alternative still depends on a parameter.
+              covered (TUnion parts) = A.any covered parts
+              covered part = not (pending defs part) && compatible tested part
+              fixedMatch _ = case tested of
+                TTemplate _ _ -> A.null captures && covered expanded
+                _ -> false
               definite = case expanded of
                 TAny -> true
                 TUnknown -> true
@@ -168,7 +297,18 @@ reduce defs expand match compatible prepare raw = case _ of
                 TNever, TNever, _ -> sameType (substitute env no) t
                 _, _, TNever -> sameType expanded t && sameType (substitute env yes) t
                 _, _, _ -> false
-          in if pending defs t || pending defs expanded then (if identityFilter unit then t else original)
+              -- An interface with a generic base can still have pending
+              -- arguments in its expanded intersection. Its declaration
+              -- guarantees an object, so it satisfies any or unknown.
+              -- A type parameter or arbitrary alias could reduce to never
+              -- and must retain the deferred conditional.
+              knownObject _ = case evidence, t of
+                TNamed _ name _, TIntersection _
+                  | Just (AliasBody _ _ _ _ true) <- Map.lookup name defs -> true
+                _, _ -> false
+          in if definite && knownObject unit then positive unit
+             else if deferred t || deferred expanded then
+               (if identityFilter unit then t else if fixedMatch unit then positive unit else original)
              -- Reflexive named comparisons need no member expansion.
              -- A recursively constrained type can contain this very test.
              else if (case evidence, target of
@@ -184,7 +324,15 @@ reduce defs expand match compatible prepare raw = case _ of
              else negative unit
     in case value of
       TNever | distribute -> TNever
-      TUnion ts | distribute -> union (map (\part -> select part (expand part)) ts)
+      TUnion ts | distribute ->
+        let alternative part = { part, ty: expand part }
+            -- A mapped property or transparent alias can itself
+            -- produce a union. Distribute its members separately,
+            -- retaining each named reference for inference.
+            alternatives part = case expand part of
+              TUnion choices -> map alternative choices
+              ty -> [{ part, ty }]
+        in union (map (\a -> select a.part a.ty) (stringAlternatives _.ty (A.concatMap alternatives ts)))
       TBoolean | distribute -> union [select TBoolean (TLiteral "true" TBoolean), select TBoolean (TLiteral "false" TBoolean)]
       _ -> select (fromMaybe test raw) value
   t -> t

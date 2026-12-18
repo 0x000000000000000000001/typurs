@@ -1,11 +1,14 @@
-module Typurs.Check.Spread (isSpread, tupleLiteral, iterable, iterableType, objectLiteral, copiedFields, withoutUndefined) where
+module Typurs.Check.Spread (CallArguments, withArguments, spreadSlot, isSpread, tupleLiteral, iterable, iterableType, objectLiteral, copiedFields, deferredSpread, withoutUndefined) where
 
 import Prelude
+import Data.Tuple (Tuple(..))
 import Typurs.Check.Generators as Generators
+import Typurs.Check.Mapped as Mapped
 import Data.Array as A
 import Data.Map as Map
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
+import Typurs.Check.Operators (reaches)
 import Typurs.Check.Relation (Use(..), fieldsOf, mismatch)
 import Typurs.Check.Scope (Context, Typed)
 import Typurs.Check.Types
@@ -14,6 +17,74 @@ import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type
 isSpread :: Expr -> Boolean
 isSpread (Spread _ _) = true
 isSpread _ = false
+
+-- Tuple projections share a source location. Keep their slot index
+-- alongside it so checking another overload never reevaluates the spread.
+type CallArguments = { args :: Array Expr, slots :: Map.Map (Tuple Int Int) Type }
+
+slotKey :: Expr -> Tuple Int Int
+slotKey arg =
+  let position (Index _ _ (Literal _ raw TNumber)) = case tuplePosition (TLiteral raw TNumber) of
+        Just i -> i
+        Nothing -> 0
+      position _ = 0
+  in Tuple (first arg) (case arg of
+    Spread _ value -> position value
+    _ -> position arg)
+
+spreadSlot :: CallArguments -> Expr -> Maybe Type
+spreadSlot call arg = Map.lookup (slotKey arg) call.slots
+
+-- Expand a tuple into its known positions and a spread for each open
+-- slot. Keep both the label and the original element type for inference.
+-- Only expressions inside a fresh array share a variable-length region.
+withArguments :: Definitions -> (Type -> Expr -> Typed) -> Array Expr ->
+  ((Type -> Expr -> Typed) -> CallArguments -> Typed) -> Typed
+withArguments defs evaluate source apply =
+  let dynamic arg ty = { arg, slot: Just (TSlot { at: first arg, start: first arg } "" false true (TArray ty)) }
+      expand arg@(Spread pos value) =
+        let actual = evaluate TInfer value
+            element i t =
+              let index = Index pos value (Literal pos (show i) TNumber)
+              in { arg: if restSlot t then Spread pos index else index, slot: Just t }
+        in case apparent defs actual.ty of
+          TTuple _ ts -> { parts: A.mapWithIndex element ts, errors: actual.errors }
+          _ ->
+            let item = iterableType defs (first value) actual.ty
+            in { parts: [dynamic arg item.ty], errors: actual.errors <> item.errors }
+      expand arg = { parts: [{ arg, slot: Nothing }], errors: [] }
+      variable p = isSpread p.arg
+      materialize p = case p.slot of
+        Just t -> { ty: slotType t, errors: [] }
+        Nothing -> evaluate TInfer p.arg
+      prepare (Spread _ (ArrayLit _ xs)) =
+        let items = map expand xs
+            parts = A.concatMap _.parts items
+            errors = A.concatMap _.errors items
+        in case A.findIndex variable parts, A.findLastIndex variable parts of
+          Just left, Just right | left < right, Just start <- A.index parts left ->
+            let middle = map materialize (A.slice left (right + 1) parts)
+                joined = dynamic start.arg (union (map (widen <<< _.ty) middle))
+            in { parts: A.take left parts <> [joined] <> A.drop (right + 1) parts
+               , errors: errors <> A.concatMap _.errors middle }
+          _, _ -> { parts, errors }
+      prepare arg = expand arg
+      groups = map (\arg -> { origin: first arg, group: prepare arg }) source
+      parts = A.concatMap (_.parts <<< _.group) groups
+      cache table p = case p.slot of
+        Just t -> Map.insert (slotKey p.arg) t table
+        Nothing -> table
+      call = { args: map _.arg parts, slots: foldl cache Map.empty parts }
+      check target arg = case spreadSlot call arg of
+        Just t -> { ty: slotType t, errors: mismatch defs Argument (first arg) (slotType t) target }
+        Nothing -> evaluate target arg
+      relocate d
+        | not (A.elem d.code [2345, 2554, 2556, 2769]) = d
+        | otherwise = case A.find (\g -> A.any (\p -> first p.arg == d.at) g.group.parts) groups of
+            Just g -> d { at = g.origin }
+            Nothing -> d
+      result = apply check call
+  in result { errors = A.concatMap (_.errors <<< _.group) groups <> map relocate result.errors }
 
 -- Preserve fixed positions when expanding a spread in tuple context.
 -- A spread with unknown length introduces a rest slot, leaving any suffix
@@ -73,7 +144,13 @@ iterable :: Context -> Int -> Type -> Typed
 iterable env = iterableType env.defs
 
 iterableType :: Definitions -> Int -> Type -> Typed
-iterableType defs = Generators.consuming defs false 2764
+iterableType defs at ty =
+  let consume = Generators.consuming defs false 2764 at
+      original = consume ty
+  in if A.null original.errors then original else
+       case Mapped.sequenceBound defs (resolve defs) ty of
+         Just sequence -> consume sequence
+         Nothing -> original
 
 withoutUndefined :: Type -> Type
 withoutUndefined TUndefined = TNever
@@ -109,6 +186,9 @@ copiedFields env source ty =
 -- only some branches. A falsy alternative such as undefined adds no keys.
 objectFields :: Definitions -> Type -> Maybe (Array Field)
 objectFields defs ty = case apparent defs ty of
+  -- A type parameter with an explicit any bound behaves like unknown
+  -- here. A value of type any itself may always be spread.
+  TAny | TNamed _ n [] <- ty, Just (Parameter _) <- Map.lookup n defs -> Nothing
   TAny -> Just []
   TNonPrimitive -> Just []
   TFunction _ _ _ -> Just []
@@ -116,18 +196,14 @@ objectFields defs ty = case apparent defs ty of
   TTuple _ ts -> Just (A.mapWithIndex (\i t -> { at: 0, name: show i, numeric: true, kind: NamedKey, optional: optionalSlot t, ty: slotType t }) (A.takeWhile (not <<< restSlot) ts))
   TArray t -> Just [{ at: 0, name: "", kind: IndexKey false TNumber, numeric: false, optional: false, ty: t }]
   TUnion ts ->
-    let branch = case _ of
-          TNull -> Just []
-          TUndefined -> Just []
-          TLiteral "false" TBoolean -> Just []
-          TLiteral "0" TNumber -> Just []
-          t -> objectFields defs t
+    let contributes t = reaches defs "&&" (apparent defs t)
+        branch t = if contributes t then objectFields defs t else Just []
         arms = A.mapMaybe branch ts
         combine f =
           let entries = A.mapMaybe (A.find (sameField f)) arms
           in f { ty = union (map _.ty entries)
                , optional = A.length entries < A.length arms || A.any _.optional entries }
-    in if A.length arms == A.length ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
+    in if A.length arms == A.length ts && A.any contributes ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
        else Nothing
   t -> map (A.filter copyable) (fieldsOf defs t)
   where
@@ -137,6 +213,33 @@ objectFields defs ty = case apparent defs ty of
     IndexKey _ _ -> true
     MethodKey -> false
     _ -> isNamed f && isPublic f
+
+parameter :: Definitions -> Type -> Boolean
+parameter defs (TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs = true
+parameter _ _ = false
+
+-- The keys of an unconstrained parameter or deferred mapped type become
+-- known at instantiation. Preserve the operand itself until then.
+deferredSpread :: Definitions -> Type -> Boolean
+deferredSpread defs ty = case apparent defs ty of
+  TIntersection parts | A.any (parameter defs) parts ->
+    let bounds = A.partition top (map (apparent defs) parts)
+    in (A.null bounds.yes || A.any concrete bounds.no) &&
+       A.all (\t -> open t || concrete t) bounds.no
+  t -> open t
+  where
+  open t = case t of
+    TNamed _ name [] | Just (Parameter TInfer) <- Map.lookup name defs -> true
+    TMapped _ -> true
+    _ -> false
+  -- An unknown bound contributes no fields to an intersection.
+  -- It needs another operand which establishes an object constraint.
+  top TUnknown = true
+  top TAny = true
+  top _ = false
+  concrete t = case objectFields defs t of
+    Just _ -> true
+    Nothing -> false
 
 -- Properties are evaluated in source order. A required later property
 -- replaces an earlier one, whereas an optional one leaves both possibilities.
@@ -202,13 +305,16 @@ objectLiteral env infer property props =
           let value = infer operand
               -- Spreading a type parameter retains the caller's additional
               -- properties, even if its constraint lists none of them.
-              bases = case value.ty of
-                TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> A.snoc state.bases value.ty
-                _ -> state.bases
+              generic = case value.ty of
+                TNamed _ "Omit" [owner, _] | not (Map.member "Omit" defs) -> parameter defs owner.ty
+                _ -> parameter defs value.ty
+              bases = if generic then A.snoc state.bases value.ty else state.bases
               next = state { errors = state.errors <> value.errors, bases = bases }
           in if isAny (resolve defs value.ty) then next { dynamic = true }
              else case copiedFields env operand value.ty of
                Just fields -> mergeSpread next value.ty fields
+               Nothing | deferredSpread defs value.ty ->
+                 mergeSpread (next { bases = A.snoc state.bases value.ty }) value.ty []
                Nothing -> next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
         _ ->
           let part = property p

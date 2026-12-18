@@ -41,6 +41,7 @@ type State =
   , correlations :: Correlations
   , members :: Map.Map String String
   , exports :: Map.Map String (Set.Set String)
+  , lexicals :: Map.Map String Entry
   , overloads :: Boolean
   , extensions :: Set.Set String
   , files :: Map.Map String (Array Entry)
@@ -50,7 +51,7 @@ type State =
   }
 
 empty :: State
-empty = { comments: Map.empty, kinds: Map.empty, correlations: Map.empty, members: Map.empty, exports: Map.empty, overloads: false, extensions: Set.empty, files: Map.empty, sites: Map.empty, targets: Map.empty, order: List.Nil }
+empty = { comments: Map.empty, kinds: Map.empty, correlations: Map.empty, members: Map.empty, exports: Map.empty, lexicals: Map.empty, overloads: false, extensions: Set.empty, files: Map.empty, sites: Map.empty, targets: Map.empty, order: List.Nil }
 
 -- A script can read a public value from a namespace declared in
 -- another file. Keep names only; static properties and type declarations
@@ -72,7 +73,15 @@ install :: Boolean -> String -> String -> S.Stream -> Boolean -> Array Stmt -> L
 install extension key file s skip body spaces bindings state =
   let add acc b = if b.typeOnly then acc else Map.insert b.name b.ty acc
       published = foldl add Map.empty bindings
+      -- The namespace binder publishes overload declarations as
+      -- functions too. Only declarations with bodies can conflict as
+      -- duplicate implementations across scripts.
+      overloadSite = case _ of
+        Function at _ _ _ _ spec _ | spec.overload -> Just (S.start s at)
+        _ -> Nothing
+      declaredOnly = Set.fromFoldable (A.mapMaybe overloadSite body)
       collect m
+        | m.kind == "function" && Set.member m.offset declaredOnly = Nothing
         | m.path /= m.name || A.elem m.kind ["type", "interface", "namespace", "ambient-namespace", "erased"] = Nothing
         | otherwise = case Map.lookup m.name published of
             Just ty -> Just { name: m.name, kind: m.kind, ty, key, position: m.position, offset: m.offset, skip }
@@ -86,13 +95,20 @@ install extension key file s skip body spaces bindings state =
         | otherwise = Map.insert m.path m.kind acc
       members = if List.null spaces then state.members else foldl member state.members sites
       entries = A.mapMaybe collect sites
+      -- A later script may redeclare a global by mistake. Its reads
+      -- still refer to the first declaration in project order.
+      remember table entry
+        | not (lexical entry.kind) = table
+        | Just previous <- Map.lookup entry.name table, previous.key /= entry.key = table
+        | otherwise = Map.insert entry.name entry table
+      lexicals = foldl remember state.lexicals entries
       overloads = state.overloads || A.any (\e -> e.kind == "ambient-fn") entries
       extensions = if extension then Set.insert key state.extensions else state.extensions
       order = if Map.member key state.files then state.order else List.Cons key state.order
       space k (Namespace n) = if Map.member n.name k then k else Map.insert n.name "namespace" k
       kinds = foldl (\k e -> Map.insert e.name e.kind k) (foldl space state.kinds spaces) entries
   in if A.null entries && A.null sites then state else
-       state { extensions = extensions, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert key entries state.files, sites = Map.insert key sites state.sites }
+       state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert key entries state.files, sites = Map.insert key sites state.sites }
 
 -- Store augmentations by resolved module identity, and replace rather than
 -- append a block when graph retries revisit it. Only targeted modules need
@@ -141,8 +157,20 @@ groups state files include =
 -- While checking the file that declares one of the overloads, calls
 -- need the complete signature set. Keep publication file-local so that
 -- revisiting a file cannot duplicate signatures.
-signatures :: State -> String -> Map.Map String (Array Binding) -> Map.Map String Type
-signatures state key known
+signatures :: State -> String -> Map.Map String (Array Binding) -> Array Stmt -> Map.Map String Type
+signatures state key known body =
+  let restore table (Var _ storage name _ _) | lexical storage
+        , Just first <- Map.lookup name state.lexicals, first.key /= key =
+          Map.insert name first.ty table
+      restore table _ = table
+      combined = overloadSignatures state key known
+  in if Map.isEmpty state.lexicals then combined else foldl restore combined body
+
+lexical :: String -> Boolean
+lexical kind = A.elem kind ["let", "const", "ambient-let", "ambient"]
+
+overloadSignatures :: State -> String -> Map.Map String (Array Binding) -> Map.Map String Type
+overloadSignatures state key known
   | state.overloads && Map.size known > 1
   , Just entries <- Map.lookup key state.files =
       let own = Set.fromFoldable (map _.name (A.filter (\e -> e.kind == "ambient-fn") entries))
@@ -185,7 +213,16 @@ validateWith extra defs state batch
       let order = List.reverse state.order
           bindings = (foldl visit { seen: Map.empty, reported: Set.empty, errors: Map.empty } order).errors
           sites = A.concatMap (\k -> fromMaybe [] (Map.lookup k state.sites)) (A.fromFoldable order)
-          globals = Map.unionWith append bindings (Merge.validate (extra <> sites))
+          -- A module augmentation and a global reopening may introduce
+          -- the same new member, even if the owner never declared it.
+          -- Compare both at the UMD path using the original token sites.
+          project root
+            | root.path == root.name, root.kind == "ambient-namespace"
+            , Just { base: Just _, parts } <- Map.lookup root.key state.targets =
+                let qualify site = site { path = root.path <> "." <> site.path }
+                in A.concatMap (map qualify <<< _.sites) (A.fromFoldable (Map.values parts))
+            | otherwise = []
+          globals = Map.unionWith append bindings (Merge.validate (extra <> sites <> A.concatMap project extra))
           issues = foldlWithIndex validateTarget globals state.targets
           attach item =
             let found = fromMaybe [] (Map.lookup item.key issues)
@@ -199,7 +236,7 @@ validateWith extra defs state batch
             in if A.null messages then item
                else
                  let seen = Set.fromFoldable out.errors
-                     fresh = A.filter (\msg -> not (Set.member msg seen)) messages
+                     fresh = A.nub (A.filter (\msg -> not (Set.member msg seen)) messages)
                  in item { output = out { errors = out.errors <> fresh } }
       in map attach batch
   where
@@ -231,11 +268,13 @@ validateWith extra defs state batch
         let msg = e.position <> show code <> ": " <> message
         in acc { errors = Map.insertWith (flip append) e.key [{ at: e.offset, text: msg }] acc.errors
                , reported = Set.insert e.position acc.reported }
-  lexical kind = A.elem kind ["let", "const", "ambient-let", "ambient"]
   check acc current = case Map.lookup current.name acc.seen of
     Nothing -> acc { seen = Map.insert current.name current acc.seen }
     Just first
       | first.key == current.key -> acc
+      | current.kind == "function" && first.kind == "function" ->
+          let message = "Duplicate function implementation."
+          in report current 2393 message (report first 2393 message acc)
       | functionScoped current.kind && functionScoped first.kind ->
           case A.head (variableTypeErrors defs 0 current.name first.ty current.ty) of
             Just d -> report current d.code d.message acc

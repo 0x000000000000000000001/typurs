@@ -24,7 +24,14 @@ export declare function direct<A>(a: A): Frozen<A>;`);
   put('api.ts', `import { freeze, box, direct } from "./source";
 export const choose = <Item extends unknown[]>(...args: Item) => freeze(...args);
 export const first = <K extends unknown[]>(...args: K) => box(...args);
-export const all = <A>(a: A) => direct(a);`);
+export const all = <A>(a: A) => direct(a);
+type Keyed<T> = { [K in keyof T]: T[K] & { key?: string } };
+type Cached<T> = { [K in keyof T]: T[K] & { ttl?: number } };
+export const register = <T>(entries: Keyed<T> & Cached<T>) => {
+  Object.keys(entries).forEach(name => {
+    const { key, ttl } = entries[name as keyof T];
+  });
+};`);
   const emit = dir => ['--declaration', '--emitDeclarationOnly', '--rootDir', '.', '--outDir', dir];
   run(cli, 'api.ts', emit('out'));
   const api = readFileSync(join(cwd, 'out/api.d.ts'), 'utf8');
@@ -47,7 +54,15 @@ item.key = 2;
 const first = actual.first({ count: 1 }, { name: "two" });
 const count: number | undefined = first.count?.value;
 // @ts-expect-error the projection uses only the first input
-first.name;`);
+first.name;
+type Jobs = { read: { enabled: boolean } };
+const done: void = actual.register<Jobs>({ read: { enabled: true, key: "json", ttl: 3 } });
+// @ts-expect-error key comes from the first mapping
+actual.register<Jobs>({ read: { enabled: true, key: 1 } });
+// @ts-expect-error ttl comes from the second mapping
+actual.register<Jobs>({ read: { enabled: true, ttl: "daily" } });
+// @ts-expect-error the input type is still required
+actual.register<Jobs>({ read: { ttl: 1 } });`);
     run(reference, 'use.ts', ['--noEmit']);
   }
   console.log('Private mapped projections retain generic compatibility.');

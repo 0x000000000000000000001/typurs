@@ -1,0 +1,57 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "mode": "Strict ESNext module, normalized target, single-file sources",
+  "eligible": 4923,
+  "tested": 4923,
+  "jobs": 4,
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "054299c0c11c84b939446a2483e13e10f688a7734cb2d7427d36a5bfee18d0c4"
+  },
+  "stats": {
+    "validMatch": 1851,
+    "errorMatch": 2692,
+    "falseAccept": 0,
+    "falseReject": 0,
+    "differentDiagnostics": 380,
+    "failedRun": 0,
+    "failedReference": 0
+  },
+  "emission": {
+    "node": "v24.8.0",
+    "counts": {
+      "identical": 159,
+      "normalized": 1688,
+      "different": 0,
+      "unparsedReference": 4,
+      "invalidJs": 0,
+      "failedEmit": 0
+    },
+    "issues": [
+      {
+        "name": "compiler/classAttributeInferenceTemplate.ts",
+        "category": "unparsedReference",
+        "reason": "Unexpected identifier 'property'",
+        "textComparison": "normalized"
+      },
+      {
+        "name": "conformance/esDecorators/esDecorators-contextualTypes.ts",
+        "category": "unparsedReference",
+        "reason": "Invalid or unexpected token",
+        "textComparison": "normalized"
+      },
+      {
+        "name": "compiler/propertyAndAccessorMerging.ts",
+        "category": "unparsedReference",
+        "reason": "Unexpected identifier 'x'",
+        "textComparison": "normalized"
+      },
+      {
+        "name": "compiler/classFieldSuperAccessible.ts",
+        "category": "unparsedReference",
+        "reason": "Unexpected identifier 'b'",
+        "textComparison": "normalized"
+      }
+    ]
+  }
+}

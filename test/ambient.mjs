@@ -357,6 +357,131 @@ const prefix: string = globalThis.parseInt("10", 10);`);
   });
   put('use.mts', 'const one: Slot1 = {item: {tag: 1}}; const mix: Slot11 = one;');
   verify(['use.mts', ...parts], [2322]);
+  // Nested ambient classes read the same imported type table, but their
+  // lexical values, local aliases and typeof queries are independent.
+  put('base.d.mts', `export declare class Box<T> { value: T; static serial: number; }
+export declare const sample: { id: string };
+export type Row = { id: string };`);
+  put('spaces.d.mts', `import { Box, sample, type Row } from "./base.mjs";
+export declare namespace Both {
+  namespace First {
+    class A extends Box<Row> { fromQuery: typeof sample; }
+    namespace Nested { class C extends A {} }
+  }
+  namespace Second {
+    type Row = { id: number };
+    const sample: Row;
+    class B extends Box<Row> { fromQuery: typeof sample; }
+  }
+}`);
+  const reads = `import { Both } from "./spaces.mjs";
+declare const a: Both.First.A;
+declare const b: Both.Second.B;
+declare const c: Both.First.Nested.C;
+const i: string = a.value.id;
+const j: number = b.value.id;
+const k: string = c.value.id;
+const x: string = a.fromQuery.id;
+const y: number = b.fromQuery.id;
+const z: number = Both.Second.B.serial;
+`;
+  for (const flags of [[], ['--skipLibCheck']]) {
+    put('use.mts', reads);
+    verify(['use.mts'], [], flags);
+    put('use.mts', reads + 'const l: string = b.value.id; const m: number = a.fromQuery.id;');
+    verify(['use.mts'], [2322, 2322], flags);
+  }
+
+  // Exercise both linear and indexed membership. Declared overrides
+  // win without collapsing overloads, private identifiers or symbol keys.
+  for (const width of [3, 19, 129]) {
+    const fields = prefix => Array.from({ length: width }, (_, i) =>
+      `${prefix}${i}: number;`).join('\n');
+    put('wide.d.ts', `declare const token: unique symbol;
+declare class Origin {
+  ${fields('a')}
+  ${fields('static p')}
+  readonly kind: 'yes' | 'no';
+  read(v: number): number;
+  read(v: string): string;
+  [token]: number;
+  #id;
+}
+declare class Child extends Origin {
+  ${fields('b')}
+  ${fields('static q')}
+  readonly kind: 'yes';
+  [token]: 42;
+  #id;
+}
+interface Child { ${fields('m')} }
+interface First {
+  ${fields('c')}
+  readonly mode: 'direct' | 'indirect';
+}
+interface Second extends First {
+  ${fields('d')}
+  readonly mode: 'direct';
+}
+interface Second { ${fields('e')} }
+declare const child: Child;
+declare const second: Second;`);
+    const last = width - 1;
+    const source = `const total: number = child.a${last} + child.b${last} + child.m${last}
+  + Child.p${last} + Child.q${last} + second.c${last} + second.d${last} + second.e${last};
+const narrow: 'yes' = child.kind;
+const exact: 42 = child[token];
+const direct: 'direct' = second.mode;
+const text: string = child.read('x');
+const n: number = child.read(2);
+`;
+    for (const flags of [[], ['--skipLibCheck']]) {
+      put('wide.ts', source);
+      verify(['wide.d.ts', 'wide.ts'], [], flags);
+      put('wide.ts', source + `const bad: 43 = child[token];
+const wrong: string = child.m${last};
+const other: 'indirect' = second.mode;`);
+      verify(['wide.d.ts', 'wide.ts'], [2322, 2322, 2322], flags);
+    }
+    put('contracts.d.ts', `declare const key: unique symbol;
+declare class Base { ${fields('a')} [key]: number; }
+declare class Child extends Base {
+  ${fields('b')}
+  a${last}: string;
+  [key]: string;
+}
+interface Needed { ${fields('p')} }
+declare class Missing implements Needed { ${fields('q')} }
+declare class Good extends Base implements Needed { ${fields('p')} }`);
+    verify(['contracts.d.ts'], [2416, 2416, 2420]);
+  }
+
+  // A reopened ambient module merges an exported interface into an exported
+  // class in either declaration order, including generic classes and methods.
+  put('merge-class.d.ts', `declare module "merged-ctor" {
+  export class Box<T> {
+    constructor(v: T);
+    read(): T;
+  }
+}`);
+  put('merge-iface.d.ts', `declare module "merged-ctor" {
+  export interface Box<T> {
+    label(): string;
+  }
+}`);
+  put('merge-use.ts', `import * as m from "merged-ctor";
+const box = new m.Box(1);
+const n: number = box.read();
+const s: string = box.label();
+const ref: m.Box<number> = box;
+const n2: number = ref.read();
+const s2: string = ref.label();
+const bad: boolean = box.label();`);
+  for (const files of [
+    ['merge-class.d.ts', 'merge-iface.d.ts', 'merge-use.ts'],
+    ['merge-iface.d.ts', 'merge-class.d.ts', 'merge-use.ts'],
+  ]) verify(files, [2322], ['--skipLibCheck']);
+
   console.log('Ambient module imports, type roots, directive locations and global scope isolation passed');
 } finally {
   rmSync(cwd, {recursive:true, force:true});

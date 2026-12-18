@@ -3,6 +3,7 @@ module Typurs.Parser.Cursor where
 import Prelude
 import Data.List (List(..))
 import Data.Array as Array
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.Map as Map
 import Data.Tuple (Tuple)
@@ -52,7 +53,9 @@ type EnumSite = { scope :: Int, name :: String, first :: Int, last :: Int }
 
 -- A declaration starts numbering at zero, even when it reopens an
 -- enum. References can still use constants from earlier declarations.
-data EnumValue = Numeric Number | Text String
+-- Dynamic members have no compile-time literal. Runtime references
+-- preserve the read expression instead of folding a synthetic ordinal.
+data EnumValue = Numeric Number | Text String | Dynamic String
 type EnumEntry = { at :: Int, value :: EnumValue, duplicate :: Boolean }
 type EnumGroup =
   { values :: Map.Map String EnumEntry, implicit :: Boolean
@@ -60,9 +63,11 @@ type EnumGroup =
 
 type History =
   { signatureInitializer :: Cursor -> Cursor
+  , firstDecorator :: Int, emittedDecorator :: Int, lastNewTarget :: Int
   , declarationFile :: Boolean, reservedAngles :: Boolean, allowDefer :: Boolean, meta :: List Int, problem :: Diagnostic, recovery :: Array Diagnostic, issues :: List Diagnostic, syntaxErrors :: List Diagnostic, edits :: List Span
   , enumOwner :: { scope :: Int, parent :: Int }, enumGroups :: Map.Map (Tuple Int String) EnumGroup
-  , enums :: List EnumSite, queries :: Set.Set String, hasConstEnums :: Boolean, hasAliases :: Boolean
+  , typeMembers :: Map.Map String (List String)
+  , enums :: List EnumSite, queries :: Set.Set String, hasConstEnums :: Boolean, retryEnums :: Boolean, hasAliases :: Boolean
   , inClass :: Boolean, allowAwait :: Boolean, allowYield :: Boolean, namespaceDepth :: Int, namespacePath :: String, members :: List ExportedMember, namespaces :: List Namespace, globals :: List Int
   , exportedVars :: Map.Map String Int, invalidImports :: List Dependency, imports :: List Dependency, exports :: List Exposed.Name, clauses :: List ExportClause
   }
@@ -75,16 +80,44 @@ type Parsed a = { node :: a, rest :: Cursor }
 initial :: (Cursor -> Cursor) -> Boolean -> Boolean -> Boolean -> Boolean -> S.Stream -> Cursor
 initial signatureInitializer keep declarationFile reservedAngles allowDefer s = Cursor s 0 0 keep
   { signatureInitializer, exportedVars: Map.empty
+  , firstDecorator: -1, emittedDecorator: -1, lastNewTarget: -1
   , declarationFile, reservedAngles, allowDefer, meta: Nil, enumOwner: { scope: -1, parent: -1 }, enumGroups: Map.empty, enums: Nil
   , inClass: false, allowAwait: true, allowYield: false, namespaceDepth: 0, namespacePath: "", members: Nil, namespaces: Nil, globals: Nil
-  , hasConstEnums: false, hasAliases: false, queries: Set.empty, edits: Nil, recovery: [], issues: Nil, syntaxErrors: Nil, invalidImports: Nil, imports: Nil, exports: Nil, clauses: Nil
+  , hasConstEnums: false, retryEnums: false, hasAliases: false, queries: Set.empty, typeMembers: Map.empty, edits: Nil, recovery: [], issues: Nil, syntaxErrors: Nil, invalidImports: Nil, imports: Nil, exports: Nil, clauses: Nil
   , problem: { at: 0, site: -1, code: 0, message: "" }
   }
 
+-- A missing decorated declaration or expression is reported at the
+-- previous token's end, before any trivia separating the next token.
+afterDecorator :: Int -> String -> Cursor -> Cursor
+afterDecorator code message (Cursor s i d keep h) =
+  let err = { at: S.end s (i - 1), site: -1, code, message }
+  in Cursor s i d keep (h { syntaxErrors = Cons err h.syntaxErrors })
+
+rememberDecorator :: Int -> Boolean -> Cursor -> Cursor
+rememberDecorator first ambientClass (Cursor s i d keep h) = Cursor s i d keep (h
+  { firstDecorator = if h.firstDecorator < 0 then first else min first h.firstDecorator
+  , emittedDecorator = if ambientClass then h.emittedDecorator else if h.emittedDecorator < 0 then first else min first h.emittedDecorator })
+
 -- Only values mentioned by a type query need an entry in the type environment.
+-- Qualified uses belong to the same speculative branch as their syntax.
+addTypeMember :: String -> String -> Cursor -> Cursor
+addTypeMember root member c@(Cursor s i d keep h)
+  | h.declarationFile =
+      let uses = Map.alter (Just <<< Cons member <<< fromMaybe Nil) root h.typeMembers
+      in Cursor s i d keep (h { typeMembers = uses })
+  | otherwise = c
+
 addQuery :: String -> Cursor -> Cursor
 addQuery root (Cursor s i d keep h) =
   Cursor s i d keep (h { queries = Set.insert root h.queries })
+
+-- Ordinary functions and class bodies delimit new.target. Return the
+-- previous marker so only lexical arrows propagate uses outwards.
+endTargetScope :: Cursor -> Cursor -> Cursor
+endTargetScope start end@(Cursor s i d keep h)
+  | h.lastNewTarget < index start = end
+  | otherwise = Cursor s i d keep (h { lastNewTarget = (history start).lastNewTarget })
 
 -- Await and yield are scoped independently. Ordinary nested functions,
 -- including arrow bodies, must restore both flags on exit.
@@ -272,14 +305,21 @@ replaceSpan before after@(Cursor s i d keep h) text
 -- The caller consumes the opening delimiter. Empty and trailing-comma
 -- lists are permitted here. Productions with stricter rules check them.
 separated :: forall a. String -> (Cursor -> Parsed a) -> Cursor -> Parsed (Array a)
-separated close parseItem = loop []
+separated = separatedWithRecovery true
+
+-- Skip already diagnosed tokens when looking for a list element or a
+-- delimiter. Type arguments end at the first unexpected token instead.
+separatedWithRecovery :: forall a. Boolean -> String -> (Cursor -> Parsed a) -> Cursor -> Parsed (Array a)
+separatedWithRecovery recover close parseItem = loop []
   where
   loop acc c
     | failed c = done acc c
     | token c == close = done acc (next c)
     | eof c = done acc (expect close c)
+    | recover && kind c == "invalid" = loop acc (next c)
     | otherwise =
         let p = parseItem c
             more = Array.snoc acc p.node
         in if token p.rest == "," then loop more (next p.rest)
+           else if recover && kind p.rest == "invalid" && not (failed p.rest) then loop more (next p.rest)
            else done more (expect close p.rest)

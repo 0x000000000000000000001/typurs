@@ -150,7 +150,7 @@ function consumeSources(tsc, source, directory, units, before, after, support) {
 // A pair of valid declarations can still disagree on exported values.
 // Use TS7 for both directions. Check two copies of the reference first,
 // since private fields and unique symbols can differ even across copies.
-function compareValues(tsc, directory, before, after, support) {
+export function compareValues(tsc, directory, before, after, support) {
   const names = [...before.keys()].sort();
   const trial = (base, peer) => {
     const root = directory(), files = [];

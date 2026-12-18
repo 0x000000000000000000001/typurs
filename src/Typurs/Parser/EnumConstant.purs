@@ -1,4 +1,4 @@
-module Typurs.Parser.EnumConstant (module Values, initializer, operator, decimal, parseNumber, literal) where
+module Typurs.Parser.EnumConstant (module Values, initializer, operator, afterOperator, decimal, parseNumber, literal) where
 
 import Prelude
 import Data.Array as A
@@ -8,7 +8,7 @@ import Data.Foldable (foldl)
 import Data.Int (toNumber, trunc)
 import Data.Int.Bits as Bits
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number as Number
 import Data.String (Pattern(..), Replacement(..), replaceAll, toLower)
 import Data.String.CodeUnits as CU
@@ -16,11 +16,11 @@ import Typurs.Literal (unquote)
 import Typurs.Parser.Cursor (EnumValue(..)) as Values
 import Typurs.Parser.Cursor
   ( Cursor(..), EnumValue(..), EnumEntry, Parsed, done, enter, eof, expect, failed, history, index, issue
-  , kind, leave, next, nextChunk, peek, problem, stream, token, unsupported
+  , issueAt, kind, leave, next, nextChunk, peek, problem, stream, token, unsupported
   )
 import Typurs.Scanner as S
 
-type Scope = { scope :: Int, owner :: String, current :: String, values :: Map.Map String EnumEntry }
+type Scope = { binding :: String -> Maybe EnumValue, scope :: Int, owner :: String, current :: String, values :: Map.Map String EnumEntry }
 
 decimal :: Number -> String
 decimal n | n == 0.0 = "0"
@@ -29,30 +29,56 @@ decimal n =
   in if CU.takeRight 2 text == ".0" then CU.dropRight 2 text else text
 
 -- Decimal literals use the same floating-point domain as ECMAScript.
--- Radix literals are already validated by the scanner. Restrict explicit
--- accumulation to integers that can be represented exactly as doubles.
+-- Radix literals (0x, 0b, 0o) are converted with exact IEEE-754 double
+-- round-to-nearest-even semantics, including overflow to Infinity.
 parseNumber :: String -> Maybe Number
 parseNumber raw =
   let text = replaceAll (Pattern "_") (Replacement "") raw
-      base = case toLower (CU.take 2 text) of
-        "0x" -> 16.0
-        "0b" -> 2.0
-        "0o" -> 8.0
-        _ -> 10.0
+      -- The scanner separates a unary sign from its token, but literal
+      -- types also arrive here with the sign attached to the spelling.
+      negative = CU.take 1 text == "-"
+      magnitude = if negative then CU.drop 1 text else text
+      bitsPerDigit = case toLower (CU.take 2 magnitude) of
+        "0x" -> 4
+        "0b" -> 1
+        "0o" -> 3
+        _ -> 0
       digit c
         | c >= 'a' = toCharCode c - 87
         | c >= 'A' = toCharCode c - 55
         | otherwise = toCharCode c - 48
-      step n c = n * base + toNumber (digit c)
+      toBits w d = case w of
+        1 -> [d]
+        3 -> [Bits.and (Bits.shr d 2) 1, Bits.and (Bits.shr d 1) 1, Bits.and d 1]
+        _ -> [Bits.and (Bits.shr d 3) 1, Bits.and (Bits.shr d 2) 1, Bits.and (Bits.shr d 1) 1, Bits.and d 1]
+      pow2 0 = 1.0
+      pow2 n =
+        let h = pow2 (n / 2)
+        in if mod n 2 == 0 then h * h else h * h * 2.0
+      radixValue chars =
+        let bits = A.dropWhile (_ == 0) (A.concatMap (toBits bitsPerDigit <<< digit) chars)
+            len = A.length bits
+            accum = foldl (\acc b -> acc * 2.0 + toNumber b) 0.0
+        in if len == 0 then 0.0
+           else if len > 1024 then Number.infinity
+           else if len <= 53 then accum bits
+           else
+             let mantissa = accum (A.take 53 bits)
+                 lsb = fromMaybe 0 (A.index bits 52)
+                 guard = fromMaybe 0 (A.index bits 53)
+                 sticky = A.any (_ == 1) (A.drop 54 bits)
+                 rounded = if guard == 1 && (sticky || lsb == 1) then mantissa + 1.0 else mantissa
+             in rounded * pow2 (len - 53)
   in if CU.takeRight 1 text == "n" then Nothing
-     else if base == 10.0 then Number.fromString text
+     else if bitsPerDigit == 0 then Number.fromString text
      else
-       let n = foldl step 0.0 (CU.toCharArray (CU.drop 2 text))
-       in if n > 9007199254740991.0 then Nothing else Just n
+       let n = radixValue (CU.toCharArray (CU.drop 2 magnitude))
+       in Just (if negative then negate n else n)
 
 -- Keep one representation for enum identity, declarations and runtime values.
 literal :: EnumValue -> String
 literal (Numeric n) = decimal n
+literal (Dynamic expression) = expression
 literal (Text s) = "\"" <> CU.fromCharArray (A.concatMap escape (CU.toCharArray s)) <> "\""
   where
   digit n = CU.take 1 (CU.drop n "0123456789abcdef")
@@ -77,6 +103,7 @@ tooLarge = invalid <<< problem 90002 "Enum string expansion limit exceeded."
 asText :: EnumValue -> String
 asText (Numeric n) = decimal n
 asText (Text s) = s
+asText (Dynamic expression) = expression
 
 -- ToInt32 truncates toward zero and wraps, including on fractional and
 -- out-of-range operands. PureScript's ordinary Int conversion clamps.
@@ -111,18 +138,31 @@ arithmetic op x y = case op of
         let unsigned = toNumber (Bits.zshr left shift)
         in if unsigned < 0.0 then unsigned + 4294967296.0 else unsigned
 
--- The scanner splits angles to disambiguate nested type arguments. Only
--- adjacent tokens can form one shift operator in an expression.
+-- Reassemble only adjacent expression tokens. A comment or whitespace
+-- between two greater-than signs prevents them forming a shift.
 operator :: Cursor -> String
 operator c =
   let op = token c
       s = stream c
       i = index c
-      adjacent n = S.end s n == S.start s (n + 1)
-  in if (op == "<" || op == ">") && peek c == op && adjacent i then
-       if op == ">" && S.lexeme s (i + 2) == ">" && adjacent (i + 1) then ">>>"
-       else op <> op
-     else op
+      joined n text = S.end s (n - 1) == S.start s n && S.lexeme s n == text
+      right shift n = if joined n "=" then shift <> "=" else shift
+  in case op of
+    "<" | joined (i + 1) "<" -> "<<"
+    ">" | joined (i + 1) ">" ->
+      if joined (i + 2) ">" then right ">>>" (i + 3) else right ">>" (i + 2)
+    ">" -> right ">" (i + 1)
+    _ -> op
+
+afterOperator :: String -> Cursor -> Cursor
+afterOperator op c = case op of
+  "<<" -> next (next c)
+  ">=" -> next (next c)
+  ">>" -> next (next c)
+  ">>>" -> next (next (next c))
+  ">>=" -> next (next (next c))
+  ">>>=" -> next (next (next (next c)))
+  _ -> next c
 
 precedence :: String -> Int
 precedence = case _ of
@@ -143,10 +183,11 @@ precedence = case _ of
 invalid :: Cursor -> Parsed EnumValue
 invalid = done (Numeric 0.0)
 
-initializer :: Scope -> Maybe Number -> Cursor -> Parsed EnumValue
-initializer scope auto member =
+initializer :: Boolean -> Scope -> Maybe Number -> Cursor -> Parsed EnumValue
+initializer ambient scope auto member =
   let eq = next member
   in if token eq == "=" then expression scope 1 (next eq)
+     else if ambient then done (Dynamic "") eq
      else case auto of
        Nothing -> invalid (problem 1061 "Enum member must have initializer." member)
        Just n -> done (Numeric n) eq
@@ -168,9 +209,7 @@ operators scope limit start lhs =
        invalid (problem 17006 ("An unary expression with the '" <> token start <>
          "' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses.") start)
      else
-       let right = if op == ">>>" then next (next (next c))
-                   else if power == 4 then next (next c)
-                   else next c
+       let right = afterOperator op c
            rhs = expression scope (if op == "**" then power else power + 1) right
        in if failed rhs.rest then rhs
           else case lhs.node, rhs.node of
@@ -180,14 +219,30 @@ operators scope limit start lhs =
                             redundantShift start c op b rhs.rest
                           else rhs.rest
               in operators scope limit start (done value after)
+            Dynamic _, Text _ | op == "+" -> invalid (unsupported "a dynamic string enum initializer" start)
+            Text _, Dynamic _ | op == "+" -> invalid (unsupported "a dynamic string enum initializer" start)
+            Dynamic _, Numeric _ -> dynamic op rhs
+            Numeric _, Dynamic _ -> dynamic op rhs
+            Dynamic _, Dynamic _ -> dynamic op rhs
             _, _ | op == "+" ->
               let prefix = asText lhs.node
                   suffix = asText rhs.node
               in if exceedsLimit prefix suffix then tooLarge c
                  else operators scope limit start (done (Text (prefix <> suffix)) rhs.rest)
-            Text _, _ -> invalid (problem 2362 ("The left-hand side" <> arithmeticError) start)
-            _, Text _ -> invalid (problem 2363 ("The right-hand side" <> arithmeticError) right)
+            Text _, Text _ ->
+              let left = issueAt (index start) 2362 ("The left-hand side" <> arithmeticError) rhs.rest
+                  both = issueAt (index right) 2363 ("The right-hand side" <> arithmeticError) left
+              in operators scope limit start (done (Numeric 0.0) both)
+            Text _, _ ->
+              operators scope limit start (done (Numeric 0.0) (issueAt (index start) 2362 ("The left-hand side" <> arithmeticError) rhs.rest))
+            _, Text _ ->
+              operators scope limit start (done (Numeric 0.0) (issueAt (index right) 2363 ("The right-hand side" <> arithmeticError) rhs.rest))
   where
+  dynamic op rhs =
+    let left = literal lhs.node
+        right = literal rhs.node
+    in if exceedsLimit left right then tooLarge start
+       else operators scope limit start (done (Dynamic ("(" <> left <> ") " <> op <> " (" <> right <> ")")) rhs.rest)
   arithmeticError = " of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
 
 redundantShift :: Cursor -> Cursor -> String -> Number -> Cursor -> Cursor
@@ -207,6 +262,7 @@ prefix scope c = case token c of
   sign | sign == "-" || sign == "+" || sign == "~" ->
     let arg = expression scope 8 (next c)
     in case arg.node of
+      Dynamic value -> done (Dynamic (sign <> "(" <> value <> ")")) arg.rest
       Text _ -> invalid (unsupported "nonconstant enum initializers" c)
       Numeric n ->
         let value = if sign == "-" then -n else if sign == "+" then n else toNumber (Bits.complement (int32 n))
@@ -226,15 +282,18 @@ prefix scope c = case token c of
 template :: Scope -> Cursor -> Parsed EnumValue
 template scope start = piece "" start
   where
+  dynamic (Dynamic _) = true
+  dynamic _ = false
   piece acc c =
     let tail = kind c == "templateTail"
         raw = CU.dropRight (if tail then 1 else 2) (CU.drop 1 (token c))
-        literalPart = unquote ("\"" <> raw <> "\"")
+        literalPart = unquote ("`" <> raw <> "`")
     in if exceedsLimit acc literalPart then tooLarge c
        else if tail then done (Text (acc <> literalPart)) (nextChunk c)
        else
          let sub = expression scope 1 (nextChunk c)
          in if failed sub.rest then sub
+            else if dynamic sub.node then invalid (unsupported "a dynamic enum template" c)
             else if kind sub.rest == "templateMiddle" || kind sub.rest == "templateTail" then
               let value = asText sub.node
                   remaining = maxExpansion - CU.length acc - CU.length literalPart
@@ -265,9 +324,13 @@ reference scope c =
         Nothing | scope.scope == 0 -> Map.lookup (Tuple (-2) (token c)) (history c).enumGroups
         _ -> Nothing
       peerMember group key after = case Map.lookup key group.values of
+        -- Preserve the reference in the expression tree. A runtime
+        -- read can be the only use keeping an import alive.
+        Just { value: Dynamic _ } -> invalid (unsupported "nonconstant enum initializers" c)
         Just result -> done result.value after
         Nothing -> invalid (problem 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> token c <> "'.") item)
       lookup key after = case Map.lookup key scope.values of
+        Just { value: Dynamic _ } -> done (Dynamic (scope.owner <> "[" <> literal (Text key) <> "]")) after
         Just result -> done result.value after
         Nothing | key == scope.current ->
           invalid (problem 2565 ("Property '" <> key <> "' is used before being assigned.") c)
@@ -276,6 +339,7 @@ reference scope c =
         Nothing | qualified -> invalid (problem 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> scope.owner <> "'.") item)
         -- Both compilers serialize non-finite numeric values this way.
         -- In source code these names may instead refer to local bindings.
+        Nothing | Just value <- scope.binding key -> done value after
         Nothing | (history c).declarationFile && key == "Infinity" -> done (Numeric Number.infinity) after
         Nothing | (history c).declarationFile && key == "NaN" -> done (Numeric Number.nan) after
         Nothing -> invalid (unsupported "nonconstant enum initializers" c)

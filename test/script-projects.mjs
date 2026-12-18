@@ -38,6 +38,28 @@ function project(files, codes, { roots = Object.keys(files), force = false, emit
   }
 }
 
+// Some imports have already finished by the time the first declaration
+// appears. Then a deferred consumer becomes an import itself, before
+// another file contributes new globals and ambient module reopenings.
+const rebind = {
+  'source.ts': 'import { primary } from "theme"; export const first = primary;',
+  'names.d.ts': 'declare module "theme" { export const primary: "blue" }',
+  'adapter.ts': 'import { first } from "./source"; export const mixed = { first, second: fallback };',
+  'consumer.ts': 'import { mixed } from "./adapter"; export const use: "blue" = mixed.first;',
+  'palette.d.ts': 'declare const fallback: 42; declare module "theme" { export const accent: true }',
+  'extra.d.ts': 'declare module "theme" { export const background: "green" }',
+  'end.ts': 'import { mixed } from "./adapter"; import { accent, background } from "theme";\n' +
+    'const tone: 42 = mixed.second; const flag: true = accent; const color: "green" = background;',
+};
+const late = Object.keys(rebind);
+for (const roots of [late, late.toReversed(), [late[3], late[1], late[6], late[5], late[4]]]) {
+  project(rebind, [], { roots });
+  project({ ...rebind,
+    'end.ts': rebind['end.ts'].replace('tone: 42', 'tone: 43').replace('flag: true', 'flag: false'),
+    'consumer.ts': rebind['consumer.ts'].replace('use: "blue"', 'use: "red"'),
+  }, [2322, 2322, 2322], { roots });
+}
+
 // A global namespace may gain an overload or a member after several
 // ordinary modules have already consumed the first fragment.
 const fragments = {

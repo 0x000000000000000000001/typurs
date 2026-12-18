@@ -8,7 +8,7 @@ import Typurs.Syntax (syntheticTuple, Type(..), TypeParam, FieldKind(..), Field,
 
 names :: Array String
 names =
-  [ "Iterator", "Iterable", "IterableIterator", "IteratorObject", "ArrayIterator", "StringIterator"
+  [ "Iterator", "Iterable", "IterableIterator", "IteratorObject", "ArrayIterator", "StringIterator", "RegExpStringIterator"
   , "IteratorResult", "IteratorYieldResult", "IteratorReturnResult", "Generator"
   , "AsyncIterator", "AsyncIterable", "AsyncIterableIterator", "AsyncIteratorObject", "AsyncGenerator" ]
 
@@ -27,6 +27,7 @@ parameters name =
     _ | iteratorObject name -> [item, (defaulted "TReturn") {defaultType = TUnknown}, (defaulted "TNext") {defaultType = TUnknown}]
     "ArrayIterator" -> [item]
     "StringIterator" -> [item]
+    "RegExpStringIterator" -> [item]
     _ -> [item, defaulted "TReturn", defaulted "TNext"]
 
 ref :: String -> Array Type -> Type
@@ -79,7 +80,7 @@ asynchronous n = A.elem n ["AsyncGenerator", "AsyncIterator", "AsyncIterable", "
 
 channels :: String -> Array Type -> Channels
 channels name types =
-  let builtin = A.elem name ["ArrayIterator", "StringIterator", "MapIterator", "SetIterator"]
+  let builtin = A.elem name ["ArrayIterator", "StringIterator", "RegExpStringIterator", "MapIterator", "SetIterator"]
       fallback = if iteratorObject name then TUnknown else TAny
   in { yielded: fromMaybe TUnknown (A.head types)
      , returned: fromMaybe (if builtin then TUndefined else fallback) (A.index types 1)
@@ -166,7 +167,7 @@ helpers element =
      , field (ComputedKey true (symbol "toStringTag")) "[Symbol.toStringTag]" TString ]
 
 native :: String -> Boolean
-native n = A.elem n ["ArrayIterator", "StringIterator", "MapIterator", "SetIterator", "Generator", "IteratorObject"]
+native n = A.elem n ["ArrayIterator", "StringIterator", "RegExpStringIterator", "MapIterator", "SetIterator", "Generator", "IteratorObject"]
 
 -- Distinguish an omitted next() argument from explicitly passing undefined.
 -- Include done in both alternatives, so callers can narrow their values.

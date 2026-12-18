@@ -17,29 +17,29 @@
 
 **typurs** is an experimental rewrite of the TypeScript 7 compiler. The native prototype checks a subset of TypeScript and generates JavaScript.
 
-Curious how compiling PureScript to Rust compares with hand-written, optimized Rust? The numbers are worth a look: check [these benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
+Curious how compiling PureScript to Rust compares with hand-written C? The numbers are worth a look: check [these benchmarks](https://github.com/0x000000000000000000001/altbak.pub#rust).
 
 <a name="performance-wip"></a>
 
 ## Performance (young WIP)
 
-Built from PureScript with [purust](https://github.com/0x000000000000000000001/purust), typurs (already) beats TypeScript 7 on selected workloads with minimal libraries.
+Built from PureScript with [purust](https://github.com/0x000000000000000000001/purust), typurs consistently beat TypeScript 7 when checking and emitting `@stablelib/int` with minimal libraries.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=879c8a5b">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=bb7a17fe">
-  <img alt="Median time saved against TypeScript 7 on workloads where typurs finished sooner in both series with minimal libraries" src="docs/assets/bench-gains-light.svg?v=bb7a17fe">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=25394ac5">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=b21803ac">
+  <img alt="With minimal libraries, typurs finished sooner in every recorded series on @stablelib/int. Results varied on 500 synthetic modules." src="docs/assets/bench-gains-light.svg?v=b21803ac">
 </picture>
 
-**[Full results](bench/RESULTS.md)** · [Projects with dependencies](bench/RESULTS.md#credo-web-with-dependencies) · [Reproduce the benchmarks](bench/README.md)
+**[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
 
 <details>
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=e869dc68">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=dd999c81">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=dd999c81">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=c6522bba">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=d404eede">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=d404eede">
 </picture>
 
 </details>
@@ -70,18 +70,19 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 ### What would it take to switch?
 
-- **To try Go**, we only need to port four small native modules for low-level tasks like reading files and running work in parallel. [gopurs](https://github.com/0x000000000000000000001/gopurs) then compiles the rest of our PureScript codebase to Go.
-- **To target a future language called Foo**, once a PureScript-to-Foo compiler (`purfoo`) exists, we write a few `.foo` files for those same low-level bindings, and `purfoo` translates everything else automatically.
+To try Go with [gopurs](https://github.com/0x000000000000000000001/gopurs), we would port the host bindings and check the result against the existing builds. A future backend could follow the same approach.
 
 **Same parser. Same type checker. Same JavaScript emitter.**
 
-![typurs two-layer architecture: 100% shared PureScript core over 4 small native modules targeting Go via gopurs, Rust via purust, or a future language Foo](assets/typurs-architecture.png)
+![The shared PureScript scanner, parser, type checker and emitter can target different hosts through native bindings.](assets/typurs-architecture.png)
 
-We run each build on the same projects, verify that they report the exact same errors and produce the same JavaScript, and let the benchmarks decide.
+The prototype runs today on Rust and [Node](BUILDING.md#run-the-same-purescript-on-node). We compare their diagnostics and [output files byte for byte](bench/PROGRESS.md#reproduce).
 
 ## Inside the compiler
 
-Today, **over 65 PureScript modules** implement the scanner, parser, type checker, and JavaScript emitter on top of just **4 small Rust FFI files** ([`Parallel.rs`](src/Typurs/Parallel.rs), [`Project.rs`](src/Typurs/Project.rs), [`Scanner.rs`](src/Typurs/Scanner.rs), [`System.rs`](src/Typurs/System.rs)).
+The scanner, parser, type checker and emitter are written in PureScript. The four bindings shown above handle [files](src/Typurs/Project.rs), [process I/O](src/Typurs/System.rs), [token storage](src/Typurs/Scanner.rs) and [workers and caches](src/Typurs/Parallel.rs).
+
+A fifth binding stores name offsets in a [Rust hash table](src/Typurs/NameIndex.rs) or a [JavaScript Map](src/Typurs/NameIndex.js). [PureScript](src/Typurs/Modules/Qualification.purs) decides which declaration each name refers to.
 
 **Recursive types, zero memory plumbing** ([`Typurs.Syntax`](src/Typurs/Syntax.purs)):
 
@@ -124,4 +125,4 @@ Add a new AST node and PureScript flags every pass that needs updating. Because 
 
 The [build guide](BUILDING.md) walks you through compiling a [two-module TypeScript project](examples/invoice) and running the resulting JavaScript. The expected output is `42 EUR`.
 
-We're testing typurs against TypeScript 7 one case at a time. See the [compatibility checks and benchmarks](bench/RESULTS.md) for what works, where typurs is faster and where it still falls behind.
+See the [latest compatibility checks](bench/PROGRESS.md#compatibility) and [full benchmarks](bench/RESULTS.md).

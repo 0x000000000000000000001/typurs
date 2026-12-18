@@ -33,7 +33,7 @@ namespace :: Definitions -> String -> Maybe { label :: String, value :: Type }
 namespace defs name = case Map.lookup ("@namespace#" <> name) defs of
   Just (AliasBody _ (TNamed _ label [arg]) _ _ _) -> Just { label, value: arg.ty }
   _ | name == "globalThis", Just ty <- Library.global name -> Just { label: name, value: ty }
-  _ -> Nothing
+  _ -> map (\value -> { label: name, value }) (Library.namespace name)
 
 -- Only visit declarations within this prefix of the ordered symbol table.
 members :: Definitions -> String -> Array { name :: String, definition :: Definition }
@@ -82,5 +82,13 @@ missing defs at name =
               , Just (TEnumMember _ _ _ _) <- A.head ts -> visit (at + 2) root root TInfer tail
       Nothing | Map.member root defs ->
         diagnostic at 2702 ("'" <> root <> "' only refers to a type, but is being used as a namespace here.")
-      _ -> diagnostic at 2503 ("Cannot find namespace '" <> root <> "'.")
+      _ ->
+        let collect key acc = case Map.lookupGT key defs of
+              Just item | CU.take 11 item.key == "@namespace#" ->
+                collect item.key (Cons (CU.drop 11 item.key) acc)
+              _ -> A.fromFoldable (List.reverse acc)
+            spaces = collect "@namespace#" Nil
+        in case Suggestion.suggest root spaces of
+          Just similar -> diagnostic at 2833 ("Cannot find namespace '" <> root <> "'. Did you mean '" <> similar <> "'?")
+          Nothing -> diagnostic at 2503 ("Cannot find namespace '" <> root <> "'.")
     _ -> diagnostic at 2503 ("Cannot find namespace '" <> name <> "'.")

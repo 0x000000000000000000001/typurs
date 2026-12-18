@@ -88,7 +88,7 @@ formatConstructor kind =
 formatter :: String -> Type
 formatter kind =
   let date = kind == "DateTime"
-      value = if date then TUnion [TNumber, ref "Date" []] else TNumber
+      value = if date then TUnion [TNumber, ref "Date" []] else TUnion [TNumber, TBigInt]
       single key result = if date then method key [] [value] result else method key [value] [] result
   in TObject
        [ single "format" TString, single "formatToParts" (TArray (named (kind <> "FormatPart")))

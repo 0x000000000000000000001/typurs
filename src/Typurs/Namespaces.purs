@@ -14,12 +14,12 @@ import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Scope (Correlations, Globals)
-import Typurs.Checker (Binding, Pass(..), signatureNames, scopedModule, namespaceBody, bodyWithGlobals)
+import Typurs.Checker (Binding, Pass(..), signatureNames, scopedModule, namespaceBody, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes)
 import Typurs.Check.Library as Library
 import Typurs.Check.Types (diagnostic, Definition(..), Definitions, isNamed, isClassKey, queryKey, unknownName)
-import Typurs.Modules (NamespaceTypes, bindingIndex, exposeScope, lookupBindings, namespaces, namespaceMarker)
+import Typurs.Modules (NamespaceTypes, bindingIndex, exposeNested, exposeScope, lookupBindings, namespaces, namespaceMarker)
 import Typurs.Parser.Cursor (ExportClause, Namespace(..))
-import Typurs.Syntax (Diagnostic, FieldKind(..), Stmt(..), Type(..))
+import Typurs.Syntax (LiteralOrigin(..), Diagnostic, FieldKind(..), Stmt(..), Type(..))
 
 type Checked =
   { bindings :: Array Binding, members :: NamespaceTypes, diagnostics :: Array Diagnostic
@@ -36,7 +36,7 @@ reopened defs name =
           case item.value of
             AliasBody params _ _ _ isInterface ->
               let arg p = { at: -1, ty: TNamed (-1) p.name [] }
-                  b = { name: CU.drop (CU.length prefix) item.key, isInterface, typeOnly: true, params
+                  b = { name: CU.drop (CU.length prefix) item.key, origin: FixedLiteral, isInterface, typeOnly: true, params
                       , ty: TNamed (-1) item.key (map arg params) }
               in collect (Cons b acc) item.key
             _ -> collect acc item.key
@@ -51,7 +51,7 @@ check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, correlations
 
 checkWithGlobals :: String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports =
-  checkIn source members "" (if source == "" then [] else imports) interfacesByName signatures globals Nothing pass shared queries strict imports
+  checkIn (emptyPrefix shared) source members "" (if source == "" then [] else imports) interfacesByName signatures globals Nothing pass shared queries strict imports
 
 -- With skipLibCheck, independent ambient declarations only export their
 -- own signatures. Their types remain symbolic until the linker qualifies
@@ -70,13 +70,21 @@ independentSpaces = go Set.empty
         independentSpaces n.children && go (Set.insert n.name seen) rest
     | otherwise = false
 
-checkIn :: String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
-checkIn source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
+checkIn :: ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
+checkIn inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
   Nil ->
-    let result = bodyWithGlobals globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body
+    let result = bodyWithTypes (source /= "") inherited globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body
     in { bindings: result.bindings, diagnostics: result.diagnostics, members: result.members, snapshots: result.bases, correlations: result.correlations }
   _ ->
-    let forward = bodyWithGlobals globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
+    let -- All descendant imports are appended to this array. Only
+        -- declaration passes may use the shared type map.
+        -- Independent signatures keep imported names symbolic and
+        -- normally skip the type table altogether.
+        seed = case pass of
+          Check -> inherited
+          Declarations | shallow -> inherited
+          _ -> preparePrefix inherited imports
+        forward = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
         add acc (Namespace n) =
           let append older =
                 let prev = older.item
@@ -122,7 +130,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
               peers = if visibleType then reopened shared path else []
               -- A reopening can read the other blocks' exported values by
               -- their unqualified names. Private declarations stay local.
-              asBinding f = { name: f.name, ty: f.ty, params: [], typeOnly: false, isInterface: false }
+              asBinding f = { name: f.name, ty: f.ty, params: [], typeOnly: false, origin: FixedLiteral, isInterface: false }
               storageOf name = Map.lookup (path <> "." <> name) members
               exportedValue f = isNamed f && storageOf f.name /= Nothing
               siblingValues = case A.find (\b -> not b.typeOnly && b.name == n.name) previous of
@@ -141,7 +149,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
                   Map.insert name def table
               ownInterface table _ = table
               combinedTypes = if publicPath && Map.member path members then foldl ownInterface Map.empty n.body else Map.empty
-              joined = checkIn source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested (if preliminary && not needsValues then Forward else pass) shared queries strict (visiblePeers <> n.recovered) n.body n.children
+              joined = checkIn seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested (if preliminary && not needsValues then Forward else pass) shared queries strict (visiblePeers <> n.recovered) n.body n.children
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -224,7 +232,7 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
                 _ -> table
               inherited = if A.null specs then Map.empty else foldl collect Map.empty outer
               spaces = Map.union checked.members inherited
-              exposed = exposeScope Set.empty outer queries key names specs peers checked.bindings [] spaces
+              exposed = exposeNested Set.empty outer queries key names specs peers checked.bindings [] spaces
               -- Keep an edge to an exported namespace. Expanding one more
               -- level here would still lose longer or cyclic alias paths.
               redirect b = case b.ty of
@@ -252,12 +260,18 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
               fields = map field public
               active = not (A.null fields) || A.any Members.instantiated group.parts
               conflicts = if preliminary || not runtimeScope then [] else group.issues <> Members.mergeErrors body group.parts
-          in { locals: acc.locals <> [namespaceMarker n.name n.name (if active then TObject fields else TInfer)] <> qualified <> exposed.surface.definitions
-             , diagnostics: acc.diagnostics <> conflicts <> checked.diagnostics <> A.concatMap validate specs
+              localChunk = A.cons (namespaceMarker n.name n.name (if active then TObject fields else TInfer)) (qualified <> exposed.surface.definitions)
+              diagChunk = conflicts <> checked.diagnostics <> A.concatMap validate specs
+          in { locals: Cons localChunk acc.locals
+             , diagnostics: if A.null diagChunk then acc.diagnostics else Cons diagChunk acc.diagnostics
              , members: Map.insert n.name types acc.members
              , snapshots: Map.union snapshots acc.snapshots
              , values: Map.insert n.name { fields, active } acc.values }
-        empty = { locals: [], diagnostics: [], members: Map.empty, values: Map.empty, snapshots: Map.empty }
+        empty = { locals: Nil, diagnostics: Nil, members: Map.empty, values: Map.empty, snapshots: Map.empty }
+        flattenChunks :: forall a. List (Array a) -> Array a
+        flattenChunks Nil = []
+        flattenChunks (Cons one Nil) = one
+        flattenChunks many = A.concat (A.fromFoldable (List.reverse many))
         -- Bind the namespace itself and its peers first, so declaration order
         -- cannot change the meaning of cross-namespace references.
         entries = map combine (Map.values grouped)
@@ -268,17 +282,20 @@ checkIn source members prefix previous interfacesByName signatures globals enclo
           Check -> false
         visible = if shallow || not runtime && all (A.null <<< _.body <<< _.item) entries then imports <> forward.bindings else
           let first = foldl (visit true (imports <> forward.bindings)) empty entries
-              parent = bodyWithGlobals globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> first.locals) body
+              firstLocals = flattenChunks first.locals
+              parent = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body
               combineParent b
                 | not b.typeOnly && Map.member b.name grouped
                 , Just old <- A.find (\v -> not v.typeOnly && v.name == b.name) previous =
                   b { ty = Values.merge old.ty b.ty }
                 | otherwise = b
               current = if A.null previous then parent.bindings else map combineParent parent.bindings
-          in imports <> current <> first.locals
+          in imports <> current <> firstLocals
         scopes = foldl (visit false visible) empty entries
-        final = bodyWithGlobals globals interfacesByName signatures enclosing pass (withPeers scopes.values) shared queries strict (imports <> scopes.locals) body
-    in { diagnostics: scopes.diagnostics <> final.diagnostics, bindings: final.bindings <> scopes.locals
+        scopeLocals = flattenChunks scopes.locals
+        scopeDiagnostics = flattenChunks scopes.diagnostics
+        final = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing pass (withPeers scopes.values) shared queries strict (imports <> scopeLocals) body
+    in { diagnostics: scopeDiagnostics <> final.diagnostics, bindings: final.bindings <> scopeLocals
        , members: Map.union final.members scopes.members, snapshots: Map.union final.bases scopes.snapshots, correlations: final.correlations }
 
   where
@@ -336,11 +353,12 @@ augmentationErrors shared local outer clause =
 -- An augmentation sees its enclosing module's imports and private names.
 -- Only names declared inside "declare global" become project bindings.
 augmentations :: Boolean -> Pass -> String -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Binding -> Array Stmt -> List Namespace ->
-  { names :: Array Binding, diagnostics :: Array Diagnostic, local :: List Namespace, merge :: Set.Set String, body :: Array Stmt, children :: List Namespace }
+  { names :: Array Binding, published :: Array Binding, diagnostics :: Array Diagnostic
+  , local :: List Namespace, merge :: Set.Set String, body :: Array Stmt, children :: List Namespace }
 augmentations valid pass file shared queries strict globals imports body declarations =
   let global (Namespace n) = n.name == "@global"
       blocks = List.filter global declarations
-      empty = { names: [], diagnostics: [], local: declarations, merge: Set.empty, body: [], children: Nil }
+      empty = { names: [], published: [], diagnostics: [], local: declarations, merge: Set.empty, body: [], children: Nil }
       invalidBlock (Namespace n) = diagnostic n.at 2669 "Augmentations for the global scope can only be directly nested in external modules or ambient module declarations."
       remaining = List.filter (not <<< global) declarations
   in if List.null blocks then empty
@@ -349,7 +367,12 @@ augmentations valid pass file shared queries strict globals imports body declara
        let local = remaining
            -- Previously published globals are visible, but capturing them as
            -- module-private aliases again would duplicate every prior scope.
-           outer = (scopedModule Forward Map.empty shared queries strict (globals <> imports) body).bindings <> imports
+           -- Only a queried value needs its initializer before the
+           -- enclosing module is checked. Capture it here, before a local
+           -- declaration in a nested function can shadow its name.
+           queried stmt = any (\m -> Set.member m.name queries && m.storage /= "type") (Members.declared stmt)
+           outerPass = if Set.isEmpty queries || not (A.any queried body) then Forward else Declarations
+           outer = (scopedModule outerPass Map.empty shared queries strict (globals <> imports) body).bindings <> imports
            members = A.concatMap (\(Namespace n) -> n.body) (A.fromFoldable (List.reverse blocks))
            children = List.concatMap (\(Namespace n) -> n.children) blocks
            -- The declarations already present in the global scope are
@@ -359,5 +382,15 @@ augmentations valid pass file shared queries strict globals imports body declara
            invalid (Namespace n) = A.concatMap (augmentationErrors shared keys outer) (A.fromFoldable n.clauses)
            errors = inner.diagnostics <> A.concatMap invalid (A.fromFoldable blocks)
            merge = interfaces members children
-           surface = (exposeScope merge [] queries ("@global#" <> file) (map Exposed.both keys) [] outer inner.bindings [] inner.members).surface
-       in { names: surface.public <> surface.definitions, diagnostics: errors, local, merge, body: members, children }
+           scope = "@global#" <> file
+           surface = (exposeScope merge [] queries scope (map Exposed.both keys) [] outer inner.bindings [] inner.members).surface
+           -- The private augmentation scope is not a new source file.
+           -- A unique symbol has the same declaration identity locally
+           -- and through the enclosing module's exported value.
+           owner source b = case b.ty of
+             TUnique at id | id == scope -> b { ty = TUnique at source }
+             _ -> b
+           bindings = surface.public <> surface.definitions
+           names = map (owner "") bindings
+           published = map (owner file) bindings
+       in { names, published, diagnostics: errors, local, merge, body: members, children }

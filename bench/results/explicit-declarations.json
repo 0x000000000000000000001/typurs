@@ -1,0 +1,4774 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+  },
+  "eligible": 355,
+  "tested": 355,
+  "explicitDeclaration": true,
+  "counts": {
+    "bothRejected": 144,
+    "referenceRejected": 0,
+    "typursRejected": 38,
+    "invalidReference": 0,
+    "invalidDeclaration": 0,
+    "markerOnly": 135,
+    "identical": 11,
+    "normalized": 15,
+    "emptyExport": 0,
+    "different": 12,
+    "failedRun": 0
+  },
+  "issues": [
+    {
+      "name": "compiler/expandoFunctionBlockShadowing.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(18,5) TS2339",
+        "case.ts(21,9) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/identityRelationNeverTypes.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(16,37) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/contextuallyTypedSymbolNamedProperties.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(19,21) TS2339",
+        "case.ts(20,21) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/unicodeSurrogatesInStringLiterals.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitVariableBindingPatternsRetained.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitStaticMethodNonIdentifierNames.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004"
+      ]
+    },
+    {
+      "name": "compiler/expandoFunctionSymbolProperty.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(16,3) TS7053",
+        "case.ts(17,3) TS2322"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTypeParamMergedWithPrivate.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitExpandoOverloads.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(7,3) TS2339"
+      ]
+    },
+    {
+      "name": "conformance/es6/Symbols/symbolProperty61.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(10,33) TS2339",
+        "case.ts(10,46) TS2339",
+        "case.ts(25,13) TS2339",
+        "case.ts(29,12) TS7053",
+        "case.ts(29,23) TS2339",
+        "case.ts(32,6) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/comparisonSameNamedAliases.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/mappedTypeGenericIndexedAccess.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(24,34) TS2345",
+        "case.ts(47,25) TS2345"
+      ]
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypesArraysTuples.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(77,37) TS2339",
+        "case.ts(78,27) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/deeplyNestedConstraints.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,58) TS2536",
+        "case.ts(13,15) TS2339"
+      ]
+    },
+    {
+      "name": "conformance/declarationEmit/anonymousClassAccessorsDeclarationEmit1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTypeofThisInClass.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(6,30) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitNestedExpandoPropsRegression.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(4,22) TS2339",
+        "case.ts(6,9) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/enumComputedPropertyDeclarationEmit.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(30,61) TS2344",
+        "case.ts(45,62) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/fakeInfinity2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(6,9) TS90001"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitObjectLiteralMethodGenericNoSuffix.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/comparisonReverseMappedTypes.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/types/conditional/inferTypesWithExtends1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(99,49) TS1005"
+      ]
+    },
+    {
+      "name": "conformance/types/conditional/inferTypes2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(14,97) TS1338"
+      ]
+    },
+    {
+      "name": "compiler/comparisonBigIntLiterals.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitAsConstSatisfiesNonReadonlyResult.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(7,12) TS1360"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitNestedAnonymousMappedType.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(1,1) TS90004",
+        "case.ts(5,34) TS2322"
+      ]
+    },
+    {
+      "name": "conformance/enums/enumClassification.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(79,9) TS90001"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitLateBoundAssignments.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(11,1) TS7053",
+        "case.ts(13,1) TS7053",
+        "case.ts(15,19) TS7053",
+        "case.ts(16,19) TS7053",
+        "case.ts(17,19) TS7053",
+        "case.ts(18,19) TS7053",
+        "case.ts(7,1) TS7053",
+        "case.ts(9,1) TS7053"
+      ]
+    },
+    {
+      "name": "compiler/emitMethodCalledNew.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitGenericTypeParamerSerialization3.ts",
+      "category": "different"
+    },
+    {
+      "name": "conformance/classes/constructorDeclarations/classConstructorAccessibility4.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(10,17) TS2673",
+        "case.ts(14,25) TS2675",
+        "case.ts(25,17) TS2674"
+      ]
+    },
+    {
+      "name": "compiler/narrowingUnionToUnion.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(255,5) TS2322",
+        "case.ts(265,5) TS2322"
+      ]
+    },
+    {
+      "name": "conformance/types/nonPrimitive/nonPrimitiveAndEmptyObject.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(18,10) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/comparisonAnonymousMappedTypes.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/declarationEmitExpandoFunction.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/correlatedUnions.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(111,25) TS2304",
+        "case.ts(114,29) TS2304",
+        "case.ts(117,40) TS2304",
+        "case.ts(119,35) TS2345",
+        "case.ts(123,46) TS2304",
+        "case.ts(129,15) TS7006",
+        "case.ts(134,15) TS7006",
+        "case.ts(140,32) TS7006",
+        "case.ts(141,33) TS7006",
+        "case.ts(156,47) TS2370",
+        "case.ts(158,12) TS2556",
+        "case.ts(158,15) TS2488",
+        "case.ts(160,32) TS2554",
+        "case.ts(161,40) TS2554",
+        "case.ts(171,16) TS2345",
+        "case.ts(176,10) TS2345",
+        "case.ts(180,11) TS2322",
+        "case.ts(205,11) TS2322",
+        "case.ts(207,20) TS2339",
+        "case.ts(272,41) TS2536",
+        "case.ts(273,11) TS7053",
+        "case.ts(273,37) TS7053",
+        "case.ts(289,3) TS2322",
+        "case.ts(303,3) TS2322",
+        "case.ts(50,14) TS2345",
+        "case.ts(89,9) TS2345"
+      ]
+    },
+    {
+      "name": "conformance/types/literal/numericStringLiteralTypes.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,15) TS7015",
+        "case.ts(16,15) TS7015",
+        "case.ts(19,22) TS2538",
+        "case.ts(20,22) TS2538",
+        "case.ts(23,55) TS2344"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitFunctionDuplicateNamespace.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(9,3) TS2339"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitLateBoundAssignments2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(17,1) TS7053",
+        "case.ts(20,1) TS7053",
+        "case.ts(23,1) TS7053",
+        "case.ts(29,1) TS7053",
+        "case.ts(35,1) TS7053",
+        "case.ts(41,1) TS7053",
+        "case.ts(47,1) TS7053",
+        "case.ts(50,1) TS7053",
+        "case.ts(53,1) TS7053",
+        "case.ts(59,1) TS7053",
+        "case.ts(65,1) TS7053",
+        "case.ts(71,1) TS7053"
+      ]
+    },
+    {
+      "name": "compiler/coAndContraVariantInferences.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(15,8) TS2345",
+        "case.ts(16,8) TS2345"
+      ]
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesAsTypeParameterConstraint02.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(8,13) TS2345"
+      ]
+    },
+    {
+      "name": "compiler/numericEnumMappedType.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(22,1) TS7053",
+        "case.ts(23,1) TS7053"
+      ]
+    },
+    {
+      "name": "compiler/enumMemberNameNonIdentifier.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/deferredLookupTypeResolution.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,57) TS2344"
+      ]
+    },
+    {
+      "name": "conformance/types/rest/genericRestParameters2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(28,5) TS2556",
+        "case.ts(29,9) TS2556",
+        "case.ts(38,5) TS2556",
+        "case.ts(39,9) TS2556",
+        "case.ts(48,5) TS2556",
+        "case.ts(49,9) TS2556",
+        "case.ts(58,5) TS2556",
+        "case.ts(59,9) TS2556",
+        "case.ts(67,9) TS2556",
+        "case.ts(68,18) TS2556",
+        "case.ts(69,18) TS2556"
+      ]
+    },
+    {
+      "name": "conformance/classes/mixinClassesMembers.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(86,14) TS2445",
+        "case.ts(95,14) TS2445"
+      ]
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesAndLogicalOrExpressions01.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(10,5) TS2322",
+        "case.ts(8,5) TS2322"
+      ]
+    },
+    {
+      "name": "conformance/types/typeRelationships/typeInference/genericContextualTypes1.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(30,7) TS2322",
+        "case.ts(32,7) TS2322",
+        "case.ts(34,55) TS2345",
+        "case.ts(34,7) TS2322",
+        "case.ts(34,71) TS2345",
+        "case.ts(35,51) TS2345",
+        "case.ts(35,7) TS2322",
+        "case.ts(41,7) TS2322",
+        "case.ts(43,7) TS2322"
+      ]
+    },
+    {
+      "name": "conformance/types/keyof/keyofAndForIn.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(12,20) TS2407",
+        "case.ts(13,18) TS7053",
+        "case.ts(18,20) TS2322",
+        "case.ts(20,10) TS2405",
+        "case.ts(20,16) TS2407",
+        "case.ts(23,20) TS2407",
+        "case.ts(24,18) TS7053",
+        "case.ts(29,20) TS2322",
+        "case.ts(31,10) TS2405",
+        "case.ts(31,16) TS2407",
+        "case.ts(34,20) TS2407",
+        "case.ts(35,18) TS7053",
+        "case.ts(7,20) TS2322",
+        "case.ts(9,10) TS2405",
+        "case.ts(9,16) TS2407"
+      ]
+    },
+    {
+      "name": "compiler/deferredLookupTypeResolution2.ts",
+      "category": "typursRejected",
+      "diagnostics": [
+        "case.ts(18,30) TS2339",
+        "case.ts(9,57) TS2344"
+      ]
+    }
+  ],
+  "rejections": [
+    {
+      "name": "conformance/types/tuple/variadicTuples2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,34) TS1265",
+          "case.ts(12,34) TS1266",
+          "case.ts(120,16) TS2345",
+          "case.ts(121,6) TS2345",
+          "case.ts(124,5) TS2345",
+          "case.ts(125,5) TS2345",
+          "case.ts(13,30) TS1257",
+          "case.ts(130,5) TS2345",
+          "case.ts(131,5) TS2345",
+          "case.ts(141,16) TS2345",
+          "case.ts(142,16) TS2345",
+          "case.ts(143,25) TS2345",
+          "case.ts(15,26) TS1265",
+          "case.ts(16,26) TS1265",
+          "case.ts(17,31) TS1265",
+          "case.ts(18,31) TS1265",
+          "case.ts(51,1) TS2322",
+          "case.ts(57,5) TS2345",
+          "case.ts(60,1) TS2322",
+          "case.ts(62,1) TS2322",
+          "case.ts(65,1) TS2322",
+          "case.ts(66,8) TS2322",
+          "case.ts(67,1) TS2322",
+          "case.ts(70,1) TS2345",
+          "case.ts(72,8) TS2345",
+          "case.ts(75,8) TS2345",
+          "case.ts(76,5) TS2345",
+          "case.ts(77,8) TS2345",
+          "case.ts(80,5) TS2322",
+          "case.ts(81,5) TS2322",
+          "case.ts(82,5) TS2322",
+          "case.ts(83,5) TS2322",
+          "case.ts(88,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(104,13) TS2554",
+          "case.ts(104,25) TS7019",
+          "case.ts(11,34) TS1265",
+          "case.ts(110,14) TS7019",
+          "case.ts(110,6) TS2556",
+          "case.ts(114,20) TS7019",
+          "case.ts(114,9) TS2556",
+          "case.ts(12,34) TS1266",
+          "case.ts(120,19) TS2554",
+          "case.ts(121,6) TS2556",
+          "case.ts(124,5) TS2345",
+          "case.ts(125,5) TS2345",
+          "case.ts(13,30) TS1257",
+          "case.ts(130,5) TS2345",
+          "case.ts(131,5) TS2345",
+          "case.ts(139,25) TS2554",
+          "case.ts(140,25) TS2554",
+          "case.ts(141,16) TS2345",
+          "case.ts(142,19) TS2554",
+          "case.ts(143,25) TS2554",
+          "case.ts(15,26) TS1265",
+          "case.ts(16,26) TS1265",
+          "case.ts(17,31) TS1265",
+          "case.ts(18,31) TS1265",
+          "case.ts(51,1) TS2322",
+          "case.ts(54,5) TS2345",
+          "case.ts(55,12) TS2554",
+          "case.ts(56,12) TS2554",
+          "case.ts(57,12) TS2554",
+          "case.ts(60,1) TS2322",
+          "case.ts(62,1) TS2322",
+          "case.ts(65,1) TS2322",
+          "case.ts(66,8) TS2322",
+          "case.ts(67,1) TS2322",
+          "case.ts(70,1) TS2554",
+          "case.ts(71,8) TS2345",
+          "case.ts(72,11) TS2554",
+          "case.ts(73,15) TS2554",
+          "case.ts(74,15) TS2554",
+          "case.ts(75,15) TS2554",
+          "case.ts(76,18) TS2554",
+          "case.ts(77,15) TS2554",
+          "case.ts(80,5) TS2322",
+          "case.ts(81,5) TS2322",
+          "case.ts(82,5) TS2322",
+          "case.ts(83,5) TS2322",
+          "case.ts(88,5) TS2322",
+          "case.ts(98,13) TS2554",
+          "case.ts(98,25) TS7006",
+          "case.ts(98,28) TS7006",
+          "case.ts(98,31) TS7006"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypes3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/inferFromGenericFunctionReturnTypes3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(184,26) TS2322",
+          "case.ts(32,30) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(102,5) TS2322",
+          "case.ts(117,5) TS2322",
+          "case.ts(136,5) TS2322",
+          "case.ts(145,7) TS2322",
+          "case.ts(162,7) TS2322",
+          "case.ts(32,30) TS2345",
+          "case.ts(48,1) TS2322",
+          "case.ts(78,2) TS2322",
+          "case.ts(8,5) TS2322",
+          "case.ts(89,17) TS2769"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/spread/spreadObjectOrFalsy.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,14) TS2698",
+          "case.ts(6,14) TS2698"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,14) TS2698",
+          "case.ts(14,14) TS2698",
+          "case.ts(22,14) TS2698",
+          "case.ts(6,14) TS2698"
+        ]
+      }
+    },
+    {
+      "name": "compiler/typeofUndefined.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2403"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2403"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/controlFlowTypeofObject.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(70,13) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(55,13) TS2345",
+          "case.ts(70,13) TS2345"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/typeAssertions/constAssertions.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(122,3) TS2322",
+          "case.ts(48,32) TS2540",
+          "case.ts(65,10) TS1355",
+          "case.ts(66,10) TS1355",
+          "case.ts(67,10) TS1355"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(120,7) TS2322",
+          "case.ts(65,10) TS1355",
+          "case.ts(66,10) TS1355",
+          "case.ts(67,10) TS1355"
+        ]
+      }
+    },
+    {
+      "name": "compiler/controlFlowAutoAccessor1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(58,19) TS7008"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(58,19) TS7008"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declFileForTypeParameters.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/templateLiteralsInTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,1) TS2554",
+          "case.ts(7,8) TS2339"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,1) TS2554",
+          "case.ts(7,8) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "compiler/generics4NoError.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,22) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,22) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/circularAccessorAnnotations.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS2502",
+          "case.ts(19,9) TS2502",
+          "case.ts(23,9) TS2502",
+          "case.ts(6,9) TS2502"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(19,9) TS2502",
+          "case.ts(23,9) TS2502"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/conditional/conditionalTypes2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(19,5) TS2322",
+          "case.ts(23,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(77,12) TS2345",
+          "case.ts(78,12) TS2345",
+          "case.ts(79,12) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(121,19) TS2345",
+          "case.ts(122,19) TS2345",
+          "case.ts(18,5) TS2322",
+          "case.ts(19,5) TS2322",
+          "case.ts(23,5) TS2322",
+          "case.ts(24,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(46,15) TS2322",
+          "case.ts(71,12) TS2345",
+          "case.ts(72,12) TS2345",
+          "case.ts(73,12) TS2345",
+          "case.ts(77,12) TS2345",
+          "case.ts(78,12) TS2345",
+          "case.ts(79,12) TS2345",
+          "case.ts(95,5) TS2416",
+          "case.ts(98,5) TS2394"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/dependentDestructuredVariablesNoCrash3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,95) TS1109"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,69) TS2304",
+          "case.ts(6,7) TS2488",
+          "case.ts(6,97) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "compiler/letAsIdentifier.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS1214",
+          "case.ts(5,5) TS2300",
+          "case.ts(6,1) TS1214",
+          "case.ts(8,1) TS2300"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS1214",
+          "case.ts(5,5) TS2300",
+          "case.ts(6,1) TS1214",
+          "case.ts(8,1) TS2300"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declFileWithClassNameConflictingWithClassReferredByExtendsClause.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,9) TS2564",
+          "case.ts(19,9) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,9) TS2564",
+          "case.ts(19,9) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/emptyTuples/emptyTuplesTypeAssertion01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,11) TS2493"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,11) TS2493"
+        ]
+      }
+    },
+    {
+      "name": "conformance/constEnums/constEnumPropertyAccess2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,9) TS2475",
+          "case.ts(17,12) TS2476",
+          "case.ts(19,1) TS2322",
+          "case.ts(21,3) TS2540"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,9) TS2475",
+          "case.ts(17,12) TS2476",
+          "case.ts(19,1) TS2322",
+          "case.ts(21,3) TS2540"
+        ]
+      }
+    },
+    {
+      "name": "compiler/contextuallyTypedParametersWithInitializers1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,24) TS7006",
+          "case.ts(44,5) TS7006"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,24) TS7006",
+          "case.ts(29,24) TS7019",
+          "case.ts(29,7) TS2322",
+          "case.ts(44,5) TS7006",
+          "case.ts(45,4) TS2345",
+          "case.ts(45,5) TS7019"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/thisType/declarationFiles.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(20,5) TS2564",
+          "case.ts(21,5) TS2564",
+          "case.ts(22,5) TS2564",
+          "case.ts(23,5) TS2564",
+          "case.ts(24,5) TS2564",
+          "case.ts(25,5) TS2564",
+          "case.ts(26,5) TS2564",
+          "case.ts(27,5) TS2564",
+          "case.ts(28,5) TS2564",
+          "case.ts(29,5) TS2564",
+          "case.ts(5,5) TS2564",
+          "case.ts(6,24) TS2322",
+          "case.ts(7,20) TS2526"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(20,5) TS2564",
+          "case.ts(21,5) TS2564",
+          "case.ts(22,5) TS2564",
+          "case.ts(23,5) TS2564",
+          "case.ts(24,5) TS2564",
+          "case.ts(25,5) TS2564",
+          "case.ts(26,5) TS2564",
+          "case.ts(27,5) TS2564",
+          "case.ts(28,5) TS2564",
+          "case.ts(29,5) TS2564",
+          "case.ts(5,5) TS2564",
+          "case.ts(6,24) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesWithTemplateStrings02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/generics0.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(9,9) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(9,9) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitExpressionInExtends.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,17) TS2454",
+          "case.ts(16,1) TS2454",
+          "case.ts(9,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,17) TS2454",
+          "case.ts(16,1) TS2454",
+          "case.ts(9,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesOverloads05.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,5) TS2322",
+          "case.ts(9,10) TS2394"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,5) TS2322",
+          "case.ts(9,10) TS2394"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/definiteAssignmentAssertionsWithObjectShortHand.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,16) TS1255",
+          "case.ts(9,7) TS1162"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,16) TS1255",
+          "case.ts(9,7) TS1162"
+        ]
+      }
+    },
+    {
+      "name": "compiler/typeInterfaceDeclarationsInBlockStatements1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,21) TS2304",
+          "case.ts(21,15) TS1156",
+          "case.ts(33,21) TS2304",
+          "case.ts(8,18) TS1156"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,21) TS2304",
+          "case.ts(21,15) TS1156",
+          "case.ts(24,21) TS2304",
+          "case.ts(33,21) TS2304",
+          "case.ts(8,18) TS1156",
+          "case.ts(9,21) TS2304"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/nonPrimitive/nonPrimitiveInGeneric.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,17) TS2345",
+          "case.ts(12,17) TS2345",
+          "case.ts(20,7) TS2345",
+          "case.ts(21,7) TS2345",
+          "case.ts(27,8) TS2344",
+          "case.ts(28,8) TS2344",
+          "case.ts(36,14) TS2344",
+          "case.ts(37,14) TS2344",
+          "case.ts(38,14) TS2344",
+          "case.ts(4,9) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,17) TS2345",
+          "case.ts(12,17) TS2345",
+          "case.ts(20,7) TS2345",
+          "case.ts(21,7) TS2345",
+          "case.ts(27,8) TS2344",
+          "case.ts(28,8) TS2344",
+          "case.ts(36,14) TS2344",
+          "case.ts(37,14) TS2344",
+          "case.ts(38,14) TS2344",
+          "case.ts(4,9) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declFileTypeofClass.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,13) TS2564",
+          "case.ts(8,12) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,13) TS2564",
+          "case.ts(8,12) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,1) TS2322",
+          "case.ts(18,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,1) TS2322",
+          "case.ts(18,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeRelationships/typeInference/intraExpressionInferences.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(135,5) TS2322",
+          "case.ts(137,26) TS2339"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(135,5) TS2322",
+          "case.ts(137,26) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/nonPrimitive/nonPrimitiveAsProperty.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(9,28) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(9,28) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/rest/genericRestParameters3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(21,11) TS2345",
+          "case.ts(22,1) TS2345",
+          "case.ts(27,1) TS2322",
+          "case.ts(28,1) TS2322",
+          "case.ts(39,1) TS2554",
+          "case.ts(40,21) TS2345",
+          "case.ts(41,21) TS2345",
+          "case.ts(48,32) TS2741",
+          "case.ts(53,1) TS2741",
+          "case.ts(54,5) TS2741",
+          "case.ts(55,5) TS2741",
+          "case.ts(56,5) TS2741",
+          "case.ts(63,5) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,11) TS2345",
+          "case.ts(16,15) TS2554",
+          "case.ts(17,11) TS2556",
+          "case.ts(18,11) TS2556",
+          "case.ts(19,11) TS2556",
+          "case.ts(20,11) TS2556",
+          "case.ts(21,11) TS2345",
+          "case.ts(22,1) TS2554",
+          "case.ts(24,1) TS2322",
+          "case.ts(25,1) TS2322",
+          "case.ts(26,1) TS2322",
+          "case.ts(27,1) TS2322",
+          "case.ts(28,1) TS2322",
+          "case.ts(29,1) TS2322",
+          "case.ts(39,1) TS2554",
+          "case.ts(40,21) TS2345",
+          "case.ts(41,21) TS2345",
+          "case.ts(48,36) TS2554",
+          "case.ts(53,1) TS2554",
+          "case.ts(54,5) TS2345",
+          "case.ts(55,8) TS2554",
+          "case.ts(56,5) TS2556",
+          "case.ts(61,1) TS2554",
+          "case.ts(62,8) TS2554",
+          "case.ts(63,5) TS2345",
+          "case.ts(69,6) TS2556",
+          "case.ts(82,1) TS2322",
+          "case.ts(83,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/definiteAssignmentAssertions.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(24,6) TS1263",
+          "case.ts(25,6) TS1263",
+          "case.ts(26,13) TS1255",
+          "case.ts(27,5) TS7008",
+          "case.ts(27,6) TS1264",
+          "case.ts(33,6) TS1255",
+          "case.ts(39,15) TS1255",
+          "case.ts(73,10) TS1264",
+          "case.ts(74,10) TS1263",
+          "case.ts(75,10) TS1263",
+          "case.ts(80,15) TS1255",
+          "case.ts(81,15) TS1255",
+          "case.ts(84,7) TS1255",
+          "case.ts(9,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(24,6) TS1263",
+          "case.ts(25,6) TS1263",
+          "case.ts(27,5) TS7008",
+          "case.ts(27,6) TS1264",
+          "case.ts(33,6) TS1255",
+          "case.ts(39,15) TS1255",
+          "case.ts(73,10) TS1264",
+          "case.ts(74,10) TS1263",
+          "case.ts(75,10) TS1263",
+          "case.ts(80,15) TS1255",
+          "case.ts(81,15) TS1255",
+          "case.ts(84,7) TS1255",
+          "case.ts(9,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/dependentDestructuredVariablesNoCrash1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,10) TS7010",
+          "case.ts(8,12) TS1015",
+          "case.ts(8,12) TS2488",
+          "case.ts(8,20) TS7022",
+          "case.ts(8,45) TS2373"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,10) TS7010",
+          "case.ts(8,12) TS1015",
+          "case.ts(8,12) TS2322",
+          "case.ts(8,12) TS2488"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/mixinAbstractClasses.2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,11) TS2797",
+          "case.ts(24,7) TS2515",
+          "case.ts(28,1) TS2511"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(24,7) TS2515",
+          "case.ts(28,1) TS2511"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/nonPrimitive/nonPrimitiveInFunction.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,12) TS2345",
+          "case.ts(14,12) TS2454",
+          "case.ts(15,1) TS2322",
+          "case.ts(19,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,12) TS2345",
+          "case.ts(14,12) TS2454",
+          "case.ts(15,1) TS2322",
+          "case.ts(19,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitInferredObjectLiteralWithThis.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,5) TS2527",
+          "case.ts(4,5) TS2527"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,5) TS2527",
+          "case.ts(4,5) TS2527"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit4_ES6.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS1170"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS1005"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/constructorDeclarations/classConstructorAccessibility3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(23,1) TS2322",
+          "case.ts(24,1) TS2322",
+          "case.ts(30,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(23,1) TS2322",
+          "case.ts(24,1) TS2322",
+          "case.ts(30,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/controlFlowAliasing.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(105,13) TS2339",
+          "case.ts(108,13) TS2339",
+          "case.ts(116,13) TS2339",
+          "case.ts(119,13) TS2339",
+          "case.ts(158,19) TS2339",
+          "case.ts(161,19) TS2339",
+          "case.ts(237,13) TS2322",
+          "case.ts(284,5) TS2448",
+          "case.ts(284,5) TS2454",
+          "case.ts(63,13) TS2322",
+          "case.ts(78,13) TS2322",
+          "case.ts(95,13) TS2339",
+          "case.ts(98,13) TS2339"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,13) TS2322",
+          "case.ts(105,13) TS2339",
+          "case.ts(108,13) TS2339",
+          "case.ts(116,13) TS2339",
+          "case.ts(119,13) TS2339",
+          "case.ts(127,13) TS2339",
+          "case.ts(13,13) TS2322",
+          "case.ts(130,13) TS2339",
+          "case.ts(138,13) TS2339",
+          "case.ts(141,13) TS2339",
+          "case.ts(148,19) TS2339",
+          "case.ts(151,19) TS2339",
+          "case.ts(158,19) TS2339",
+          "case.ts(161,19) TS2339",
+          "case.ts(169,9) TS18048",
+          "case.ts(172,9) TS18048",
+          "case.ts(20,13) TS2322",
+          "case.ts(223,13) TS2322",
+          "case.ts(224,13) TS2322",
+          "case.ts(236,13) TS2322",
+          "case.ts(237,13) TS2322",
+          "case.ts(251,22) TS2339",
+          "case.ts(252,29) TS2339",
+          "case.ts(28,13) TS2322",
+          "case.ts(284,5) TS2448",
+          "case.ts(284,5) TS2454",
+          "case.ts(302,13) TS2322",
+          "case.ts(31,13) TS2322",
+          "case.ts(40,13) TS2322",
+          "case.ts(43,13) TS2322",
+          "case.ts(49,5) TS2322",
+          "case.ts(55,13) TS2322",
+          "case.ts(63,13) TS2322",
+          "case.ts(70,13) TS2322",
+          "case.ts(78,13) TS2322",
+          "case.ts(85,13) TS2339",
+          "case.ts(88,13) TS2339",
+          "case.ts(95,13) TS2339",
+          "case.ts(98,13) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/controlFlow/dependentDestructuredVariablesNoCrash2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,10) TS1003"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,10) TS1003"
+        ]
+      }
+    },
+    {
+      "name": "compiler/varianceAnnotationValidation.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(31,1) TS2322",
+          "case.ts(9,22) TS2636"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(30,1) TS2322",
+          "case.ts(31,1) TS2322",
+          "case.ts(9,22) TS2636"
+        ]
+      }
+    },
+    {
+      "name": "compiler/noConstraintInReturnType1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,45) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,45) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/propertyMemberDeclarations/abstractPropertyInitializer.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,14) TS1267"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,14) TS1267"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitExpressionInExtends4.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,18) TS2304",
+          "case.ts(17,18) TS2304",
+          "case.ts(8,17) TS2315"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,18) TS2304",
+          "case.ts(17,18) TS2304",
+          "case.ts(8,17) TS2315"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitLambdaWithMissingTypeParameterNoCrash.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,27) TS2304",
+          "case.ts(5,33) TS2304"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(1,1) TS90004",
+          "case.ts(4,27) TS2304",
+          "case.ts(5,33) TS2304"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesOverloads03.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(33,18) TS2454",
+          "case.ts(34,18) TS2454",
+          "case.ts(35,18) TS2454",
+          "case.ts(45,18) TS2454",
+          "case.ts(46,18) TS2454",
+          "case.ts(47,18) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(33,18) TS2454",
+          "case.ts(34,18) TS2454",
+          "case.ts(35,18) TS2454",
+          "case.ts(45,18) TS2454",
+          "case.ts(46,18) TS2454",
+          "case.ts(47,18) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit6_ES6.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,3) TS2464"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,3) TS2464"
+        ]
+      }
+    },
+    {
+      "name": "compiler/noExcessiveStackDepthError.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,9) TS2403"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,9) TS2403"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/typeAssertions/duplicatePropertiesInTypeAssertions02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,16) TS2300",
+          "case.ts(4,27) TS2300"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,16) TS2300",
+          "case.ts(4,27) TS2300"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitDestructuringObjectLiteralPattern.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,23) TS2353",
+          "case.ts(6,16) TS2353",
+          "case.ts(8,27) TS2353",
+          "case.ts(9,20) TS2353"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,23) TS2353",
+          "case.ts(6,16) TS2353",
+          "case.ts(8,27) TS2353",
+          "case.ts(9,20) TS2353"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/keyof/circularIndexedAccessErrors.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,11) TS2589",
+          "case.ts(21,5) TS2502",
+          "case.ts(25,5) TS2502",
+          "case.ts(29,5) TS2564",
+          "case.ts(30,5) TS2564",
+          "case.ts(31,5) TS2564",
+          "case.ts(40,24) TS2313",
+          "case.ts(40,30) TS2536",
+          "case.ts(5,5) TS2502"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(21,5) TS2502",
+          "case.ts(29,5) TS2564",
+          "case.ts(30,5) TS2564",
+          "case.ts(31,5) TS2564",
+          "case.ts(40,30) TS2536",
+          "case.ts(5,5) TS2502"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/mixinAccessModifiers.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(100,6) TS2445",
+          "case.ts(105,6) TS2445",
+          "case.ts(122,4) TS2341",
+          "case.ts(123,4) TS2445",
+          "case.ts(127,4) TS2339",
+          "case.ts(128,4) TS2339",
+          "case.ts(13,10) TS2564",
+          "case.ts(132,4) TS2341",
+          "case.ts(133,4) TS2445",
+          "case.ts(18,12) TS2564",
+          "case.ts(24,12) TS2564",
+          "case.ts(30,9) TS2564",
+          "case.ts(36,9) TS2564",
+          "case.ts(41,4) TS2339",
+          "case.ts(45,4) TS2339",
+          "case.ts(49,4) TS2339",
+          "case.ts(53,4) TS2445",
+          "case.ts(68,18) TS2509",
+          "case.ts(69,18) TS2509",
+          "case.ts(70,18) TS2509",
+          "case.ts(8,10) TS2564",
+          "case.ts(87,6) TS2445",
+          "case.ts(92,6) TS2445"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(100,6) TS2445",
+          "case.ts(101,6) TS2445",
+          "case.ts(105,6) TS2445",
+          "case.ts(106,6) TS2445",
+          "case.ts(122,4) TS2341",
+          "case.ts(123,4) TS2445",
+          "case.ts(127,4) TS2341",
+          "case.ts(128,4) TS2445",
+          "case.ts(13,10) TS2564",
+          "case.ts(132,4) TS2341",
+          "case.ts(133,4) TS2445",
+          "case.ts(18,12) TS2564",
+          "case.ts(24,12) TS2564",
+          "case.ts(30,9) TS2564",
+          "case.ts(36,9) TS2564",
+          "case.ts(41,4) TS2341",
+          "case.ts(45,4) TS2445",
+          "case.ts(53,4) TS2445",
+          "case.ts(68,18) TS2509",
+          "case.ts(69,18) TS2509",
+          "case.ts(70,18) TS2509",
+          "case.ts(74,6) TS2445",
+          "case.ts(75,6) TS2339",
+          "case.ts(76,6) TS2339",
+          "case.ts(79,6) TS2445",
+          "case.ts(8,10) TS2564",
+          "case.ts(80,6) TS2339",
+          "case.ts(81,6) TS2339",
+          "case.ts(87,6) TS2445",
+          "case.ts(88,6) TS2445",
+          "case.ts(89,6) TS2339",
+          "case.ts(92,6) TS2445",
+          "case.ts(93,6) TS2445",
+          "case.ts(94,6) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/literal/templateLiteralTypes3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(137,9) TS2367",
+          "case.ts(145,9) TS2367",
+          "case.ts(24,19) TS2345",
+          "case.ts(61,5) TS2322",
+          "case.ts(73,5) TS2322",
+          "case.ts(75,5) TS2322",
+          "case.ts(76,5) TS2322",
+          "case.ts(78,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(105,7) TS2322",
+          "case.ts(119,63) TS2344",
+          "case.ts(134,9) TS2367",
+          "case.ts(137,9) TS2367",
+          "case.ts(142,9) TS2367",
+          "case.ts(145,9) TS2367",
+          "case.ts(185,11) TS2322",
+          "case.ts(185,35) TS2322",
+          "case.ts(188,8) TS2345",
+          "case.ts(191,12) TS2345",
+          "case.ts(192,12) TS2345",
+          "case.ts(193,12) TS2345",
+          "case.ts(205,5) TS2322",
+          "case.ts(24,19) TS2345",
+          "case.ts(31,19) TS2345",
+          "case.ts(50,5) TS2322",
+          "case.ts(51,5) TS2322",
+          "case.ts(52,5) TS2322",
+          "case.ts(53,5) TS2322",
+          "case.ts(54,5) TS2322",
+          "case.ts(55,5) TS2322",
+          "case.ts(61,5) TS2322",
+          "case.ts(68,5) TS2322",
+          "case.ts(73,5) TS2322",
+          "case.ts(75,5) TS2322",
+          "case.ts(76,5) TS2322",
+          "case.ts(78,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/objectLiterals/objectLiteralNormalization.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,14) TS2322",
+          "case.ts(12,1) TS2322",
+          "case.ts(13,1) TS2322",
+          "case.ts(21,1) TS2322",
+          "case.ts(22,1) TS2322",
+          "case.ts(52,20) TS2322",
+          "case.ts(53,14) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,14) TS2322",
+          "case.ts(12,1) TS2322",
+          "case.ts(13,1) TS2322",
+          "case.ts(16,4) TS2339",
+          "case.ts(17,4) TS2339",
+          "case.ts(41,8) TS2339",
+          "case.ts(42,8) TS2339",
+          "case.ts(43,8) TS2339",
+          "case.ts(44,8) TS2339",
+          "case.ts(50,30) TS2322",
+          "case.ts(50,42) TS2739",
+          "case.ts(52,20) TS2322",
+          "case.ts(8,4) TS2339",
+          "case.ts(9,4) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/destructuring/emptyVariableDeclarationBindingPatterns02_ES6.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS1182",
+          "case.ts(11,11) TS1182",
+          "case.ts(5,9) TS1182",
+          "case.ts(6,9) TS1182",
+          "case.ts(7,11) TS1182",
+          "case.ts(9,9) TS1182"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS1182",
+          "case.ts(11,11) TS1182",
+          "case.ts(5,9) TS1182",
+          "case.ts(6,9) TS1182",
+          "case.ts(7,11) TS1182",
+          "case.ts(9,9) TS1182"
+        ]
+      }
+    },
+    {
+      "name": "compiler/initializerWithThisPropertyAccess.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,29) TS2729",
+          "case.ts(7,14) TS2729"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,29) TS2729",
+          "case.ts(7,14) TS2729"
+        ]
+      }
+    },
+    {
+      "name": "conformance/declarationEmit/classDoesNotDependOnPrivateMember.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,17) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,17) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitInterfaceWithNonEntityNameExpressionHeritage.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,25) TS2499"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,25) TS1003"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/members/typesWithProtectedConstructor.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,10) TS2674",
+          "case.ts(17,5) TS2322",
+          "case.ts(8,9) TS2674",
+          "case.ts(9,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,10) TS2674",
+          "case.ts(17,5) TS2322",
+          "case.ts(8,9) TS2674",
+          "case.ts(9,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/generics3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,22) TS2564",
+          "case.ts(9,5) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,22) TS2564",
+          "case.ts(9,5) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesAndParenthesizedExpressions01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(8,17) TS2774",
+          "case.ts(9,25) TS2774"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(8,17) TS2774",
+          "case.ts(9,25) TS2774"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability05.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(18,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(18,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitSetAccessorNoParameter.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,7) TS1049",
+          "case.ts(4,7) TS7032"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,7) TS1049"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/nonPrimitive/nonPrimitiveUnionIntersection.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,38) TS2353",
+          "case.ts(3,5) TS2322",
+          "case.ts(5,5) TS2322",
+          "case.ts(6,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,7) TS2322",
+          "case.ts(3,5) TS2322",
+          "case.ts(5,5) TS2322",
+          "case.ts(6,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/members/privateNames/privateNameDeclaration.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564",
+          "case.ts(7,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564",
+          "case.ts(7,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/conditional/inferTypes1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(157,40) TS2322",
+          "case.ts(40,23) TS2344",
+          "case.ts(41,23) TS2344",
+          "case.ts(47,25) TS2344",
+          "case.ts(48,25) TS2344",
+          "case.ts(59,25) TS2344",
+          "case.ts(60,25) TS2344",
+          "case.ts(86,12) TS1338",
+          "case.ts(87,16) TS1338",
+          "case.ts(87,43) TS1338",
+          "case.ts(87,53) TS1338",
+          "case.ts(88,15) TS2304",
+          "case.ts(88,43) TS2304",
+          "case.ts(95,44) TS2344"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(101,53) TS2344",
+          "case.ts(101,56) TS2344",
+          "case.ts(102,53) TS2344",
+          "case.ts(105,53) TS2344",
+          "case.ts(105,56) TS2344",
+          "case.ts(157,40) TS2322",
+          "case.ts(40,23) TS2344",
+          "case.ts(41,23) TS2344",
+          "case.ts(47,25) TS2344",
+          "case.ts(48,25) TS2344",
+          "case.ts(59,25) TS2344",
+          "case.ts(60,25) TS2344",
+          "case.ts(86,12) TS1338",
+          "case.ts(87,16) TS1338",
+          "case.ts(87,43) TS1338",
+          "case.ts(87,53) TS1338",
+          "case.ts(88,15) TS2304",
+          "case.ts(88,43) TS2304",
+          "case.ts(89,27) TS1338",
+          "case.ts(89,54) TS1338",
+          "case.ts(89,64) TS1338",
+          "case.ts(92,44) TS2344",
+          "case.ts(95,44) TS2344",
+          "case.ts(98,53) TS2344",
+          "case.ts(98,62) TS2344",
+          "case.ts(98,71) TS2344",
+          "case.ts(98,74) TS2344"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/typeAssertions/duplicatePropertiesInTypeAssertions01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,11) TS2300",
+          "case.ts(4,22) TS2300"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,11) TS2300",
+          "case.ts(4,22) TS2300"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeParameters/typeParameterLists/varianceAnnotations.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(100,10) TS2637",
+          "case.ts(100,17) TS1030",
+          "case.ts(101,10) TS2637",
+          "case.ts(101,17) TS1030",
+          "case.ts(102,10) TS2637",
+          "case.ts(102,14) TS1029",
+          "case.ts(104,21) TS1274",
+          "case.ts(105,21) TS1274",
+          "case.ts(108,5) TS1274",
+          "case.ts(109,5) TS1274",
+          "case.ts(120,1) TS2322",
+          "case.ts(121,1) TS2322",
+          "case.ts(13,1) TS2322",
+          "case.ts(140,7) TS2322",
+          "case.ts(164,68) TS2345",
+          "case.ts(22,1) TS2322",
+          "case.ts(32,1) TS2322",
+          "case.ts(33,1) TS2322",
+          "case.ts(37,10) TS2637",
+          "case.ts(38,10) TS2637",
+          "case.ts(39,10) TS2637",
+          "case.ts(39,17) TS2637",
+          "case.ts(40,10) TS2637",
+          "case.ts(44,17) TS2636",
+          "case.ts(48,21) TS2637",
+          "case.ts(50,21) TS2636",
+          "case.ts(54,17) TS2636",
+          "case.ts(58,17) TS2636",
+          "case.ts(64,11) TS2636",
+          "case.ts(75,11) TS2636",
+          "case.ts(99,10) TS1273"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(99,17) TS1005"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/variadicTuples1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(135,9) TS2344",
+          "case.ts(153,5) TS2322",
+          "case.ts(155,5) TS2322",
+          "case.ts(156,5) TS2322",
+          "case.ts(164,5) TS2322",
+          "case.ts(166,5) TS4104",
+          "case.ts(173,5) TS2322",
+          "case.ts(174,5) TS2322",
+          "case.ts(175,5) TS4104",
+          "case.ts(185,5) TS2322",
+          "case.ts(186,5) TS2322",
+          "case.ts(192,5) TS2322",
+          "case.ts(194,5) TS2322",
+          "case.ts(195,5) TS2322",
+          "case.ts(207,5) TS2322",
+          "case.ts(217,5) TS2322",
+          "case.ts(221,5) TS2322",
+          "case.ts(375,26) TS2322",
+          "case.ts(415,7) TS2322",
+          "case.ts(56,5) TS2555",
+          "case.ts(57,17) TS2345",
+          "case.ts(66,5) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(133,16) TS2345",
+          "case.ts(135,9) TS2344",
+          "case.ts(141,5) TS2554",
+          "case.ts(153,5) TS2322",
+          "case.ts(155,5) TS2322",
+          "case.ts(156,5) TS2322",
+          "case.ts(163,5) TS2322",
+          "case.ts(164,5) TS2322",
+          "case.ts(165,5) TS2322",
+          "case.ts(166,5) TS4104",
+          "case.ts(167,5) TS2322",
+          "case.ts(172,5) TS2322",
+          "case.ts(173,5) TS2322",
+          "case.ts(174,5) TS2322",
+          "case.ts(175,5) TS4104",
+          "case.ts(176,5) TS2322",
+          "case.ts(181,5) TS2322",
+          "case.ts(182,5) TS2322",
+          "case.ts(183,5) TS2322",
+          "case.ts(185,5) TS2322",
+          "case.ts(186,5) TS2322",
+          "case.ts(190,5) TS2322",
+          "case.ts(191,5) TS2322",
+          "case.ts(192,5) TS2322",
+          "case.ts(194,5) TS2322",
+          "case.ts(195,5) TS2322",
+          "case.ts(202,5) TS2322",
+          "case.ts(203,5) TS2322",
+          "case.ts(204,5) TS2322",
+          "case.ts(213,5) TS2322",
+          "case.ts(217,5) TS2322",
+          "case.ts(221,5) TS2322",
+          "case.ts(31,5) TS2322",
+          "case.ts(318,27) TS2556",
+          "case.ts(323,18) TS2345",
+          "case.ts(324,18) TS2345",
+          "case.ts(325,18) TS2345",
+          "case.ts(326,18) TS2345",
+          "case.ts(331,19) TS2345",
+          "case.ts(332,19) TS2345",
+          "case.ts(333,19) TS2345",
+          "case.ts(334,19) TS2345",
+          "case.ts(338,19) TS2345",
+          "case.ts(339,19) TS2345",
+          "case.ts(340,19) TS2345",
+          "case.ts(345,14) TS2556",
+          "case.ts(350,8) TS2345",
+          "case.ts(351,8) TS2345",
+          "case.ts(366,15) TS2554",
+          "case.ts(366,20) TS7006",
+          "case.ts(366,23) TS7006",
+          "case.ts(367,14) TS7019",
+          "case.ts(367,6) TS2556",
+          "case.ts(374,18) TS2345",
+          "case.ts(375,19) TS2322",
+          "case.ts(376,19) TS2322",
+          "case.ts(383,18) TS2769",
+          "case.ts(384,18) TS2769",
+          "case.ts(385,18) TS2769",
+          "case.ts(396,11) TS2684",
+          "case.ts(405,40) TS2556",
+          "case.ts(408,9) TS2345",
+          "case.ts(409,9) TS2345",
+          "case.ts(415,7) TS2322",
+          "case.ts(56,5) TS2555",
+          "case.ts(57,17) TS2345",
+          "case.ts(63,13) TS2345",
+          "case.ts(64,22) TS2554",
+          "case.ts(65,13) TS2556",
+          "case.ts(66,5) TS2554"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/rest/genericRestParameters1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(139,23) TS2344",
+          "case.ts(168,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(129,21) TS7006",
+          "case.ts(129,34) TS7006",
+          "case.ts(139,23) TS2344",
+          "case.ts(153,25) TS2554",
+          "case.ts(154,25) TS2554",
+          "case.ts(155,21) TS2345",
+          "case.ts(156,8) TS2554",
+          "case.ts(168,1) TS2322",
+          "case.ts(52,21) TS2556",
+          "case.ts(53,18) TS2556",
+          "case.ts(71,21) TS2556",
+          "case.ts(72,18) TS2556",
+          "case.ts(86,17) TS7006",
+          "case.ts(86,20) TS7006",
+          "case.ts(87,17) TS7006",
+          "case.ts(87,20) TS7006",
+          "case.ts(89,30) TS2554",
+          "case.ts(90,65) TS2554"
+        ]
+      }
+    },
+    {
+      "name": "compiler/flatArrayNoExcessiveStackDepth.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(24,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(22,38) TS2552",
+          "case.ts(22,62) TS2552",
+          "case.ts(8,17) TS2339",
+          "case.ts(8,25) TS7006"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericClasses3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,9) TS2454",
+          "case.ts(15,9) TS2454",
+          "case.ts(17,9) TS2454",
+          "case.ts(4,5) TS2564",
+          "case.ts(5,5) TS2564",
+          "case.ts(9,12) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,9) TS2454",
+          "case.ts(15,9) TS2454",
+          "case.ts(17,9) TS2454",
+          "case.ts(4,5) TS2564",
+          "case.ts(5,5) TS2564",
+          "case.ts(9,12) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/restTupleElements1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,13) TS2574",
+          "case.ts(14,13) TS2574",
+          "case.ts(14,16) TS17019",
+          "case.ts(27,31) TS2344",
+          "case.ts(28,31) TS2344",
+          "case.ts(33,18) TS2344",
+          "case.ts(34,18) TS2344",
+          "case.ts(36,31) TS2344",
+          "case.ts(37,31) TS2344",
+          "case.ts(38,31) TS2344",
+          "case.ts(39,31) TS2344",
+          "case.ts(63,4) TS2345",
+          "case.ts(7,22) TS1257"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,13) TS2574",
+          "case.ts(14,13) TS2574",
+          "case.ts(14,16) TS17019",
+          "case.ts(27,31) TS2344",
+          "case.ts(28,31) TS2344",
+          "case.ts(33,18) TS2344",
+          "case.ts(34,18) TS2344",
+          "case.ts(36,31) TS2344",
+          "case.ts(37,31) TS2344",
+          "case.ts(38,31) TS2344",
+          "case.ts(39,31) TS2344",
+          "case.ts(63,4) TS2345",
+          "case.ts(7,22) TS1257"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/classStaticBlock/classStaticBlockUseBeforeDef5.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,14) TS2729"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,14) TS2729"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericClasses2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS2564",
+          "case.ts(15,9) TS2454",
+          "case.ts(16,9) TS2454",
+          "case.ts(17,9) TS2454",
+          "case.ts(8,9) TS2564",
+          "case.ts(9,9) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS2564",
+          "case.ts(15,9) TS2454",
+          "case.ts(16,9) TS2454",
+          "case.ts(17,9) TS2454",
+          "case.ts(8,9) TS2564",
+          "case.ts(9,9) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/constructorDeclarations/classConstructorAccessibility2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(34,24) TS2675",
+          "case.ts(37,28) TS2673",
+          "case.ts(38,35) TS2673",
+          "case.ts(42,10) TS2674",
+          "case.ts(43,10) TS2673"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(34,24) TS2675",
+          "case.ts(37,28) TS2673",
+          "case.ts(38,35) TS2673",
+          "case.ts(42,10) TS2674",
+          "case.ts(43,10) TS2673"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeAliases/intrinsicTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,22) TS2344",
+          "case.ts(17,22) TS2344",
+          "case.ts(24,23) TS2344",
+          "case.ts(31,25) TS2344",
+          "case.ts(39,38) TS2795",
+          "case.ts(44,5) TS2322",
+          "case.ts(46,5) TS2322",
+          "case.ts(47,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,22) TS2344",
+          "case.ts(17,22) TS2344",
+          "case.ts(24,23) TS2344",
+          "case.ts(31,25) TS2344",
+          "case.ts(39,38) TS2304",
+          "case.ts(44,5) TS2322",
+          "case.ts(46,5) TS2322",
+          "case.ts(47,5) TS2322",
+          "case.ts(51,9) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitExpressionInExtends2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564",
+          "case.ts(6,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,5) TS2564",
+          "case.ts(6,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/typeGuards/typePredicateOnVariableDeclaration02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,10) TS1005",
+          "case.ts(4,13) TS1005"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,10) TS1005",
+          "case.ts(4,13) TS1005"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitTypeAliasTypeParameterExtendingUnknownSymbol.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,18) TS2304"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,18) TS2304"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitDestructuringWithOptionalBindingParameters.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,14) TS2463",
+          "case.ts(5,16) TS2463"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,14) TS2488",
+          "case.ts(5,18) TS2339",
+          "case.ts(5,21) TS2339",
+          "case.ts(5,24) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "compiler/symbolObserverMismatchingPolyfillsWorkTogether.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,13) TS2339",
+          "case.ts(7,14) TS2717"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,13) TS2339",
+          "case.ts(7,14) TS2717"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericClasses0.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS2564",
+          "case.ts(9,9) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS2564",
+          "case.ts(9,9) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeRelationships/typeInference/noInfer.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(39,13) TS2345",
+          "case.ts(40,14) TS2322",
+          "case.ts(41,14) TS2322",
+          "case.ts(42,15) TS2322",
+          "case.ts(43,15) TS2322",
+          "case.ts(51,30) TS2741",
+          "case.ts(57,16) TS2741",
+          "case.ts(62,22) TS2353",
+          "case.ts(63,14) TS2353",
+          "case.ts(70,14) TS2741"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(39,13) TS2345",
+          "case.ts(40,14) TS2322",
+          "case.ts(41,14) TS2322",
+          "case.ts(42,15) TS2322",
+          "case.ts(43,15) TS2322",
+          "case.ts(51,30) TS2741",
+          "case.ts(57,16) TS2741",
+          "case.ts(62,22) TS2353",
+          "case.ts(63,14) TS2353",
+          "case.ts(70,14) TS2741"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/typeArgumentsWithStringLiteralTypes01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(102,25) TS2345",
+          "case.ts(103,25) TS2345",
+          "case.ts(104,25) TS2345",
+          "case.ts(105,25) TS2345",
+          "case.ts(106,25) TS2345",
+          "case.ts(39,25) TS2345",
+          "case.ts(40,25) TS2345",
+          "case.ts(41,25) TS2345",
+          "case.ts(42,25) TS2345",
+          "case.ts(43,25) TS2345",
+          "case.ts(46,30) TS2345",
+          "case.ts(47,30) TS2345",
+          "case.ts(48,30) TS2345",
+          "case.ts(49,30) TS2345",
+          "case.ts(50,30) TS2345",
+          "case.ts(57,43) TS2345",
+          "case.ts(59,52) TS2345",
+          "case.ts(60,43) TS2345",
+          "case.ts(63,5) TS2322",
+          "case.ts(64,5) TS2322",
+          "case.ts(65,5) TS2322",
+          "case.ts(66,5) TS2322",
+          "case.ts(67,5) TS2322",
+          "case.ts(77,5) TS2322",
+          "case.ts(78,5) TS2322",
+          "case.ts(79,5) TS2322",
+          "case.ts(80,5) TS2322",
+          "case.ts(81,5) TS2322",
+          "case.ts(89,43) TS2345",
+          "case.ts(90,43) TS2345",
+          "case.ts(91,52) TS2345",
+          "case.ts(95,5) TS2322",
+          "case.ts(96,5) TS2322",
+          "case.ts(97,5) TS2322",
+          "case.ts(98,5) TS2322",
+          "case.ts(99,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(102,25) TS2345",
+          "case.ts(103,25) TS2345",
+          "case.ts(104,25) TS2345",
+          "case.ts(105,25) TS2345",
+          "case.ts(106,25) TS2345",
+          "case.ts(32,5) TS2322",
+          "case.ts(34,5) TS2322",
+          "case.ts(36,5) TS2322",
+          "case.ts(39,25) TS2345",
+          "case.ts(40,25) TS2345",
+          "case.ts(41,25) TS2345",
+          "case.ts(42,25) TS2345",
+          "case.ts(43,25) TS2345",
+          "case.ts(47,30) TS2345",
+          "case.ts(49,30) TS2345",
+          "case.ts(50,30) TS2345",
+          "case.ts(57,43) TS2345",
+          "case.ts(59,52) TS2345",
+          "case.ts(60,43) TS2345",
+          "case.ts(70,25) TS2345",
+          "case.ts(71,25) TS2345",
+          "case.ts(72,25) TS2345",
+          "case.ts(73,25) TS2345",
+          "case.ts(74,25) TS2345",
+          "case.ts(77,30) TS2345",
+          "case.ts(78,30) TS2345",
+          "case.ts(79,30) TS2345",
+          "case.ts(80,30) TS2345",
+          "case.ts(81,30) TS2345",
+          "case.ts(89,43) TS2345",
+          "case.ts(90,43) TS2345",
+          "case.ts(91,52) TS2345",
+          "case.ts(95,5) TS2322",
+          "case.ts(96,5) TS2322",
+          "case.ts(97,5) TS2322",
+          "case.ts(98,5) TS2322",
+          "case.ts(99,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/circularBaseTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,21) TS2313",
+          "case.ts(18,11) TS2310",
+          "case.ts(8,11) TS2310",
+          "case.ts(9,6) TS2456"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,15) TS2502",
+          "case.ts(9,6) TS2456"
+        ]
+      }
+    },
+    {
+      "name": "compiler/accessorDeclarationEmitVisibilityErrors.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,18) TS2304"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(1,1) TS90004",
+          "case.ts(6,18) TS2304"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/restParameters/readonlyRestParameters.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,8) TS2556",
+          "case.ts(24,15) TS2554",
+          "case.ts(29,5) TS2542"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,8) TS2556",
+          "case.ts(24,15) TS2554",
+          "case.ts(29,5) TS2542"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypeWithAny.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(27,16) TS2339",
+          "case.ts(49,5) TS2740",
+          "case.ts(50,5) TS2740",
+          "case.ts(57,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(27,16) TS2339",
+          "case.ts(48,5) TS2322",
+          "case.ts(49,5) TS2322",
+          "case.ts(50,5) TS2322",
+          "case.ts(54,5) TS2322",
+          "case.ts(57,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/constEnums/constEnumPropertyAccess1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,9) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(28,9) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericConstraintDeclaration.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,43) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,43) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/readonlyArraysAndTuples.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,12) TS1354",
+          "case.ts(14,15) TS1354",
+          "case.ts(15,12) TS1354",
+          "case.ts(16,12) TS1354",
+          "case.ts(19,5) TS4104",
+          "case.ts(21,5) TS4104",
+          "case.ts(25,5) TS2322",
+          "case.ts(26,5) TS4104",
+          "case.ts(27,5) TS4104",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(34,3) TS2540",
+          "case.ts(35,3) TS2540",
+          "case.ts(36,1) TS2542",
+          "case.ts(37,8) TS2542",
+          "case.ts(38,1) TS2542",
+          "case.ts(39,1) TS2542",
+          "case.ts(40,8) TS2542"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,12) TS1354",
+          "case.ts(14,15) TS1354",
+          "case.ts(15,12) TS1354",
+          "case.ts(16,12) TS1354",
+          "case.ts(19,5) TS4104",
+          "case.ts(21,5) TS4104",
+          "case.ts(25,5) TS2322",
+          "case.ts(26,5) TS4104",
+          "case.ts(27,5) TS4104",
+          "case.ts(28,5) TS2322",
+          "case.ts(29,5) TS2322",
+          "case.ts(34,3) TS2540",
+          "case.ts(35,3) TS2540",
+          "case.ts(36,3) TS2540",
+          "case.ts(37,8) TS2704",
+          "case.ts(38,1) TS2542",
+          "case.ts(39,1) TS2542",
+          "case.ts(40,8) TS2542"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitPrivateNameInTypeQuery.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(20,15) TS7080",
+          "case.ts(35,26) TS7080"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(1,1) TS90004",
+          "case.ts(20,20) TS2339",
+          "case.ts(20,5) TS2322",
+          "case.ts(23,15) TS2322",
+          "case.ts(24,28) TS2339",
+          "case.ts(35,29) TS2339",
+          "case.ts(39,36) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeRelationships/recursiveTypes/recursiveTypeReferences1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(106,10) TS2304",
+          "case.ts(108,12) TS2304",
+          "case.ts(109,7) TS2304",
+          "case.ts(110,52) TS2304",
+          "case.ts(120,11) TS2304",
+          "case.ts(120,24) TS2304",
+          "case.ts(121,11) TS2304",
+          "case.ts(126,11) TS2304",
+          "case.ts(131,3) TS2304",
+          "case.ts(49,7) TS2322",
+          "case.ts(64,7) TS2322",
+          "case.ts(70,8) TS2322",
+          "case.ts(76,8) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(103,14) TS2552",
+          "case.ts(105,51) TS2552",
+          "case.ts(106,10) TS2304",
+          "case.ts(108,12) TS2304",
+          "case.ts(109,7) TS2304",
+          "case.ts(110,52) TS2304",
+          "case.ts(115,19) TS2552",
+          "case.ts(117,13) TS2552",
+          "case.ts(120,11) TS2304",
+          "case.ts(120,24) TS2304",
+          "case.ts(121,11) TS2304",
+          "case.ts(126,11) TS2304",
+          "case.ts(130,19) TS2552",
+          "case.ts(131,3) TS2304",
+          "case.ts(49,7) TS2322",
+          "case.ts(62,10) TS2322",
+          "case.ts(64,7) TS2322",
+          "case.ts(68,11) TS2322",
+          "case.ts(70,8) TS2322",
+          "case.ts(74,11) TS2322",
+          "case.ts(76,8) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/Symbols/symbolDeclarationEmit12.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,13) TS2300",
+          "case.ts(12,13) TS2300",
+          "case.ts(6,9) TS2564",
+          "case.ts(7,9) TS2300",
+          "case.ts(9,13) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,13) TS2300",
+          "case.ts(11,38) TS2322",
+          "case.ts(12,13) TS2300",
+          "case.ts(6,9) TS2564",
+          "case.ts(7,9) TS2300",
+          "case.ts(9,13) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitInferredTypeAlias4.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,12) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,12) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitForMixinsWithStaticAccessors1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(29,11) TS2417",
+          "case.ts(29,21) TS2510"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(1,1) TS90004",
+          "case.ts(29,11) TS2417",
+          "case.ts(29,21) TS2510"
+        ]
+      }
+    },
+    {
+      "name": "compiler/indexSignatureAndMappedType.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,5) TS2322",
+          "case.ts(19,5) TS2322",
+          "case.ts(20,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,5) TS2322",
+          "case.ts(19,5) TS2322",
+          "case.ts(20,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericDefaults.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(239,26) TS2744",
+          "case.ts(256,29) TS2744",
+          "case.ts(279,26) TS2744",
+          "case.ts(294,29) TS2744",
+          "case.ts(316,26) TS2744",
+          "case.ts(334,29) TS2744",
+          "case.ts(359,26) TS2744",
+          "case.ts(377,29) TS2744",
+          "case.ts(425,19) TS2744",
+          "case.ts(429,19) TS2744",
+          "case.ts(46,26) TS2744"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(239,26) TS2744",
+          "case.ts(256,29) TS2744",
+          "case.ts(279,26) TS2744",
+          "case.ts(294,29) TS2744",
+          "case.ts(316,26) TS2744",
+          "case.ts(334,29) TS2744",
+          "case.ts(359,26) TS2744",
+          "case.ts(377,29) TS2744",
+          "case.ts(420,11) TS2428",
+          "case.ts(421,11) TS2428",
+          "case.ts(422,11) TS2428",
+          "case.ts(423,11) TS2428",
+          "case.ts(425,19) TS2744",
+          "case.ts(429,19) TS2744",
+          "case.ts(46,26) TS2744"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeParameters/typeParameterLists/varianceAnnotationsWithCircularlyReferencesError.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,12) TS1359"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,18) TS2314",
+          "case.ts(5,6) TS2456",
+          "case.ts(5,9) TS2637",
+          "case.ts(6,20) TS2314",
+          "case.ts(6,6) TS2456",
+          "case.ts(6,9) TS2637"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypes6.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(108,1) TS2739",
+          "case.ts(109,1) TS2739",
+          "case.ts(110,1) TS2741",
+          "case.ts(120,4) TS2540",
+          "case.ts(123,4) TS2540",
+          "case.ts(124,4) TS2540",
+          "case.ts(27,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(31,5) TS2322",
+          "case.ts(41,5) TS2322",
+          "case.ts(42,5) TS2322",
+          "case.ts(43,5) TS2322",
+          "case.ts(46,5) TS2322",
+          "case.ts(47,5) TS2322",
+          "case.ts(51,5) TS2322",
+          "case.ts(60,5) TS2322",
+          "case.ts(61,5) TS2322",
+          "case.ts(62,5) TS2322",
+          "case.ts(96,1) TS2741"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(108,1) TS2739",
+          "case.ts(109,1) TS2739",
+          "case.ts(110,1) TS2741",
+          "case.ts(120,4) TS2540",
+          "case.ts(123,4) TS2540",
+          "case.ts(124,4) TS2540",
+          "case.ts(27,5) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(31,5) TS2322",
+          "case.ts(41,5) TS2322",
+          "case.ts(42,5) TS2322",
+          "case.ts(43,5) TS2322",
+          "case.ts(44,5) TS2322",
+          "case.ts(46,5) TS2322",
+          "case.ts(47,5) TS2322",
+          "case.ts(48,5) TS2322",
+          "case.ts(51,5) TS2322",
+          "case.ts(52,5) TS2322",
+          "case.ts(60,5) TS2322",
+          "case.ts(61,5) TS2322",
+          "case.ts(62,5) TS2322",
+          "case.ts(96,1) TS2741"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/literal/templateLiteralTypes4.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(289,12) TS2345",
+          "case.ts(293,12) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(242,30) TS2344",
+          "case.ts(256,44) TS2344",
+          "case.ts(256,88) TS2339",
+          "case.ts(261,56) TS2344",
+          "case.ts(261,90) TS2339",
+          "case.ts(267,104) TS2339",
+          "case.ts(267,60) TS2344",
+          "case.ts(268,110) TS2339",
+          "case.ts(268,66) TS2344",
+          "case.ts(271,62) TS2344",
+          "case.ts(271,70) TS2536",
+          "case.ts(271,96) TS2339",
+          "case.ts(272,102) TS2339",
+          "case.ts(272,68) TS2344",
+          "case.ts(272,76) TS2536",
+          "case.ts(289,12) TS2345",
+          "case.ts(293,12) TS2345"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/Symbols/symbolDeclarationEmit1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericDefaultsErrors.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,5) TS2558",
+          "case.ts(16,5) TS2558",
+          "case.ts(20,13) TS2345",
+          "case.ts(22,11) TS2428",
+          "case.ts(23,11) TS2428",
+          "case.ts(25,11) TS2428",
+          "case.ts(26,11) TS2428",
+          "case.ts(28,27) TS2706",
+          "case.ts(29,34) TS2344",
+          "case.ts(30,52) TS2344",
+          "case.ts(31,37) TS2344",
+          "case.ts(32,32) TS2344",
+          "case.ts(35,15) TS2707",
+          "case.ts(36,15) TS2707",
+          "case.ts(39,15) TS2707",
+          "case.ts(41,20) TS2304",
+          "case.ts(45,29) TS2716",
+          "case.ts(6,41) TS2344",
+          "case.ts(7,59) TS2344",
+          "case.ts(8,44) TS2344",
+          "case.ts(9,39) TS2344"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,5) TS2558",
+          "case.ts(16,5) TS2558",
+          "case.ts(20,13) TS2345",
+          "case.ts(22,11) TS2428",
+          "case.ts(23,11) TS2428",
+          "case.ts(25,11) TS2428",
+          "case.ts(26,11) TS2428",
+          "case.ts(28,27) TS2706",
+          "case.ts(29,34) TS2344",
+          "case.ts(30,52) TS2344",
+          "case.ts(31,37) TS2344",
+          "case.ts(32,32) TS2344",
+          "case.ts(35,15) TS2707",
+          "case.ts(36,15) TS2707",
+          "case.ts(39,15) TS2707",
+          "case.ts(41,20) TS2304",
+          "case.ts(6,41) TS2344",
+          "case.ts(7,59) TS2344",
+          "case.ts(8,44) TS2344",
+          "case.ts(9,39) TS2344"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericClasses1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericArray0.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(8,9) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(8,9) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/spread/spreadDuplicate.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,12) TS2783",
+          "case.ts(16,12) TS2783"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,12) TS2783",
+          "case.ts(16,12) TS2783"
+        ]
+      }
+    },
+    {
+      "name": "compiler/recursiveConditionalTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(121,9) TS2345",
+          "case.ts(173,5) TS2322",
+          "case.ts(20,11) TS2589",
+          "case.ts(24,5) TS2322",
+          "case.ts(25,5) TS2322",
+          "case.ts(26,5) TS2322",
+          "case.ts(39,11) TS2589",
+          "case.ts(51,12) TS2589",
+          "case.ts(54,5) TS2322",
+          "case.ts(55,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(112,5) TS2322",
+          "case.ts(113,5) TS2322",
+          "case.ts(121,9) TS2345",
+          "case.ts(130,79) TS2344",
+          "case.ts(140,65) TS2344",
+          "case.ts(173,5) TS2322",
+          "case.ts(23,5) TS2322",
+          "case.ts(24,5) TS2322",
+          "case.ts(25,5) TS2322",
+          "case.ts(26,5) TS2322",
+          "case.ts(54,5) TS2322",
+          "case.ts(55,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/es6ExportEquals.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,1) TS1203",
+          "case.ts(6,1) TS2309"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,1) TS1203",
+          "case.ts(6,1) TS2309"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/mapped/mappedTypeAsClauses.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(135,3) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(135,3) TS2345"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/members/indexSignatures1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,5) TS2322",
+          "case.ts(121,1) TS7053",
+          "case.ts(123,1) TS7053",
+          "case.ts(124,1) TS7053",
+          "case.ts(127,1) TS7053",
+          "case.ts(128,1) TS7053",
+          "case.ts(130,1) TS7053",
+          "case.ts(133,1) TS7053",
+          "case.ts(139,1) TS7053",
+          "case.ts(140,1) TS7053",
+          "case.ts(141,1) TS7053",
+          "case.ts(142,1) TS7053",
+          "case.ts(145,1) TS2322",
+          "case.ts(147,1) TS2322",
+          "case.ts(149,1) TS2322",
+          "case.ts(151,1) TS2322",
+          "case.ts(153,1) TS2322",
+          "case.ts(154,1) TS2322",
+          "case.ts(155,1) TS2322",
+          "case.ts(166,1) TS7053",
+          "case.ts(168,1) TS7053",
+          "case.ts(169,1) TS7053",
+          "case.ts(172,1) TS7053",
+          "case.ts(173,1) TS7053",
+          "case.ts(175,1) TS7053",
+          "case.ts(178,1) TS7053",
+          "case.ts(184,1) TS7053",
+          "case.ts(185,1) TS7053",
+          "case.ts(186,1) TS7053",
+          "case.ts(187,1) TS7053",
+          "case.ts(25,5) TS2322",
+          "case.ts(281,7) TS2322",
+          "case.ts(285,35) TS2353",
+          "case.ts(290,7) TS2322",
+          "case.ts(293,7) TS2322",
+          "case.ts(316,43) TS2353",
+          "case.ts(46,12) TS7053",
+          "case.ts(57,9) TS2353",
+          "case.ts(74,5) TS2374",
+          "case.ts(75,5) TS2374",
+          "case.ts(75,5) TS2374",
+          "case.ts(76,5) TS2374",
+          "case.ts(76,5) TS2374",
+          "case.ts(77,5) TS2374",
+          "case.ts(85,5) TS2413",
+          "case.ts(85,5) TS2413",
+          "case.ts(91,6) TS1337",
+          "case.ts(92,5) TS2374",
+          "case.ts(92,6) TS1337",
+          "case.ts(93,6) TS1268",
+          "case.ts(94,5) TS2374",
+          "case.ts(94,6) TS1337"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(111,17) TS1268",
+          "case.ts(112,17) TS1268",
+          "case.ts(113,17) TS1337",
+          "case.ts(114,17) TS1268",
+          "case.ts(121,1) TS7053",
+          "case.ts(122,4) TS2538",
+          "case.ts(123,4) TS2538",
+          "case.ts(124,4) TS2538",
+          "case.ts(125,4) TS2538",
+          "case.ts(127,1) TS7053",
+          "case.ts(128,4) TS2538",
+          "case.ts(129,4) TS2538",
+          "case.ts(130,4) TS2538",
+          "case.ts(131,4) TS2538",
+          "case.ts(133,1) TS7053",
+          "case.ts(134,4) TS2538",
+          "case.ts(135,4) TS2538",
+          "case.ts(136,4) TS2538",
+          "case.ts(137,4) TS2538",
+          "case.ts(139,1) TS7053",
+          "case.ts(140,4) TS2538",
+          "case.ts(141,4) TS2538",
+          "case.ts(142,4) TS2538",
+          "case.ts(143,4) TS2538",
+          "case.ts(145,1) TS2322",
+          "case.ts(146,1) TS2322",
+          "case.ts(147,1) TS2322",
+          "case.ts(149,1) TS2322",
+          "case.ts(150,1) TS2322",
+          "case.ts(151,1) TS2322",
+          "case.ts(153,1) TS2322",
+          "case.ts(154,1) TS2322",
+          "case.ts(155,1) TS2322",
+          "case.ts(157,1) TS2322",
+          "case.ts(158,1) TS2322",
+          "case.ts(159,1) TS2322",
+          "case.ts(161,20) TS1268",
+          "case.ts(162,20) TS1268",
+          "case.ts(163,20) TS1337",
+          "case.ts(164,20) TS1268",
+          "case.ts(166,1) TS7053",
+          "case.ts(167,4) TS2538",
+          "case.ts(168,4) TS2538",
+          "case.ts(169,4) TS2538",
+          "case.ts(170,4) TS2538",
+          "case.ts(172,1) TS7053",
+          "case.ts(173,4) TS2538",
+          "case.ts(174,4) TS2538",
+          "case.ts(175,4) TS2538",
+          "case.ts(176,4) TS2538",
+          "case.ts(178,1) TS7053",
+          "case.ts(179,4) TS2538",
+          "case.ts(180,4) TS2538",
+          "case.ts(181,4) TS2538",
+          "case.ts(182,4) TS2538",
+          "case.ts(184,1) TS7053",
+          "case.ts(185,4) TS2538",
+          "case.ts(186,4) TS2538",
+          "case.ts(187,4) TS2538",
+          "case.ts(188,4) TS2538",
+          "case.ts(247,1) TS2554",
+          "case.ts(25,5) TS2322",
+          "case.ts(26,5) TS2322",
+          "case.ts(281,7) TS2322",
+          "case.ts(285,35) TS2353",
+          "case.ts(290,7) TS2322",
+          "case.ts(293,7) TS2322",
+          "case.ts(315,43) TS2353",
+          "case.ts(316,43) TS2353",
+          "case.ts(321,16) TS1268",
+          "case.ts(38,12) TS7053",
+          "case.ts(39,12) TS7053",
+          "case.ts(40,12) TS7053",
+          "case.ts(42,24) TS1268",
+          "case.ts(44,12) TS7053",
+          "case.ts(45,12) TS7053",
+          "case.ts(46,12) TS7053",
+          "case.ts(57,9) TS2353",
+          "case.ts(91,6) TS1337",
+          "case.ts(92,6) TS1337",
+          "case.ts(93,6) TS1268",
+          "case.ts(94,6) TS1268"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesWithVariousOperators02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS2365",
+          "case.ts(11,9) TS2365",
+          "case.ts(12,9) TS2365",
+          "case.ts(13,9) TS2365",
+          "case.ts(14,9) TS2356",
+          "case.ts(15,11) TS2356",
+          "case.ts(16,9) TS2362",
+          "case.ts(17,9) TS2362",
+          "case.ts(19,9) TS2367",
+          "case.ts(20,9) TS2367",
+          "case.ts(9,9) TS2365"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,9) TS2365",
+          "case.ts(11,9) TS2365",
+          "case.ts(12,9) TS2365",
+          "case.ts(13,9) TS2365",
+          "case.ts(14,9) TS2356",
+          "case.ts(15,11) TS2356",
+          "case.ts(16,9) TS2362",
+          "case.ts(17,9) TS2362",
+          "case.ts(19,9) TS2367",
+          "case.ts(20,9) TS2367",
+          "case.ts(9,9) TS2365"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/literal/templateLiteralTypes1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(169,15) TS1338",
+          "case.ts(201,16) TS2590",
+          "case.ts(205,16) TS2590",
+          "case.ts(209,16) TS2590",
+          "case.ts(256,7) TS2590",
+          "case.ts(44,5) TS2322",
+          "case.ts(49,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(169,15) TS1338",
+          "case.ts(205,16) TS2590",
+          "case.ts(224,75) TS2344",
+          "case.ts(225,62) TS2344",
+          "case.ts(230,83) TS2344",
+          "case.ts(241,27) TS2345",
+          "case.ts(39,9) TS2322",
+          "case.ts(44,5) TS2322",
+          "case.ts(48,5) TS2322",
+          "case.ts(49,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/omitTypeTestErrors01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,16) TS2339",
+          "case.ts(18,16) TS2339"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,16) TS2339",
+          "case.ts(18,16) TS2339"
+        ]
+      }
+    },
+    {
+      "name": "conformance/constEnums/constEnum2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(13,9) TS2474",
+          "case.ts(14,9) TS2474"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,9) TS90001"
+        ]
+      }
+    },
+    {
+      "name": "compiler/parenthesisDoesNotBlockAliasSymbolCreation.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,18) TS2352",
+          "case.ts(17,19) TS2352",
+          "case.ts(18,19) TS2352",
+          "case.ts(19,19) TS2352"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,18) TS2352",
+          "case.ts(17,19) TS2352",
+          "case.ts(18,19) TS2352",
+          "case.ts(19,19) TS2352"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/conditional/inferTypesInvalidExtendsDeclaration.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,42) TS2304"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,42) TS2304"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitDestructuringArrayPattern2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,11) TS2493",
+          "case.ts(6,16) TS2493",
+          "case.ts(6,6) TS2493"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,11) TS2493",
+          "case.ts(6,16) TS2493",
+          "case.ts(6,6) TS2493"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeParameters/typeArgumentLists/instantiationExpressionErrors.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,13) TS1477",
+          "case.ts(12,13) TS1477",
+          "case.ts(22,29) TS1109",
+          "case.ts(27,23) TS1005"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,23) TS1109",
+          "case.ts(9,21) TS1109"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/typeParameters/typeArgumentLists/instantiationExpressions.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,16) TS1099",
+          "case.ts(110,16) TS2635",
+          "case.ts(118,16) TS2635",
+          "case.ts(13,17) TS2635",
+          "case.ts(130,16) TS2635",
+          "case.ts(134,16) TS2635",
+          "case.ts(16,21) TS1099",
+          "case.ts(167,40) TS2344",
+          "case.ts(168,40) TS2344",
+          "case.ts(19,22) TS2635",
+          "case.ts(22,21) TS1099",
+          "case.ts(24,22) TS2635",
+          "case.ts(27,24) TS1099",
+          "case.ts(29,25) TS2635",
+          "case.ts(54,16) TS2635",
+          "case.ts(86,16) TS2635"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,17) TS1109"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/emptyTuples/emptyTuplesTypeAssertion02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,11) TS2493"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,11) TS2493"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/tuple/optionalTupleElements1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,29) TS1257",
+          "case.ts(19,5) TS2322",
+          "case.ts(20,5) TS2322",
+          "case.ts(21,5) TS2322",
+          "case.ts(24,5) TS2322",
+          "case.ts(25,5) TS2322",
+          "case.ts(29,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,29) TS1257",
+          "case.ts(19,5) TS2322",
+          "case.ts(20,5) TS2322",
+          "case.ts(21,5) TS2322",
+          "case.ts(24,5) TS2322",
+          "case.ts(25,5) TS2322",
+          "case.ts(29,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/mixinAccessors3.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(19,7) TS2611"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(19,7) TS2611"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability02.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,1) TS2322",
+          "case.ts(18,1) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,1) TS2322",
+          "case.ts(18,1) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declFileWithExtendsClauseThatHasItsContainerNameConflict.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,9) TS2564",
+          "case.ts(18,9) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,9) TS2564",
+          "case.ts(18,9) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "compiler/genericFunctions2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,19) TS2454"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(6,19) TS2454"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/rest/restTuplesFromContextualTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(60,7) TS2345"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,12) TS7006",
+          "case.ts(10,15) TS7006",
+          "case.ts(10,18) TS7019",
+          "case.ts(100,15) TS2493",
+          "case.ts(11,1) TS2554",
+          "case.ts(11,12) TS7006",
+          "case.ts(11,15) TS7006",
+          "case.ts(11,18) TS7006",
+          "case.ts(11,21) TS7019",
+          "case.ts(19,11) TS7006",
+          "case.ts(19,14) TS7019",
+          "case.ts(19,4) TS2345",
+          "case.ts(19,5) TS7006",
+          "case.ts(19,8) TS7006",
+          "case.ts(23,12) TS7006",
+          "case.ts(23,15) TS7006",
+          "case.ts(23,18) TS7006",
+          "case.ts(23,24) TS2556",
+          "case.ts(24,12) TS7019",
+          "case.ts(24,21) TS2556",
+          "case.ts(25,12) TS7006",
+          "case.ts(25,15) TS7019",
+          "case.ts(25,24) TS2556",
+          "case.ts(26,12) TS7006",
+          "case.ts(26,15) TS7006",
+          "case.ts(26,18) TS7019",
+          "case.ts(26,27) TS2556",
+          "case.ts(27,12) TS7006",
+          "case.ts(27,15) TS7006",
+          "case.ts(27,18) TS7006",
+          "case.ts(27,21) TS7019",
+          "case.ts(27,30) TS2556",
+          "case.ts(32,4) TS2345",
+          "case.ts(33,4) TS2345",
+          "case.ts(39,12) TS7006",
+          "case.ts(39,15) TS7006",
+          "case.ts(39,18) TS7006",
+          "case.ts(39,27) TS2556",
+          "case.ts(40,12) TS7019",
+          "case.ts(40,24) TS2556",
+          "case.ts(41,12) TS7006",
+          "case.ts(41,15) TS7019",
+          "case.ts(41,27) TS2556",
+          "case.ts(42,12) TS7006",
+          "case.ts(42,15) TS7006",
+          "case.ts(42,18) TS7019",
+          "case.ts(42,30) TS2556",
+          "case.ts(43,12) TS7006",
+          "case.ts(43,15) TS7006",
+          "case.ts(43,18) TS7006",
+          "case.ts(43,21) TS7019",
+          "case.ts(43,33) TS2556",
+          "case.ts(48,4) TS2345",
+          "case.ts(49,4) TS2345",
+          "case.ts(54,15) TS7019",
+          "case.ts(54,24) TS2556",
+          "case.ts(55,15) TS7006",
+          "case.ts(55,18) TS7019",
+          "case.ts(55,30) TS2556",
+          "case.ts(56,15) TS7006",
+          "case.ts(56,18) TS7019",
+          "case.ts(56,33) TS2556",
+          "case.ts(60,11) TS7006",
+          "case.ts(60,14) TS7019",
+          "case.ts(60,7) TS2345",
+          "case.ts(60,8) TS7006",
+          "case.ts(7,12) TS7006",
+          "case.ts(7,15) TS7006",
+          "case.ts(7,18) TS7006",
+          "case.ts(8,12) TS7019",
+          "case.ts(8,21) TS2554",
+          "case.ts(81,15) TS7006",
+          "case.ts(81,18) TS7006",
+          "case.ts(9,12) TS7006",
+          "case.ts(9,15) TS7019",
+          "case.ts(9,24) TS2554",
+          "case.ts(95,47) TS7006",
+          "case.ts(95,52) TS7006",
+          "case.ts(95,7) TS2322",
+          "case.ts(99,7) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declFileGenericClassWithGenericExtendedClass.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,5) TS2564"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(12,5) TS2564"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/literal/templateLiteralTypes2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(27,11) TS2322",
+          "case.ts(33,11) TS2322",
+          "case.ts(36,11) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(27,11) TS2322",
+          "case.ts(33,11) TS2322",
+          "case.ts(36,11) TS2322",
+          "case.ts(74,9) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitDestructuringObjectLiteralPattern1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,23) TS2353",
+          "case.ts(6,16) TS2353",
+          "case.ts(8,27) TS2353",
+          "case.ts(9,20) TS2353"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(5,23) TS2353",
+          "case.ts(6,16) TS2353",
+          "case.ts(8,27) TS2353",
+          "case.ts(9,20) TS2353"
+        ]
+      }
+    },
+    {
+      "name": "conformance/expressions/typeGuards/typePredicateOnVariableDeclaration01.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,8) TS1228"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,13) TS1005",
+          "case.ts(4,16) TS1005"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/unknown/unknownControlFlow.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(22,9) TS2322",
+          "case.ts(287,5) TS2536",
+          "case.ts(294,11) TS2345",
+          "case.ts(295,5) TS2345",
+          "case.ts(297,5) TS2345",
+          "case.ts(327,9) TS2367",
+          "case.ts(345,9) TS2367"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(22,9) TS2322",
+          "case.ts(23,9) TS2322",
+          "case.ts(24,9) TS2322",
+          "case.ts(25,9) TS2322",
+          "case.ts(294,11) TS2345",
+          "case.ts(295,5) TS2345",
+          "case.ts(297,5) TS2345"
+        ]
+      }
+    },
+    {
+      "name": "compiler/namespacesDeclaration2.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,13) TS2694",
+          "case.ts(16,12) TS2694",
+          "case.ts(17,11) TS2694"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(15,13) TS2694",
+          "case.ts(16,12) TS2694",
+          "case.ts(17,11) TS2694"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/constructorDeclarations/classConstructorOverloadsAccessibility.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,2) TS2385",
+          "case.ts(5,2) TS2385",
+          "case.ts(6,2) TS2385"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(14,2) TS2385",
+          "case.ts(5,2) TS2385",
+          "case.ts(6,2) TS2385"
+        ]
+      }
+    },
+    {
+      "name": "conformance/classes/constructorDeclarations/classConstructorAccessibility.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,9) TS2673",
+          "case.ts(18,9) TS2674",
+          "case.ts(34,13) TS2673",
+          "case.ts(35,13) TS2674"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(17,9) TS2673",
+          "case.ts(18,9) TS2674",
+          "case.ts(34,13) TS2673",
+          "case.ts(35,13) TS2674"
+        ]
+      }
+    },
+    {
+      "name": "compiler/duplicatePropertyAndAccessor.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,3) TS2300",
+          "case.ts(8,12) TS2300"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(7,3) TS2300",
+          "case.ts(8,12) TS2300"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit3_ES6.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,5) TS1169"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(4,9) TS1005"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/mapped/recursiveMappedTypes.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,6) TS2456",
+          "case.ts(11,11) TS2313",
+          "case.ts(14,6) TS2456",
+          "case.ts(15,11) TS2313",
+          "case.ts(23,19) TS2589",
+          "case.ts(6,6) TS2456",
+          "case.ts(7,11) TS2313",
+          "case.ts(76,13) TS2615",
+          "case.ts(76,5) TS2502"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(24,3) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/members/typesWithPrivateConstructor.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,10) TS2673",
+          "case.ts(17,5) TS2322",
+          "case.ts(8,9) TS2673",
+          "case.ts(9,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(16,10) TS2673",
+          "case.ts(17,5) TS2322",
+          "case.ts(8,9) TS2673",
+          "case.ts(9,5) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/privateFieldsInClassExpressionDeclaration.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(11,14) TS4094",
+          "case.ts(11,14) TS4094",
+          "case.ts(4,14) TS4094",
+          "case.ts(4,14) TS4094"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(1,1) TS90004"
+        ]
+      }
+    },
+    {
+      "name": "conformance/ambient/ambientShorthand_declarationEmit.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,16) TS2664"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(3,16) TS2664"
+        ]
+      }
+    },
+    {
+      "name": "conformance/types/conditional/conditionalTypes1.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(107,5) TS2322",
+          "case.ts(108,5) TS2322",
+          "case.ts(110,5) TS2322",
+          "case.ts(112,5) TS2322",
+          "case.ts(118,5) TS2322",
+          "case.ts(119,5) TS2322",
+          "case.ts(120,5) TS2322",
+          "case.ts(121,5) TS2322",
+          "case.ts(138,10) TS2540",
+          "case.ts(139,5) TS2542",
+          "case.ts(140,22) TS2540",
+          "case.ts(141,10) TS2339",
+          "case.ts(16,5) TS2322",
+          "case.ts(163,5) TS2322",
+          "case.ts(164,5) TS2322",
+          "case.ts(21,5) TS2322",
+          "case.ts(267,9) TS2403",
+          "case.ts(28,5) TS2322",
+          "case.ts(292,43) TS2322",
+          "case.ts(33,5) TS2322"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(118,5) TS2322",
+          "case.ts(119,5) TS2322",
+          "case.ts(120,5) TS2322",
+          "case.ts(121,5) TS2322",
+          "case.ts(138,10) TS2540",
+          "case.ts(139,5) TS2542",
+          "case.ts(140,22) TS2540",
+          "case.ts(141,10) TS2339",
+          "case.ts(16,5) TS2322",
+          "case.ts(161,9) TS2322",
+          "case.ts(162,9) TS2322",
+          "case.ts(163,5) TS2322",
+          "case.ts(164,5) TS2322",
+          "case.ts(21,5) TS2322",
+          "case.ts(22,9) TS2322",
+          "case.ts(220,13) TS7053",
+          "case.ts(224,13) TS7053",
+          "case.ts(23,9) TS2322",
+          "case.ts(28,5) TS2322",
+          "case.ts(291,43) TS2322",
+          "case.ts(292,43) TS2322",
+          "case.ts(33,5) TS2322",
+          "case.ts(34,9) TS2322",
+          "case.ts(35,9) TS2322"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitNestedBindingPattern.ts",
+      "expected": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,17) TS1187",
+          "case.ts(15,17) TS1187",
+          "case.ts(20,17) TS1187",
+          "case.ts(25,17) TS1187",
+          "case.ts(30,17) TS1187",
+          "case.ts(36,9) TS1187",
+          "case.ts(37,9) TS1187",
+          "case.ts(43,17) TS1187",
+          "case.ts(48,17) TS1187",
+          "case.ts(5,17) TS1187"
+        ]
+      },
+      "actual": {
+        "status": 1,
+        "diagnostics": [
+          "case.ts(10,17) TS1187",
+          "case.ts(15,17) TS1187",
+          "case.ts(20,17) TS1187",
+          "case.ts(25,17) TS1187",
+          "case.ts(30,17) TS1187",
+          "case.ts(36,9) TS1187",
+          "case.ts(37,9) TS1187",
+          "case.ts(43,17) TS1187",
+          "case.ts(48,17) TS1187",
+          "case.ts(5,17) TS1187"
+        ]
+      }
+    }
+  ],
+  "grouped": {
+    "bothRejected": [
+      "conformance/types/tuple/variadicTuples2.ts",
+      "conformance/types/mapped/mappedTypes3.ts",
+      "compiler/inferFromGenericFunctionReturnTypes3.ts",
+      "conformance/types/spread/spreadObjectOrFalsy.ts",
+      "compiler/typeofUndefined.ts",
+      "conformance/controlFlow/controlFlowTypeofObject.ts",
+      "conformance/expressions/typeAssertions/constAssertions.ts",
+      "compiler/controlFlowAutoAccessor1.ts",
+      "compiler/declFileForTypeParameters.ts",
+      "compiler/templateLiteralsInTypes.ts",
+      "compiler/generics4NoError.ts",
+      "compiler/circularAccessorAnnotations.ts",
+      "conformance/types/conditional/conditionalTypes2.ts",
+      "conformance/controlFlow/dependentDestructuredVariablesNoCrash3.ts",
+      "compiler/letAsIdentifier.ts",
+      "compiler/declFileWithClassNameConflictingWithClassReferredByExtendsClause.ts",
+      "conformance/types/tuple/emptyTuples/emptyTuplesTypeAssertion01.ts",
+      "conformance/constEnums/constEnumPropertyAccess2.ts",
+      "compiler/contextuallyTypedParametersWithInitializers1.ts",
+      "conformance/types/thisType/declarationFiles.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesWithTemplateStrings02.ts",
+      "compiler/generics0.ts",
+      "compiler/declarationEmitExpressionInExtends.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloads05.ts",
+      "conformance/controlFlow/definiteAssignmentAssertionsWithObjectShortHand.ts",
+      "compiler/typeInterfaceDeclarationsInBlockStatements1.ts",
+      "conformance/types/nonPrimitive/nonPrimitiveInGeneric.ts",
+      "compiler/declFileTypeofClass.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability01.ts",
+      "conformance/types/typeRelationships/typeInference/intraExpressionInferences.ts",
+      "conformance/types/nonPrimitive/nonPrimitiveAsProperty.ts",
+      "conformance/types/rest/genericRestParameters3.ts",
+      "conformance/controlFlow/definiteAssignmentAssertions.ts",
+      "conformance/controlFlow/dependentDestructuredVariablesNoCrash1.ts",
+      "conformance/classes/mixinAbstractClasses.2.ts",
+      "conformance/types/nonPrimitive/nonPrimitiveInFunction.ts",
+      "compiler/declarationEmitInferredObjectLiteralWithThis.ts",
+      "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit4_ES6.ts",
+      "conformance/classes/constructorDeclarations/classConstructorAccessibility3.ts",
+      "conformance/controlFlow/controlFlowAliasing.ts",
+      "conformance/controlFlow/dependentDestructuredVariablesNoCrash2.ts",
+      "compiler/varianceAnnotationValidation.ts",
+      "compiler/noConstraintInReturnType1.ts",
+      "conformance/classes/propertyMemberDeclarations/abstractPropertyInitializer.ts",
+      "compiler/declarationEmitExpressionInExtends4.ts",
+      "compiler/declarationEmitLambdaWithMissingTypeParameterNoCrash.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloads03.ts",
+      "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit6_ES6.ts",
+      "compiler/noExcessiveStackDepthError.ts",
+      "conformance/expressions/typeAssertions/duplicatePropertiesInTypeAssertions02.ts",
+      "compiler/declarationEmitDestructuringObjectLiteralPattern.ts",
+      "conformance/types/keyof/circularIndexedAccessErrors.ts",
+      "conformance/classes/mixinAccessModifiers.ts",
+      "conformance/types/literal/templateLiteralTypes3.ts",
+      "conformance/expressions/objectLiterals/objectLiteralNormalization.ts",
+      "conformance/es6/destructuring/emptyVariableDeclarationBindingPatterns02_ES6.ts",
+      "compiler/initializerWithThisPropertyAccess.ts",
+      "conformance/declarationEmit/classDoesNotDependOnPrivateMember.ts",
+      "compiler/declarationEmitInterfaceWithNonEntityNameExpressionHeritage.ts",
+      "conformance/types/members/typesWithProtectedConstructor.ts",
+      "compiler/generics3.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesAndParenthesizedExpressions01.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability05.ts",
+      "compiler/declarationEmitSetAccessorNoParameter.ts",
+      "conformance/types/nonPrimitive/nonPrimitiveUnionIntersection.ts",
+      "conformance/classes/members/privateNames/privateNameDeclaration.ts",
+      "conformance/types/conditional/inferTypes1.ts",
+      "conformance/expressions/typeAssertions/duplicatePropertiesInTypeAssertions01.ts",
+      "conformance/types/typeParameters/typeParameterLists/varianceAnnotations.ts",
+      "conformance/types/tuple/variadicTuples1.ts",
+      "conformance/types/rest/genericRestParameters1.ts",
+      "compiler/flatArrayNoExcessiveStackDepth.ts",
+      "compiler/genericClasses3.ts",
+      "conformance/types/tuple/restTupleElements1.ts",
+      "conformance/classes/classStaticBlock/classStaticBlockUseBeforeDef5.ts",
+      "compiler/genericClasses2.ts",
+      "conformance/classes/constructorDeclarations/classConstructorAccessibility2.ts",
+      "conformance/types/typeAliases/intrinsicTypes.ts",
+      "compiler/declarationEmitExpressionInExtends2.ts",
+      "conformance/expressions/typeGuards/typePredicateOnVariableDeclaration02.ts",
+      "compiler/declarationEmitTypeAliasTypeParameterExtendingUnknownSymbol.ts",
+      "compiler/declarationEmitDestructuringWithOptionalBindingParameters.ts",
+      "compiler/symbolObserverMismatchingPolyfillsWorkTogether.ts",
+      "compiler/genericClasses0.ts",
+      "conformance/types/typeRelationships/typeInference/noInfer.ts",
+      "conformance/types/stringLiteral/typeArgumentsWithStringLiteralTypes01.ts",
+      "compiler/circularBaseTypes.ts",
+      "compiler/accessorDeclarationEmitVisibilityErrors.ts",
+      "conformance/es6/restParameters/readonlyRestParameters.ts",
+      "conformance/types/mapped/mappedTypeWithAny.ts",
+      "conformance/constEnums/constEnumPropertyAccess1.ts",
+      "compiler/genericConstraintDeclaration.ts",
+      "conformance/types/tuple/readonlyArraysAndTuples.ts",
+      "compiler/declarationEmitPrivateNameInTypeQuery.ts",
+      "conformance/types/typeRelationships/recursiveTypes/recursiveTypeReferences1.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit12.ts",
+      "compiler/declarationEmitInferredTypeAlias4.ts",
+      "compiler/declarationEmitForMixinsWithStaticAccessors1.ts",
+      "compiler/indexSignatureAndMappedType.ts",
+      "compiler/genericDefaults.ts",
+      "conformance/types/typeParameters/typeParameterLists/varianceAnnotationsWithCircularlyReferencesError.ts",
+      "conformance/types/mapped/mappedTypes6.ts",
+      "conformance/types/literal/templateLiteralTypes4.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit1.ts",
+      "compiler/genericDefaultsErrors.ts",
+      "compiler/genericClasses1.ts",
+      "compiler/genericArray0.ts",
+      "conformance/types/spread/spreadDuplicate.ts",
+      "compiler/recursiveConditionalTypes.ts",
+      "compiler/es6ExportEquals.ts",
+      "conformance/types/mapped/mappedTypeAsClauses.ts",
+      "conformance/types/members/indexSignatures1.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesWithVariousOperators02.ts",
+      "conformance/types/literal/templateLiteralTypes1.ts",
+      "compiler/omitTypeTestErrors01.ts",
+      "conformance/constEnums/constEnum2.ts",
+      "compiler/parenthesisDoesNotBlockAliasSymbolCreation.ts",
+      "conformance/types/conditional/inferTypesInvalidExtendsDeclaration.ts",
+      "compiler/declarationEmitDestructuringArrayPattern2.ts",
+      "conformance/types/typeParameters/typeArgumentLists/instantiationExpressionErrors.ts",
+      "conformance/types/typeParameters/typeArgumentLists/instantiationExpressions.ts",
+      "conformance/types/tuple/emptyTuples/emptyTuplesTypeAssertion02.ts",
+      "conformance/types/tuple/optionalTupleElements1.ts",
+      "conformance/classes/mixinAccessors3.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability02.ts",
+      "compiler/declFileWithExtendsClauseThatHasItsContainerNameConflict.ts",
+      "compiler/genericFunctions2.ts",
+      "conformance/types/rest/restTuplesFromContextualTypes.ts",
+      "compiler/declFileGenericClassWithGenericExtendedClass.ts",
+      "conformance/types/literal/templateLiteralTypes2.ts",
+      "compiler/declarationEmitDestructuringObjectLiteralPattern1.ts",
+      "conformance/expressions/typeGuards/typePredicateOnVariableDeclaration01.ts",
+      "conformance/types/unknown/unknownControlFlow.ts",
+      "compiler/namespacesDeclaration2.ts",
+      "conformance/classes/constructorDeclarations/classConstructorOverloadsAccessibility.ts",
+      "conformance/classes/constructorDeclarations/classConstructorAccessibility.ts",
+      "compiler/duplicatePropertyAndAccessor.ts",
+      "conformance/es6/computedProperties/computedPropertyNamesDeclarationEmit3_ES6.ts",
+      "conformance/types/mapped/recursiveMappedTypes.ts",
+      "conformance/types/members/typesWithPrivateConstructor.ts",
+      "compiler/privateFieldsInClassExpressionDeclaration.ts",
+      "conformance/ambient/ambientShorthand_declarationEmit.ts",
+      "conformance/types/conditional/conditionalTypes1.ts",
+      "compiler/declarationEmitNestedBindingPattern.ts"
+    ],
+    "markerOnly": [
+      "compiler/contextuallyTypedBooleanLiterals.ts",
+      "compiler/declarationEmitDestructuringArrayPattern4.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit11.ts",
+      "compiler/constEnumDeclarations.ts",
+      "compiler/genericClassImplementingGenericInterfaceFromAnotherModule.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesWithVariousOperators01.ts",
+      "compiler/declarationEmitEnumReadonlyProperty.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit5.ts",
+      "compiler/declarationEmitConstructorType.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit8.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit7.ts",
+      "conformance/types/typeParameters/recurringTypeParamForContainerOfBase01.ts",
+      "compiler/stringLiteralObjectLiteralDeclaration1.ts",
+      "compiler/inferredNonidentifierTypesGetQuotes.ts",
+      "compiler/declarationEmitPrivateReadonlyLiterals.ts",
+      "compiler/declFileForFunctionTypeAsTypeParameter.ts",
+      "conformance/enums/enumConstantMemberWithStringEmitDeclaration.ts",
+      "compiler/constructorTypeWithTypeParameters.ts",
+      "compiler/declFileTypeofModule.ts",
+      "compiler/letDeclarations2.ts",
+      "conformance/types/typeParameters/typeParameterLists/typeParametersAvailableInNestedScope3.ts",
+      "conformance/es6/destructuring/emptyAssignmentPatterns02_ES6.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit6.ts",
+      "compiler/nonNullableTypes1.ts",
+      "conformance/classes/mixinClassesAnnotated.ts",
+      "compiler/moduleOuterQualification.ts",
+      "compiler/selfReferentialFunctionType.ts",
+      "compiler/declarationEmitDestructuringArrayPattern5.ts",
+      "compiler/declarationEmitDestructuringArrayPattern3.ts",
+      "compiler/declarationEmitPropertyNumericStringKey.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesAsTypeParameterConstraint01.ts",
+      "compiler/declFileForVarList.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit2.ts",
+      "compiler/declarationEmitInferredTypeAlias8.ts",
+      "compiler/declFileClassWithIndexSignature.ts",
+      "compiler/tailRecursiveConditionalTypes.ts",
+      "compiler/generics2NoError.ts",
+      "compiler/declarationEmitTypeAliasWithTypeParameters3.ts",
+      "compiler/declFileEnums.ts",
+      "compiler/privacyCheckTypeOfInvisibleModuleError.ts",
+      "conformance/es6/destructuring/emptyObjectBindingPatternParameter01.ts",
+      "compiler/deeplyNestedConditionalTypes.ts",
+      "compiler/genericFunctions0.ts",
+      "conformance/classes/propertyMemberDeclarations/autoAccessor8.ts",
+      "compiler/strictFunctionTypes1.ts",
+      "compiler/silentNeverPropagation.ts",
+      "compiler/declarationEmitDestructuringPrivacyError.ts",
+      "compiler/declarationEmitTypeAliasWithTypeParameters4.ts",
+      "compiler/enumDecl1.ts",
+      "compiler/parameterDestructuringObjectLiteral.ts",
+      "compiler/declFileWithInternalModuleNameConflictsInExtendsClause3.ts",
+      "conformance/classes/constructorDeclarations/constructorParameters/declarationEmitReadonly.ts",
+      "compiler/spreadParameterTupleType.ts",
+      "conformance/es6/destructuring/emptyAssignmentPatterns01_ES6.ts",
+      "compiler/ambientConstLiterals.ts",
+      "compiler/declFileWithInternalModuleNameConflictsInExtendsClause2.ts",
+      "conformance/types/keyof/keyofIntersection.ts",
+      "compiler/genericFunctions1.ts",
+      "compiler/declarationEmitFunctionKeywordProp.ts",
+      "compiler/instantiatedTypeAliasDisplay.ts",
+      "conformance/types/thisType/thisTypeInBasePropertyAndDerivedContainerOfBase01.ts",
+      "compiler/declFileTypeofEnum.ts",
+      "compiler/functionExpandoPropertyDeclaration.ts",
+      "compiler/constructSignatureWithInferReturnType.ts",
+      "conformance/es6/destructuring/emptyArrayBindingPatternParameter04.ts",
+      "compiler/declarationEmitDestructuringObjectLiteralPattern2.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability04.ts",
+      "compiler/declFileModuleContinuation.ts",
+      "compiler/namespacesDeclaration1.ts",
+      "compiler/implicitAnyAnyReturningFunction.ts",
+      "compiler/declarationEmitTypeAliasWithTypeParameters6.ts",
+      "conformance/classes/mixinAbstractClassesReturnTypeInference.ts",
+      "compiler/declFileEnumUsedAsValue.ts",
+      "compiler/primitiveUnionDetection.ts",
+      "compiler/declarationEmitTupleRestSignatureLeadingVariadic.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesWithTemplateStrings01.ts",
+      "conformance/classes/classDeclarations/modifierOnClassDeclarationMemberInFunction.ts",
+      "compiler/declarationEmitFBoundedTypeParams.ts",
+      "compiler/declarationFunctionTypeNonlocalShouldNotBeAnError.ts",
+      "compiler/classExpressionInClassStaticDeclarations.ts",
+      "compiler/functionExpressionReturningItself.ts",
+      "compiler/methodSignatureDeclarationEmit1.ts",
+      "conformance/constEnums/constEnum1.ts",
+      "conformance/es6/yieldExpressions/generatorInAmbientContext5.ts",
+      "conformance/es6/destructuring/emptyArrayBindingPatternParameter01.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit14.ts",
+      "compiler/genericArray1.ts",
+      "compiler/declFileTypeofInAnonymousType.ts",
+      "compiler/declarationEmitExpressionInExtends5.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit4.ts",
+      "conformance/jsdoc/seeTag1.ts",
+      "compiler/declarationEmitArrayTypesFromGenericArrayUsage.ts",
+      "compiler/declFileModuleAssignmentInObjectLiteralProperty.ts",
+      "compiler/declarationEmitDestructuring1.ts",
+      "compiler/declarationEmitIndexTypeArray.ts",
+      "compiler/letDeclarations.ts",
+      "conformance/classes/mixinAccessors5.ts",
+      "compiler/generics1NoError.ts",
+      "compiler/declarationEmitKeywordDestructuring.ts",
+      "conformance/jsdoc/seeTag2.ts",
+      "compiler/circularInstantiationExpression.ts",
+      "compiler/privacyCheckTypeOfInvisibleModuleNoError.ts",
+      "compiler/declFileModuleWithPropertyOfTypeModule.ts",
+      "compiler/spreadExpressionContextualType.ts",
+      "conformance/classes/classStaticBlock/classStaticBlockUseBeforeDef4.ts",
+      "conformance/types/typeRelationships/typeInference/genericFunctionParameters.ts",
+      "compiler/escapedReservedCompilerNamedIdentifier.ts",
+      "compiler/computedEnumTypeWidening.ts",
+      "conformance/classes/mixinAccessors4.ts",
+      "compiler/interfaceWithOptionalProperty.ts",
+      "compiler/functionReturningItself.ts",
+      "conformance/types/stringLiteral/stringLiteralTypesOverloadAssignability03.ts",
+      "compiler/declarationEmitNestedGenerics.ts",
+      "conformance/es6/destructuring/emptyAssignmentPatterns03_ES6.ts",
+      "compiler/declarationEmitDestructuringArrayPattern1.ts",
+      "conformance/salsa/typeFromPropertyAssignment38.ts",
+      "compiler/declarationEmitDestructuring4.ts",
+      "conformance/classes/classExpressions/modifierOnClassExpressionMemberInFunction.ts",
+      "compiler/genericClassesInModule.ts",
+      "compiler/objectLiteralDeclarationGeneration1.ts",
+      "conformance/es6/destructuring/emptyAssignmentPatterns04_ES6.ts",
+      "compiler/recursiveClassBaseType.ts",
+      "compiler/declFileGenericType2.ts",
+      "conformance/es6/yieldExpressions/generatorInAmbientContext6.ts",
+      "conformance/classes/mixinAccessors2.ts",
+      "conformance/classes/mixinAbstractClasses.ts",
+      "compiler/declareDottedModuleName.ts",
+      "compiler/declFileWithInternalModuleNameConflictsInExtendsClause1.ts",
+      "conformance/enums/enumConstantMemberWithTemplateLiteralsEmitDeclaration.ts",
+      "compiler/conditionalTypesASI.ts",
+      "conformance/es6/destructuring/emptyObjectBindingPatternParameter04.ts",
+      "compiler/computedPropertyNameAndTypeParameterConflict.ts",
+      "compiler/taggedPrimitiveNarrowing.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit10.ts",
+      "conformance/es6/Symbols/symbolDeclarationEmit9.ts"
+    ],
+    "identical": [
+      "compiler/es6ExportDefaultExpression.ts",
+      "compiler/declarationEmitDefaultExport3.ts",
+      "compiler/es6ExportDefaultClassDeclaration.ts",
+      "compiler/es6ExportDefaultFunctionDeclaration.ts",
+      "compiler/declarationEmitDefaultExport5.ts",
+      "compiler/es6ExportDefaultFunctionDeclaration2.ts",
+      "compiler/es6ExportDefaultClassDeclaration2.ts",
+      "compiler/es6ExportDefaultIdentifier.ts",
+      "compiler/parameterPropertyInConstructor4.ts",
+      "compiler/declarationEmitDefaultExport4.ts",
+      "compiler/declarationEmitMultipleComputedNamesSameDomain.ts"
+    ],
+    "normalized": [
+      "compiler/declarationEmitDefaultExport6.ts",
+      "compiler/declarationEmitConstObjectLiteralGenericMethod1.ts",
+      "compiler/mutuallyRecursiveInterfaceDeclaration.ts",
+      "compiler/declarationEmitDefaultExport2.ts",
+      "compiler/objectLiteralComputedNameNoDeclarationError.ts",
+      "compiler/declarationEmitDefaultExport1.ts",
+      "compiler/expandoFunctionNullishProperty.ts",
+      "compiler/declarationEmitDefaultExport8.ts",
+      "compiler/emptyJSDocComment.ts",
+      "compiler/declarationEmitDefaultExport7.ts",
+      "compiler/declarationEmitReadonlyAsConst.ts",
+      "compiler/classNonUniqueSymbolMethodHasSymbolIndexer.ts",
+      "compiler/classAccessorInitializationInferenceWithElementAccess1.ts",
+      "compiler/parametersAliasOverTypeofPreservedAsIsInDeclarations.ts",
+      "compiler/unionTypeWithLeadingOperator.ts"
+    ]
+  },
+  "values": [
+    {
+      "name": "compiler/es6ExportDefaultExpression.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport3.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport6.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/unicodeSurrogatesInStringLiterals.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitVariableBindingPatternsRetained.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportDefaultClassDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitConstObjectLiteralGenericMethod1.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportDefaultFunctionDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitTypeParamMergedWithPrivate.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": [
+        "case.d.ts right-to-left TS2322",
+        "case.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/mutuallyRecursiveInterfaceDeclaration.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport2.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport5.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/objectLiteralComputedNameNoDeclarationError.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/comparisonSameNamedAliases.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportDefaultFunctionDeclaration2.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitObjectLiteralMethodGenericNoSuffix.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport1.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/comparisonReverseMappedTypes.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/expandoFunctionNullishProperty.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/comparisonBigIntLiterals.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport8.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/emitMethodCalledNew.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitGenericTypeParamerSerialization3.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/emptyJSDocComment.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportDefaultClassDeclaration2.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport7.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/comparisonAnonymousMappedTypes.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitExpandoFunction.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportDefaultIdentifier.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/parameterPropertyInConstructor4.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExport4.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/enumMemberNameNonIdentifier.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": [
+        "case.d.ts right-to-left TS2322",
+        "case.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitReadonlyAsConst.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/classNonUniqueSymbolMethodHasSymbolIndexer.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/classAccessorInitializationInferenceWithElementAccess1.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/parametersAliasOverTypeofPreservedAsIsInDeclarations.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/unionTypeWithLeadingOperator.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitMultipleComputedNamesSameDomain.ts",
+      "outcome": "compatible",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": []
+    }
+  ]
+}

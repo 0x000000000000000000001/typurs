@@ -23,10 +23,10 @@ property p
             Just (Binary _ _ "=" _ _) -> false
             _ -> param.optional
       in Just
-        { start: p.start, at: param.at, name: param.name, numeric: false, isStatic: false
+        { decorators: [], start: p.start, at: param.at, name: param.name, numeric: false, isStatic: false
         , parameter: p.start, access: p.access, readonly: p.readonly, override: p.override
-        , optional, definite: false, declared: false, method: false, abstract: false
-        , accessor: "", indexKey: TInfer, computed: TInfer, ty: param.ty, value: Missing param.at
+        , optional, literalName: false, definite: false, declared: false, method: false, constructor: false, abstract: false
+        , accessor: "", indexKey: TInfer, computed: TInfer, keyExpr: Nothing, ty: param.ty, value: Missing param.at
         }
 
 -- Class edits are discovered after parsing their enclosing body. Merge

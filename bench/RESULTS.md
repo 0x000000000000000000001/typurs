@@ -1,17 +1,24 @@
 # typurs 0.1.0-dev compared with TypeScript 7
 
-Measured on 17 December 2026 on an Apple M4 Pro, Darwin arm64, with 14 logical
+The README charts cover build `6954a9af`. The [next build](PROGRESS.md)
+improves generic inference and repeats the npm, module and Credo comparisons.
+
+Measured on 18 December 2026 on an Apple M4 Pro, Darwin arm64, with 14 logical
 CPUs available. The [TypeScript revision](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618)
 reports 7.1.0-dev. Each linked JSON report includes both executable hashes.
 The [initial measurements](INITIAL.md) and [previous build](GENERICS.md)
 use the same reference compiler.
 
-The timed executable is native. The [pinned purust host](../BUILDING.md#try-it-locally)
-compiled the PureScript sources to Rust. The compiler runs without Node.
+This native build uses the [purust bootstrap](../BUILDING.md#try-it-locally)
+at [`52a5b9f`](https://github.com/0x000000000000000000001/purust/tree/52a5b9f851d504f42fb9f1ffb59d8b6d12a3c98d),
+which predates v1.0.0. PureScript implements the scanner, parser, type
+checker and emitters. Rust provides storage, I/O, worker threads and
+memoization. The [Node host](../BUILDING.md#run-the-same-purescript-on-node)
+runs the same core for cross-checks. All timings below use native binaries.
 
 ## Compatibility
 
-Build `2d642dd8` passes `make test compare demo`, including 189 checker
+Build `6954a9af` passes `make test compare demo`, including 189 checker
 cases, 337 targeted diagnostic comparisons and seven runtime comparisons.
 The suite checks package lookup, declarations, project mode, source maps
 and execution of the invoice and [parcel tracking](../examples/events/main.mts)
@@ -25,6 +32,19 @@ type roots, ambient modules, global augmentations and method variance.
 declarations and execution of chained iterator helpers. [Callback
 tests](../test/contextual-results.mjs) cover async returns and defaults
 in destructured parameters.
+
+The [assertion matrix](../test/assertion-matrix.mjs) compares all ordered
+pairs of 51 types in strict mode. Both compilers accepted the same 782
+assertions and reported matching codes and positions for the other 1,819.
+These generated cases are separate from the upstream corpus. [BigInt
+tests](../test/bigint.mjs) cover operator diagnostics and declarations.
+[Literal assignments](../test/bigint-radix.mjs) check adjacent integers
+beyond the precision of JavaScript numbers. A [declaration consumer](../test/mapped-indexed-declarations.mjs)
+checks both directions of assignment and exercises an intersection of
+two mapped types with valid and invalid inputs.
+Runtime probes check [computed and merged enums](../test/enum-merging.mjs)
+and [`new.target` in nested arrows](../test/new-target.mjs).
+
 Additional tests check [overloaded methods](../test/overloads.mjs),
 [computed keys](../test/differential/object-expression-keys.ts), [getter and setter types](../test/differential/accessor-read-write.ts),
 [private imports](../test/import-visibility.mjs), [namespace aliases](../test/qualified-imports.mjs),
@@ -64,23 +84,85 @@ and [object construction](../test/differential/object-construction.ts).
 The [upstream probe](results/current/corpus.json) runs all 4,923 eligible
 standalone files from the pinned compiler and conformance directories in
 a single strict ESNext configuration. Exit status, diagnostic codes and
-UTF-16 positions match on **4,051 inputs (82.3%)**, up from 3,409 (69.2%).
-This excludes diagnostic wording, projects with dependencies and many
-test-specific options. It measures agreement on this selected corpus.
+UTF-16 positions match on **4,537 inputs (92.2%)**, up from 3,409 (69.2%).
+The compilers agree on which files to accept and reject. All remaining
+differences in this sample concern diagnostics on rejected inputs.
+This comparison excludes diagnostic wording, projects with dependencies
+and many test-specific options.
 
 | Outcome | [Initial](results/corpus.json) | [Previous](results/generics/corpus.json) | Current |
 | --- | ---: | ---: | ---: |
-| Both accepted | 522 | 1,493 | 1,695 |
-| Both rejected with the same codes and positions | 429 | 1,916 | 2,356 |
+| Both accepted | 522 | 1,493 | 1,851 |
+| Both rejected with the same codes and positions | 429 | 1,916 | 2,686 |
 | Typurs accepted an input that TypeScript rejected | 119 | 0 | 0 |
-| Typurs rejected an input that TypeScript accepted | 1,329 | 358 | 156 |
-| Both rejected with different diagnostics | 2,524 | 1,156 | 716 |
+| Typurs rejected an input that TypeScript accepted | 1,329 | 358 | 0 |
+| Both rejected with different diagnostics | 2,524 | 1,156 | 386 |
 | Failed runs or timeouts | 0 | 0 | 0 |
 
-The [file-by-file comparison](results/progress.json) records **642 new agreements**.
+The [file-by-file comparison](results/progress.json) records **1,128 new agreements**.
 All previous matches still agree. Both builds used the same reference
 compiler, input files and module detection settings. Typurs rejected every single file
 that TypeScript rejected in this sample. It can still miss individual errors.
+
+The [latest comparison](results/recent-progress.json) uses the
+[immediately preceding build](results/prior-corpus.json) `729c32b4`.
+The new build removes 7 extra diagnostics and preserves every
+previous match.
+
+The three newly accepted inputs exercise
+[member decorators](../test/member-decorator-context.mjs),
+[recursive mapped tuples](../test/mapped-recursive-context.mjs) and
+[contextual generic signatures](../test/contextual-action-signatures.mjs).
+[Intersection tests](../test/intersection-inference.mjs) also check
+overlapping properties and impossible combinations.
+
+The [namespace tests](../test/namespace-demand.mjs) compare declaration
+imports with and without library checking. Other cases cover
+[generic inference](../test/inference-evidence.mjs),
+[structural comparisons](../test/structural-signatures.mjs)
+and [ambient declarations](../test/ambient-bindings.mjs).
+Regression tests cover [recursive template paths](../test/recursive-template-paths.mjs),
+[generic signatures](../test/contextual-signature-bounds.mjs) and
+[conditional targets](../test/conditional-structures.mjs). Earlier tests
+cover [intersection fields](../test/intersection-fields.mjs),
+[conditional constraints](../test/distributive-constraints.mjs),
+[callback factories](../test/contextual-maps.mjs) and
+[assignment diagnostics](../test/diagnostic-recovery.mjs).
+Other tests cover [type identity](../test/type-identity.mjs),
+[conditional constraints](../test/conditional-constraints.mjs),
+[reverse mapped types](../test/reverse-context.mjs) and
+[object returns and spreads](../test/flow-patterns.mjs).
+Earlier tests cover [argument inference](../test/argument-inference.mjs),
+[conditional constraints](../test/conditional-bounds.mjs) and
+[DOM callbacks and loops](../test/web-context.mjs).
+
+| Changes since the preceding build | Files |
+| --- | ---: |
+| Valid programs now accepted | 3 |
+| Invalid programs with newly matching diagnostics | 0 |
+| Total new matches | 3 |
+| Matches lost | 0 |
+
+Tests cover [generic calls](../test/contextual-factories.mjs),
+[comparisons](../test/comparison-overlap.mjs) and
+[protected access](../test/protected-receivers.mjs).
+The [computed key tests](../test/computed-key-expressions.mjs) check
+evaluation order in emitted JavaScript. The [parser tests](../test/object-recovery.mjs)
+check error locations after malformed object keys.
+
+Targeted tests cover [syntax errors](../test/parser-diagnostics.mjs),
+[misspelled names and static members](../test/name-resolution.mjs)
+and [mapped tuple and dictionary assignments](../test/constraint-inference.mjs).
+
+The [indexed access tests](../test/indexed-constraints.mjs) cover generic
+keys, intersection constraints and inference from tuples. [Contextual
+receiver tests](../test/this-type.mjs) check `ThisType<T>` in object methods.
+[Intersection tests](../test/intersection-flow.mjs) cover optional
+properties and contradictory discriminants. [Import tests](../test/import-order.mjs)
+combine type-only and value imports, re-exports and invalid clauses.
+[Alias tests](../test/union-any-receiver.mjs) cover unions containing
+`any`. [Reverse mapping](../test/reverse-mapped.mjs) and [key constraint
+tests](../test/mapped-constraints.mjs) check inference through aliases.
 
 ### Individual diagnostics
 
@@ -91,15 +173,49 @@ TypeScript. Extra diagnostics are reported only by typurs.
 
 | Corpus | Diagnostic | Earlier | Resolved | Introduced | Current |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Standalone files | Missing | 3,779 | 2,215 | 2 | 1,566 |
-| Standalone files | Extra | 4,349 | 2,211 | 104 | 2,242 |
-| Multi-file projects | Missing | 493 | 461 | 0 | 32 |
-| Multi-file projects | Extra | 624 | 593 | 0 | 31 |
+| Standalone files | Missing | 3,779 | 3,074 | 1 | 706 |
+| Standalone files | Extra | 4,349 | 3,506 | 48 | 891 |
+| Multi-file projects | Missing | 493 | 493 | 0 | 0 |
+| Multi-file projects | Extra | 624 | 624 | 0 | 0 |
 
 The earlier builds are the comparison points in the respective tables.
-Each report lists newly missed diagnostics under `diagnostics.newlyMissing`.
-Moving an error to a different position changes the counts even when
-its code stays the same.
+Each report lists newly missed diagnostics under
+`diagnostics.newlyMissing`. A moved diagnostic counts once as missing
+and once as extra.
+
+The next table counts each standalone file once. It covers only inputs
+that both compilers rejected with different diagnostics. A location
+difference preserves every code and its number of occurrences.
+
+| Difference on rejected inputs | Files |
+| --- | ---: |
+| Only missing diagnostics | 87 |
+| Only extra diagnostics | 113 |
+| Same codes at different locations | 24 |
+| Other differences | 162 |
+
+### The same compiler on two hosts
+
+On the [portable host](../BUILDING.md#run-the-same-purescript-on-node),
+the same PureScript runs serially under Node, without native worker
+threads or memoization. The [cross-check](../tools/compare-hosts.mjs)
+matched exit status and both output streams byte for byte with the native
+build on 337 local fixtures, 4,923 upstream files and 742 upstream
+projects in check-only mode.
+
+With `--emit`, the cross-check also compares output paths and bytes
+for the same inputs. Each host starts with an empty output directory.
+Both hosts wrote identical files for all 2,180 accepted programs and
+left no output for rejected programs.
+
+| Output | Identical files |
+| --- | ---: |
+| JavaScript | 2,526 |
+| Source maps | 2,526 |
+| Type declarations | 2,526 |
+
+Agreement between hosts measures portability. The following comparison
+with TypeScript 7 checks diagnostic codes and locations, excluding wording.
 
 ### Multi-file projects
 
@@ -109,18 +225,25 @@ detection so that scripts can share global declarations.
 
 The [previous multi-file run](results/projects-initial.json) used `235d6363`.
 The [current run](results/projects-current.json) agrees with TypeScript 7
-on **733 of 742 projects (98.8%)**, up from 473.
-The [comparison](results/project-progress.json) shows that typurs now rejects
-every project TypeScript rejected in this sample. Individual errors can
-still be missing or misplaced.
+on **742 of 742 projects (100.0%)**, up from 473.
+The [comparison](results/project-progress.json) counts a match when exit
+status, diagnostic codes, files and UTF-16 positions agree. It excludes
+message wording. This result applies only to the selected projects and
+configuration. It does not cover every TypeScript feature.
+
+The [class decorator tests](../test/decorators.mjs) and
+[recursive callback tests](../test/contextual-recursion.mjs) cover the
+last three projects to reach agreement in build `09ce77fa`.
+[Initialization tests](../test/computed-initialization.mjs) check
+assignments through computed keys and symbol aliases.
 
 | Multi-file outcome | Before | Current |
 | --- | ---: | ---: |
 | Both accepted | 203 | 267 |
-| Both rejected with matching diagnostics | 270 | 466 |
+| Both rejected with matching diagnostics | 270 | 475 |
 | Only typurs accepted | 11 | 0 |
 | Only TypeScript accepted | 64 | 0 |
-| Both rejected with different diagnostics | 194 | 9 |
+| Both rejected with different diagnostics | 194 | 0 |
 
 The [script tests](../test/script-projects.mjs) cover declarations shared
 across files, global assignments and emission of referenced files.
@@ -151,20 +274,26 @@ a dynamic import at the start of a script.
 
 ### JavaScript on accepted inputs
 
-Both tools compiled all 1,695 shared positive cases again with checking
-enabled. Node v24.8.0 parsed the output as ES modules without executing
-them. TypeScript reprinted differing sources without comments before a
+Both tools compiled all 1,851 shared positive cases again with checking
+enabled and the same explicit ESNext target. Node v24.8.0 could parse
+all but four reference outputs as ES modules. Three use
+[auto-accessors](../test/auto-accessors.mjs) and one uses
+[decorators](../test/member-decorator-emit.mjs) as well.
+TypeScript reprinted differing sources without comments before a
 second text comparison. See the [method](README.md#comparing-emitted-javascript-on-the-corpus)
 and [individual differences](results/current/corpus.json).
 
 | Result | Files | Meaning |
 | --- | ---: | --- |
-| `identical` | 148 | Same text before reprinting |
-| `normalized` | 1,547 | Same text after reprinting |
+| `identical` | 159 | Same text before reprinting |
+| `normalized` | 1,688 | Same text after reprinting |
 | `different` | 0 | Different after reprinting |
-| `unparsedReference` | 0 | Node could not parse the TypeScript output |
+| `unparsedReference` | 4 | Node could not parse the TypeScript output |
 | `invalidJs` | 0 | Only the typurs output failed to parse in Node |
 | `failedEmit` | 0 | Emission or comparison failed |
+
+All four outputs matched after reprinting. They remain
+separate in the table because Node could not parse that syntax.
 
 The two [previous differences](results/progress.json) involved a comment
 on an ambient declaration and the grouping of a function expression.
@@ -214,23 +343,111 @@ the generated files.
 
 | Declaration outcome | Files |
 | --- | ---: |
-| Both rejected the source | 352 |
-| Only TypeScript rejected the source | 0 |
-| Only typurs rejected the source | 35 |
+| Both rejected declaration emission | 352 |
+| Only TypeScript rejected declaration emission | 0 |
+| Only typurs rejected declaration emission | 1 |
 | Reference declarations failed to import | 0 |
 | Only typurs declarations failed to import | 0 |
-| Both emitted only an empty module marker | 88 |
-| Same original text | 13 |
-| Same text after reprinting | 45 |
-| Extra empty export after reprinting | 10 |
-| Other differences after reprinting | 35 |
+| Both emitted only an empty module marker | 103 |
+| Same original text | 27 |
+| Same text after reprinting | 80 |
+| Extra empty export after reprinting | 0 |
+| Other differences after reprinting | 15 |
 | Probe failures | 0 |
 
-TypeScript could import both sets of declarations for **191 of 191 files**.
-Of these, 88 pairs contained only an empty module marker. Among the
-remaining 103 pairs, 58 had matching text before or after reprinting.
+The one input on which only typurs refused to emit declarations passes
+`--noEmit` on both compilers. Typurs reports TS90004 for a type parameter
+of a generic function assigned to a class field. TypeScript emits the
+parameter on the function signature.
+
+TypeScript could import both sets of declarations for **225 of 225 files**.
+Of these, 103 pairs contained only an empty module marker. Among the
+remaining 122 pairs, 107 had matching text before or after reprinting.
 The [import check](README.md#checking-declaration-files) can miss
 differences in the types of individual exports.
+
+The [export tests](../test/declaration-exports.mjs) check declaration order,
+module markers and literal initializers. The [import tests](../test/literal-imports.mjs)
+check that a mutable copy of an inferred constant can take a new value
+across a re-export. Both compilers reject the assignment when an explicit
+literal type or a const assertion fixes the value. They read the original
+source and the declarations emitted by each compiler.
+
+A [separate client](../test/recursive-declaration-client.mjs) imports only
+types from `recursiveConditionalCrash3.ts`. Both compilers now accept
+the valid path and agree on the errors for invalid paths and property
+types against either declaration file.
+
+The [standalone value check](README.md#checking-declaration-files)
+uses TypeScript to assign the two module types to each other. It excludes
+pairs of empty module markers. A failed comparison of two copies of the
+same compiler's declarations makes the result inconclusive.
+
+| Standalone value check | Files |
+| --- | ---: |
+| Assignable in both directions | 81 |
+| Incompatible exported values | 0 |
+| Inconclusive control | 8 |
+| No value exports to compare | 33 |
+
+The check caught [constructor fields](../test/constructor-signatures.mjs)
+that still included `undefined` after initialization and [bare returns](../test/return-declarations.mjs)
+inferred as `undefined` instead of `void`. Mutual assignability can still
+hide inference differences. A separate [consumer test](../test/inferred-options.mjs)
+checks literal types through generic aliases.
+
+### Files that explicitly request declarations
+
+The [additional probe](results/explicit-declarations.json) covers 355 separate
+upstream files marked `@declaration: true`. It includes files without an
+export and applies the same strict ESNext settings. Two rejections count
+together even when the diagnostics differ.
+
+| Explicit declaration outcome | Files |
+| --- | ---: |
+| Both rejected declaration emission | 144 |
+| Only TypeScript rejected declaration emission | 0 |
+| Only typurs rejected declaration emission | 38 |
+| Reference declarations failed to import | 0 |
+| Only typurs declarations failed to import | 0 |
+| Both emitted only an empty module marker | 135 |
+| Same original text | 11 |
+| Same text after reprinting | 15 |
+| Extra empty export after reprinting | 0 |
+| Other differences after reprinting | 12 |
+| Probe failures | 0 |
+
+The value check skips empty module markers. It covers the remaining
+declarations that TypeScript can import from both compilers.
+
+| Explicit value check | Files |
+| --- | ---: |
+| Assignable in both directions | 34 |
+| Incompatible exported values | 0 |
+| Inconclusive control | 2 |
+| No value exports to compare | 2 |
+
+The [recursive generic tests](../test/recursive-generics.mjs) cover
+expanding types and finite nesting. Other tests cover [initialization
+order and accessors](../test/class-initialization-overrides.mjs),
+[public uses of `this`](../test/declaration-this.mjs) and
+[literal and record types](../test/literal-record-declarations.mjs).
+
+One recursive input, `conditionalTypes2.ts`, illustrates the limit of
+counting shared rejections. Both compilers finish and reject the file.
+TypeScript reports 7 diagnostics and typurs reports 17.
+
+### Diagnostics during declaration emit
+
+This table splits the shared rejections above by exit status, diagnostic
+code and source location. It excludes one-sided failures and ignores
+message wording. Declaration emit can report additional errors when
+an inferred type cannot be named in a public API.
+
+| Rejected by both | Same diagnostics and status | Different |
+| --- | ---: | ---: |
+| Standalone | 287 | 65 |
+| Explicit request | 83 | 61 |
 
 ### Declarations from multi-file projects
 
@@ -247,11 +464,35 @@ that both compilers accepted before declaration emission.
 | Different output paths | 0 |
 | Reference declarations failed rechecking | 8 |
 | Only typurs declarations failed rechecking | 0 |
-| Both emitted only empty module markers | 12 |
-| Same original text | 53 |
-| Same text after reprinting | 51 |
-| Extra empty export after reprinting | 34 |
-| Other differences after reprinting | 105 |
+| Both emitted only empty module markers | 13 |
+| Same original text | 86 |
+| Same text after reprinting | 127 |
+| Extra empty export after reprinting | 0 |
+| Other differences after reprinting | 29 |
+
+The [declaration printer](../src/Typurs/Declarations.purs) uses the precedence
+of the surrounding type operator to decide where parentheses are needed.
+For example, `(() => string)[]` is an array of callbacks and `() => string[]`
+returns an array. The [regression test](../test/declaration-precedence.mjs)
+checks both the printed text and the exported types.
+
+The [previous build](results/prior-project-declarations.json) and the
+[current build](results/project-declarations.json) produced declarations
+that passed rechecking for the same projects. The table separates changes
+in spelling from an extra empty export. The [value comparisons](#assignability-of-exported-values)
+test whether callers can use the exports interchangeably.
+
+| Build | Empty modules | Same after reprinting | Extra empty export | Other differences |
+| --- | ---: | ---: | ---: | ---: |
+| `729c32b4` | 13 | 213 | 0 | 29 |
+| `6954a9af` | 13 | 213 | 0 | 29 |
+
+Comparing the same projects by name counts every difference after
+reprinting, including an extra empty export.
+
+| Newly matching | No longer matching | Different in both builds |
+| ---: | ---: | ---: |
+| 0 | 0 | 29 |
 
 TypeScript 7 checks each tree with the input declarations and without the
 implementation files.
@@ -325,20 +566,58 @@ projects have no timings. The [build guide](../BUILDING.md) lists more limits.
 
 ## Repeated measurements
 
-With minimal libraries, typurs finished sooner in both series
-on selected synthetic inputs and the small npm package
-[`@stablelib/int`](#npm-package-sources). The [summary chart](../README.md#performance-wip)
-ranks repeated gains by the smaller saving of the two series.
+With minimal libraries, typurs finished sooner in both series on
+[`@stablelib/int`](#npm-package-sources) and on the synthetic test
+that checks and emits JavaScript for 500 independent modules.
+The [test harness](check.mjs) verifies 10,000 exported results at runtime.
+The conditional filter and mapped property checks were close to parity.
+The [summary chart](../README.md#performance-wip) shows the original
+series A and B alongside eight follow-ups, including the reversals.
 
 TypeScript 7 was faster on the other two npm packages and on both
 Credo workloads with dependencies.
+
 Startup time matters especially for small inputs. Small differences
 can reflect noise even when they repeat.
 
-Each median covers ten fresh processes per compiler, or five for
+In the main suite, each median covers ten fresh processes per compiler, or five for
 the full Credo project. Both tools have one warm-up run. The order alternates.
 The operating system caches files between runs. The workstation was shared
 with other development tasks. All measurements include process startup.
+The [import](#import-lists), [namespace](#namespace-imports-in-declarations),
+[intersection](#discriminants-in-intersections), [object](#checking-wide-object-literals) and
+[inheritance](#inherited-and-merged-fields) experiments use six measured
+processes per compiler and rotate in the preceding typurs build.
+
+### Variation across runs
+
+With minimal libraries, typurs finished sooner on `@stablelib/int` in
+all ten recorded series. TypeScript 7 finished sooner on the other two
+npm packages in every series. On the 500 synthetic modules, typurs
+finished sooner in seven series and TypeScript 7 in three.
+In a separate [live demo](results/repeats/live.txt)
+with other builds running, typurs took 100.69 ms and TypeScript 7 took 88.82 ms.
+Only the demo medians were saved. The cause of the reversal is unknown.
+
+The table gives median milliseconds for ten fresh processes per compiler
+with minimal libraries. The follow-ups used the same binaries on the shared
+workstation. We ran the two benchmarks sequentially and paused our other builds.
+The first four used the system's default temporary directory. The last
+four used a directory under `/tmp`. These batches ran at different times,
+so the measurements cannot isolate the effect of the directory.
+The links include every sample, the other two npm packages and the
+default-library module runs.
+
+| Follow-up | `@stablelib/int` · typurs | TS7 | 500 modules · typurs | TS7 |
+|---|---:|---:|---:|---:|
+| 1 | [5.46](results/repeats/npm-sources-1.json) | 6.65 | [82.74](results/repeats/emit-500-1.json) | 88.35 |
+| 2 | [5.85](results/repeats/npm-sources-2.json) | 7.70 | [79.46](results/repeats/emit-500-2.json) | 96.00 |
+| 3 | [5.49](results/repeats/npm-sources-3.json) | 6.71 | [78.03](results/repeats/emit-500-3.json) | 89.66 |
+| 4 | [5.20](results/repeats/npm-sources-4.json) | 6.43 | [84.96](results/repeats/emit-500-4.json) | 89.15 |
+| 5 | [4.99](results/repeats/npm-sources-5.json) | 6.24 | [73.78](results/repeats/emit-500-5.json) | 67.61 |
+| 6 | [5.19](results/repeats/npm-sources-6.json) | 6.41 | [73.96](results/repeats/emit-500-6.json) | 67.21 |
+| 7 | [5.20](results/repeats/npm-sources-7.json) | 6.46 | [71.55](results/repeats/emit-500-7.json) | 78.18 |
+| 8 | [5.09](results/repeats/npm-sources-8.json) | 6.23 | [74.11](results/repeats/emit-500-8.json) | 68.16 |
 
 ### Credo Web with dependencies
 
@@ -350,8 +629,8 @@ its own four verified files byte for byte.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [Credo Web, check and emit JS and declarations](results/credo-web.json) | 240.90 | 28.71 | +738.9% |
-| [Credo Web, repeat](results/credo-web-repeat.json) | 246.08 | 28.86 | +752.8% |
+| [Credo Web, check and emit JS and declarations](results/credo-web.json) | 207.89 | 28.15 | +638.4% |
+| [Credo Web, repeat](results/credo-web-repeat.json) | 207.33 | 28.05 | +639.1% |
 
 A [separate memory probe](results/credo-memory.json) compared the same
 inputs and verified the four output files after every run. Each entry
@@ -360,8 +639,8 @@ is the median of six peak resident set sizes reported by macOS.
 | Credo Web | Peak RSS (MiB) |
 | --- | ---: |
 | Previous typurs | 83.8 |
-| Current typurs | 104.0 |
-| TypeScript 7 | 79.2 |
+| Current typurs | 101.2 |
+| TypeScript 7 | 79.3 |
 
 ### Full Credo project
 
@@ -389,17 +668,29 @@ declarations directly. The [type checker](../test/relation-probes.mjs)
 skips fields without `infer` when gathering candidates and still
 compares all required fields.
 
-The latest [paired comparison](results/credo-pair.json) also covers
-changes to [generic inference](../test/inference-candidates.mjs),
-[tuple literals](../test/contextual-results.mjs), [type reduction](../test/type-reduction.mjs)
-and [control flow](../test/flow-implications.mjs). Both builds check the
-same project. This measures the combined effect of those changes.
+The latest [paired comparison](results/credo-pair.json) includes
+support for member decorators, inference through intersections and
+recursive tuples, and contextual typing of generic callbacks.
 
-When exporting types across module boundaries, typurs reuses
-function signatures and type arguments if their names are independent
-of the local scope. Ambiguous or deeply nested types still go through
-the full rewrite. [Import tests](../test/qualified-imports.mjs) check
-the result when a caller shadows a type used by a setter.
+The [scanner](../src/Typurs/Scanner.purs)
+decodes escaped identifiers after reading the raw spelling. Its
+[storage layer](../src/Typurs/Scanner.rs) keeps four recent spellings
+per source so lookahead can reuse text without slicing it again.
+The [scanner tests](../test/scanner/ScannerTest.purs) revisit tokens
+after collisions and check UTF-16 offsets and long literals.
+
+When preparing exported types, the [module checker](../src/Typurs/Modules.purs)
+builds a [name index](../src/Typurs/NameIndex.purs) once per scope.
+The [storage layer](../src/Typurs/NameIndex.rs) maps each spelling to its
+last position. PureScript keeps the bindings in order and resolves aliases
+and type parameters. The [scope tests](../test/qualified-imports.mjs) use
+matching private names in different modules and a re-exporting module.
+When a field needs a name from its module, the compiler reuses the
+preceding fields without inspecting their types again. The
+[export tests](../test/export-index.mjs) vary the position of that
+field and shadow the name inside a generic method. They also check
+`__proto__`, inherited object names and Unicode spellings that look
+alike but identify different declarations.
 
 For independent ambient declarations, the [namespace checker](../src/Typurs/Namespaces.purs)
 can skip a preliminary pass over sibling namespaces. [Scope tests](../test/declaration-scopes.mjs)
@@ -416,8 +707,8 @@ including the generated JavaScript and declarations.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [Credo, check all ten files](results/credo-check.json) | 1631.41 | 87.34 | +1767.9% |
-| [Credo, repeat](results/credo-check-repeat.json) | 1655.09 | 87.91 | +1782.6% |
+| [Credo, check all ten files](results/credo-check.json) | 1335.19 | 82.11 | +1526.2% |
+| [Credo, repeat](results/credo-check-repeat.json) | 1339.38 | 82.79 | +1517.9% |
 
 A [separate memory probe](results/credo-rss.json) repeats this check on
 the same files and installed dependencies. Each compiler ran six times
@@ -429,8 +720,8 @@ TypeScript 7 remains substantially faster on this project.
 | Full Credo project | Peak RSS (MiB) | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: | ---: |
 | Previous typurs | 338.3 | [1872.21](results/generics/credo-check.json) | [1882.22](results/generics/credo-check-repeat.json) |
-| Current typurs | 348.2 | [1631.41](results/credo-check.json) | [1655.09](results/credo-check-repeat.json) |
-| TypeScript 7 | 214.8 | [87.34](results/credo-check.json) | [87.91](results/credo-check-repeat.json) |
+| Current typurs | 324.3 | [1335.19](results/credo-check.json) | [1339.38](results/credo-check-repeat.json) |
+| TypeScript 7 | 216.9 | [82.11](results/credo-check.json) | [82.79](results/credo-check-repeat.json) |
 
 The table above uses the generics benchmark as its baseline. A
 [second experiment](results/credo-pair.json) compares consecutive
@@ -441,11 +732,215 @@ mimalloc, so compare timings within this table.
 
 | Build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| `236b819c` | 1648.49 | 1649.04 | 347.0 | 346.8 |
-| `2d642dd8` | 1684.29 | 1615.28 | 347.9 | 348.1 |
+| `729c32b4` | 1330.58 | 1337.47 | 323.3 | 323.4 |
+| `6954a9af` | 1336.33 | 1329.56 | 324.3 | 324.6 |
 
-On Credo, each build finished sooner in one series. The new build
-used slightly more memory in both.
+The two builds traded places on Credo, with less than one percent
+between their median times in each series. Peak memory rose by about
+one MiB. TypeScript 7 still finished the full project much sooner.
+
+Build `bc1b404f` introduced a shared [lookup index](../test/export-index.mjs)
+for importers and reused imported type bindings in sibling
+[namespaces](../test/ambient.mjs). Late globals mark the graph visited
+so far for another pass. The compiler gathers the keys once after
+discovery. [Tuple comparisons](../test/recursive-generics.mjs) can stop
+when one position fails. Both builds in the latest pair include these
+changes.
+
+The [import experiment](results/credo-imports.json) isolates one change.
+The [compiler](../src/Typurs/Compiler.purs) resolves dependencies in source
+order and collects each clause's bindings and edges in a separate chunk.
+It joins the chunks once per import list. The series disagree on which build finished sooner.
+
+| Import collection build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `d6a42aaa` | 1412.82 | 1410.51 | 326.0 | 326.0 |
+| `4fb5a918` | 1413.54 | 1404.69 | 325.4 | 325.5 |
+
+The [intersection experiment](results/credo-intersections.json)
+changes how the checker finds matching property names. The two
+series on Credo disagree on which build finished sooner. The
+[wide intersection tests](#discriminants-in-intersections) show
+where the index makes a difference.
+
+| Intersection build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `1bf95e8b` | 1330.19 | 1342.25 | 319.4 | 320.1 |
+| `87f6b210` | 1341.10 | 1340.22 | 319.9 | 320.1 |
+
+The [follow-up experiment](results/credo-deferred.json) changes only
+when typurs builds the set of names for an imported namespace.
+The compiler can keep all members when it sees as many references
+as exported types. Both series recorded higher peak memory and lower
+elapsed time on Credo. Other compiler jobs were active during this
+comparison. The [separate namespace tests](#namespace-imports-in-declarations)
+show how the cost varies with the number of referenced members.
+
+| Deferred lookup build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `a6e9c408` | 1495.32 | 1588.84 | 316.2 | 316.3 |
+| `df50c062` | 1404.10 | 1538.35 | 319.4 | 319.1 |
+
+The [namespace experiment](results/credo-demand.json) isolates a
+PureScript change to [import resolution](../src/Typurs/Modules.purs).
+In declaration files with simple signatures and `skipLibCheck`,
+the compiler records which namespace members occur in annotations.
+It keeps the full namespace for re-exports and type queries.
+The native bindings are unchanged. Median peak memory fell by
+about 17 MiB in both series. Median time rose by less than half
+a percent.
+
+| Namespace build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `3fe4139a` | 1345.89 | 1334.12 | 333.2 | 333.0 |
+| `c2029ff7` | 1351.30 | 1335.36 | 315.7 | 315.7 |
+
+The [generic comparison experiment](results/credo-relations.json)
+keeps the types themselves on the [comparison path](../src/Typurs/Check/Structural.purs)
+and compares generic arguments in order. It also escapes string
+literals in diagnostics. Both changes are in PureScript. The two
+medians rose by less than half a percent. This intermediate build
+predates the signed radix literal fix. The comparison measures
+Credo only.
+
+| Generic comparison build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `bebc7aba` | 1322.34 | 1321.64 | 331.3 | 331.5 |
+| `42ec68b8` | 1327.20 | 1322.86 | 331.2 | 331.6 |
+
+The [scope experiment](results/credo-scope.json) isolates a PureScript
+refactor. The [type traversal](../src/Typurs/Modules/Qualification.purs)
+now takes an immutable scope as an explicit argument.
+It finished sooner in both series with a small increase in peak memory.
+The native name index was unchanged.
+
+| Qualification scope build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `ae728c28` | 1384.87 | 1351.40 | 329.1 | 329.1 |
+| `e72f33a9` | 1320.67 | 1307.70 | 331.6 | 331.1 |
+
+The [export experiment](results/credo-qualification.json) changes only
+how the [PureScript module checker](../src/Typurs/Modules.purs) qualifies
+type names. It visits each child once and shares unchanged subtrees.
+Median peak memory fell slightly in both series. The difference in
+time was less than half a percent, too small to claim a speedup.
+
+| Export qualification build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `993db9e2` | 1369.18 | 1367.64 | 331.4 | 331.5 |
+| `8432cc63` | 1362.95 | 1365.26 | 328.4 | 328.6 |
+
+The [literal type comparison](results/credo-origins.json) starts with
+an intermediate build that already prints literal initializers. The
+second build, `729c32b4`, also carries [literal origins](../src/Typurs/Check/LiteralOrigin.purs)
+across imports and handles grouped ambient declarations. Both builds
+use the same purust bootstrap. This test checks Credo without emitting
+files, so it measures the cost of the new checks on this project.
+
+| Literal types | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `4b2597db` | 1326.18 | 1320.59 | 319.7 | 320.8 |
+| `729c32b4` | 1329.79 | 1325.00 | 323.1 | 323.3 |
+
+The [name index experiment](results/credo-name-index.json) changes only
+the lookup of local type names during publication. Both series took less
+time on Credo. Each experiment has a separately measured baseline.
+
+| Name index build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `200f569d` | 1450.68 | 1444.36 | 325.6 | 325.7 |
+| `a0f2bdd5` | 1421.72 | 1398.63 | 325.6 | 325.6 |
+
+In the [preceding comparison](results/credo-c9a10c7c-729c32b4.json),
+build `729c32b4` took slightly more time in both series. The difference
+was under one percent.
+
+In an [earlier comparison](results/credo-1bf95e8b-c9a10c7c.json),
+build `c9a10c7c` checked Credo in slightly less time in both series.
+The difference was under one percent.
+
+In an [earlier comparison](results/credo-1f5700a1-1bf95e8b.json),
+build `1bf95e8b` checked Credo in slightly less time in both series.
+The difference was under one percent.
+
+In an [earlier comparison](results/credo-a6e9c408-1f5700a1.json),
+build `1f5700a1` used slightly more memory on Credo. The two
+series disagree on which build finished sooner.
+
+In an [earlier comparison](results/credo-3fe4139a-a6e9c408.json),
+build `a6e9c408` reduced median peak memory by about 16 MiB in both
+series. Median time rose by less than one percent.
+
+In an [earlier comparison](results/credo-bebc7aba-3fe4139a.json),
+build `3fe4139a` took slightly longer on Credo and used slightly more
+memory in both series.
+
+In an [earlier comparison](results/credo-ae728c28-bebc7aba.json),
+build `bebc7aba` took less time on Credo in both series with a small
+increase in median peak memory.
+
+In an [earlier comparison](results/credo-993db9e2-ae728c28.json),
+build `ae728c28` took slightly longer on Credo in both series. The
+difference was less than one percent.
+
+In an [earlier comparison](results/credo-440571e9-993db9e2.json),
+build `993db9e2` took slightly longer on Credo in both series. The
+differences were below one percent.
+
+In an [earlier comparison](results/credo-3f9be236-440571e9.json),
+build `440571e9` finished slightly sooner with a higher median peak in both series.
+
+In an [earlier comparison](results/credo-8600750e-3f9be236.json),
+build `3f9be236` took slightly longer in both series.
+
+In an [earlier comparison](results/credo-bc1b404f-8600750e.json),
+each build finished sooner in one series.
+
+In an [earlier comparison](results/credo-d6baedea-bc1b404f.json),
+build `bc1b404f` took less time in both series.
+
+In an [earlier comparison](results/credo-d6a42aaa-d6baedea.json),
+build `d6baedea` took longer in both series.
+
+In an [earlier comparison](results/credo-200f569d-d6a42aaa.json),
+build `d6a42aaa` took less time and slightly more peak memory than
+`200f569d` in both series.
+
+In an [earlier comparison](results/credo-09ce77fa-200f569d.json),
+build `200f569d` finished sooner than `09ce77fa` in both series.
+Median peak memory rose slightly.
+
+The [scanner experiment](results/credo-scanner.json) changes only the
+way typurs reads token text. Both series took less time on Credo.
+The table compares two typurs builds with the same project and options.
+
+| Scanner build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| `09ce77fa` | 1568.59 | 1561.23 | 325.3 | 325.5 |
+| `57955af0` | 1487.24 | 1491.96 | 324.4 | 324.5 |
+
+In an [earlier comparison](results/credo-cdaed384-09ce77fa.json),
+build `09ce77fa` used less peak memory in both series. The timing
+differences were small relative to the variation between runs.
+The build included [object field sharing](../test/qualified-imports.mjs),
+[class decorators](../test/decorators.mjs), [recursive callbacks](../test/contextual-recursion.mjs)
+and [initialization through computed keys](../test/computed-initialization.mjs).
+
+In an [earlier comparison](results/credo-c7d92b77-cdaed384.json),
+build `cdaed384` took longer in both series. The peak memory differences
+changed direction between series. That build changed [enum identity](../test/enum-identity.mjs),
+[parameter inference](../test/context-bindings.mjs), [syntax recovery](../test/type-recovery.mjs)
+and [auto-accessors](../test/auto-accessors.mjs).
+
+In an [earlier comparison](results/credo-2d642dd8-c7d92b77.json),
+build `c7d92b77` checked Credo in less time in both series. Median peak
+memory rose slightly. That change included the [conditional type cache](../test/conditional-cache.mjs),
+[UMD augmentations](../test/umd-augment.mjs), [merged declarations](../test/merged-arguments.mjs)
+and [inference cycles](../test/inference-cycles.mjs).
+
+In an [earlier comparison](results/credo-236b819c-2d642dd8.json),
+each build finished sooner in one series. Build `2d642dd8` used slightly
+more memory than `236b819c` in both.
 
 In an [earlier comparison](results/credo-6223b921-236b819c.json), build
 `236b819c` took less time than `6223b921` in both series. Median peak
@@ -475,11 +970,31 @@ connects medians measured together in one series.
 | [654161ea → 7db24836](results/credo-654161ea-7db24836.json) | 1637.28 → 1637.09 | 1637.78 → 1632.47 | 344.2 → 344.8 | 344.2 → 345.1 |
 | [7db24836 → 6223b921](results/credo-7db24836-6223b921.json) | 1833.23 → 1879.72 | 1686.15 → 1734.96 | 342.8 → 345.7 | 345.0 → 346.2 |
 | [6223b921 → 236b819c](results/credo-6223b921-236b819c.json) | 1735.19 → 1590.60 | 1713.72 → 1583.43 | 346.1 → 346.4 | 345.8 → 347.2 |
+| [236b819c → 2d642dd8](results/credo-236b819c-2d642dd8.json) | 1648.49 → 1684.29 | 1649.04 → 1615.28 | 347.0 → 347.9 | 346.8 → 348.1 |
+| [2d642dd8 → c7d92b77](results/credo-2d642dd8-c7d92b77.json) | 1557.27 → 1500.33 | 1541.08 → 1485.94 | 347.9 → 348.9 | 347.5 → 348.6 |
+| [c7d92b77 → cdaed384](results/credo-c7d92b77-cdaed384.json) | 1567.74 → 1614.15 | 1562.62 → 1617.43 | 348.7 → 348.5 | 348.3 → 349.3 |
+| [cdaed384 → 09ce77fa](results/credo-cdaed384-09ce77fa.json) | 1587.48 → 1580.85 | 1578.11 → 1577.53 | 348.7 → 325.4 | 349.5 → 325.1 |
+| [09ce77fa → 200f569d](results/credo-09ce77fa-200f569d.json) | 1607.40 → 1536.66 | 1606.32 → 1537.81 | 325.3 → 325.7 | 324.9 → 325.5 |
+| [200f569d → d6a42aaa](results/credo-200f569d-d6a42aaa.json) | 1451.68 → 1414.34 | 1441.86 → 1407.78 | 324.9 → 325.7 | 325.5 → 325.9 |
+| [d6a42aaa → d6baedea](results/credo-d6a42aaa-d6baedea.json) | 1405.84 → 1446.17 | 1415.30 → 1458.60 | 326.0 → 326.2 | 326.0 → 326.1 |
+| [d6baedea → bc1b404f](results/credo-d6baedea-bc1b404f.json) | 1441.17 → 1345.71 | 1431.57 → 1343.59 | 326.2 → 326.9 | 326.0 → 327.0 |
+| [bc1b404f → 8600750e](results/credo-bc1b404f-8600750e.json) | 1575.65 → 1574.21 | 1590.33 → 1614.45 | 326.9 → 327.6 | 327.1 → 328.2 |
+| [8600750e → 3f9be236](results/credo-8600750e-3f9be236.json) | 1576.30 → 1580.58 | 1583.90 → 1586.34 | 327.8 → 328.2 | 327.7 → 327.8 |
+| [3f9be236 → 440571e9](results/credo-3f9be236-440571e9.json) | 1441.22 → 1416.35 | 1408.64 → 1389.53 | 327.8 → 331.1 | 328.3 → 331.6 |
+| [440571e9 → 993db9e2](results/credo-440571e9-993db9e2.json) | 1339.57 → 1345.68 | 1338.03 → 1349.07 | 331.4 → 331.7 | 331.4 → 331.7 |
+| [993db9e2 → ae728c28](results/credo-993db9e2-ae728c28.json) | 1342.84 → 1351.76 | 1344.09 → 1350.13 | 331.5 → 329.2 | 331.8 → 329.6 |
+| [ae728c28 → bebc7aba](results/credo-ae728c28-bebc7aba.json) | 1356.40 → 1312.17 | 1350.81 → 1311.43 | 329.2 → 331.7 | 329.1 → 331.1 |
+| [bebc7aba → 3fe4139a](results/credo-bebc7aba-3fe4139a.json) | 1320.45 → 1329.09 | 1307.90 → 1320.26 | 331.4 → 333.1 | 331.8 → 333.1 |
+| [3fe4139a → a6e9c408](results/credo-3fe4139a-a6e9c408.json) | 1323.20 → 1332.44 | 1318.64 → 1324.75 | 332.9 → 316.2 | 332.9 → 316.8 |
+| [a6e9c408 → 1f5700a1](results/credo-a6e9c408-1f5700a1.json) | 1334.81 → 1331.71 | 1329.23 → 1334.47 | 316.2 → 320.0 | 316.4 → 320.1 |
+| [1f5700a1 → 1bf95e8b](results/credo-1f5700a1-1bf95e8b.json) | 1328.50 → 1323.92 | 1330.85 → 1319.98 | 320.2 → 319.2 | 320.0 → 319.7 |
+| [1bf95e8b → c9a10c7c](results/credo-1bf95e8b-c9a10c7c.json) | 1329.19 → 1320.72 | 1317.75 → 1317.03 | 320.3 → 320.2 | 319.6 → 320.2 |
+| [c9a10c7c → 729c32b4](results/credo-c9a10c7c-729c32b4.json) | 1321.13 → 1331.00 | 1318.10 → 1326.62 | 319.8 → 323.3 | 319.7 → 323.5 |
 
 A [separate regression test](../test/retention.mjs) measures live
 allocator pages at process exit for inherited methods returning `this`,
-mapped projections, classes, unions and loops. It caught
-a recursive closure retaining the symbol table. The [build notes](README.md#checking-retained-memory)
+mapped projections, classes, unions, collection constructors and loops.
+It caught recursive closures retaining the symbol table. The [build notes](README.md#checking-retained-memory)
 describe the fix in PureScript and how to reproduce the test.
 
 ### npm package sources
@@ -498,12 +1013,12 @@ only the runs with [minimal declarations](npm-globals.d.ts).
 
 | Package | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [compare-versions 6.1.1](results/npm-sources.json) | 9.99 | 8.99 | +11.2% |
-| [@stablelib/int 2.0.1](results/npm-sources.json) | 5.41 | 6.97 | −22.5% |
-| [@stablelib/binary 2.0.1](results/npm-sources.json) | 12.32 | 8.86 | +39.0% |
-| [compare-versions 6.1.1, repeat](results/npm-sources-repeat.json) | 9.96 | 8.89 | +12.0% |
-| [@stablelib/int 2.0.1, repeat](results/npm-sources-repeat.json) | 5.18 | 6.73 | −23.1% |
-| [@stablelib/binary 2.0.1, repeat](results/npm-sources-repeat.json) | 12.31 | 8.99 | +36.9% |
+| [compare-versions 6.1.1](results/npm-sources.json) | 9.87 | 8.46 | +16.7% |
+| [@stablelib/int 2.0.1](results/npm-sources.json) | 5.43 | 6.75 | −19.5% |
+| [@stablelib/binary 2.0.1](results/npm-sources.json) | 13.11 | 8.76 | +49.6% |
+| [compare-versions 6.1.1, repeat](results/npm-sources-repeat.json) | 9.78 | 8.34 | +17.3% |
+| [@stablelib/int 2.0.1, repeat](results/npm-sources-repeat.json) | 5.40 | 6.63 | −18.6% |
+| [@stablelib/binary 2.0.1, repeat](results/npm-sources-repeat.json) | 13.70 | 8.95 | +53.0% |
 
 Both compilers accepted valid consumers of each other's declarations and
 flagged the same ten incorrect uses. Node parsed every emitted module and
@@ -515,24 +1030,24 @@ TypeScript uses `--noLib`.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 22.44 | 17.47 | +28.5% |
-| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 23.35 | 17.24 | +35.4% |
-| [100 reports × 20 rows, check](results/current/modules-100.json) | 16.00 | 16.60 | −3.6% |
-| [500 reports × 20 rows, check](results/current/modules-500.json) | 43.70 | 41.08 | +6.4% |
-| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 85.44 | 88.98 | −4.0% |
-| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 81.35 | 89.90 | −9.5% |
-| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 18.64 | 13.80 | +35.1% |
-| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 19.22 | 14.22 | +35.2% |
-| [2,500 mapped properties, check](results/current/mapped-2500.json) | 11.10 | 11.65 | −4.7% |
-| [2,500 mapped properties, repeat](results/current/mapped-2500-repeat.json) | 12.63 | 13.45 | −6.1% |
-| [512 fields, conditional key filter](results/current/filtered-512.json) | 8.86 | 9.82 | −9.8% |
-| [512 fields, conditional key filter, repeat](results/current/filtered-512-repeat.json) | 9.84 | 11.00 | −10.5% |
-| [96 records, indexed payloads](results/current/indexed-96.json) | 8.00 | 8.23 | −2.9% |
-| [96 records, indexed payloads, repeat](results/current/indexed-96-repeat.json) | 7.88 | 7.77 | +1.4% |
-| [One file, 1,000 points, check](results/current/single-1000.json) | 19.97 | 13.00 | +53.7% |
-| [One file, 5,000 points, check](results/current/single-5000.json) | 80.58 | 33.77 | +138.6% |
-| [One file, 20,000 points, check](results/current/single-20000.json) | 314.27 | 113.18 | +177.7% |
-| [20,000 points, repeat](results/current/single-20000-repeat.json) | 327.47 | 118.86 | +175.5% |
+| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 24.25 | 16.49 | +47.0% |
+| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 24.23 | 16.54 | +46.5% |
+| [100 reports × 20 rows, check](results/current/modules-100.json) | 16.54 | 15.78 | +4.8% |
+| [500 reports × 20 rows, check](results/current/modules-500.json) | 40.92 | 37.50 | +9.1% |
+| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 79.43 | 91.17 | −12.9% |
+| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 81.53 | 88.90 | −8.3% |
+| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 17.69 | 12.92 | +36.9% |
+| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 17.77 | 13.07 | +35.9% |
+| [2,500 mapped properties, check](results/current/mapped-2500.json) | 11.14 | 11.19 | −0.4% |
+| [2,500 mapped properties, repeat](results/current/mapped-2500-repeat.json) | 11.18 | 11.18 | +0.0% |
+| [512 fields, conditional key filter](results/current/filtered-512.json) | 9.07 | 9.11 | −0.4% |
+| [512 fields, conditional key filter, repeat](results/current/filtered-512-repeat.json) | 9.24 | 9.23 | +0.1% |
+| [96 records, indexed payloads](results/current/indexed-96.json) | 8.08 | 7.46 | +8.3% |
+| [96 records, indexed payloads, repeat](results/current/indexed-96-repeat.json) | 7.99 | 7.41 | +7.9% |
+| [One file, 1,000 points, check](results/current/single-1000.json) | 20.40 | 12.05 | +69.4% |
+| [One file, 5,000 points, check](results/current/single-5000.json) | 86.00 | 32.82 | +162.0% |
+| [One file, 20,000 points, check](results/current/single-20000.json) | 341.31 | 110.22 | +209.7% |
+| [20,000 points, repeat](results/current/single-20000-repeat.json) | 342.26 | 110.10 | +210.9% |
 
 ### Mapped properties across builds
 
@@ -543,12 +1058,14 @@ index signatures still require separate lookup rules.
 
 The [previous build](GENERICS.md) and current build use the same generated input,
 minimal globals, ten measured processes per series and the same last-property
-check. Each link includes a TypeScript 7 measurement alongside typurs.
+check. Both the mapped property and filtered schema comparisons below
+reran the earlier binary (`b440474b`) with an explicit ESNext target.
+Each link includes a TypeScript 7 measurement alongside typurs.
 
 | Build | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
-| Previous typurs | [8.74](results/generics/mapped-2500.json) | [8.58](results/generics/mapped-2500-repeat.json) |
-| Current typurs | [11.10](results/current/mapped-2500.json) | [12.63](results/current/mapped-2500-repeat.json) |
+| Previous typurs | [8.67](results/generics-esnext/mapped-2500.json) | [8.59](results/generics-esnext/mapped-2500-repeat.json) |
+| Current typurs | [11.14](results/current/mapped-2500.json) | [11.18](results/current/mapped-2500-repeat.json) |
 
 The filtered schema exercises a conditional key test and nested indexed
 accesses. The [mapped type checker](../src/Typurs/Check/Mapped.purs) can
@@ -561,8 +1078,8 @@ last expected value to `never`.
 
 | Filtered schema | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
-| Previous typurs | [159.89](results/generics/filtered-512.json) | [161.25](results/generics/filtered-512-repeat.json) |
-| Current typurs | [8.86](results/current/filtered-512.json) | [9.84](results/current/filtered-512-repeat.json) |
+| Previous typurs | [156.10](results/generics-esnext/filtered-512.json) | [155.58](results/generics-esnext/filtered-512-repeat.json) |
+| Current typurs | [9.07](results/current/filtered-512.json) | [9.24](results/current/filtered-512-repeat.json) |
 
 On the dependency chain, the previous build (`235d6363`)
 visited the imported modules again after discovering the global interfaces.
@@ -573,29 +1090,262 @@ The two builds used identical source files, root order and negative controls.
 | Dependency chain | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
 | Previous typurs | [23.41](results/scripts/chain-35.json) | [23.36](results/scripts/chain-35-repeat.json) |
-| Current typurs | [18.64](results/current/chain-35.json) | [19.22](results/current/chain-35-repeat.json) |
+| Current typurs | [17.69](results/current/chain-35.json) | [17.77](results/current/chain-35-repeat.json) |
 
 ### Repeated type resolution
 
 A [mapped type](../test/mapped-projections.mjs) can build the same
-lookup table again on every property read. Each worker now remembers
+lookup table again on every property read. Each worker remembers
 up to eight root resolutions. A hit requires both the original type
-and the original definitions to be the same objects. This keeps local
-bindings, generic arguments and scopes separate.
+and the original definitions to be the same objects.
 
-Series A ran the same binary with the cache disabled first and enabled
-second. Series B reversed the order. The table shows median milliseconds.
-Each link also includes the TypeScript 7 results.
+A [conditional type](../src/Typurs/Check/Conditional.purs) may test the
+same object against the same generic interface many times. A separate
+cache holds the last eight such comparisons. The [key](../src/Typurs/Check/Types.purs)
+also checks the target application, inference mode, alias path and depth.
+
+On Credo, [verification mode](README.md#checking-type-resolution)
+recomputed all 1,011 cached comparisons and found no disagreement.
+
+These paired runs toggle both caches together. Series B reversed the
+order. Numbers are median milliseconds. Each link also includes the
+TypeScript 7 results.
 
 | Resolution cache | A off | A on | B off | B on |
 | --- | ---: | ---: | ---: | ---: |
-| 96 records | [35.70](results/uncached/indexed-96.json) | [8.00](results/current/indexed-96.json) | [34.41](results/uncached/indexed-96-repeat.json) | [7.88](results/current/indexed-96-repeat.json) |
-| Credo | [1924.35](results/uncached/credo-check.json) | [1631.41](results/credo-check.json) | [1855.06](results/uncached/credo-check-repeat.json) | [1655.09](results/credo-check-repeat.json) |
+| 96 records | [37.05](results/uncached/indexed-96.json) | [8.08](results/current/indexed-96.json) | [37.36](results/uncached/indexed-96-repeat.json) | [7.99](results/current/indexed-96-repeat.json) |
+| Credo | [1773.17](results/uncached/credo-check.json) | [1335.19](results/credo-check.json) | [1766.54](results/uncached/credo-check-repeat.json) | [1339.38](results/credo-check-repeat.json) |
 
 The [regression test](../test/resolution.mjs) compares diagnostics,
 JavaScript, declarations and source maps across both settings and
 multiple workers. The [method](README.md#checking-type-resolution)
 describes the controls and reproduction commands.
+
+### Import lists
+
+The [scaling experiment](results/imports.json) varies the number of
+import clauses in one synthetic module. Each clause imports a value
+and a class. A row with fewer dependencies than clauses reuses files.
+All compilers check the same source with minimal libraries and no emit.
+
+Each cell is the median of six fresh processes in milliseconds.
+The preceding build is `729c32b4` and the current build is
+`6954a9af`. The latest build changes parsing and type checking.
+The [Credo experiment](results/credo-imports.json) isolates import collection.
+The [method](README.md#import-lists) uses a separate run order and sample
+count from the primary benchmarks in the README.
+
+| Imports | Dependencies | Prior A | Prior B | Typurs A | Typurs B | TS7 A | TS7 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 16 | 6.11 | 6.18 | 6.27 | 6.28 | 6.70 | 6.87 |
+| 128 | 16 | 8.17 | 8.41 | 8.54 | 8.45 | 7.89 | 7.76 |
+| 128 | 128 | 15.92 | 15.98 | 16.07 | 16.05 | 10.21 | 9.82 |
+| 512 | 16 | 15.63 | 15.68 | 15.66 | 15.60 | 12.90 | 13.14 |
+| 512 | 512 | 50.19 | 51.09 | 50.92 | 49.57 | 22.11 | 22.29 |
+| 1024 | 16 | 24.88 | 24.90 | 24.90 | 25.00 | 22.43 | 22.51 |
+| 1024 | 1024 | 93.18 | 95.78 | 95.75 | 94.81 | 40.07 | 40.40 |
+
+### Export lookups
+
+A client imports individual literal constants from one module. The
+[experiment](results/exports.json) varies the number of constants and
+the number of times a client looks up a name. Each row includes the
+cost of building the export index, even for one lookup. Each cell is
+the median of six fresh processes in milliseconds. The [method](README.md#export-lookups)
+uses the same three compilers and flags as the import list experiment.
+
+In both series, typurs finished sooner with 32 exports and TypeScript 7
+finished sooner with 1,024 exports at every import count.
+
+| Exports | Imports | Prior A | Prior B | Typurs A | Typurs B | TS7 A | TS7 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 1 | 4.31 | 4.46 | 4.41 | 4.35 | 6.01 | 5.77 |
+| 32 | 32 | 5.18 | 4.64 | 5.37 | 4.65 | 7.15 | 6.00 |
+| 32 | 512 | 10.02 | 10.14 | 10.37 | 10.21 | 10.53 | 10.42 |
+| 1024 | 1 | 10.37 | 10.37 | 10.40 | 10.38 | 7.58 | 7.71 |
+| 1024 | 32 | 10.63 | 10.65 | 10.72 | 10.59 | 7.84 | 7.82 |
+| 1024 | 512 | 16.10 | 16.44 | 16.49 | 16.46 | 12.11 | 12.21 |
+
+### Namespace imports in declarations
+
+The [namespace benchmark](results/namespaces.json) varies how many
+declaration files import one namespace and how many types each uses.
+All runs check a consumer with minimal libraries and `skipLibCheck`.
+The table compares consecutive typurs builds with TypeScript 7.
+The [paired Credo test](results/credo-deferred.json) isolates the earlier
+change to namespace handling.
+
+| Members | Clients | Uses per client | Previous A (ms) | Previous B (ms) | typurs A (ms) | typurs B (ms) | TS7 A (ms) | TS7 B (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 1 | 1 | 6.53 | 6.46 | 6.49 | 6.46 | 6.69 | 6.83 |
+| 512 | 1 | 32 | 6.62 | 6.54 | 6.61 | 6.44 | 6.99 | 6.72 |
+| 512 | 1 | 512 | 7.42 | 7.14 | 7.30 | 7.25 | 7.25 | 7.17 |
+| 512 | 32 | 1 | 9.14 | 9.16 | 9.22 | 9.20 | 7.93 | 7.76 |
+| 512 | 32 | 32 | 11.34 | 11.53 | 11.38 | 11.45 | 8.59 | 8.75 |
+| 512 | 32 | 512 | 35.28 | 35.27 | 35.44 | 35.30 | 13.66 | 13.93 |
+
+<details>
+<summary>How the cost of loading a namespace changed across builds</summary>
+
+The [first comparison](results/namespaces-a6e9c408.json) includes
+all changes between two consecutive builds. With 32 clients, the
+second build finished sooner when each client used a small subset
+of the namespace. It took more time when every client used every
+member. Each cell gives a median in milliseconds.
+
+| Original lookup | Clients | Uses per client | 3fe4139a A | 3fe4139a B | a6e9c408 A | a6e9c408 B | TS7 A | TS7 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 1 | 1 | 6.38 | 6.33 | 6.43 | 6.37 | 6.85 | 6.78 |
+| 512 | 1 | 32 | 6.30 | 6.45 | 6.26 | 6.42 | 7.12 | 6.98 |
+| 512 | 1 | 512 | 6.91 | 7.04 | 7.29 | 7.32 | 7.18 | 7.20 |
+| 512 | 32 | 1 | 11.88 | 13.23 | 9.07 | 10.34 | 7.82 | 8.55 |
+| 512 | 32 | 32 | 13.84 | 13.48 | 11.71 | 11.45 | 8.87 | 8.43 |
+| 512 | 32 | 512 | 31.45 | 31.66 | 41.85 | 41.91 | 13.67 | 13.63 |
+
+The [isolated comparison](results/namespaces-deferred.json) starts
+from a fresh measurement of `a6e9c408`. Build `df50c062` waits until
+linking to decide whether to build a set of member names. In the
+largest case it reduced median time in both series. TypeScript 7
+still finished sooner in every case with 32 clients.
+
+| Deferred lookup | Clients | Uses per client | a6e9c408 A | a6e9c408 B | df50c062 A | df50c062 B | TS7 A | TS7 B |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 1 | 1 | 7.09 | 6.77 | 6.98 | 6.93 | 7.25 | 7.29 |
+| 512 | 1 | 32 | 6.81 | 6.84 | 7.18 | 6.94 | 7.47 | 7.37 |
+| 512 | 1 | 512 | 8.16 | 7.97 | 8.28 | 7.63 | 7.96 | 7.59 |
+| 512 | 32 | 1 | 9.78 | 9.65 | 9.71 | 9.72 | 8.00 | 8.05 |
+| 512 | 32 | 32 | 11.83 | 12.05 | 11.94 | 11.94 | 8.84 | 8.88 |
+| 512 | 32 | 512 | 42.43 | 44.17 | 35.52 | 36.75 | 13.92 | 14.96 |
+
+</details>
+
+### Discriminants in intersections
+
+The [wide intersection benchmark](results/intersections.json) checks
+a conditional type over two objects with a common tag. Each object has
+extra numeric fields with distinct names or shared names in reverse
+order. Both typurs builds use the indexed search measured below.
+Each cell gives a median in milliseconds with minimal libraries
+and no emit. See the [method and negative controls](README.md#discriminants-in-intersections).
+
+| Extra fields | Names | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | distinct | 4.64 | 4.44 | 4.55 | 4.49 | 6.14 | 5.65 |
+| 8 | shared | 4.42 | 4.61 | 4.58 | 4.52 | 5.80 | 5.67 |
+| 64 | distinct | 4.53 | 5.57 | 4.72 | 5.38 | 5.99 | 6.83 |
+| 64 | shared | 5.26 | 4.93 | 5.26 | 4.87 | 6.83 | 5.97 |
+| 512 | distinct | 7.27 | 6.71 | 7.03 | 6.48 | 7.40 | 7.03 |
+| 512 | shared | 6.24 | 6.43 | 6.36 | 6.51 | 6.77 | 6.59 |
+| 2048 | distinct | 11.70 | 11.87 | 11.88 | 11.65 | 9.82 | 9.63 |
+| 2048 | shared | 12.56 | 12.72 | 12.64 | 12.74 | 10.00 | 9.96 |
+| 4096 | distinct | 19.17 | 19.13 | 19.12 | 18.98 | 13.50 | 13.36 |
+| 4096 | shared | 20.58 | 20.59 | 20.73 | 20.60 | 13.84 | 13.86 |
+
+<details>
+<summary>Isolating the cost of finding common properties</summary>
+
+The [isolated run](results/intersections-index.json) compares `1bf95e8b`
+with `87f6b210`. Only the property search changed. At the largest width,
+the indexed build finished sooner in both series for both distributions.
+TypeScript 7 remained faster at that width. For wide objects,
+the PureScript checker builds a map from names to declarations once
+per pair of objects. It keeps all overloads. This avoids scanning
+the second object once for every field in the first. The same builds
+showed no consistent gain on [Credo](results/credo-intersections.json).
+
+| Extra fields | Names | Baseline A | Baseline B | Indexed A | Indexed B | TS7 A | TS7 B |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | distinct | 5.06 | 4.96 | 5.16 | 4.86 | 6.35 | 6.00 |
+| 8 | shared | 4.97 | 5.01 | 4.90 | 5.06 | 6.12 | 6.16 |
+| 64 | distinct | 5.81 | 5.30 | 5.62 | 5.11 | 6.76 | 6.12 |
+| 64 | shared | 5.17 | 5.15 | 5.20 | 5.24 | 6.37 | 6.30 |
+| 512 | distinct | 12.10 | 12.04 | 6.86 | 6.71 | 6.99 | 6.89 |
+| 512 | shared | 12.08 | 12.19 | 6.71 | 6.84 | 7.26 | 7.08 |
+| 2048 | distinct | 96.14 | 95.87 | 12.42 | 12.30 | 10.34 | 10.34 |
+| 2048 | shared | 96.90 | 96.01 | 13.29 | 13.05 | 10.87 | 10.46 |
+| 4096 | distinct | 363.83 | 364.07 | 19.77 | 19.83 | 14.48 | 14.18 |
+| 4096 | shared | 365.94 | 364.72 | 21.07 | 21.52 | 14.84 | 14.54 |
+
+</details>
+
+### Checking wide object literals
+
+In the [first comparison with an index](results/object-index.json),
+build `440571e9` took over 50 times as long as `993db9e2` to check
+4,096 properties in either order. TypeScript 7 still took about half
+the time of `993db9e2`. The table below compares the two latest builds.
+
+This [synthetic test](results/object.json) checks an object against a
+declared interface. Reversing the properties keeps the types and values
+fixed while changing how the checker finds each property.
+
+The [checker](../src/Typurs/Check/ObjectKeys.purs) builds an immutable
+`Data.Map` for repeated lookups on wide objects. PureScript selects the
+keys and preserves overload order. The purust collection library
+provides native map operations. The [structural comparison](../src/Typurs/Check/Structural.purs)
+can try each overload and still checks private identifiers and symbols
+by identity. The [regression tests](../test/field-lookup.mjs) cover both
+small and large objects.
+
+Cells show median milliseconds for the whole check with minimal libraries
+and no emit. The [method](README.md#checking-wide-object-literals) uses
+two series per order, with the previous typurs binary in the rotation.
+The comparison includes all changes between builds.
+
+| Properties | Order | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | forward | 4.60 | 4.60 | 4.70 | 4.58 | 5.92 | 5.67 |
+| 64 | reverse | 4.55 | 4.67 | 4.65 | 4.59 | 5.89 | 5.90 |
+| 512 | forward | 6.70 | 7.02 | 6.97 | 6.99 | 6.38 | 6.54 |
+| 512 | reverse | 6.87 | 7.04 | 7.01 | 6.99 | 6.42 | 6.48 |
+| 2048 | forward | 14.78 | 14.76 | 14.86 | 14.87 | 9.10 | 8.99 |
+| 2048 | reverse | 14.83 | 14.95 | 15.12 | 15.03 | 8.92 | 9.00 |
+| 4096 | forward | 25.22 | 25.28 | 25.37 | 25.77 | 11.96 | 12.11 |
+| 4096 | reverse | 25.48 | 25.51 | 26.08 | 25.97 | 12.08 | 11.83 |
+
+### Inherited and merged fields
+
+The [synthetic test](results/inheritance.json) checks a base class,
+a subclass and a merged interface with a small consumer. The
+[lookup](../src/Typurs/Check/TypeModel.purs) builds an immutable PureScript
+`Set` for repeated name checks in wide declarations. The [method](README.md#inherited-and-merged-fields)
+includes three negative controls. Each cell gives the median time in
+milliseconds for a complete check with minimal libraries and no emit.
+
+| Fields per declaration | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 5.70 | 5.04 | 5.37 | 4.88 | 6.51 | 5.81 |
+| 64 | 6.36 | 6.35 | 6.41 | 6.33 | 6.19 | 6.16 |
+| 256 | 17.62 | 17.62 | 17.77 | 17.45 | 6.84 | 6.84 |
+| 1024 | 162.33 | 161.80 | 162.78 | 162.24 | 10.35 | 10.37 |
+
+The [first build using sets](results/inheritance-set.json) reduced check
+time in both series at each width above eight. The table compares the
+two latest builds. This synthetic test includes startup
+and does not predict the result on a full project.
+
+An [intermediate build](results/inheritance-predicate.json) `53a6ecb2`
+was slower than `8600750e` in both series at the largest width.
+It returned a predicate over a name index. Profiling showed that the
+generated Rust rebuilt the index for each lookup. The current build
+shares one set per merge and compares private and computed keys
+individually. Both builds used the same purust bootstrap.
+
+### Recursive type comparisons
+
+Each [timing](results/recursive.json) is a median of six fresh processes.
+Both typurs builds reported the same errors every time. The
+[diagnostic control](README.md#recursive-type-comparisons) records where
+those errors agree with TypeScript 7. Only the typurs builds were timed.
+
+Both builds stop comparing the branching tuple when its first
+position fails. The upstream file still has diagnostic differences.
+
+| Recursive check | Prior typurs (ms) | Current typurs (ms) | Same diagnostics as TS7 |
+| --- | ---: | ---: | --- |
+| Branching tuple | 3.73 | 3.71 | Yes |
+| Rest and suffix | 3.49 | 3.44 | Yes |
+| conditionalTypes2.ts | 353.36 | 351.58 | No |
 
 ### What each comparison checks
 
@@ -657,7 +1407,8 @@ node bench/check.mjs 96 10 0 --indexed
 node bench/check.mjs 1000 10
 node bench/check.mjs 5000 10
 node bench/check.mjs 20000 10
-node tools/corpus-declarations.mjs > tools/.cache/declarations.json
+node tools/corpus-declarations.mjs --values > tools/.cache/declarations.json
+node tools/corpus-declarations.mjs --explicit --values > tools/.cache/explicit-declarations.json
 node tools/corpus-project-declarations.mjs 9999 --consumers --values > tools/.cache/project-declarations.json
 node --experimental-vm-modules tools/corpus.mjs 4923 4 --emit > tools/.cache/corpus.json
 node --experimental-vm-modules tools/corpus.mjs 9999 4 --projects --emit > tools/.cache/projects.json

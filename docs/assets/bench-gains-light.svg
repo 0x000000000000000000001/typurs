@@ -1,50 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="389" viewBox="0 0 920 389" role="img" aria-labelledby="title description">
-<title id="title">Median time saved vs TypeScript 7</title><desc id="description">@stablelib/int, npm · Check + emit JS and declarations, 22.5% and 23.1%. 512 fields, Synthetic · Conditional key filter, 9.8% and 10.5%. 2,500 mapped properties, Synthetic · Mapped type check, 4.7% and 6.1%. 500 independent modules, Synthetic · Check + emit JavaScript, 4.0% and 9.5%</desc>
-<rect x="1" y="1" width="918" height="387" rx="16" stroke="#dce4ec" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="404" viewBox="0 0 920 404" role="img" aria-labelledby="title description">
+<title id="title">Median time saved vs TypeScript 7</title><desc id="description">@stablelib/int, npm · Check + emit JS and declarations, 19.5%, 18.6%, 17.8%, 24.0%, 18.2%, 19.2%, 20.1%, 19.0%, 19.5%, 18.2%. 500 independent modules, Synthetic · Check + emit JavaScript, 12.9%, 8.3%, 6.3%, 17.2%, 13.0%, 4.7%, −9.1%, −10.1%, 8.5%, −8.7%</desc>
+<rect x="1" y="1" width="918" height="402" rx="16" stroke="#dce4ec" fill="#ffffff"/>
 <text x="27" y="38" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" font-weight="700" fill="#142434">Median time saved vs TypeScript 7</text>
 <text x="891" y="36" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#506376">typurs  ·  PureScript via purust</text>
-<text x="27" y="64" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="500" fill="#506376">Faster in both series on 4 of 10 repeated workloads with minimal libraries</text>
-<text x="342" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">0%</text>
-<rect x="342" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="410.4" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">5%</text>
-<rect x="410.4" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="478.8" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">10%</text>
-<rect x="478.8" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="547.2" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">15%</text>
-<rect x="547.2" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="615.6" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">20%</text>
-<rect x="615.6" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="684" y="97" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#506376">25%</text>
-<rect x="684" y="108" width="1" height="232" rx="0" fill="#dce4ec"/>
-<text x="27" y="97" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">Workload</text>
-<rect x="721" y="86" width="11" height="11" rx="3" fill="#018570"/>
-<text x="739" y="97" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">Series A</text>
-<rect x="817" y="86" width="11" height="11" rx="3" fill="#4266d3"/>
-<text x="835" y="97" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">Series B</text>
-<text x="27" y="133" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="650" fill="#142434">@stablelib/int</text>
-<text x="27" y="153" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">npm · Check + emit JS and declarations</text>
-<rect x="342" y="123" width="307.12" height="10" rx="3" fill="#018570"/>
-<text x="794" y="143" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#018570">22.5%</text>
-<rect x="342" y="137" width="315.67" height="10" rx="3" fill="#4266d3"/>
-<text x="890" y="143" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#4266d3">23.1%</text>
-<text x="27" y="194" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="650" fill="#142434">512 fields</text>
-<text x="27" y="214" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Synthetic · Conditional key filter</text>
-<rect x="342" y="184" width="133.87" height="10" rx="3" fill="#018570"/>
-<text x="794" y="204" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#018570">9.8%</text>
-<rect x="342" y="198" width="144.25" height="10" rx="3" fill="#4266d3"/>
-<text x="890" y="204" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#4266d3">10.5%</text>
-<text x="27" y="255" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="650" fill="#142434">2,500 mapped properties</text>
-<text x="27" y="275" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Synthetic · Mapped type check</text>
-<rect x="342" y="245" width="64.95" height="10" rx="3" fill="#018570"/>
-<text x="794" y="265" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#018570">4.7%</text>
-<rect x="342" y="259" width="83.17" height="10" rx="3" fill="#4266d3"/>
-<text x="890" y="265" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#4266d3">6.1%</text>
-<text x="27" y="316" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="17" font-weight="650" fill="#142434">500 independent modules</text>
-<text x="27" y="336" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Synthetic · Check + emit JavaScript</text>
-<rect x="342" y="306" width="54.36" height="10" rx="3" fill="#018570"/>
-<text x="794" y="326" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#018570">4.0%</text>
-<rect x="342" y="320" width="130.05" height="10" rx="3" fill="#4266d3"/>
-<text x="890" y="326" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="700" fill="#4266d3">9.5%</text>
-<rect x="27" y="345" width="864" height="1" rx="0" fill="#dce4ec"/>
-<text x="27" y="372" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Apple M4 Pro    ·    10 fresh processes per compiler in each series    ·    Startup included</text>
+<text x="27" y="64" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="500" fill="#506376">Lower median in both original series on 2 of 10 repeated workloads with minimal libraries</text>
+<text x="27" y="98" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">Workload</text>
+<text x="350" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">A</text>
+<text x="407" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">B</text>
+<text x="464" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">1</text>
+<text x="521" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">2</text>
+<text x="578" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">3</text>
+<text x="635" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">4</text>
+<text x="692" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">5</text>
+<text x="749" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">6</text>
+<text x="806" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">7</text>
+<text x="863" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#506376">8</text>
+<rect x="435.5" y="83" width="1" height="272" rx="0" fill="#dce4ec"/>
+<rect x="663.5" y="83" width="1" height="272" rx="0" fill="#dce4ec"/>
+<text x="27" y="140" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="18" font-weight="650" fill="#142434">@stablelib/int</text>
+<text x="27" y="162" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">npm · Check + emit JS and declarations</text>
+<text x="27" y="190" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="650" fill="#00705b">Faster in 10 of 10 series</text>
+<rect x="321.5" y="181" width="570" height="1" rx="0" fill="#dce4ec"/>
+<rect x="334" y="138.8268225450394" width="32" height="42.1731774549606" rx="3" fill="#00705b"/>
+<text x="350" y="131.8268225450394" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">19.5%</text>
+<rect x="391" y="140.7501181659014" width="32" height="40.24988183409861" rx="3" fill="#00705b"/>
+<text x="407" y="133.7501181659014" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">18.6%</text>
+<rect x="448" y="142.51278285050216" width="32" height="38.48721714949785" rx="3" fill="#00705b"/>
+<text x="464" y="135.51278285050216" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">17.8%</text>
+<rect x="505" y="129" width="32" height="52" rx="3" fill="#00705b"/>
+<text x="521" y="122" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">24.0%</text>
+<rect x="562" y="141.65590268894888" width="32" height="39.344097311051115" rx="3" fill="#00705b"/>
+<text x="578" y="134.65590268894888" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">18.2%</text>
+<rect x="619" y="139.5201569965957" width="32" height="41.47984300340432" rx="3" fill="#00705b"/>
+<text x="635" y="132.5201569965957" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">19.2%</text>
+<rect x="676" y="137.48445536010712" width="32" height="43.515544639892894" rx="3" fill="#00705b"/>
+<text x="692" y="130.48445536010712" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">20.1%</text>
+<rect x="733" y="139.8890469818993" width="32" height="41.110953018100716" rx="3" fill="#00705b"/>
+<text x="749" y="132.8890469818993" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">19.0%</text>
+<rect x="790" y="138.72270592306592" width="32" height="42.27729407693409" rx="3" fill="#00705b"/>
+<text x="806" y="131.72270592306592" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">19.5%</text>
+<rect x="847" y="141.60539237899198" width="32" height="39.394607621008014" rx="3" fill="#00705b"/>
+<text x="863" y="134.60539237899198" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">18.2%</text>
+<text x="27" y="262" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="18" font-weight="650" fill="#142434">500 independent modules</text>
+<text x="27" y="284" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Synthetic · Check + emit JavaScript</text>
+<text x="27" y="312" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="650" fill="#00705b">Faster in 7 of 10 series</text>
+<rect x="321.5" y="303" width="570" height="1" rx="0" fill="#dce4ec"/>
+<rect x="334" y="275.1495313815725" width="32" height="27.850468618427513" rx="3" fill="#00705b"/>
+<text x="350" y="268.1495313815725" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">12.9%</text>
+<rect x="391" y="285.07059050861244" width="32" height="17.929409491387563" rx="3" fill="#00705b"/>
+<text x="407" y="278.07059050861244" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">8.3%</text>
+<rect x="448" y="289.26790953365935" width="32" height="13.732090466340651" rx="3" fill="#00705b"/>
+<text x="464" y="282.26790953365935" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">6.3%</text>
+<rect x="505" y="265.73698096278486" width="32" height="37.263019037215145" rx="3" fill="#00705b"/>
+<text x="521" y="258.73698096278486" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">17.2%</text>
+<rect x="562" y="274.938156497465" width="32" height="28.061843502534973" rx="3" fill="#00705b"/>
+<text x="578" y="267.938156497465" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">13.0%</text>
+<rect x="619" y="292.83576556298567" width="32" height="10.164234437014324" rx="3" fill="#00705b"/>
+<text x="635" y="285.83576556298567" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">4.7%</text>
+<rect x="676" y="304" width="32" height="19.72661226481676" rx="3" fill="#a34a14"/>
+<text x="692" y="338.72661226481677" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−9.1%</text>
+<rect x="733" y="304" width="32" height="21.740555010779953" rx="3" fill="#a34a14"/>
+<text x="749" y="340.74055501077993" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−10.1%</text>
+<rect x="790" y="284.67415789852697" width="32" height="18.32584210147304" rx="3" fill="#00705b"/>
+<text x="806" y="277.67415789852697" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">8.5%</text>
+<rect x="847" y="304" width="32" height="18.875789919522806" rx="3" fill="#a34a14"/>
+<text x="863" y="337.8757899195228" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−8.7%</text>
+<rect x="27" y="360" width="864" height="1" rx="0" fill="#dce4ec"/>
+<text x="27" y="387" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Apple M4 Pro    ·    10 fresh processes per compiler per series    ·    A and B are the original runs    ·    Negative values favor TS7</text>
 </svg>

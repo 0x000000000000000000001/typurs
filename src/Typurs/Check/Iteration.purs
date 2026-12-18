@@ -1,4 +1,4 @@
-module Typurs.Check.Iteration (head) where
+module Typurs.Check.Iteration (head, reference) where
 
 import Prelude
 import Data.Array as A
@@ -15,6 +15,14 @@ import Typurs.Pattern (bindings)
 import Typurs.Syntax (Expr(..), Stmt(..), Type(..))
 
 type Check = Context -> Use -> Int -> Type -> Expr -> Typed
+
+-- Type-only wrappers preserve reference identity, but the outer
+-- expression still determines the type and diagnostics of the write.
+reference :: Expr -> Expr
+reference (Cast _ x _) = reference x
+reference (Satisfies _ x _) = reference x
+reference (Unary _ "nonNull" x) = reference x
+reference x = x
 
 -- Check the collection once before introducing the iteration variables.
 -- Lexical bindings shadow outer names while their initializer is pending.
@@ -85,19 +93,17 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
   infer ctx e = check ctx Assignment (first e) TInfer e
   assign ctx lhs ty =
     let pos = first lhs
-        valid = case lhs of
+        valid = case reference lhs of
           Identifier _ name -> name /= "this"
           Member _ _ _ -> true
           Index _ _ _ -> true
           _ -> false
-        dest = if valid then writable ctx lhs else case lhs of
-          Identifier _ "this" | ctx.fn == 0 -> {ty: TUndefined, errors: []}
-          _ -> infer ctx lhs
+        dest = if valid then writable ctx lhs else infer ctx lhs
         accepts = if ofValues then mismatch ctx.defs Assignment pos ty dest.ty
                   else if assignable ctx.defs TString dest.ty then []
                   else [diagnostic pos 2405 "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'."]
         kind = if ofValues then "for...of" else "for...in"
-        invalidTarget = case lhs of
+        invalidTarget = case reference lhs of
           Chain _ _ _ -> [diagnostic pos (if ofValues then 2781 else 2780)
             ("The left-hand side of a '" <> kind <> "' statement may not be an optional property access.")]
           _ | valid || not ofValues && not (A.null accepts) -> []
@@ -114,6 +120,7 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
 consume :: Context -> Boolean -> Int -> Expr -> Type -> Typed
 consume env async at collection ty =
   let named = case collection of
+        Identifier _ "this" -> "Object"
         Identifier _ name -> "'" <> name <> "'"
         _ -> "Object"
       choices = case apparent env.defs ty of

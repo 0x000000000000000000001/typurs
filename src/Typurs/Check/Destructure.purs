@@ -7,13 +7,13 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String.Common (joinWith)
-import Typurs.Check.Relation (Use(..), mismatch)
+import Typurs.Check.Relation (Use(..), mismatch, assignable)
 import Typurs.Check.Scope (Context, Scope, Typed, aliasTag, assignedType, beforeDeclaration, guarded, invalid, ok, refined, variable)
-import Typurs.Check.Spread (isSpread, copiedFields, withoutUndefined)
+import Typurs.Check.Spread (isSpread, copiedFields, deferredSpread, withoutUndefined)
 import Typurs.Check.Generators as Generators
 import Typurs.Check.Operators as Ops
 import Typurs.Check.Types
-import Typurs.Check.Validation (typeErrors)
+import Typurs.Check.Validation (typeErrors, indexedErrors)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (syntheticTuple, Diagnostic, Property, Expr(..), FieldKind(..), Type(..))
 
@@ -42,10 +42,24 @@ related writes env pattern source = case resolve env.defs source of
     in if A.length columns < 2 then env else env { correlations = foldl add env.correlations columns }
   _ -> env
 
+-- Binding defaults can supply the inputs of a callback. They impose
+-- no assignment check on an initializer whose value may differ.
+bindingInputs :: Context -> Expr -> Type
+bindingInputs env = case _ of
+  ObjectLit _ props ->
+    let field p = { at: p.at, name: p.name, numeric: p.numeric, kind: NamedKey
+                  , optional: false, ty: bindingInputs env p.value }
+        fields = A.filter (not <<< inferred <<< _.ty) (map field props)
+    in if A.null fields then TInfer else TObject fields
+  Binary _ _ "=" _ (Arrow _ [] ps _ _ _) | A.all (not <<< inferred <<< _.ty) ps -> TFunction [] ps TInfer
+  Binary _ _ "=" _ (Identifier _ name) | Just b <- Map.lookup name env.values
+    , TFunction [] ps _ <- resolve env.defs b.ty -> TFunction [] ps TInfer
+  _ -> TInfer
+
 -- The initializer is checked as one expression. Then walk the pattern
 -- left to right, binding each name before checking later defaults.
-destructure :: Check -> Context -> String -> Expr -> Type -> Expr -> Scope
-destructure check env storage pattern annotation value =
+destructure :: Check -> (Context -> Type -> Expr -> Typed) -> Context -> String -> Expr -> Type -> Expr -> Scope
+destructure check inferSource env storage pattern annotation value =
   let names = bindings pattern
       at = first pattern
       pending = case names of
@@ -59,6 +73,8 @@ destructure check env storage pattern annotation value =
                          else [diagnostic at 1182 "A destructuring declaration must have an initializer."]
           in { ty: TAny, errors: required
                  <> (if inferred annotation then map implicit names else []) }
+        _ | inferred annotation, hint <- bindingInputs pending pattern, not (inferred hint) ->
+          inferSource pending hint value
         _ -> check pending Assignment at annotation value
       annotated = not (inferred annotation)
       linked = if storage == "const" && A.length names > 1 then related Set.empty env pattern (if annotated then annotation else source.ty) else env
@@ -175,34 +191,59 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
             ObjectLit _ _ -> present
             _ -> ty
           fallback = check (state.env { initializing = first lhs }) Assignment (first lhs) expected rhs
-          t = if inferred annotation then union [present, fallback.ty]
+          t = if inferred annotation then
+                if not (simple lhs) && assignable defs fallback.ty present then present
+                else union [present, fallback.ty]
               else case fallback.ty of
                 TUndefined -> ty
                 _ -> present
           next = if assigning && A.null fallback.errors then effects state.env rhs else state.env
       in visit { env: next, errors: state.errors <> fallback.errors } lhs t source
     ObjectLit _ props ->
-      let names = map _.name (A.filter (not <<< isSpread <<< _.value) props)
+      let fixed p = case p.keyExpr, p.computed of
+            Just (Identifier _ name), _ -> local name
+            Just (Literal _ raw _), _ -> Just (unquote raw)
+            Just _, _ -> Nothing
+            _, TQuery _ name [] -> local name
+            _, TQuery _ _ _ -> Nothing
+            _, _ -> Just p.name
+          local name = case Map.lookup name state.env.values of
+            Just b | TLiteral raw _ <- apparent defs b.ty -> Just (unquote raw)
+            _ -> Nothing
+          names = A.mapMaybe fixed (A.filter (not <<< isSpread <<< _.value) props)
           fresh = freshElement && first pattern == first target || case source of
             ObjectLit _ _ -> true
             _ -> false
           extra = case source of
-            ObjectLit _ values | not (A.null props) && not (A.any (isSpread <<< _.value) props) ->
+            ObjectLit _ values | not (A.null props) && A.length names == A.length props ->
               case A.find (\p -> not (isSpread p.value || A.elem p.name names)) values of
                 Just p -> note state (diagnostic p.at 2353 ("Object literal may only specify known properties, and '" <>
                   p.name <> "' does not exist in type '{ " <> joinWith " " (map (\n -> n <> ": any;") names) <> " }'."))
                 Nothing -> state
             _ -> state
+          -- A generic rest binding excludes key types, even when the
+          -- corresponding property names are only known to the caller.
+          excluded p = case p.keyExpr of
+            Just (Identifier _ name) | Just b <- Map.lookup name state.env.values -> Just b.ty
+            _ -> map (\name -> TLiteral (show name) TString) (fixed p)
+          -- Failed property and rest projections have no declaration
+          -- type to compare against an earlier binding of the same name.
+          recover lhs prior errors result =
+            let derived d = d.code == 2403 && d.at == first lhs
+            in result { errors = prior <> errors <> A.filter (not <<< derived) result.errors }
           member before pair =
             let original = pair.prop
                 expr = case original.computed of
+                  TLiteral raw base -> Just (Literal (original.at + 1) raw base)
                   TQuery at name path -> Just (foldl (Member at) (Identifier at name) path)
                   _ -> original.keyExpr
                 computed = map (infer before.env) expr
                 keyed = case expr, computed of
                   Just e, Just result ->
                     { env: if A.null result.errors then effects before.env e else before.env
-                    , errors: before.errors <> result.errors }
+                    , errors: before.errors <> result.errors <>
+                        if assignable defs result.ty (TUnion [TString, TNumber, TSymbol]) then []
+                        else [diagnostic original.at 2464 "A computed property name must be of type 'string', 'number', 'symbol', or 'any'."] }
                   _, _ -> before
                 key = case computed of
                   Just result -> apparent defs result.ty
@@ -228,17 +269,41 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                     Nothing -> Missing p.at
                   _ -> Missing p.at
             in case p.value of
+              -- Only object rest has this diagnostic. Other targets,
+              -- including array rest, follow ordinary assignment rules.
+              Spread _ lhs@(Chain _ _ _) | assigning ->
+                let checked = restPosition acc p.value pair.i (A.length props)
+                    read = infer checked.env lhs
+                    err = diagnostic (first lhs) 2778 "The target of an object rest assignment may not be an optional property access."
+                in checked { errors = checked.errors <> A.snoc read.errors err }
               Spread _ lhs ->
                 let result = if isAny ty then ok TAny else case copiedFields initial.env source ty of
+                      -- The constraint need not list all keys supplied
+                      -- by the caller. Keep the symbolic remainder when
+                      -- omitting keys describes the copy exactly. A class
+                      -- can also lose methods and non-public members.
+                      copied | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs
+                             , not (Map.member "Omit" defs)
+                             , (case copied, apparent defs ty of
+                                 Just own, TObject all -> A.length own == A.length all
+                                 Nothing, _ -> deferredSpread defs ty
+                                 _, _ -> false)
+                             , keys <- A.mapMaybe excluded (A.take pair.i props), A.length keys == pair.i ->
+                        let arg t = { at: p.at, ty: t }
+                        in ok (TNamed p.at "Omit" [arg ty, arg (union keys)])
                       Just fs -> ok (TObject (A.filter (\f -> not (isNamed f && A.elem f.name names)) fs))
                       Nothing -> invalid (diagnostic (first lhs) 2700 "Rest types may only be created from object types.")
                     next = restPosition acc (if assigning then p.value else lhs) pair.i (A.length props)
-                in visit (next { errors = next.errors <> result.errors }) lhs result.ty (Missing p.at)
+                    bind scope = visit scope lhs result.ty (Missing p.at)
+                in if A.null result.errors then bind next
+                   else recover lhs next.errors result.errors (bind (next { errors = [] }))
               lhs ->
                 let get t = project (apparent defs) (widen (apparent defs t)) key
                     -- An array of fresh object literals gains optional properties
                     -- for keys present on only some of its elements.
                     projected = case get ty of
+                      Nothing | Just entry <- computed, isKeyOf defs ty entry.ty ->
+                        Just (TIndexed (p.at + 1) ty entry.ty)
                       Nothing | freshElement && fresh, TUnion parts <- apparent defs ty
                               , fields <- A.mapMaybe get parts, not (A.null fields) -> Just (union (A.cons TUndefined fields))
                       -- An absent key in a fresh object accepts the default
@@ -252,14 +317,25 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                 in case projected of
                   -- Direct assignment to a literal union contextually
                   -- types the source property before object widening.
+                  _ | TBigInt <- p.computed ->
+                    let error = diagnostic p.at 2538 "Type 'bigint' cannot be used as an index type."
+                    in read (acc { errors = A.snoc acc.errors error }) TAny
                   Just t | assigning, Literal _ _ _ <- child -> read acc (infer initial.env child).ty
                   Just t -> read acc (guarded initial.env (Member p.at source p.name) (ok t)).ty
+                  -- Numeric object keys project tuple positions too.
+                  -- An absent element is undefined for the binding's default.
+                  Nothing | TTuple _ slots <- resolve defs ty
+                    , site <- case expr of
+                        Just _ -> p.at + 1
+                        _ -> p.at
+                    , Just err <- tupleIndexError site ty slots key ->
+                      read (if defaulted lhs then acc else note acc err) TUndefined
                   Nothing ->
-                    let missing = diagnostic p.at 2339 ("Property '" <> p.name <> "' does not exist on type '" <> render ty <> "'.")
-                        -- A failed projection has no declaration type to compare.
-                        next = read (acc { errors = [] }) TAny
-                        derived d = d.code == 2403 && d.at == first lhs
-                    in next { errors = A.snoc acc.errors missing <> A.filter (not <<< derived) next.errors }
+                    let missing = case expr of
+                          Just _ | isAny key -> [diagnostic (p.at + 1) 2538 "Type 'any' cannot be used as an index type."]
+                          Just _ -> indexedErrors defs (p.at + 1) ty key
+                          _ -> [diagnostic p.at 2339 ("Property '" <> p.name <> "' does not exist on type '" <> render ty <> "'.")]
+                    in recover lhs acc.errors missing (read (acc { errors = [] }) TAny)
       in foldl member extra (A.mapWithIndex (\i prop -> { i, prop }) props)
     ArrayLit at slots ->
       let element = Generators.consuming state.env.defs false 2765 at ty

@@ -12,8 +12,8 @@ import Data.Map as Map
 import Data.String (Pattern(..), Replacement(..), joinWith, replaceAll)
 import Data.String.CodeUnits as CU
 import Typurs.ExportNames as Exposed
-import Typurs.Literal (unquote)
-import Typurs.Parser.EnumConstant (operator, decimal, literal, parseNumber)
+import Typurs.Literal (bigInt, unquote)
+import Typurs.Parser.EnumConstant (operator, afterOperator, decimal, literal, parseNumber)
 import Typurs.Parser.Class (classDecl, classExpression, construct, ambientInitializer, interfaceBases, elementKey)
 import Typurs.Parser.Enum (enumDecl)
 import Typurs.Parser.Cursor
@@ -24,12 +24,12 @@ import Typurs.Parser.Modules (defaultClause, deferError, recoverModuleExpression
 import Typurs.Parser.Types
 import Typurs.Scanner as S
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (Condition, CatchClause, TypeArg, TypeParam, Type(..), Expr(..), Stmt(..), Property, Param)
+import Typurs.Syntax (Decorator, Condition, CatchClause, TypeArg, TypeParam, Type(..), Expr(..), Stmt(..), Property, Param)
 
 parse :: Boolean -> Boolean -> Boolean -> Boolean -> S.Stream -> Parsed (Array Stmt)
 parse = parseWithEnums Map.empty
 
--- Retry only a failed qualified enum initializer, after its imports have
+-- Retry a qualified enum initializer after its imports have
 -- been bound. A negative scope identifies the imported constants.
 parseWithEnums :: Map.Map (Tuple Int String) EnumGroup -> Boolean -> Boolean -> Boolean -> Boolean -> S.Stream -> Parsed (Array Stmt)
 parseWithEnums groups keep declarationFile reservedAngles allowDefer s =
@@ -169,10 +169,8 @@ operators allowIn start limit lhs = case unit of
           in operators allowIn start limit (done node checked)
     | otherwise ->
         let operand
-              | op == ">>>" = next (next (next c))
-              | power == 10 = next (next c)
               | op == "in" || op == "instanceof" = next (keywordAt c)
-              | otherwise = next c
+              | otherwise = afterOperator op c
             rhs = binaryWith allowIn (if power == 1 || op == "**" then power else power + 1) operand
             checked
               | op == "??" || op == "||" || op == "&&" = coalescing start (index c) op lhs.node rhs.node rhs.rest
@@ -193,8 +191,11 @@ prefix c = case unit of
     | op == "await" && not (history c).allowAwait &&
         (lineBreak (next c) || not (A.elem (kind (next c)) ["identifier", "number", "string", "template", "templateHead"])) ->
         postfix (index c) (atom c)
-    | (op == "++" || op == "--") && A.elem (peek c) ["delete", "void", "typeof"] ->
-        done (Missing (index c)) (problem 1109 "Expression expected." (next c))
+    -- Prefix updates require a left-hand side. Recover the unary
+    -- operand as an expression so the next statement is still checked.
+    | (op == "++" || op == "--") && (A.elem (peek c) ["delete", "void", "typeof", "++", "--", "~", "+", "-"]
+      || peek c == "await" && (history c).allowAwait) ->
+        binary 14 (syntaxError 1109 "Expression expected." (next c))
     | op == "await" || op == "++" || op == "--" || op == "!" || op == "-" || op == "+" || op == "~" || op == "typeof" || op == "void" || op == "delete" ->
         let operand = binary 14 (next (keywordAt c))
         in done (Unary (index c) op operand.node) operand.rest
@@ -217,6 +218,18 @@ prefix c = case unit of
            else if op == "(" && (history arrow.rest).problem.code == 1110 && token arrow.rest == "=>" &&
                    (history arrow.rest).problem.at < index arrow.rest then
              done (Missing (index c)) arrow.rest
+           -- An empty parameter list with a return annotation or
+           -- block commits to an arrow, even if its separator is absent.
+           else if op == "(" && peek c == ")" && not (failed arrow.rest) &&
+                   (arrow.node.returnAt /= 0 || token arrow.rest == "{") then
+             let missing = syntaxError 1005 "'=>' expected." arrow.rest
+             in if token missing == "{" then
+                  arrowBody false (index c) [] [] arrow.node.result arrow.node.returnAt missing
+                else done (Missing (index c)) missing
+           -- An empty group is only valid as a parameter list. After
+           -- ruling out an arrow, resume beyond both delimiters.
+           else if op == "(" && peek c == ")" then
+             postfix (index c) (done (Missing (index c)) (next (syntaxError 1109 "Expression expected." (next c))))
            else if op == "<" then
              let asserted = parseType (next c)
                  value = if (history c).reservedAngles then
@@ -289,9 +302,20 @@ assertionGroup (Cursor s i _ true _) expr end@(Cursor _ j depth true h) =
     | S.hasLineBreak s k = false
     | otherwise = sameLine (k + 1)
   keyword = A.elem previous ["extends", "typeof", "void", "delete"]
+  -- Inner parentheses around an assertion may already have been
+  -- erased. Inspect the expression to identify a receiver at the start
+  -- of a statement, even through nested assertions or property reads.
+  receiver = case _ of
+    Identifier _ name -> name == "this" || name == "super"
+    Cast _ x _ -> receiver x
+    Satisfies _ x _ -> receiver x
+    Member _ base _ -> receiver base
+    Index _ base _ -> receiver base
+    Call _ base _ _ -> receiver base
+    _ -> false
   context =
     (keyword || A.elem previous ["=", "(", "[", ",", "?", ":", "=>", "==", "!=", "===", "!==", "+"] ||
-     A.elem previous ["{", ";"] && A.elem (S.lexeme s (i + 1)) ["super", "this"] ||
+     A.elem previous ["{", ";"] && receiver expr ||
      previous == "return" && S.end s (i - 1) < S.start s i && sameLine i) &&
     (not (A.elem following ["in", "instanceof", "of"]) || S.end s (j - 1) < S.start s j)
   asserted (Cast _ x _) = atomic x
@@ -353,11 +377,11 @@ returnToken c = if token c == ":" then (index c) + 1 else 0
 arrowBody :: Boolean -> Int -> Array TypeParam -> Array Param -> Type -> Int -> Cursor -> Parsed Expr
 arrowBody async at generics ps result returnAt c
   | token c == "{" =
-      let block = functionBody async false (statements true true) (next c)
-      in done (Arrow at generics ps result { at: returnAt, async, generator: false, declaration: false, dynamicThis: false, concise: false, self: Nothing } block.node) block.rest
+      let block = functionBody async false (functionStatements ps) (next c)
+      in done (Arrow at generics ps result { at: returnAt, async, generator: false, declaration: false, dynamicThis: false, ownsNewTarget: false, concise: false, self: Nothing } block.node) block.rest
   | otherwise =
       let body = functionBody async false expression c
-      in done (Arrow at generics ps result { at: returnAt, async, generator: false, declaration: false, dynamicThis: false, concise: true, self: Nothing } [Return (index c) body.node]) body.rest
+      in done (Arrow at generics ps result { at: returnAt, async, generator: false, declaration: false, dynamicThis: false, ownsNewTarget: false, concise: true, self: Nothing } [Return (index c) body.node]) body.rest
 
 atom :: Cursor -> Parsed Expr
 atom original = case unit of
@@ -378,7 +402,17 @@ atom original = case unit of
             | otherwise -> invalid (issueAt (index key) 17012 (detail <> "?") after)
     | token c == "import" && peek c /= "(" && peek c /= "<" ->
         done (Missing (index c)) (problem 1109 "Expression expected." c)
-    | token c == "class" -> classExpression (statements true true) expression prefix c
+    | token c == "@" ->
+        let list = decoratorList c
+        in if failed list.rest then done (Missing (index c)) list.rest
+           else if token list.rest /= "class" then done (Missing (index c)) (afterDecorator 1109 "Expression expected." list.rest)
+           else
+             let parsed = classExpression functionStatements expression prefix decoratorList list.rest
+             in case parsed.node of
+               ClassExpr _ cls -> done (ClassExpr (index c) (cls { decorators = list.node }))
+                 (rememberDecorator (index c) false parsed.rest)
+               _ -> parsed
+    | token c == "class" -> classExpression functionStatements expression prefix decoratorList c
     | token c == "function" -> functionExpression false (index c) (next c)
     | token c == "{" ->
         let fields = objectProperties (next c)
@@ -386,9 +420,23 @@ atom original = case unit of
     | token c == "[" ->
         let elems = separated "]" element (next c)
         in done (ArrayLit (index c) elems.node) elems.rest
+    -- A bare super is a grammar error even in an unchecked file. Leave
+    -- the following token for the enclosing expression or parameter list.
+    | token c == "super" ->
+        let after = next c
+            checked = case token after of
+              "(" -> after
+              "." -> after
+              "[" -> after
+              "<" | not (failed (typeArguments after).rest) ->
+                syntaxError 2754 "'super' may not use type arguments." after
+              _ -> syntaxError 1034 "'super' must be followed by an argument list or member access." after
+        in done (Identifier (index c) "super") checked
     | token c == "true" || token c == "false" -> literal TBoolean
     | token c == "null" -> literal TNull
     | token c == "undefined" -> literal TUndefined
+    | kind c == "number" && CU.takeRight 1 (token c) == "n" ->
+        done (Literal (index c) (bigInt (token c)) TBigInt) (next c)
     | kind c == "number" -> literal TNumber
     | kind c == "string" -> literal TString
     | kind c == "template" -> done (Literal (index c) (token c) TString) (nextChunk c)
@@ -396,6 +444,9 @@ atom original = case unit of
     | kind c == "regex" -> literal (TNamed (index c) "RegExp" [])
     | kind c == "identifier" && not (statementKeyword (token c)) ->
         done (Identifier (index c) (token c)) (Names.reference c)
+    -- Leave a missing operand's separator to its enclosing production.
+    | token c == ";" || token c == "case" || token c == "default" ->
+        done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
     | otherwise -> done (Missing (index c)) (problem 1109 "Expression expected." c)
   where
   c
@@ -420,7 +471,17 @@ template tagged start = loop [] [] (if tagged then Nothing else Just (chunk star
     Unary _ "-" (Literal _ value TNumber) -> map (decimal <<< negate) (parseNumber value)
     _ -> Nothing
   loop acc tails cooked c =
-    let expr = expression c
+    let expr
+          | kind c == "templateMiddle" || kind c == "templateTail" =
+              done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
+          | eof c, Cursor s i d keep h <- c =
+              -- The expression is missing at the end of the opening
+              -- chunk. A distinct EOF after trivia also lacks the brace.
+              let at = S.end s (i - 1)
+                  err = { at, site: -1, code: 1109, message: "Expression expected." }
+                  missing = Cursor s i d keep (h { syntaxErrors = Cons err h.syntaxErrors })
+              in done (Missing i) (if at == S.start s i then missing else syntaxError 1005 "'}' expected." missing)
+          | otherwise = expression c
         more = A.snoc acc expr.node
         nextTails = A.snoc tails (token expr.rest)
         append trim = do
@@ -440,15 +501,17 @@ functionExpression async at c =
       start = eat "*" c
   -- Object method keys never introduce a lexical binding.
   in if kind start == "identifier" then
-       methodExpression async generator at (Just { at: index start, name: token start }) (Names.binding start)
-     else methodExpression async generator at Nothing start
+       methodExpression true async generator at (Just { at: index start, name: token start }) (Names.binding start)
+     else methodExpression true async generator at Nothing start
 
-methodExpression :: Boolean -> Boolean -> Int -> Maybe { at :: Int, name :: String } -> Cursor -> Parsed Expr
-methodExpression async generator at self c =
+methodExpression :: Boolean -> Boolean -> Boolean -> Int -> Maybe { at :: Int, name :: String } -> Cursor -> Parsed Expr
+methodExpression ownsNewTarget async generator at self c =
   let signature = functionBody async generator (signatureHead false) c
       fn = signature.node
-      body = functionBody async generator (statements true true) (expect "{" signature.rest)
-  in done (Arrow at fn.generics fn.params fn.result { at: fn.returnAt, async, generator, declaration: false, dynamicThis: true, concise: false, self } body.node) body.rest
+      body = functionBody async generator (functionStatements fn.params) (expect "{" signature.rest)
+      spec = { at: fn.returnAt, async, generator, declaration: false, dynamicThis: true
+             , ownsNewTarget: ownsNewTarget && (history body.rest).lastNewTarget >= at, concise: false, self }
+  in done (Arrow at fn.generics fn.params fn.result spec body.node) (endTargetScope c body.rest)
 
 element :: Cursor -> Parsed Expr
 element c | token c == "," = done (Missing (index c)) c
@@ -458,11 +521,15 @@ argument :: Cursor -> Parsed Expr
 argument c | token c == "..." =
   let value = expression (next c)
   in done (Spread (index c) value.node) value.rest
+argument c | token c == ";" = done (Missing (index c)) (problem 1005 "')' expected." c)
+argument c | token c == "," =
+  let missing = syntaxError 1135 "Argument expression expected." c
+      checked = if eof (next c) then syntaxErrorAt (index c + 1) 1005 "')' expected." missing else missing
+  in done (Missing (index c)) checked
 argument c =
   let value = expression c
   in if not (failed value.rest) then value
-     else if token c == ";" then done (Missing (index c)) (problem 1005 "')' expected." c)
-     else if token c == "," || statementKeyword (token c) then
+     else if statementKeyword (token c) then
        done (Missing (index c)) (problem 1135 "Argument expression expected." c)
      else value
 
@@ -486,16 +553,36 @@ objectProperties = loop [] []
             let rest = if failed end then A.snoc tail h.problem <> h.recovery else tail
             in done acc (Cursor s i d keep (h { problem = head, recovery = rest }))
           _ -> done acc end
+    -- A stray comma leaves a hole in the property list. A template,
+    -- however, can start a tagged expression on the recovered object.
+    -- Leave it to the outer postfix parser, including any substitutions.
+    | token c == "," = loop acc missing (next (syntaxError 1136 "Property assignment expected." c))
+    | isTag c = done acc (syntaxError 1136 "Property assignment expected." c)
+    -- A reserved word can name a property but cannot be shorthand.
+    | Names.keyword (token c) && A.elem (peek c) [",", ";", "}"] =
+        let err = { at: index c + 1, site: -1, code: 1005, message: "':' expected." }
+            after = if peek c == "}" then next c else next (next c)
+        in loop acc (A.snoc missing err) after
     | otherwise =
         let p = property c
             more = A.snoc acc p.node
             after = p.rest
-        in if failed after then loop more missing after
+            err = (history after).problem
+        in if err.code == 1109 && err.at == index after && index after > index c && Names.keyword (token after) &&
+              A.elem (peek after) [",", ";", "}"] then
+             case after of
+               Cursor s i d keep h -> loop more (A.snoc missing err) (Cursor s i d keep (h { problem = (history c).problem }))
+           else if failed after then loop more missing after
            else if token after == "," then loop more missing (next after)
            else if token after == ";" && not (lineBreak after) then
              let err = { at: index after, site: -1, code: 1005, message: "',' expected." }
              in loop more (A.snoc missing err) (next after)
            else if token after == "}" then loop more missing after
+           else if token after == "{" then
+             loop more missing (next (syntaxError 1005 "',' expected." after))
+           else if A.elem (kind after) ["identifier", "number", "string"] && index after > index c then
+             let comma = { at: index after, site: -1, code: 1005, message: "',' expected." }
+             in loop more (A.snoc missing comma) after
            else loop more missing (expect "}" after)
 
 property :: Cursor -> Parsed Property
@@ -517,24 +604,19 @@ property root =
       generator = token beforeKey == "*"
       c = publicKey (eat "*" beforeKey)
       bracket = token c == "["
-      -- Keep the compact representation for literal and qualified keys.
-      -- Other expressions run in the enclosing scope, before the value.
-      keyPart
-        | not bracket = { computed: TInfer, keyExpr: Nothing, rest: c }
-        | otherwise =
-            let simple = computedKey (next c)
-            in if not (failed simple.rest) then { computed: simple.node, keyExpr: Nothing, rest: simple.rest }
-               else
-                 let parsed = expression (next c)
-                     after = expect "]" parsed.rest
-                 in { computed: TInfer, keyExpr: Just parsed.node, rest: after }
+      -- Parentheses allow a comma operator inside a computed name.
+      -- Only a sequence starting directly after the bracket is invalid.
+      keyExpression cur =
+        let parsed = Iteration.sequenceExpr expression cur
+        in case parsed.node of
+          Binary at _ "," _ _ | at == index cur -> done parsed.node (issueAt at 1171
+            "A comma expression is not allowed in a computed property name." parsed.rest)
+          _ -> parsed
+      keyPart = expressionKey keyExpression c
       key = case keyPart.computed of
         TQuery _ root path -> joinWith "." (A.cons root path)
         TLiteral _ _ -> propertyName (next c)
         _ -> propertyName c
-      query = case keyPart.computed of
-        TQuery _ _ _ -> keyPart.computed
-        _ -> TInfer
       numeric = case keyPart.computed of
         TLiteral _ TNumber -> true
         _ -> kind c == "number"
@@ -560,15 +642,19 @@ property root =
                   | word == "readonly" = issueAt site 1024 "'readonly' modifier can only appear on a property declaration or index signature." err
                   | otherwise = issueAt site 1184 "Modifiers cannot appear here." err
             in report seenAsync (next cursor) checked
-      value = if method || generator || accessor /= "" then methodExpression async generator (index c) Nothing a
+      value = if method || generator || accessor /= "" then methodExpression false async generator (index c) Nothing a
               else if token a == ":" then expression (next a)
+              -- A keyword cannot be shorthand. If a value follows, keep
+              -- it as the initializer and report the missing colon.
+              else if Names.keyword (token c) && A.elem (kind a) ["identifier", "number", "string"] then
+                expression (syntaxError 1005 "':' expected." a)
               -- Object literals and assignment patterns share a cover
               -- grammar. Only the enclosing expression decides validity.
               else if token a == "=" && kind c == "identifier" then expression c
               else done (Identifier (index c) key)
                 (if kind c /= "identifier" then expect ":" a
                  else if index a > index c + 1 then a else Names.reference c)
-  in done { at: index c, name: key, numeric, computed: query, keyExpr: keyPart.keyExpr, accessor, method, value: value.node } (report false root value.rest)
+  in done { at: index c, name: key, numeric, computed: keyPart.computed, keyExpr: keyPart.keyExpr, accessor, method, value: value.node } (report false root value.rest)
 
 isTag :: Cursor -> Boolean
 isTag c = kind c == "template" || kind c == "templateHead"
@@ -614,15 +700,21 @@ importCall at open deferred types args rest =
     _ -> checked
 
 postfix :: Int -> Parsed Expr -> Parsed Expr
-postfix start = continue false
+postfix start p =
+  let result = memberExpression false start p
+  in done result.node result.rest
+
+memberExpression :: Boolean -> Int -> Parsed Expr -> { node :: Expr, rest :: Cursor, typeArgs :: Array TypeArg }
+memberExpression decorator start = continue false
   where
+  finish node rest = { node, rest, typeArgs: [] }
   continue active p =
     let c = p.rest
         guarded = token c == "?."
         nextToken = if guarded then next c else c
         owner = if guarded then Optional p.node else p.node
         resume = continue (active || guarded)
-        result = if active then done (Chain start false p.node) c else p
+        result = finish (if active then Chain start false p.node else p.node) c
         call ts cur =
           let args = separated ")" argument (next cur)
               -- Both forms evaluate to the same module namespace promise.
@@ -641,7 +733,8 @@ postfix start = continue false
               tag = if active then Chain start false p.node else p.node
           in continue false (taggedTemplate start tag ts checked)
     in case token nextToken of
-      _ | failed c -> p
+      _ | failed c -> finish p.node c
+      "[" | decorator && not guarded -> result
       "[" ->
         let key = elementKey expression nextToken
         in resume (done (Index start owner key.node) (expect "]" key.rest))
@@ -652,25 +745,53 @@ postfix start = continue false
         in if not (failed ts.rest) && token ts.rest == "(" then call ts.node (erase nextToken ts.rest)
            else if not (failed ts.rest) && isTag ts.rest then tagged ts.node (erase nextToken ts.rest)
            else if not (failed ts.rest) && token ts.rest == "." then
-             done p.node (problem 1477 "An instantiation expression cannot be followed by a property access." nextToken)
-           else if guarded then done p.node (expect "(" ts.rest)
+             finish p.node (problem 1477 "An instantiation expression cannot be followed by a property access." nextToken)
+           else if guarded then finish p.node (expect "(" ts.rest)
+           -- A generator's '*' can follow a decorator instantiation on
+           -- the same line. A call still wins across a line break.
+           else if decorator && not (failed ts.rest) && (lineBreak ts.rest || token ts.rest == "*") then
+             { node: result.node, typeArgs: ts.node, rest: erase nextToken ts.rest }
            else result
       _ | guarded || token c == "." ->
         let key = next c
         in if guarded && CU.take 1 (token key) == "#" then
-             done p.node (problem 18030 "An optional chain cannot contain private identifiers." key)
+             finish p.node (problem 18030 "An optional chain cannot contain private identifiers." key)
            else resume (done (Member (index key) owner (token key)) (name key))
       "!" | not (lineBreak c) ->
         resume (done (Unary (index c) "nonNull" owner) (erase c (next c)))
       op | (op == "++" || op == "--") && not (lineBreak c) ->
-        done (Unary start ("post" <> op) result.node) (next c)
+        finish (Unary start ("post" <> op) result.node) (next c)
       _ -> result
 
 statements :: Boolean -> Boolean -> Cursor -> Parsed (Array Stmt)
-statements nested inFunction = statementList nested inFunction Nothing
+statements nested inFunction = statementList nested inFunction Nothing []
 
-statementList :: Boolean -> Boolean -> Maybe Int -> Cursor -> Parsed (Array Stmt)
-statementList nested inFunction caseScope start = loop Nil false start
+functionStatements :: Array Param -> Cursor -> Parsed (Array Stmt)
+functionStatements ps c = statementList true true Nothing ps c
+
+-- Decorators can occur on either side of export. Check the same
+-- modifier restrictions once the export token is known.
+startsDecorated :: Cursor -> Boolean
+startsDecorated c = token c == "@" || token c == "export" && token (eat "default" (next c)) == "@"
+
+removeNestedExport :: Cursor -> Cursor
+removeNestedExport c = erase c (next (issue 1184 "Modifiers cannot appear here." c))
+
+checkModifiers :: Boolean -> Cursor -> Cursor
+checkModifiers ambientBody c
+    | not ambientBody && topLevel c && (history c).namespaceDepth > 0 && token c == "export" =
+        case peek c of
+          "default" -> issueAt (if defaultDeclaration (next (next c)) || token (next (next c)) == "@" then index c + 1 else index c)
+            1319 "A default export can only be used in an ECMAScript-style module." c
+          "=" -> issue 1063 "An export assignment cannot be used in a namespace." c
+          _ | A.elem (token (eat "type" (next c))) ["{", "*"] -> issue 1194 "Export declarations are not permitted in a namespace." c
+          _ -> c
+    | ambientBody && (history c).namespaceDepth > 0 && token (eat "export" c) == "declare" =
+        issueAt (index (eat "export" c)) 1038 "A 'declare' modifier cannot be used in an already ambient context." c
+    | otherwise = c
+
+statementList :: Boolean -> Boolean -> Maybe Int -> Array Param -> Cursor -> Parsed (Array Stmt)
+statementList nested inFunction caseScope params start = loop Nil false start
   where
   scope = case caseScope of
     Just block -> block
@@ -682,22 +803,23 @@ statementList nested inFunction caseScope start = loop Nil false start
     ["declare", "export", "import", "interface", "type", "class", "abstract",
      "enum", "namespace", "module", "global", "function", "const", "var", "let"]
   checked c
-    | not ambientBody && topLevel c && (history c).namespaceDepth > 0 && token c == "export" =
-        case peek c of
-          "default" -> issueAt (if defaultDeclaration (next (next c)) then index c + 1 else index c)
-            1319 "A default export can only be used in an ECMAScript-style module." c
-          "=" -> issue 1063 "An export assignment cannot be used in a namespace." c
-          _ | A.elem (token (eat "type" (next c))) ["{", "*"] -> issue 1194 "Export declarations are not permitted in a namespace." c
-          _ -> c
-    | ambientBody && (history c).namespaceDepth > 0 && token (eat "export" c) == "declare" =
-        issueAt (index (eat "export" c)) 1038 "A 'declare' modifier cannot be used in an already ambient context." c
-    | otherwise = c
+    | startsDecorated c = c
+    | otherwise = checkModifiers ambientBody c
   loop acc reported c
     | failed c = finish acc c
     | Just _ <- caseScope, (token c == "case" || token c == "default" || token c == "}") = finish acc c
+    -- A missing operand may leave a clause keyword for a surrounding
+    -- switch. Outside a switch the same token already has a diagnostic.
+    | token c == "case" || token c == "default"
+    , Cons err _ <- (history c).syntaxErrors, err.code == 1109 && err.at == S.start (stream c) (index c) =
+        finish acc c
     | nested && token c == "}" = finish acc (next c)
-    | token c == "." || token c == "}" || token c == ")" || token c == "]" || token c == "else" =
-        finish acc (problem 1128 "Declaration or statement expected." c)
+    -- At the source-file boundary there is no enclosing production
+    -- that could consume a stray closing delimiter or clause.
+    | token c == "." || token c == "?." || token c == "}" || token c == ")" || token c == "]" ||
+        token c == "else" || token c == "case" =
+        if nested then finish acc (problem 1128 "Declaration or statement expected." c)
+        else loop acc reported (next (syntaxError 1128 "Declaration or statement expected." c))
     | eof c = finish acc (if nested then expect "}" c else c)
     -- A new export declaration may immediately follow a variable
     -- statement with a missing name. Keep the export for the outer loop.
@@ -707,14 +829,14 @@ statementList nested inFunction caseScope start = loop Nil false start
     | peek c == "export" && token (next (next c)) == "as" && not (lineBreak (next c))
       && A.elem (token c) ["public", "private", "protected", "static", "declare", "readonly", "abstract", "async"] =
         loop acc reported (erase c (next (issue 1184 "Modifiers cannot appear here." c)))
-    | ambientBody && not reported && not (declarationStart c) =
+    | ambientBody && not reported && token c /= "@" && not (declarationStart c) =
         loop acc true (issue 1036 "Statements are not allowed in ambient contexts." c)
     | token c == ";" = loop acc reported (next c)
     | (token c == "export" || token c == "abstract") && peek c == token c =
         let duplicate = issueAt (index c + 1) 1030 ("'" <> token c <> "' modifier already seen.") c
         in loop acc reported (erase c (next duplicate))
     | not (topLevel c) && token c == "export" && declarationStart (next c) =
-        loop acc reported (erase c (next (issue 1184 "Modifiers cannot appear here." c)))
+        loop acc reported (removeNestedExport c)
     | token c == "readonly" && declarationStart (next c) && not (lineBreak (next c)) =
         loop acc reported (erase c (next (issue 1024 "'readonly' modifier can only appear on a property declaration or index signature." c)))
     | token c == "abstract" && peek c /= "class" && declarationStart (next c) && not (lineBreak (next c)) =
@@ -727,15 +849,18 @@ statementList nested inFunction caseScope start = loop Nil false start
             checkedModifier = issue 1044 ("'" <> token c <> "' modifier cannot appear on a module or namespace element.") c
             after = skip (next checkedModifier)
         in if declarationStart after || asyncFunction after then loop acc reported (erase c after)
+           -- In a class body a misplaced member ends the current method.
+           -- Return the modifier unconsumed so the member parser can resume.
+           else if inFunction && (history c).inClass then finish acc (syntaxError 1128 "Declaration or statement expected." c)
            else finish acc (problem 1128 "Declaration or statement expected." c)
     | (topLevel c && (token (eat "export" c) == "declare" || (history c).declarationFile)
        || token (eat "export" c) == "const")
       && token (eat "const" (eat "declare" (eat "export" c))) == "enum" =
-        let result = enumDecl scope false c (next (keywordAt (eat "const" (eat "declare" (eat "export" (checked c))))))
+        let result = enumDecl expression params acc scope false c (next (keywordAt (eat "const" (eat "declare" (eat "export" (checked c))))))
         in loop (foldl (flip Cons) acc result.node) reported (erase c result.rest)
     | token c == "enum" || (token c == "export" && peek c == "enum" && topLevel c) =
         let id = next (keywordAt (eat "export" c))
-            result = enumDecl scope true c id
+            result = enumDecl expression params acc scope true c id
             rest = if token c == "export" && (history c).namespaceDepth > 0 then addMember c (token id) result.rest else result.rest
         in loop (foldl (flip Cons) acc result.node) reported rest
     | otherwise =
@@ -753,8 +878,9 @@ statementList nested inFunction caseScope start = loop Nil false start
         loop acc reported (semi (next (issue 1009 "Trailing comma not allowed." comma)))
   more reported acc storage exported comma =
     let id = next comma
-        p = declarator storage id
-        rest = if A.elem storage ["ambient", "ambient-let", "ambient-var"] then erase comma p.rest else p.rest
+        ambientList = A.elem storage ["ambient", "ambient-let", "ambient-var"]
+        p = if ambientList && kind id == "identifier" then ambientVariable storage id else declarator storage id
+        rest = if ambientList then erase comma p.rest else p.rest
         published = case p.node of
           Destructure _ _ _ _ | exported && (history comma).namespaceDepth > 0 -> addMember id "" rest
           _ -> rest
@@ -801,6 +927,16 @@ statementList nested inFunction caseScope start = loop Nil false start
 statement :: Boolean -> Cursor -> Parsed Stmt
 statement inFunction c
   | failed c = done (Block []) c
+  | startsDecorated c = decoratedStatement inFunction c
+  -- An abstract modifier must follow decorators. An intervening export
+  -- default parses the identifier as an expression instead.
+  | token c == "abstract" && peek c == "@" && not (lineBreak (next c)) =
+      done (Block []) (next (syntaxError 1434 "Unexpected keyword or identifier." c))
+  | token c == "export" && peek c == "abstract" && peek (next c) == "@" =
+      done (Block []) (next (syntaxError 1128 "Declaration or statement expected." c))
+  | token c == "export" && peek c == "default" && token (next (next c)) == "abstract"
+    && peek (next (next c)) == "@" && not (lineBreak (next (next (next c)))) =
+      done (Block []) (syntaxError 1005 "';' expected." (next (next (next c))))
   | topLevel c && token c == "export" && A.elem (token (eat "type" (next c))) ["{", "*"] = exportList (keywordAt c)
   | token c == "export" && peek c == "as" = globalExport (keywordAt c)
   | topLevel c && token c == "export" && peek c == "=" = exportAssignment expression (keywordAt c)
@@ -858,6 +994,111 @@ statement inFunction c
             in leave (done (directExport result.node) (exportNames result.node id member))
          else leave result
 
+-- A bare decorator can end in one call. Optional chains, intermediate
+-- calls and other left-hand-side expressions require parentheses.
+decoratorMember :: Boolean -> Expr -> Boolean
+decoratorMember allowCall = case _ of
+  Identifier _ name -> name /= "this" && name /= "super" && name /= "import"
+  Member _ base _ -> decoratorMember false base
+  Unary _ "nonNull" value -> decoratorMember allowCall value
+  Call _ callee _ args | allowCall -> case A.head args of
+    Just (TemplateObject _) -> false
+    _ -> decoratorMember false callee
+  _ -> false
+
+-- Keep the output syntactically valid when --noCheck suppresses TS1497.
+-- Insert the parentheses around, not inside, any type erasures.
+groupDecorator :: Int -> Cursor -> Cursor
+groupDecorator start c@(Cursor s i d true h) | not (failed c) && i > start =
+  let pos = S.start s start
+      open = { lo: pos, hi: pos, text: "(" }
+      insert acc (Cons e es) | e.lo >= pos = insert (Cons e acc) es
+      insert acc edits = foldl (flip Cons) (Cons open edits) acc
+  in closeGroup (Cursor s i d true (h { edits = insert Nil h.edits }))
+groupDecorator _ c = c
+
+decoratorList :: Cursor -> Parsed (Array Decorator)
+decoratorList = loop []
+  where
+  loop acc c
+    | failed c || token c /= "@" = done acc c
+    | otherwise =
+        let head = next c
+            grouped = token head == "("
+            inner = if grouped then
+                      let p = Iteration.sequenceExpr expression (next head)
+                      in done p.node (expect ")" p.rest)
+                    else if token head == "new" then prefix head else atom head
+            result = memberExpression true (index head) inner
+            wrapped = grouped && index inner.rest == index result.rest
+            valid = if grouped then wrapped else decoratorMember true result.node
+            checked = if valid then result.rest else issueAt (index head) 1497
+              "Expression must be enclosed in parentheses to be used as a decorator." (groupDecorator (index head) result.rest)
+            s = stream head
+            label = S.slice s (S.start s (index head)) (S.end s (index result.rest - 1))
+            decorator = { at: index c, value: result.node, typeArgs: result.typeArgs, name: label, grouped: wrapped }
+        in if failed result.rest then done acc result.rest else loop (A.snoc acc decorator) checked
+
+decoratedStatement :: Boolean -> Cursor -> Parsed Stmt
+decoratedStatement inFunction c =
+  let before = decoratorList c
+      start = checkModifiers (history c).declarationFile before.rest
+      hasExport = token start == "export"
+      exported = hasExport && topLevel start
+      modifier = if exported then nextKeyword start else if hasExport then removeNestedExport start else start
+      hasDefault = hasExport && token modifier == "default"
+      defaulted = hasDefault && exported && (history start).namespaceDepth == 0
+      tail = if defaulted then nextKeyword modifier else if hasDefault then erase modifier (next modifier) else modifier
+      trailing = hasExport && token tail == "@"
+      both = trailing && not (A.null before.node)
+      after = decoratorList (if both then issue 8038
+        "Decorators may not appear after 'export' or 'export default' if they also appear before 'export'." tail else tail)
+      misplaced = trailing && token after.rest == "default"
+      body = if misplaced then next (issueAt (index tail) 1206 "Decorators are not valid here." after.rest)
+             else after.rest
+      head = eat "declare" body
+      decorators = before.node <> after.node
+      first = if exported && A.null before.node then index tail else index c
+      -- A non-class decorator is a checker error. Erase it even with
+      -- --noCheck, otherwise it could attach to the next declaration.
+      invalid = issueAt first 1206 "Decorators are not valid here."
+        (if trailing then erase tail body else erase c start)
+      -- Import-equals diagnostics point at the first decorator. Preserve
+      -- the declaration itself so the linker can still check its target.
+      markImport (Cursor s i d keep h) = case h.imports of
+        Cons dep rest | dep.first == index body -> Cursor s i d keep (h { imports = Cons (dep { first = first }) rest })
+        _ -> Cursor s i d keep h
+  in case unit of
+    _ | failed body -> done (Block []) body
+      | token head == "class" || token head == "abstract" && peek head == "class" && not (lineBreak (next head)) ->
+          let parsed = leave (declaration inFunction (enter start) (enter body))
+          in case parsed.node of
+            Class cls ->
+              let identifier = next (eat "abstract" head)
+                  rest
+                    | (defaulted || misplaced) && cls.name /= "default" = defaultClause start identifier parsed.rest
+                    | exported && (history start).namespaceDepth > 0 && not cls.ambient = addMember start cls.name (addExport cls.name parsed.rest)
+                    | exported = addExport cls.name parsed.rest
+                    | otherwise = parsed.rest
+                  checked = if cls.ambient then erase c rest else rest
+              in done (Class (cls { decorators = decorators })) (rememberDecorator first cls.ambient checked)
+            _ -> parsed
+      | exported && trailing && A.elem (token body) ["interface", "type", "function", "var", "let", "const", "namespace", "module", "declare"] ->
+          -- Erasure and namespace tracking must see the export token
+          -- as part of the declaration even if its decorator is invalid.
+          let parsed = declaration inFunction (enter start) (enter invalid)
+          in leave (done (directExport parsed.node) (exportNames parsed.node (peek body) parsed.rest))
+      | exported && not trailing -> statement inFunction invalid
+      | token body == "import" ->
+          let parsed = statement inFunction invalid
+          in done parsed.node (markImport parsed.rest)
+      | token body == "enum" || token body == "const" && peek body == "enum" ->
+          let parsed = enumDecl expression [] Nil (index c) true invalid (nextKeyword (eat "const" invalid))
+          in done (Block parsed.node) parsed.rest
+      | A.elem (token body) ["interface", "type", "function", "var", "let", "const", "namespace", "module", "declare"] ->
+          statement inFunction invalid
+      | otherwise -> done (Block []) (afterDecorator 1146 "Declaration expected." body)
+
 -- The reserved export name gives the anonymous signature an identity
 -- for module consumers without introducing a visible JavaScript name.
 anonymousDefault :: Cursor -> Cursor -> Cursor -> Parsed Stmt
@@ -901,10 +1142,26 @@ condition c =
   let value = Iteration.sequenceExpr expression c
   in done {at: index c, expr: value.node} value.rest
 
+-- A missing namespace name leaves the brace for the body parser. A
+-- template is otherwise a legal tag call, so require a same-line body.
+invalidNamespace :: Cursor -> Maybe (Parsed Stmt)
+invalidNamespace c = case next c of
+  id | token id == "{" && not (lineBreak id) -> Just (body (syntaxError 1437 "Namespace must be given a name." id))
+  id | isTag id ->
+      let end = if kind id == "template" then nextChunk id else (template false id).rest
+      in if failed end || token end /= "{" || lineBreak end then Nothing
+         else Just (body (syntaxErrorAt (index id) 1443 "Module declaration names may only use ' or \" quoted strings." end))
+  _ -> Nothing
+  where
+  body brace =
+    let parsed = statements true false (next (enter brace))
+    in leave (done (Block parsed.node) parsed.rest)
+
 declaration :: Boolean -> Cursor -> Cursor -> Parsed Stmt
 declaration inFunction start c = case token c of
   "type" | not (lineBreak (next c)) && kind (next c) == "identifier" -> alias false start (nextKeyword c)
   "interface" | not (lineBreak (next c)) && kind (next c) == "identifier" -> alias true start (nextKeyword c)
+  word | (word == "namespace" || word == "module"), Just invalid <- invalidNamespace c -> invalid
   -- Declaration files allow exported members without an explicit declare.
   word | (history c).declarationFile && (A.elem word ["class", "function", "const", "var", "let", "namespace", "module"] || word == "global" && peek c == "{") ->
     ambient start (keywordAt c)
@@ -920,15 +1177,20 @@ declaration inFunction start c = case token c of
                   else issue 1235 "A namespace declaration is only allowed at the top level of a namespace or module." c
     in namespaceDecl (statements true false) start (nextKeyword checked)
   "abstract" | peek c == "class" && not (lineBreak (next c)) ->
-    classDecl (statements true true) expression prefix (history c).declarationFile start (keywordAt c)
-  "class" -> classDecl (statements true true) expression prefix false start (keywordAt c)
-  "declare" | not (lineBreak (next c)) && not (isTag (next c)) ->
+    classDecl functionStatements expression prefix decoratorList (history c).declarationFile start (keywordAt c)
+  "class" -> classDecl functionStatements expression prefix decoratorList false start (keywordAt c)
+  -- In expression position declare is an ordinary identifier.
+  "declare" | not (lineBreak (next c)) && A.elem (peek c)
+    ["class", "abstract", "function", "var", "let", "const", "type", "interface", "enum", "namespace", "module", "global", "export"] ->
     let scope flag (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = flag })
-        keyword = if depth c == (history c).namespaceDepth + 1 then c else issue 1184 "Modifiers cannot appear here." c
-        result = ambient start (scope true (nextKeyword keyword))
+        allowed = depth c == (history c).namespaceDepth + 1
+        modifier = nextKeyword (if allowed then c else issue 1184 "Modifiers cannot appear here." c)
+        keyword = if token modifier /= "export" then modifier else nextKeyword
+          (if allowed then issue 1029 "'export' modifier must precede 'declare' modifier." modifier else modifier)
+        result = ambient start (scope true keyword)
     in done result.node (scope (history c).declarationFile result.rest)
   "const" | peek c == "enum" ->
-    let parsed = enumDecl (index c) false c (nextKeyword (nextKeyword c))
+    let parsed = enumDecl expression [] Nil (index c) false c (nextKeyword (nextKeyword c))
     in done (Block parsed.node) (replaceSpan c parsed.rest ";")
   "const" -> variable (keywordAt c)
   "let" | kind (next c) == "identifier" || peek c == "{" || peek c == "[" -> variable (keywordAt c)
@@ -946,9 +1208,9 @@ declaration inFunction start c = case token c of
                   then done (Missing (index a)) a else Iteration.sequenceExpr expression a
     in done (if inFunction then Return (index c) value.node else Expression value.node) (semi value.rest)
   "switch" -> switchStatement inFunction (nextKeyword c)
-  "try" -> tryStatement inFunction (nextKeyword c)
-  "catch" -> done (Block []) (problem 1005 "'try' expected." c)
-  "finally" -> done (Block []) (problem 1005 "'try' expected." c)
+  "try" -> tryStatement inFunction true (nextKeyword c)
+  "catch" -> tryStatement inFunction false c
+  "finally" -> tryStatement inFunction false c
   "throw" | lineBreak (next c) ->
     done (Block []) (issueAfter (index c) 1142 "Line break not permitted here." (nextKeyword c))
   "throw" ->
@@ -1004,13 +1266,34 @@ declaration inFunction start c = case token c of
     | word == "enum" ->
         done (Block []) (unsupported ("'" <> word <> "' statements") c)
     | kind c == "identifier" && peek c == ":" ->
-        let invalid = A.elem (token (next (next c))) ["let", "var", "const", "class", "function"]
-            checked = if invalid then issue 1344 "A label is not allowed here." c else c
-            nested = singleStatement inFunction (next (Names.reference checked))
-        in done (Labelled (index c) word nested.node) nested.rest
+        let body = next (Names.reference c)
+            -- Diagnose the label once. A declaration under a label
+            -- does not also trigger the single-statement block rule.
+            nested = if token body == "enum" then
+                       let result = enumDecl expression [] Nil (index body) true body (nextKeyword body)
+                       in done (Block result.node) result.rest
+                     else statement inFunction body
+            invalid = case nested.node of
+              Var _ _ _ _ _ -> true
+              Destructure _ _ _ _ -> true
+              Class _ -> true
+              Function _ _ _ _ _ _ _ -> true
+              Alias _ _ _ _ _ -> true
+              _ -> A.elem (token body) ["enum", "const"] ||
+                   (A.elem (token body) ["namespace", "module"] && kind (next body) == "identifier" && not (lineBreak (next body)))
+            checked = if invalid then issueAt (index c) 1344 "A label is not allowed here." nested.rest else nested.rest
+        in done (Labelled (index c) word nested.node) checked
     | otherwise ->
         let p = Iteration.sequenceExpr expression c
-        in done (Expression p.node) (semi (expressionStatement c p.node p.rest))
+            end = expressionStatement c p.node p.rest
+            rest
+              | A.elem (token end) ["case", "default"]
+              , Cons err _ <- (history end).syntaxErrors, err.at == S.start (stream end) (index end) = end
+              | not (failed end) && not (lineBreak end) &&
+                (A.elem (token end) ["++", "--"] || token c == "global" && kind end == "identifier" && index end == index c + 1) =
+                  syntaxError 1005 "';' expected." end
+              | otherwise = semi end
+        in done (Expression p.node) rest
 
 -- With a type assertion removed, a function at the start of a statement
 -- would parse as a declaration. Keep the direct IIFE form. For a longer
@@ -1068,28 +1351,30 @@ switchStatement inFunction c =
             checked = if fallback && defaults == 1 then issue 1113
               "A 'default' clause cannot appear more than once in a 'switch' statement." cur else cur
             label = if fallback then done (Missing (index cur)) (next checked) else expression (next checked)
-            body = statementList true inFunction (Just (index c)) (expect ":" label.rest)
-            clause = { test: label.node, body: body.node }
+            body = statementList true inFunction (Just (index c)) [] (expect ":" label.rest)
+            clause = { at: index (next checked), test: label.node, body: body.node }
         in clauses subject (Cons clause acc) (if fallback then defaults + 1 else defaults) body.rest
     | otherwise = done (Block []) (problem 1130 "'case' or 'default' expected." cur)
 
-tryStatement :: Boolean -> Cursor -> Parsed Stmt
-tryStatement inFunction c =
+tryStatement :: Boolean -> Boolean -> Cursor -> Parsed Stmt
+tryStatement inFunction hasTry c =
   let block cur = statements true inFunction (expect "{" cur)
-      attempt = block c
+      attempt = if hasTry then block c else done [] (syntaxError 1005 "'try' expected." c)
       caught = if token attempt.rest == "catch" then handler inFunction (next attempt.rest)
                else done Nothing attempt.rest
       cleanup = if token caught.rest == "finally" then block (next caught.rest)
                 else case caught.node of
-                  Nothing -> done [] (problem 1472 "'catch' or 'finally' expected." caught.rest)
-                  Just _ -> done [] caught.rest
+                  Nothing | not (failed caught.rest) -> done [] (syntaxError 1472 "'catch' or 'finally' expected." caught.rest)
+                  _ -> done [] caught.rest
   in done (Try attempt.node caught.node cleanup.node) cleanup.rest
 
 handler :: Boolean -> Cursor -> Parsed (Maybe CatchClause)
 handler inFunction c =
   let bound = token c == "("
       id = next c
-      ann = if bound then annotation (Names.binding id) else done TInfer c
+      ann = if not bound then done TInfer c
+            else if token id == ")" then done TInfer (syntaxError 1003 "Identifier expected." id)
+            else annotation (Names.binding id)
       start = next ann.rest
       init = if bound && token ann.rest == "=" then
                let marked = if peek id /= ":" then issue 1197
@@ -1161,15 +1446,62 @@ declarator storage id | Names.keyword (token id) =
   in done (Block []) (semi rest)
 declarator storage id =
   let result = Iteration.declarator expression expression storage id
-  in done result.node (if token result.rest == "," then result.rest else semi result.rest)
+      after = case result.node of
+        Var _ _ key _ (Arrow _ _ _ _ spec _) | spec.ownsNewTarget -> addQuery key result.rest
+        _ -> result.rest
+  in done result.node (declarationEnd true after)
+
+-- A dot after a complete declaration cannot join an expression to a
+-- type. In a variable list the parser expects a comma, then tries to
+-- read another binding. A type alias instead ends the statement and
+-- resumes at the next expression. Keep later syntax errors in the file.
+declarationEnd :: Boolean -> Cursor -> Cursor
+declarationEnd variableList c = case unit of
+  _
+    | failed c || variableList && token c == "," -> c
+    | token c == ";" -> next c
+    | eof c || token c == "}" -> c
+    -- A missing operand, as in an incomplete type query, already
+    -- reported this token. Let it start a fresh statement.
+    | Cons err _ <- (history c).syntaxErrors, err.at == S.start (stream c) (index c) -> c
+    | token c == "." || token c == "?." ->
+        if lineBreak c then next (syntaxError 1128 "Declaration or statement expected." c)
+        else
+          let member = next (expected c)
+          in if not variableList || kind member /= "identifier" then member
+             else if Names.keyword (token member) then
+               syntaxError 1389 ("'" <> token member <> "' is not allowed as a variable declaration name.") member
+             else declarationEnd true (binding member)
+    | lineBreak c -> c
+    | variableList && token c == "function" -> expected c
+    | variableList && token c == "=>" -> next (syntaxError 1005 "';' expected." c)
+    | variableList && kind c == "identifier" && token c /= "of" && not (Names.keyword (token c)) ->
+        declarationEnd true (binding (expected c))
+    -- After a complete initializer a colon cannot start a type
+    -- annotation. Recover at the next binding or expression.
+    | variableList && token c == ":" ->
+        let start = next (expected c)
+        in case token start of
+          "=>" -> next (syntaxError 1005 "';' expected." start)
+          ";" -> next start
+          _ | eof start || token start == "}" -> start
+            | Names.keyword (token start) -> syntaxError 1389 ("'" <> token start <> "' is not allowed as a variable declaration name.") start
+            | kind start == "identifier" || A.elem (token start) ["{", "["] -> declarationEnd true (binding start)
+            | otherwise -> syntaxError 1134 "Variable declaration expected." start
+    | token c == "(" -> expected c
+    | otherwise -> semi c
+  where
+  expected at = syntaxError 1005 (if variableList then "',' expected." else "';' expected.") at
+  binding at = (Iteration.declarator expression expression "" at).rest
 
 ambient :: Cursor -> Cursor -> Parsed Stmt
 ambient start c = case token c of
+  word | (word == "namespace" || word == "module"), Just invalid <- invalidNamespace c -> invalid
   "global" | peek c == "{" -> namespaceDecl (statements true false) start c
   "module" | kind id == "string" || kind id == "identifier" -> namespaceDecl (statements true false) start id
   "namespace" -> namespaceDecl (statements true false) start id
-  "abstract" | peek c == "class" -> classDecl (statements true true) expression prefix true start c
-  "class" -> classDecl (statements true true) expression prefix true start c
+  "abstract" | peek c == "class" -> classDecl functionStatements expression prefix decoratorList true start c
+  "class" -> classDecl functionStatements expression prefix decoratorList true start c
   "function" ->
     let generics = typeParameters (name id)
         ps = parameters generics.rest
@@ -1178,7 +1510,7 @@ ambient start c = case token c of
     in if token ret.rest == "{" && not (failed ret.rest) then
          let body = functionBody false false (statements true true)
                (next (issue 1183 "An implementation cannot be declared in ambient contexts." ret.rest))
-             signature = { at: returnToken ps.rest, async: false, generator: false, declaration: true, dynamicThis: false, concise: false, self: Nothing }
+             signature = { at: returnToken ps.rest, async: false, generator: false, declaration: true, dynamicThis: false, ownsNewTarget: true, concise: false, self: Nothing }
              fn = Function (index id) (token id) generics.node ps.node ret.node
                { signature, overload: false, exported: token start == "export" } body.node
          in done fn (eraseDeclaration start body.rest)
@@ -1189,21 +1521,14 @@ ambient start c = case token c of
     let pattern = bindingPattern expression storage id
         ann = annotation pattern.rest
         finish value rest =
-          let after = if token rest == "," then rest else semi rest
+          let after = declarationEnd true rest
           in done (Destructure ambientStorage pattern.node ann.node value) (eraseDeclaration start after)
     in if token ann.rest /= "=" then finish (Missing (index ann.rest)) ann.rest else
          let value = expression (next ann.rest)
          in finish value.node (ambientInitializer (storage == "const" && token pattern.rest /= ":") ann.rest value)
   storage | storage == "const" || storage == "let" || storage == "var" ->
-    let marker = name id
-        after = if token marker == "!" && not (lineBreak marker)
-                then next (issue 1255 "A definite assignment assertion '!' is not permitted in this context." marker)
-                else marker
-        ann = annotation after
-    in if token ann.rest /= "=" then binding ann.node ann.rest else
-         let value = expression (next ann.rest)
-             checked = ambientInitializer (storage == "const" && peek id == "=") ann.rest value
-         in done (Var (index id) storage (token id) ann.node value.node) (eraseDeclaration start (semi checked))
+    let declaration = ambientVariable ambientStorage id
+    in done declaration.node (eraseDeclaration start declaration.rest)
   _ -> done (Block []) (unsupported "this ambient declaration" c)
   where
   id = if token c == "function" && peek c == "*" then
@@ -1216,32 +1541,49 @@ ambient start c = case token c of
     _ -> "ambient"
   binding ty rest =
     let storage = ambientStorage
-        after = if token rest == "," then rest else semi rest
+        after = if storage == "ambient-fn" then semi rest else declarationEnd true rest
     in done (Var (index id) storage (token id) ty (Missing (index rest))) (eraseDeclaration start after)
+
+-- Every declarator in an ambient variable list follows the same rules.
+-- Leave a comma for the statement parser to publish the next binding.
+ambientVariable :: String -> Cursor -> Parsed Stmt
+ambientVariable storage id =
+  let marker = name id
+      after = if token marker == "!" && not (lineBreak marker)
+              then next (issue 1255 "A definite assignment assertion '!' is not permitted in this context." marker)
+              else marker
+      ann = annotation after
+      finish value rest = done (Var (index id) storage (token id) ann.node value) (declarationEnd true rest)
+  in if token ann.rest /= "=" then finish (Missing (index ann.rest)) ann.rest else
+       let value = expression (next ann.rest)
+       in finish value.node (ambientInitializer (storage == "ambient" && peek id == "=") ann.rest value)
 
 functionDecl :: Cursor -> Boolean -> Cursor -> Parsed Stmt
 functionDecl start async head =
   let generator = token head == "*"
       id = eat "*" head
-  in functionWithName start async generator id (Names.binding id)
+      after = if token id == "(" then syntaxError 1003 "Identifier expected." id else Names.binding id
+  in functionWithName start async generator id after
 
 functionWithName :: Cursor -> Boolean -> Boolean -> Cursor -> Cursor -> Parsed Stmt
 functionWithName start async generator id a =
   let generics = typeParameters a
       ps = functionBody async generator (parametersWith expression) (erase a generics.rest)
       ret = returnAnnotation ps.node ps.rest
-      signature = { at: returnToken ps.rest, async, generator, declaration: true, dynamicThis: false, concise: false, self: Nothing }
-      make overload = Function (index id) (token id) generics.node ps.node ret.node
-        { signature, overload, exported: token start == "export" }
+      signature = { at: returnToken ps.rest, async, generator, declaration: true, dynamicThis: false, ownsNewTarget: false, concise: false, self: Nothing }
+      make overload usesTarget = Function (index id) (token id) generics.node ps.node ret.node
+        { signature: signature { ownsNewTarget = usesTarget }, overload, exported: token start == "export" }
   in if token ret.rest == "=>" then
-       done (make false []) (problem 1144 "'{' or ';' expected." ret.rest)
+       done (make false false []) (problem 1144 "'{' or ';' expected." ret.rest)
      else if token ret.rest /= "{" && (token ret.rest == ";" || eof ret.rest || lineBreak ret.rest || token ret.rest == "}") then
        let after = eraseDeclaration start (semi ret.rest)
            checked = if generator then issueAt (index id - 1) 1222 "An overload signature cannot be declared as a generator." after else after
-       in done (make true []) checked
+       in done (make true false []) checked
      else
-       let body = functionBody async generator (statements true true) (expect "{" ret.rest)
-       in done (make false body.node) body.rest
+       let body = functionBody async generator (functionStatements ps.node) (expect "{" ret.rest)
+           usesTarget = (history body.rest).lastNewTarget >= index id
+           after = if usesTarget then addQuery (token id) (endTargetScope id body.rest) else body.rest
+       in done (make false usesTarget body.node) after
 
 alias :: Boolean -> Cursor -> Cursor -> Parsed Stmt
 alias isInterface start id =
@@ -1250,7 +1592,7 @@ alias isInterface start id =
       begin = if isInterface then generics.rest else expect "=" generics.rest
       ty = if isInterface then interfaceBody begin else parseType begin
       body = { at: index (eat "readonly" begin), ty: ty.node }
-      after = if isInterface then ty.rest else semi ty.rest
+      after = if isInterface then ty.rest else declarationEnd false ty.rest
   in done (Alias (index id) (token id) generics.node body isInterface) (eraseDeclaration start after)
 
 interfaceBody :: Cursor -> Parsed Type

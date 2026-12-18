@@ -33,7 +33,34 @@ try {
   assert.equal(compare(tsc, stub('  export const g = 1;  ')), 'normalized');
   assert.equal(compare(tsc, stub('export const g = 2;')), 'different');
   assert.equal(compare(tsc, stub('export const = 1;')), 'invalidJs');
-  assert.equal(compare(stub('export {}{}('), tsc), 'unparsedReference');
+  // A failure in the secondary printer must not hide the original
+  // reference parse error, even if the other compiler emitted valid JS.
+  const unparsed = compareEmit(stub('export {}{}('), tsc, cwd, 'case.ts');
+  assert.equal(unparsed.category, 'unparsedReference');
+  assert.equal(unparsed.textComparison, 'failedEmit');
+  assert.ok(unparsed.reason && unparsed.reprintError);
+  assert.deepEqual(readdirSync(cwd), ['case.ts']);
+
+  // Both compilers must receive an explicit ESNext target. Reprinting
+  // still verifies the decorator on hosts that cannot parse its syntax.
+  writeFileSync(join(cwd, 'case.ts'), 'declare function d(fn: Function): void; export class Box { @d run() {} }');
+  const decorated = compareEmit(tsc, typurs, cwd, 'case.ts');
+  assert.ok(['normalized', 'identical'].includes(decorated.textComparison ?? decorated.category));
+  assert.deepEqual(readdirSync(cwd), ['case.ts']);
+
+  writeFileSync(join(cwd, 'case.ts'), 'export class Box { accessor value = 2; }');
+  for (const [source, expected] of [
+    ['export class Box{accessor value=2;}', 'normalized'],
+    ['export class Box { accessor value = 1; }', 'different'],
+    ['export class Box { value = 2; }', 'different'],
+  ]) {
+    const report = compareEmit(tsc, stub(source), cwd, 'case.ts');
+    if (report.category === 'unparsedReference') {
+      assert.ok(report.reason);
+      assert.equal(report.textComparison, expected);
+    } else assert.equal(report.category, expected);
+    assert.deepEqual(readdirSync(cwd), ['case.ts']);
+  }
   assert.equal(compare(tsc, { path: process.execPath, args: ['-e', 'process.exit(1)', '--'] }), 'failedEmit');
   const inert = stub('throw new Error("the verifier must only parse");');
   assert.equal(compare(inert, inert), 'identical');
@@ -70,6 +97,7 @@ try {
   const current = report('current', 'b', [['c','failedEmit'], ['d','different'], ['e','different']]);
   const script = fileURLToPath(new URL('../tools/compare-corpus.mjs', import.meta.url));
   const result = JSON.parse(execFileSync(process.execPath, [script, previous, current], {encoding: 'utf8'}));
+  assert.deepEqual(result.improvements, ['e']);
   assert.deepEqual(result.regressions, ['b']);
   assert.deepEqual(result.emission, {
     fixed: ['a'], regressions: ['d'], newDifferences: ['e'], noLongerEmitted: ['b'], changed: ['c'],
@@ -93,11 +121,24 @@ try {
   const same = JSON.parse(execFileSync(process.execPath, [script, previous, current], {encoding: 'utf8'}));
   assert.equal(same.lost, 0);
   assert.equal(same.gained, 0);
+  assert.deepEqual(same.improvements, []);
   assert.deepEqual(same.diagnostics, {
     missing: { previous: 1, current: 1, added: 1, removed: 1 },
     extra: { previous: 1, current: 1, added: 1, removed: 1 },
     newlyMissing: [{ name: 'input', message: one, count: 1 }],
   });
+  assert.deepEqual(same.rejectedDifferences, { missingOnly: 0, extraOnly: 0, locationsOnly: 1, mixed: 0 });
+  for (const [messages, key] of [
+    [[one, two], 'missingOnly'],
+    [[one, one, two, two], 'extraOnly'],
+    [[one, one, 'case.ts(2,6) TS2345'], 'mixed'],
+  ]) {
+    mismatch(current, messages);
+    const report = JSON.parse(execFileSync(process.execPath, [script, previous, current], { encoding: 'utf8' }));
+    assert.equal(report.rejectedDifferences[key], 1);
+    assert.equal(Object.values(report.rejectedDifferences).reduce((a, b) => a + b), 1);
+  }
+  assert.deepEqual(result.rejectedDifferences, { missingOnly: 0, extraOnly: 0, locationsOnly: 0, mixed: 0 });
   console.log('Corpus emission checks distinguish syntax errors, output differences and failed runs');
 } finally {
   rmSync(cwd, { recursive: true, force: true });

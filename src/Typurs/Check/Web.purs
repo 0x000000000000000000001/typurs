@@ -1,27 +1,40 @@
-module Typurs.Check.Web (names, events, timers, global, definition) where
+module Typurs.Check.Web (names, events, timers, eventTarget, global, definition, generic, application) where
 
 import Prelude
 import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Async (promise)
-import Typurs.Syntax (FieldKind(..), Field, Type(..), typeParam)
+import Typurs.Check.Iterators as Iterators
+import Typurs.Check.Standard as Standard
+import Typurs.Syntax (FieldKind(..), Field, Type(..), typeParam, syntheticTuple)
 
 -- Keep references lazy. Recursive instance methods like Response.clone()
 -- must not recursively construct their own return type.
 ref :: String -> Type
 ref name = TNamed (-2) name []
 
+elements :: Array String
+elements = [ "Element", "HTMLElement", "HTMLButtonElement", "HTMLSpanElement", "HTMLDivElement", "HTMLCanvasElement"
+           , "SVGElement", "SVGGraphicsElement", "SVGGeometryElement", "SVGRectElement", "SVGCircleElement" ]
+
 names :: Array String
-names = [ "Event", "MessageEvent", "Window", "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
+names = [ "EventTarget", "Event", "EventInit", "MessageEvent", "Storage", "Window", "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
+        , "KeyboardEvent", "MouseEvent", "PointerEvent", "FocusEvent"
+        , "WindowEventMap", "EventListener", "EventListenerObject", "EventListenerOrEventListenerObject"
+        , "AddEventListenerOptions", "EventListenerOptions", "AbortSignal", "Document"
+        , "SVGAnimatedLength", "SVGLength", "SVGAnimatedNumber"
         , "ResponseInit", "RequestRedirect", "RequestCredentials", "RequestMode"
-        , "RequestInfo", "HeadersInit", "BodyInit", "JSON", "Element", "HTMLElement", "HTMLButtonElement"
+        , "RequestInfo", "HeadersInit", "BodyInit", "JSON"
+        , "Blob", "File", "FileList", "BlobPart", "EndingType", "BlobPropertyBag", "FilePropertyBag"
+        , "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult"
         , "TextEncoder", "TextEncoderCommon", "TextEncoderEncodeIntoResult", "TextDecoder", "TextDecoderCommon"
         , "TextDecoderOptions", "TextDecodeOptions", "Crypto"
+        , "Node", "ParentNode", "ChildNode", "AnimationFrameProvider", "FrameRequestCallback", "DOMHighResTimeStamp"
         , "TimerHandler", "ResizeObserver", "ResizeObserverCallback", "ResizeObserverEntry", "ResizeObserverSize"
-        , "ResizeObserverOptions", "ResizeObserverBoxOptions", "DOMRectReadOnly", "DOMRectInit" ]
+        , "ResizeObserverOptions", "ResizeObserverBoxOptions", "DOMRectReadOnly", "DOMRectInit" ] <> elements
 
 timers :: Array String
-timers = ["setTimeout", "setInterval", "clearTimeout", "clearInterval"]
+timers = ["setTimeout", "setInterval", "clearTimeout", "clearInterval", "cancelAnimationFrame", "requestAnimationFrame"]
 
 field :: FieldKind -> String -> Type -> Field
 field kind name ty = { at: -1, kind, name, ty, numeric: false, optional: false }
@@ -58,6 +71,53 @@ events :: Array String
 events = [ "onmessage", "onmessageerror", "ononline", "onoffline", "onload", "onunload", "onfocus", "onblur"
          , "onresize", "onchange", "oninput", "onabort", "onscroll", "onbeforeprint", "onafterprint" ]
 
+animationFrame :: Array Field
+animationFrame =
+  [ method "cancelAnimationFrame" [TNumber] [] TVoid
+  , method "requestAnimationFrame" [ref "FrameRequestCallback"] [] TNumber ]
+
+-- EventTarget is shared by nodes, windows and abort signals.
+eventTarget :: Array Field
+eventTarget =
+  let listener = TUnion [ref "EventListener", ref "EventListenerObject", TNull]
+      options entry = TUnion [TBoolean, ref entry]
+  in [ method "addEventListener" [TString, listener] [options "AddEventListenerOptions"] TVoid
+     , method "removeEventListener" [TString, listener] [options "EventListenerOptions"] TVoid
+     , method "dispatchEvent" [ref "Event"] [] TBoolean ]
+
+-- Mutation methods return the same subtype that was inserted or removed.
+-- Use lazy library references for the parent and child relationships.
+node :: Array Field
+node =
+  let child = (typeParam (-1) "T") { constraint = ref "Node" }
+      t = TNamed (-1) "T" []
+      mutate key = field MethodKey key (TFunction [child] [Standard.param false t] t)
+      nullable name = TUnion [ref name, TNull]
+  in eventTarget <> [ field ReadonlyKey "nodeName" TString, field ReadonlyKey "nodeType" TNumber
+     , field ReadonlyKey "parentNode" (nullable "ParentNode"), field ReadonlyKey "parentElement" (nullable "HTMLElement")
+     , field ReadonlyKey "isConnected" TBoolean, prop "textContent" (TUnion [TString, TNull])
+     , method "contains" [nullable "Node"] [] TBoolean, method "hasChildNodes" [] [] TBoolean
+     , mutate "appendChild", mutate "removeChild" ]
+
+-- Literal tag overloads precede the general contextual selector.
+selector :: Type
+selector =
+  let nullable t = TUnion [t, TNull]
+      tag key name = field CallKey "" (fn [TLiteral (show key) TString] [] (nullable (ref name)))
+      element = ref "Element"
+      param = (typeParam (-1) "E") { constraint = element, defaultType = element }
+      general = TFunction [param] [Standard.param false TString] (nullable (TNamed (-1) "E" []))
+  in TObject
+    [ tag "div" "HTMLDivElement", tag "span" "HTMLSpanElement", tag "button" "HTMLButtonElement"
+    , tag "canvas" "HTMLCanvasElement", tag "rect" "SVGRectElement", tag "circle" "SVGCircleElement"
+    , field CallKey "" general ]
+
+parentNode :: Array Field
+parentNode = node <> [field ReadonlyKey "childElementCount" TNumber, field MethodKey "querySelector" selector]
+
+childNode :: Array Field
+childNode = node <> [method "remove" [] [] TVoid]
+
 global :: String -> Maybe Type
 global = case _ of
   name | name == "setTimeout" || name == "setInterval" ->
@@ -65,8 +125,21 @@ global = case _ of
     in Just (TFunction [] [arg "handler" (ref "TimerHandler") false false, arg "timeout" TNumber true false,
           arg "args" (TArray TAny) false true] TNumber)
   name | name == "clearTimeout" || name == "clearInterval" -> Just (fn [TUnion [TNumber, TUndefined]] [] TVoid)
+  name | Just entry <- A.find (\f -> f.name == name) animationFrame -> Just entry.ty
+  "alert" -> Just (fn [] [TAny] TVoid)
+  "EventTarget" -> Just (constructor "EventTarget" [] [])
+  "Event" -> Just (constructor "Event" [TString] [ref "EventInit"])
+  "document" -> Just (ref "Document")
+  "Document" -> Just (constructor "Document" [] [])
+  "Node" -> Just (constructor "Node" [] [])
+  "Blob" -> Just (constructor "Blob" [] [TArray (ref "BlobPart"), ref "BlobPropertyBag"])
+  "File" -> Just (constructor "File" [TArray (ref "BlobPart"), TString] [ref "FilePropertyBag"])
+  "FileList" -> Just (constructor "FileList" [] [])
   "TextEncoder" -> Just (constructor "TextEncoder" [] [])
   "TextDecoder" -> Just (constructor "TextDecoder" [] [TString, ref "TextDecoderOptions"])
+  "Storage" -> Just (constructor "Storage" [] [])
+  "localStorage" -> Just (ref "Storage")
+  "sessionStorage" -> Just (ref "Storage")
   "Crypto" -> Just (constructor "Crypto" [] [])
   "crypto" -> Just (ref "Crypto")
   "ResizeObserver" -> Just (constructor "ResizeObserver" [ref "ResizeObserverCallback"] [])
@@ -86,9 +159,75 @@ global = case _ of
   "Headers" -> Just (constructor "Headers" [] [ref "HeadersInit"])
   "Request" -> Just (constructor "Request" [ref "RequestInfo"] [ref "RequestInit"])
   "Response" -> Just (constructor "Response" [] [TUnion [ref "BodyInit", TNull], ref "ResponseInit"])
-  name | A.elem name ["Element", "HTMLElement", "HTMLButtonElement"] -> Just (constructor name [] [])
+  name | A.elem name elements -> Just (constructor name [] [])
   "JSON" -> Just (ref "JSON")
   _ -> Nothing
+
+-- Blob.stream() carries the backing buffer through the stream, reader
+-- and read result. Keep recursive stream references lazy, like Response.
+generic :: String -> Boolean
+generic n = A.elem n ["ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "MessageEvent"]
+
+application :: String -> Array Type -> Type
+application name types =
+  let item = case A.head types of
+        Just t -> t
+        Nothing -> TAny
+      stream = Standard.ref "ReadableStream" [item]
+      reader = Standard.ref "ReadableStreamDefaultReader" [item]
+      done finished result = TObject
+        [ prop "done" (TLiteral (show finished) TBoolean), prop "value" result ]
+      cancel = method "cancel" [] [TAny] (promise TVoid)
+      iteratorOptions = TObject [opt "preventCancel" TBoolean]
+      iterator = fn [] [iteratorOptions] (Standard.ref "AsyncIteratorObject" [item, TUndefined, TUnknown])
+  in case name of
+    "MessageEvent" -> TObject (eventFields <> [field ReadonlyKey "data" item, field ReadonlyKey "lastEventId" TString
+      , field ReadonlyKey "origin" TString])
+    "ReadableStreamReadResult" -> TUnion
+      [done false item, done true (TUnion [item, TUndefined])]
+    "ReadableStreamDefaultReader" -> TObject
+      [ field ReadonlyKey "closed" (promise TVoid), cancel
+      , method "read" [] [] (promise (Standard.ref "ReadableStreamReadResult" [item]))
+      , method "releaseLock" [] [] TVoid ]
+    _ -> TObject
+      [ field ReadonlyKey "locked" TBoolean, cancel, method "getReader" [] [] reader
+      , method "tee" [] [] (syntheticTuple false [stream, stream])
+      , field MethodKey "values" iterator
+      , field (ComputedKey false Iterators.asyncKey) "Symbol.asyncIterator" iterator ]
+
+blob :: Array Field
+blob =
+  let bytes = Standard.ref "Uint8Array" [ref "ArrayBuffer"]
+  in
+    [ field ReadonlyKey "size" TNumber, field ReadonlyKey "type" TString
+    , method "text" [] [] (promise TString)
+    , method "arrayBuffer" [] [] (promise (ref "ArrayBuffer"))
+    , method "bytes" [] [] (promise bytes)
+    , method "slice" [] [TNumber, TNumber, TString] (ref "Blob")
+    , method "stream" [] [] (Standard.ref "ReadableStream" [bytes]) ]
+
+bag :: Array Field
+bag = [opt "endings" (ref "EndingType"), opt "type" TString]
+
+eventFields :: Array Field
+eventFields =
+  [field ReadonlyKey "bubbles" TBoolean, field ReadonlyKey "cancelable" TBoolean, field ReadonlyKey "defaultPrevented" TBoolean
+  , field ReadonlyKey "target" (TUnion [ref "EventTarget", TNull])
+  , field ReadonlyKey "currentTarget" (TUnion [ref "EventTarget", TNull])
+  , field ReadonlyKey "composed" TBoolean
+  , field ReadonlyKey "timeStamp" TNumber, field ReadonlyKey "type" TString, method "preventDefault" [] [] TVoid
+  , method "stopPropagation" [] [] TVoid, method "stopImmediatePropagation" [] [] TVoid]
+
+relatedTarget :: Field
+relatedTarget = field ReadonlyKey "relatedTarget" (TUnion [ref "EventTarget", TNull])
+
+modifiers :: Array Field
+modifiers = map (\key -> field ReadonlyKey key TBoolean) ["shiftKey", "altKey", "ctrlKey", "metaKey"]
+
+mouseFields :: Array Field
+mouseFields = eventFields <> modifiers <> [relatedTarget] <>
+  map (\key -> field ReadonlyKey key TNumber)
+    ["button", "buttons", "clientX", "clientY", "offsetX", "offsetY", "pageX", "pageY", "screenX", "screenY"]
 
 definition :: String -> Type
 definition name =
@@ -97,22 +236,49 @@ definition name =
              , prop "headers" (ref "Headers"), prop "url" TString ]
       strings = [ method "append" [TString, TString] [] TVoid, method "set" [TString, TString] [] TVoid
                 , method "get" [TString] [] (TUnion [TString, TNull]) ]
-      event = [prop "bubbles" TBoolean, prop "cancelable" TBoolean, prop "defaultPrevented" TBoolean
-              , prop "timeStamp" TNumber, prop "type" TString, method "preventDefault" [] [] TVoid
-              , method "stopPropagation" [] [] TVoid, method "stopImmediatePropagation" [] [] TVoid]
-      element = [ prop "id" TString, prop "className" TString, field ReadonlyKey "tagName" TString
-                , prop "innerHTML" TString, prop "textContent" (TUnion [TString, TNull])
+      element = parentNode <> [ prop "id" TString, prop "className" TString, field ReadonlyKey "tagName" TString
+                , prop "innerHTML" TString
                 , method "remove" [] [] TVoid, method "getAttribute" [TString] [] (TUnion [TString, TNull])
                 , method "setAttribute" [TString, TString] [] TVoid, method "removeAttribute" [TString] [] TVoid ]
-      handler key = prop key (TUnion [fn [ref "Event"] [] TAny, TNull])
+      eventFor = case _ of
+        "onclick" -> "PointerEvent"
+        "onkeydown" -> "KeyboardEvent"
+        "onkeyup" -> "KeyboardEvent"
+        "onfocus" -> "FocusEvent"
+        "onblur" -> "FocusEvent"
+        _ -> "Event"
+      handler key = prop key (TUnion [fn [ref (eventFor key)] [] TAny, TNull])
       html = element <> map handler ["onclick", "onkeydown", "onkeyup", "onchange", "oninput", "onfocus", "onblur"] <>
                         [ prop "title" TString, prop "innerText" TString, prop "hidden" TBoolean
                         , prop "tabIndex" TNumber, method "click" [] [] TVoid, method "blur" [] [] TVoid
                         , method "focus" [] [] TVoid ]
+      svg = element <> [field ReadonlyKey "ownerSVGElement" (TUnion [ref "SVGElement", TNull])
+                       , field ReadonlyKey "viewportElement" (TUnion [ref "SVGElement", TNull])]
+      graphics = svg <> [method "getBBox" [] [] (ref "DOMRectReadOnly")]
+      geometry = graphics <> [field ReadonlyKey "pathLength" (ref "SVGAnimatedNumber"), method "getTotalLength" [] [] TNumber]
+      shape keys = TObject (geometry <> map (\key -> field ReadonlyKey key (ref "SVGAnimatedLength")) keys)
+      animated ty = TObject [field ReadonlyKey "baseVal" ty, field ReadonlyKey "animVal" ty]
       encoding = field ReadonlyKey "encoding" TString
       decoding = [ encoding, field ReadonlyKey "fatal" TBoolean, field ReadonlyKey "ignoreBOM" TBoolean ]
       buffered key kind = TNamed (-2) key [{ at: -1, ty: ref kind }]
   in case name of
+    "EndingType" -> choices ["transparent", "native"]
+    "BlobPart" -> TUnion [ref "BufferSource", ref "Blob", TString]
+    "BlobPropertyBag" -> TObject bag
+    "FilePropertyBag" -> TObject (A.snoc bag (opt "lastModified" TNumber))
+    "Blob" -> TObject blob
+    "File" -> TObject (blob <>
+      [ field ReadonlyKey "name" TString, field ReadonlyKey "lastModified" TNumber
+      , field ReadonlyKey "webkitRelativePath" TString ])
+    "FileList" -> TObject
+      [ field ReadonlyKey "length" TNumber, field (IndexKey false TNumber) "index" (ref "File")
+      , method "item" [TNumber] [] (TUnion [ref "File", TNull])
+      , field (ComputedKey false Iterators.key) "Symbol.iterator" (Iterators.method "ArrayIterator" (ref "File")) ]
+    "Storage" -> TObject
+      [ field ReadonlyKey "length" TNumber, field (IndexKey false TString) "key" TAny
+      , method "clear" [] [] TVoid, method "key" [TNumber] [] (TUnion [TString, TNull])
+      , method "getItem" [TString] [] (TUnion [TString, TNull])
+      , method "setItem" [TString, TString] [] TVoid, method "removeItem" [TString] [] TVoid ]
     "TextDecodeOptions" -> TObject [opt "stream" TBoolean]
     "TextDecoderOptions" -> TObject [opt "fatal" TBoolean, opt "ignoreBOM" TBoolean]
     "TextDecoderCommon" -> TObject decoding
@@ -133,8 +299,28 @@ definition name =
           uuid = TTemplate "`${" (A.snoc (A.replicate 4 (chunk "}-${")) (chunk "}`"))
       in TObject [ field MethodKey "getRandomValues" (TFunction [view] [array] t)
                  , method "randomUUID" [] [] uuid ]
+    "Node" -> TObject node
+    "ParentNode" -> TObject parentNode
+    "ChildNode" -> TObject childNode
+    "AnimationFrameProvider" -> TObject animationFrame
+    "FrameRequestCallback" -> fn [TNumber] [] TVoid
+    "DOMHighResTimeStamp" -> TNumber
+    "Document" -> TObject (parentNode <> [field ReadonlyKey "body" (ref "HTMLElement")
+      , method "getElementById" [TString] [] (TUnion [ref "HTMLElement", TNull]), prop "title" TString])
+    "SVGLength" -> TObject [prop "value" TNumber, prop "valueAsString" TString, prop "valueInSpecifiedUnits" TNumber]
+    "SVGAnimatedLength" -> animated (ref "SVGLength")
+    "SVGAnimatedNumber" -> TObject [prop "baseVal" TNumber, field ReadonlyKey "animVal" TNumber]
+    "SVGElement" -> TObject svg
+    "SVGGraphicsElement" -> TObject graphics
+    "SVGGeometryElement" -> TObject geometry
+    "SVGRectElement" -> shape ["x", "y", "width", "height", "rx", "ry"]
+    "SVGCircleElement" -> shape ["cx", "cy", "r"]
     "Element" -> TObject element
     "HTMLElement" -> TObject html
+    "HTMLSpanElement" -> TObject html
+    "HTMLDivElement" -> TObject (html <> [prop "align" TString])
+    "HTMLCanvasElement" -> TObject (html <> [prop "width" TNumber, prop "height" TNumber,
+      method "toDataURL" [] [TString, TNumber] TString])
     "HTMLButtonElement" -> TObject (html <> [ prop "disabled" TBoolean, prop "name" TString, prop "value" TString
       , prop "type" (choices ["button", "reset", "submit"]), method "checkValidity" [] [] TBoolean
       , method "reportValidity" [] [] TBoolean, method "setCustomValidity" [TString] [] TVoid ])
@@ -154,14 +340,35 @@ definition name =
       let value key = field ReadonlyKey key TNumber
       in TObject (A.cons (method "toJSON" [] [] TAny) (map value ["bottom", "height", "left", "right", "top", "width", "x", "y"]))
     "DOMRectInit" -> TObject (map (flip opt TNumber) ["height", "width", "x", "y"])
-    "Event" -> TObject event
-    "MessageEvent" -> TObject (event <> [prop "data" TAny, prop "lastEventId" TString, prop "origin" TString])
+    "EventTarget" -> TObject eventTarget
+    "EventInit" -> TObject [opt "bubbles" TBoolean, opt "cancelable" TBoolean, opt "composed" TBoolean]
+    "Event" -> TObject eventFields
+    "KeyboardEvent" -> TObject (eventFields <> modifiers <>
+      [ field ReadonlyKey "key" TString, field ReadonlyKey "code" TString, field ReadonlyKey "repeat" TBoolean
+      , field ReadonlyKey "isComposing" TBoolean, field ReadonlyKey "location" TNumber ])
+    "FocusEvent" -> TObject (eventFields <> [relatedTarget])
+    "MouseEvent" -> TObject mouseFields
+    "PointerEvent" -> TObject (mouseFields <>
+      [ field ReadonlyKey "pointerId" TNumber, field ReadonlyKey "pointerType" TString, field ReadonlyKey "pressure" TNumber
+      , field ReadonlyKey "isPrimary" TBoolean, field ReadonlyKey "width" TNumber, field ReadonlyKey "height" TNumber ])
+    "MessageEvent" -> application name []
+    "WindowEventMap" ->
+      let entry key = prop key (if key == "message" || key == "messageerror" then ref "MessageEvent" else ref "Event")
+      in TObject (map entry ["message", "messageerror", "online", "offline", "load", "unload", "focus", "blur"
+          , "resize", "change", "input", "abort", "scroll", "beforeprint", "afterprint"])
+    "EventListener" -> fn [ref "Event"] [] TVoid
+    "EventListenerObject" -> TObject [method "handleEvent" [ref "Event"] [] TVoid]
+    "EventListenerOrEventListenerObject" -> TUnion [ref "EventListener", ref "EventListenerObject"]
+    "EventListenerOptions" -> TObject [opt "capture" TBoolean]
+    "AddEventListenerOptions" -> TObject [opt "capture" TBoolean, opt "once" TBoolean, opt "passive" TBoolean, opt "signal" (ref "AbortSignal")]
+    "AbortSignal" -> TObject (eventTarget <>
+      [field ReadonlyKey "aborted" TBoolean, field ReadonlyKey "reason" TAny, method "throwIfAborted" [] [] TVoid])
     "RequestInfo" -> TUnion [TString, ref "URL", ref "Request"]
     "RequestRedirect" -> choices ["error", "follow", "manual"]
     "RequestCredentials" -> choices ["include", "omit", "same-origin"]
     "RequestMode" -> choices ["cors", "navigate", "no-cors", "same-origin"]
     "HeadersInit" -> TUnion [dictionary, ref "Headers", TArray (TArray TString)]
-    "BodyInit" -> TUnion [TString, ref "URLSearchParams"]
+    "BodyInit" -> TUnion [TString, ref "URLSearchParams", ref "Blob", ref "BufferSource", ref "ReadableStream"]
     "RequestInit" -> TObject
       [ opt "method" TString, opt "headers" (ref "HeadersInit"), opt "body" (TUnion [ref "BodyInit", TNull])
       , opt "redirect" (ref "RequestRedirect"), opt "credentials" (ref "RequestCredentials")

@@ -1,4 +1,4 @@
-module Typurs.ModuleResolution (resolveFile, resolveImport, javascriptName, isDeclaration, isJavaScript, isExternal, fileMode, commonJsDeclaration, missingExtension) where
+module Typurs.ModuleResolution (resolveFile, resolveImport, javascriptName, isDeclaration, isJavaScript, isExternal, fileMode, commonJsDeclaration, missingExtension, relativePath) where
 
 import Prelude
 import Data.Array as A

@@ -1,0 +1,184 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "c2029ff71687c04f328f4fc338a657e5bb7d82755a73e09204e4d3377de3fc88",
+    "before": "3fe4139a4c3cb5a1d7c3b1449984111d2e55dcf3447a77a3ba71fc84bc771f86"
+  },
+  "sources": {
+    "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
+    "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
+    "src/Credo/Agent.ts": "78007c1c7b3ccb9168bd729449cc81531dbab9054936e477b7b92da85df98509",
+    "src/Credo/AnonCreds/Issuer.ts": "4640117b552ec135acad3e0eb6cb89ed8f2bded252d3a58e5650775ddf4bbe61",
+    "src/Credo/DidComm/Connections.ts": "d87d60dde16e98667e4ed44de08cd759c37314d112de55c9de5a29b81bae1ce7",
+    "src/Credo/DidComm/Credentials.ts": "12da6b41a052bc20038b0083dee2556bd96695ecab185ad0f7ce9a6589f5cf58",
+    "src/Credo/DidComm/Proofs.ts": "55c2ce2652df69818d2017394a320ccd19de3d65fc34a867eca2cf32897ed2be",
+    "src/Credo/Error.ts": "d1eb01e2fdddb8ed224e82d24086ac52a59677ba4a8ca6be8bda3c3abbfe8f1b",
+    "src/Credo/IndyVdr.ts": "9c88d6083167f32cb09c6b8136bd9ce86cf663a969cde35ece74bd3a7fbedc5c",
+    "testkit/src/Credo/Testkit.ts": "3d7b73340279ab74d43b8a47442d5175760caaa9e315e15ca2eebd4348a32d73",
+    "tsconfig.json": "29bb4c2cfa37323be08b325f28ef0b930d0436881bb7d02cec0cce93e83df968",
+    "package.json": "5eb4b0a9299709745eaf3628a3d7cc207ed4878c21a9eeb4c05752a821dffcb9",
+    "package-lock.json": "d5ab7862684fe726866ae4cfa0514c5ad561be5d68a9bce42b55d1abcb91173a"
+  },
+  "dependencyFiles": 5296,
+  "dependencySha256": "be01487ef79d09c8fced1f4af3ef6fb2b9f531a48874c091cc0291e48cb53032",
+  "command": "--noEmit --project tsconfig.json",
+  "rounds": 5,
+  "warmupRounds": 1,
+  "series": [
+    {
+      "order": [
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ]
+      ],
+      "samples": {
+        "before": [
+          {
+            "ms": 1397.852042,
+            "peakMiB": 333.2
+          },
+          {
+            "ms": 1345.885792,
+            "peakMiB": 333.4
+          },
+          {
+            "ms": 1334.771667,
+            "peakMiB": 333.2
+          },
+          {
+            "ms": 1336.309,
+            "peakMiB": 333.2
+          },
+          {
+            "ms": 1346.564458,
+            "peakMiB": 333.1
+          }
+        ],
+        "typurs": [
+          {
+            "ms": 1419.365125,
+            "peakMiB": 315.2
+          },
+          {
+            "ms": 1429.410042,
+            "peakMiB": 315.7
+          },
+          {
+            "ms": 1347.555958,
+            "peakMiB": 316
+          },
+          {
+            "ms": 1351.295292,
+            "peakMiB": 315.7
+          },
+          {
+            "ms": 1341.464167,
+            "peakMiB": 316.4
+          }
+        ]
+      }
+    },
+    {
+      "order": [
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ],
+        [
+          "before",
+          "typurs"
+        ],
+        [
+          "typurs",
+          "before"
+        ]
+      ],
+      "samples": {
+        "before": [
+          {
+            "ms": 1338.058417,
+            "peakMiB": 332.8
+          },
+          {
+            "ms": 1333.33025,
+            "peakMiB": 332.1
+          },
+          {
+            "ms": 1331.99075,
+            "peakMiB": 333.3
+          },
+          {
+            "ms": 1343.913417,
+            "peakMiB": 333
+          },
+          {
+            "ms": 1334.1175,
+            "peakMiB": 333.5
+          }
+        ],
+        "typurs": [
+          {
+            "ms": 1331.061084,
+            "peakMiB": 315.7
+          },
+          {
+            "ms": 1342.179334,
+            "peakMiB": 315.7
+          },
+          {
+            "ms": 1342.961416,
+            "peakMiB": 316.1
+          },
+          {
+            "ms": 1335.357084,
+            "peakMiB": 315.4
+          },
+          {
+            "ms": 1332.029708,
+            "peakMiB": 315.7
+          }
+        ]
+      }
+    }
+  ],
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "resolutionCache": true,
+  "MIMALLOC_SHOW_STATS": "1"
+}

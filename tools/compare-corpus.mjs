@@ -2,6 +2,7 @@
 // conceal a new false acceptance or the loss of a previously correct error.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 
 function load(path) {
   const report = JSON.parse(readFileSync(path, 'utf8'));
@@ -37,8 +38,15 @@ function record(counts, before, after) {
   counts.added += Math.max(0, after - before);
   counts.removed += Math.max(0, before - after);
 }
+// Classify files only when both compilers reject the input. Matching
+// code counts with different sites is distinct from a missing error.
+function codes(messages) {
+  return messages.map(message => message.slice(message.lastIndexOf(' ') + 1)).sort();
+}
+const rejectedDifferences = { missingOnly: 0, extraOnly: 0, locationsOnly: 0, mixed: 0 };
 const diagnostics = { missing: totals(), extra: totals(), newlyMissing: [] };
 const transitions = {};
+const improvements = [];
 const regressions = [];
 const newFalseAccepts = [];
 for (const name of new Set([...previous.files.keys(), ...current.files.keys()])) {
@@ -50,26 +58,40 @@ for (const name of new Set([...previous.files.keys(), ...current.files.keys()]))
   const expected = frequencies((a ?? b).expected.diagnostics);
   const old = a ? frequencies(a.actual.diagnostics) : expected;
   const next = b ? frequencies(b.actual.diagnostics) : expected;
+  let missing = false, extra = false;
   for (const message of new Set([...old.keys(), ...next.keys(), ...expected.keys()])) {
     const wanted = expected.get(message) ?? 0;
     const left = (old.get(message) ?? 0) - wanted;
     const right = (next.get(message) ?? 0) - wanted;
     const missingBefore = Math.max(0, -left), missingNow = Math.max(0, -right);
+    missing ||= right < 0;
+    extra ||= right > 0;
     record(diagnostics.extra, Math.max(0, left), Math.max(0, right));
     record(diagnostics.missing, missingBefore, missingNow);
     if (missingNow > missingBefore) {
       diagnostics.newlyMissing.push({ name, message, count: missingNow - missingBefore });
     }
   }
+  if (b?.category === 'differentDiagnostics') {
+    const { expected, actual } = b;
+    if (expected.status !== actual.status) rejectedDifferences.mixed++;
+    else if (missing && !extra) rejectedDifferences.missingOnly++;
+    else if (extra && !missing) rejectedDifferences.extraOnly++;
+    else if (missing && isDeepStrictEqual(codes(expected.diagnostics), codes(actual.diagnostics))) {
+      rejectedDifferences.locationsOnly++;
+    } else rejectedDifferences.mixed++;
+  }
   const before = a?.category ?? 'agreement';
   const after = b?.category ?? 'agreement';
   if (before === after) continue;
   const key = before + ' -> ' + after;
   transitions[key] = (transitions[key] ?? 0) + 1;
+  if (!b) improvements.push(name);
   if (!a) regressions.push(name);
   if (after === 'falseAccept') newFalseAccepts.push(name);
 }
-const gained = previous.files.size - current.files.size + regressions.length;
+const gained = improvements.length;
+assert.equal(gained - regressions.length, previous.files.size - current.files.size);
 // Distinguish fixing a rejection from silently accepting invalid input.
 // Keep the reference codes and positions for every remaining false accept.
 const missedErrors = {};
@@ -108,5 +130,6 @@ if (previous.emission && current.emission) {
 console.log(JSON.stringify({
   revision: current.revision, tested: current.tested, previous: previous.binaries,
   current: current.binaries, gained, lost: regressions.length, transitions,
-  regressions: regressions.sort(), newFalseAccepts: newFalseAccepts.sort(), missedErrors, diagnostics, emission,
+  improvements: improvements.sort(), regressions: regressions.sort(), newFalseAccepts: newFalseAccepts.sort(),
+  missedErrors, diagnostics, rejectedDifferences, emission,
 }, null, 2));

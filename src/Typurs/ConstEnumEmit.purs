@@ -31,8 +31,11 @@ importedGroups = foldl edge Map.empty
   entry field =
     let put value = Tuple field.name { value, at: -1, duplicate: false }
     in case field.ty of
-      TEnumMember _ _ raw TNumber -> map (put <<< Numeric) (parseNumber raw)
-      TEnumMember _ _ raw TString -> Just (put (Text (unquote raw)))
+      TEnumMember _ _ { literal: Just raw } TNumber -> map (put <<< Numeric) (parseNumber raw)
+      TEnumMember _ _ { literal: Just raw } TString -> Just (put (Text (unquote raw)))
+      -- An enum with computed members can still supply constants to
+      -- another file. Dynamic names remain ordinary runtime reads.
+      TEnumMember _ _ { literal: Nothing } TNumber -> Just (put (Dynamic ""))
       _ -> Nothing
   edge table e | e.dep.forward = table
   edge table e =
@@ -60,7 +63,9 @@ prepare :: Array Edge -> Prepared -> { body :: Array Stmt, cursor :: Cursor, iss
 prepare edges { body, cursor: cursor@(Cursor s i d keep h) } =
   let collect table name fields =
         let add acc field = case field.ty of
-              TEnumMember _ _ raw _ -> Map.insert field.name raw acc
+              -- A rejected initializer still declares a member. Preserve
+              -- its name without inventing a value for substitution.
+              TEnumMember _ _ member _ -> Map.insert field.name member.literal acc
               _ -> acc
         in Map.insertWith Map.union name (foldl add Map.empty fields) table
       imported table edge
@@ -113,7 +118,7 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep h) } =
               members <- Map.lookup (site.name <> "." <> first.key) site.values
               second <- member (first.last + 1)
               pure { members, last: second.last, key: second.key }
-          raw <- Map.lookup target.key target.members
+          raw <- Map.lookup target.key target.members >>= identity
           let lo = S.start s site.at
               hi = S.end s target.last
               before = S.lexeme s (site.at - 1)
@@ -134,7 +139,8 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep h) } =
           in case Map.lookup site.name site.values of
             Nothing -> Nil
             Just _ | Set.member site.at defaults -> Nil
-            Just _ -> case member (site.at + 1) of
+            Just members -> case member (site.at + 1) of
+              Just bad | Map.member bad.key members -> Nil
               Just bad -> invalid (site.at + 2) bad.key
               Nothing | S.lexeme s (site.at + 1) == "[" ->
                 error (site.at + 2) 2476 "A const enum member can only be accessed using a string literal."

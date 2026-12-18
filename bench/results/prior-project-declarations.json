@@ -1,0 +1,3679 @@
+{
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "729c32b42c91db0a4a81f1371d776de321cd8c9c2428a0f707cfdcbd529e84fd"
+  },
+  "mode": "Strict ESNext, bundler, legacy detection, normalized multi-file projects",
+  "inputs": "85fc6d6efbe9edc75f2c2396bf2a6688d296a545be5dfc170614c74477f601f3",
+  "units": 2066,
+  "eligible": 742,
+  "tested": 742,
+  "counts": {
+    "sourceErrors": 475,
+    "differentSourceDiagnostics": 0,
+    "referenceSourceErrors": 0,
+    "typursSourceErrors": 0,
+    "failedReference": 0,
+    "failedRun": 0,
+    "referenceRejected": 1,
+    "typursRejected": 0,
+    "bothRejected": 3,
+    "noOutput": 0,
+    "differentPaths": 0,
+    "invalidReference": 8,
+    "invalidDeclaration": 0,
+    "markerOnly": 13,
+    "identical": 86,
+    "normalized": 127,
+    "emptyExport": 0,
+    "different": 29
+  },
+  "issues": [
+    {
+      "name": "compiler/declarationEmitAliasFromIndirectFile.ts",
+      "category": "different",
+      "files": [
+        "app.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/exportAssignmentMerging9.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/a.d.ts(20,5) TS2309"
+        ],
+        "actual": [
+          "support/a.d.ts(20,5) TS2309"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitMappedTypeDistributivityPreservesConstraints.ts",
+      "category": "different",
+      "files": [
+        "reexport.d.ts",
+        "types.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImports7.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/b.d.ts(1,17) TS7010",
+          "support/b.d.ts(3,17) TS7010"
+        ],
+        "actual": [
+          "support/b.d.ts(1,17) TS7010",
+          "support/b.d.ts(3,17) TS7010"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitMixinPrivateProtected.ts",
+      "category": "bothRejected",
+      "emit": {
+        "reference": [
+          "another.ts(11,1) TS4094",
+          "another.ts(11,1) TS4094",
+          "first.ts(12,1) TS4094",
+          "first.ts(12,1) TS4094",
+          "first.ts(13,14) TS4094",
+          "first.ts(13,14) TS4094"
+        ],
+        "actual": [
+          "another.ts(1,1) TS90004",
+          "first.ts(1,1) TS90004"
+        ]
+      }
+    },
+    {
+      "name": "compiler/declarationEmitExpressionWithNonlocalPrivateUniqueSymbol.ts",
+      "category": "bothRejected",
+      "emit": {
+        "reference": [
+          "b.ts(2,14) TS2527"
+        ],
+        "actual": [
+          "b.ts(1,1) TS90004"
+        ]
+      }
+    },
+    {
+      "name": "compiler/namespacesWithTypeAliasOnlyExportsMerge.ts",
+      "category": "different",
+      "files": [
+        "circular.d.ts",
+        "circularWithUses.d.ts",
+        "constAndNS.d.ts"
+      ]
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/TwoInternalModulesThatMergeEachWithExportedAndNonExportedLocalVarsOfTheSameName.ts",
+      "category": "different",
+      "files": [
+        "part1.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImportsCanPaintCrossModuleDeclaration.ts",
+      "category": "different",
+      "files": [
+        "file2.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExportWithStaticAssignment.ts",
+      "category": "different",
+      "files": [
+        "index1.d.ts",
+        "index2.d.ts",
+        "index3.d.ts",
+        "index4.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitCrossFileCopiedGeneratedImportType.ts",
+      "category": "different",
+      "files": [
+        "projD/index.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitEnumReferenceViaImportEquals.ts",
+      "category": "different",
+      "files": [
+        "test.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/exportDefaultProperty.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "emitted/a.d.ts(9,15) TS2502"
+        ],
+        "actual": []
+      }
+    },
+    {
+      "name": "compiler/declarationEmitExpandoArrowFunctionParameter.ts",
+      "category": "different",
+      "files": [
+        "component.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/inlineMappedTypeModifierDeclarationEmit.ts",
+      "category": "different",
+      "files": [
+        "index.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImports2.ts",
+      "category": "different",
+      "files": [
+        "a.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/checkMergedGlobalUMDSymbol.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/global.d.ts(3,21) TS2451",
+          "support/global.d.ts(6,16) TS2451"
+        ],
+        "actual": [
+          "support/global.d.ts(3,21) TS2451",
+          "support/global.d.ts(6,16) TS2451"
+        ]
+      }
+    },
+    {
+      "name": "compiler/newNamesInGlobalAugmentations1.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/f1.d.ts(10,16) TS7008"
+        ],
+        "actual": [
+          "support/f1.d.ts(10,16) TS7008"
+        ]
+      }
+    },
+    {
+      "name": "compiler/mappedTypeGenericInstantiationPreservesHomomorphism.ts",
+      "category": "different",
+      "files": [
+        "api.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declFileWithErrorsInInputDeclarationFile.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "emitted/client.d.ts(1,22) TS6053",
+          "support/declFile.d.ts(2,17) TS7005",
+          "support/declFile.d.ts(2,5) TS1038",
+          "support/declFile.d.ts(3,22) TS7010",
+          "support/declFile.d.ts(3,5) TS1038",
+          "support/declFile.d.ts(5,5) TS1038",
+          "support/declFile.d.ts(7,5) TS1038"
+        ],
+        "actual": [
+          "emitted/client.d.ts(1,22) TS6053",
+          "support/declFile.d.ts(2,17) TS7005",
+          "support/declFile.d.ts(2,5) TS1038",
+          "support/declFile.d.ts(3,22) TS7010",
+          "support/declFile.d.ts(3,5) TS1038",
+          "support/declFile.d.ts(5,5) TS1038",
+          "support/declFile.d.ts(7,5) TS1038"
+        ]
+      }
+    },
+    {
+      "name": "conformance/es6/modules/defaultExportInAwaitExpression02.ts",
+      "category": "different",
+      "files": [
+        "a.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/privacyFunctionParameterDeclFile.ts",
+      "category": "different",
+      "files": [
+        "privacyFunctionParameterDeclFile_GlobalFile.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitCrossFileImportTypeOfAmbientModule.ts",
+      "category": "different",
+      "files": [
+        "packages/secondpackage/index.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTopLevelNodeFromCrossFile2.ts",
+      "category": "different",
+      "files": [
+        "a.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTypeofRest.ts",
+      "category": "different",
+      "files": [
+        "v1.d.ts",
+        "v2.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitComputedNameConstEnumAlias.ts",
+      "category": "different",
+      "files": [
+        "index.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitInlinedDistributiveConditional.ts",
+      "category": "different",
+      "files": [
+        "api.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/importElisionExportNonExportAndDefault.ts",
+      "category": "different",
+      "files": [
+        "MyComponent.d.ts"
+      ]
+    },
+    {
+      "name": "conformance/es6/modules/defaultExportInAwaitExpression01.ts",
+      "category": "different",
+      "files": [
+        "a.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/globalThisDeclarationEmit.ts",
+      "category": "referenceRejected",
+      "emit": {
+        "reference": [
+          "index.ts(2,14) TS4025"
+        ],
+        "actual": []
+      }
+    },
+    {
+      "name": "compiler/reexportedMissingAlias.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/second.d.ts(1,27) TS2503"
+        ],
+        "actual": [
+          "support/second.d.ts(1,27) TS2503"
+        ]
+      }
+    },
+    {
+      "name": "compiler/emitMemberAccessExpression.ts",
+      "category": "different",
+      "files": [
+        "emitMemberAccessExpression_file2.d.ts",
+        "emitMemberAccessExpression_file3.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/exportDefaultParenthesize.ts",
+      "category": "different",
+      "files": [
+        "functionexpression.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationsForInferredTypeFromOtherFile.ts",
+      "category": "different",
+      "files": [
+        "file3.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/commonjsExportDestructuringImportedValue.ts",
+      "category": "different",
+      "files": [
+        "aliasedNamedObject.d.ts",
+        "arrayPattern.d.ts",
+        "defaultObject.d.ts",
+        "repro.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/dependentDestructuringCrossFilePosition.ts",
+      "category": "different",
+      "files": [
+        "a.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitResolveTypesIfNotReusable.ts",
+      "category": "different",
+      "files": [
+        "decl.d.ts",
+        "main.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/jsdocCommentDefaultExport.ts",
+      "category": "different",
+      "files": [
+        "exportDefaultObject.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/destructuredDeclarationEmit.ts",
+      "category": "different",
+      "files": [
+        "foo.d.ts",
+        "index.d.ts"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitMappedTypeTemplateTypeofSymbol.ts",
+      "category": "bothRejected",
+      "emit": {
+        "reference": [
+          "b.ts(2,14) TS4118",
+          "c.ts(3,14) TS4118"
+        ],
+        "actual": [
+          "b.ts(1,1) TS90004",
+          "c.ts(1,1) TS90004"
+        ]
+      }
+    },
+    {
+      "name": "compiler/umdGlobalAugmentationNoCrash.ts",
+      "category": "invalidReference",
+      "consume": {
+        "reference": [
+          "support/global.d.ts(2,11) TS2451",
+          "support/module.d.ts(1,21) TS2451"
+        ],
+        "actual": [
+          "support/global.d.ts(2,11) TS2451",
+          "support/module.d.ts(1,21) TS2451"
+        ]
+      }
+    }
+  ],
+  "consumers": {
+    "projects": 146,
+    "files": 218,
+    "passed": 217,
+    "referenceRejected": 1,
+    "typursRejected": 0,
+    "sources": [
+      {
+        "name": "conformance/dynamicImport/importCallExpression1ES2020.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitExportDeclaration.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBindingFollowedWithNamedImport.ts",
+        "files": [
+          "es6ImportDefaultBindingFollowedWithNamedImport_1.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImportsWithUnderscores4.ts",
+        "files": [
+          "m2.ts"
+        ]
+      },
+      {
+        "name": "conformance/ambient/ambientShorthand_reExport.ts",
+        "files": [
+          "reExportUser.ts"
+        ]
+      },
+      {
+        "name": "compiler/unusedImportWithSpread.ts",
+        "files": [
+          "b1.ts",
+          "b2.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitForModuleImportingModuleAugmentationRetainsImport.ts",
+        "files": [
+          "child1.ts",
+          "parent.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionES6System.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/exportDeclarationWithModuleSpecifierNameOnNextLine1.ts",
+        "files": [
+          "t2.ts",
+          "t3.ts",
+          "t4.ts",
+          "t5.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/exportTypeMergedWithExportStarAsNamespace.ts",
+        "files": [
+          "usage.ts",
+          "prelude.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/exportDeclaration_value.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/dynamicImportsDeclaration.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNamedImportWithTypesAndValues.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitMappedTypeDistributivityPreservesConstraints.ts",
+        "files": [
+          "reexport.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationGlobal3.ts",
+        "files": [
+          "f2.ts",
+          "f3.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleSameValueDuplicateExportedBindings1.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/globalThisDeclarationEmit2.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitPartialNodeReuseTypeOf.ts",
+        "files": [
+          "b.ts",
+          "c.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitForTypesWhichNeedImportTypes.ts",
+        "files": [
+          "a.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNamedImportInEs5.ts",
+        "files": [
+          "es6ImportNamedImportInEs5_1.ts"
+        ]
+      },
+      {
+        "name": "compiler/importAttributesWithValueComments.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/importDefer/importDeferNamespace.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionES6UMD.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitWithDefaultAsComputedName2.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/anonClassDeclarationEmitIsAnon.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/varianceComputationNoCrash.ts",
+        "files": [
+          "camelcase.ts",
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitPreserveReferencedImports.ts",
+        "files": [
+          "decl.ts",
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/systemObjectShorthandRename.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "conformance/types/typeRelationships/typeInference/noInferRedeclaration.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitQualifiedName.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/importDefer/importBindingDefer2.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/allowSyntheticDefaultImportsCanPaintCrossModuleDeclaration.ts",
+        "files": [
+          "file1.ts",
+          "file2.ts"
+        ]
+      },
+      {
+        "name": "compiler/missingSemicolonInModuleSpecifier.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/constEnumNoEmitReexport.ts",
+        "files": [
+          "ImportExport.ts",
+          "ImportExportDefault.ts",
+          "ReExportDefault.ts",
+          "ReExport.ts",
+          "Usage1.ts",
+          "Usage2.ts",
+          "Usage3.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitTypeofDefaultExport.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitStringEnumUsedInNonlocalSpread.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationDoesNamespaceMergeOfReexport.ts",
+        "files": [
+          "reexport.ts",
+          "augment.ts"
+        ]
+      },
+      {
+        "name": "compiler/exportDefaultProperty2.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitAliasInlineing.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionES6CJS.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationGlobal2.ts",
+        "files": [
+          "f2.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitTopLevelNodeFromCrossFile.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/inferredIndexerOnNamespaceImport.ts",
+        "files": [
+          "bar.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitDefaultExportWithStaticAssignment.ts",
+        "files": [
+          "index1.ts",
+          "index2.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/importDefaultNamedType3.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/importAttributes/importAttributes3.ts",
+        "files": [
+          "1.ts",
+          "2.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/importDefaultNamedType.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitEnumReferenceViaImportEquals.ts",
+        "files": [
+          "test.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBindingDts.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationsForIndirectTypeAliasReference.ts",
+        "files": [
+          "a.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitScopeConsistency.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/defaultDeclarationEmitDefaultImport.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnlyMerge1.ts",
+        "files": [
+          "b.ts",
+          "c.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImportsWithUnderscores3.ts",
+        "files": [
+          "m2.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitExpandoArrowFunctionParameter.ts",
+        "files": [
+          "story.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitWithDefaultAsComputedName.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/inlineMappedTypeModifierDeclarationEmit.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/typeQuery.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionInSystem1.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeValueMerge1.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/fixCrashAliasLookupForDefauledImport.ts",
+        "files": [
+          "usage.ts"
+        ]
+      },
+      {
+        "name": "compiler/exportStarNotElided.ts",
+        "files": [
+          "data1.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBinding1InEs5.ts",
+        "files": [
+          "es6ImportDefaultBindingFollowedWithNamespaceBindingInEs5_1.ts"
+        ]
+      },
+      {
+        "name": "compiler/mappedTypeGenericInstantiationPreservesHomomorphism.ts",
+        "files": [
+          "api.ts"
+        ]
+      },
+      {
+        "name": "conformance/importDefer/importDeferDeclaration.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/reexportWrittenCorrectlyInDeclaration.ts",
+        "files": [
+          "Things.ts",
+          "Test.ts"
+        ]
+      },
+      {
+        "name": "compiler/spuriousCircularityOnTypeImport.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBinding.ts",
+        "files": [
+          "es6ImportDefaultBinding_1.ts"
+        ]
+      },
+      {
+        "name": "conformance/classes/members/instanceAndStaticMembers/superInStaticMembers1.ts",
+        "files": [
+          "namespaceImportInContainingScopeStaticField.ts",
+          "namespaceImportInContainingScopeStaticBlock.ts",
+          "namedImportInContainingScopeStaticField.ts",
+          "namedImportInContainingScopeStaticBlock.ts",
+          "namedImportOfInterfaceInContainingScopeStaticField.ts",
+          "namedImportOfInterfaceInContainingScopeStaticBlock.ts",
+          "namedImportOfUninstantiatedNamespaceInContainingScopeStaticField.ts",
+          "namedImportOfUninstantiatedNamespaceInContainingScopeStaticBlock.ts",
+          "namedImportOfConstEnumInContainingScopeStaticField.ts",
+          "namedImportOfConstEnumInContainingScopeStaticBlock.ts",
+          "typeOnlyNamedImportInContainingScopeStaticField.ts",
+          "typeOnlyNamedImportInContainingScopeStaticBlock.ts",
+          "defaultImportInContainingScopeStaticField.ts",
+          "defaultImportInContainingScopeStaticBlock.ts",
+          "typeOnlyDefaultImportInContainingScopeStaticField.ts",
+          "typeOnlyDefaultImportInContainingScopeStaticBlock.ts"
+        ]
+      },
+      {
+        "name": "compiler/exportDefaultImportedType.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionInCJS1.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/assertionFunctionWildcardImport1.ts",
+        "files": [
+          "src/core/_namespaces/ts.ts",
+          "src/core/foo.ts",
+          "src/other/_namespaces/ts.ts",
+          "src/other/bar.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/importDefaultNamedType2.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImports2-es6.ts",
+        "files": [
+          "t2.ts",
+          "t3.ts"
+        ]
+      },
+      {
+        "name": "compiler/reexportNameAliasedAndHoisted.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/mergeMultipleInterfacesReexported.ts",
+        "files": [
+          "index.ts",
+          "test.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeAndNamespaceExportMerge.ts",
+        "files": [
+          "drink.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/reExportDefaultExport.ts",
+        "files": [
+          "m2.ts"
+        ]
+      },
+      {
+        "name": "compiler/typeOnlyExportImportAliasElidesNamespaceImport.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/expressions/asOperator/asOperator4.ts",
+        "files": [
+          "bar.ts"
+        ]
+      },
+      {
+        "name": "compiler/spreadExpressionContextualTypeWithNamespace.ts",
+        "files": [
+          "spreadExpressionContextualTypeWithNamespace_1.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/defaultExportInAwaitExpression02.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleSameValueDuplicateExportedBindings2.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBindingDts1.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionDeclarationEmit3.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/globalThisDeclarationEmit3.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImports2.ts",
+        "files": [
+          "t2.ts",
+          "t3.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationOfAlias.ts",
+        "files": [
+          "c.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ExportClauseWithoutModuleSpecifierInEs5.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBinding1.ts",
+        "files": [
+          "es6ImportDefaultBindingFollowedWithNamespaceBinding_1.ts"
+        ]
+      },
+      {
+        "name": "conformance/importAssertion/importAssertion2.ts",
+        "files": [
+          "1.ts",
+          "2.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNameSpaceImport.ts",
+        "files": [
+          "es6ImportNameSpaceImport_1.ts"
+        ]
+      },
+      {
+        "name": "compiler/tsxDefaultImports.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImportsWithContextualKeywordNames02.ts",
+        "files": [
+          "t2.ts",
+          "t3.ts",
+          "t4.ts"
+        ]
+      },
+      {
+        "name": "conformance/importDefer/importBindingDefer.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/expressions/typeAssertions/constAssertionOnEnum.ts",
+        "files": [
+          "test.ts"
+        ]
+      },
+      {
+        "name": "compiler/commonjsShorthandDestructuringDefaultImportExport.ts",
+        "files": [
+          "a.ts"
+        ]
+      },
+      {
+        "name": "compiler/classExtendsAcrossFiles.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitPartialReuseComputedProperty.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/commentsOnRequireStatement.ts",
+        "files": [
+          "2.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/namespaceImportTypeQuery2.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitComputedNameConstEnumAlias.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitInlinedDistributiveConditional.ts",
+        "files": [
+          "test.ts",
+          "api.ts"
+        ]
+      },
+      {
+        "name": "compiler/keepImportsInDts2.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6UseOfTopLevelRequire.ts",
+        "files": [
+          "a.ts"
+        ]
+      },
+      {
+        "name": "compiler/emptyDeclarationEmitIsModule.ts",
+        "files": [
+          "module.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/mergedWithLocalValue.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/exportDefaultQualifiedNameNoError.ts",
+        "files": [
+          "usage.ts"
+        ]
+      },
+      {
+        "name": "compiler/asyncFunctionsAcrossFiles.ts",
+        "files": [
+          "a.ts",
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationDoesInterfaceMergeOfReexport.ts",
+        "files": [
+          "reexport.ts",
+          "augment.ts"
+        ]
+      },
+      {
+        "name": "compiler/importElisionExportNonExportAndDefault.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/defaultExportInAwaitExpression01.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/dynamicImport/importCallExpressionInUMD1.ts",
+        "files": [
+          "1.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNameSpaceImportInEs5.ts",
+        "files": [
+          "es6ImportNameSpaceImportInEs5_1.ts"
+        ]
+      },
+      {
+        "name": "compiler/assertionFunctionWildcardImport2.ts",
+        "files": [
+          "test.ts"
+        ]
+      },
+      {
+        "name": "compiler/importElisionEnum.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ExportAllInEs5.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ExportClauseWithoutModuleSpecifier.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImportsWithUnderscores2.ts",
+        "files": [
+          "m2.ts"
+        ]
+      },
+      {
+        "name": "conformance/declarationEmit/typeofImportTypeOnlyExport.ts",
+        "files": [
+          "button.ts"
+        ]
+      },
+      {
+        "name": "compiler/commonjsSafeImport.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportAndImport-es5.ts",
+        "files": [
+          "m2.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleAugmentationDoesNamespaceEnumMergeOfReexport.ts",
+        "files": [
+          "reexport.ts",
+          "augment.ts"
+        ]
+      },
+      {
+        "name": "conformance/importAssertion/importAssertion3.ts",
+        "files": [
+          "1.ts",
+          "2.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/nestedNamespace.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "conformance/es6/modules/exportsAndImports5.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitPartialNodeReuseTypeReferences.ts",
+        "files": [
+          "b.ts",
+          "c.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationsForInferredTypeFromOtherFile.ts",
+        "files": [
+          "file2.ts",
+          "file3.ts"
+        ]
+      },
+      {
+        "name": "conformance/importAttributes/importAttributes2.ts",
+        "files": [
+          "1.ts",
+          "2.ts"
+        ]
+      },
+      {
+        "name": "compiler/mergedDeclarations6.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/keyofModuleObjectHasCorrectKeys.ts",
+        "files": [
+          "test.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitDoesNotUseReexportedNamespaceAsLocal.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/commonjsExportDestructuringImportedValue.ts",
+        "files": [
+          "repro.ts",
+          "arrayPattern.ts",
+          "aliasedNamedObject.ts",
+          "defaultObject.ts",
+          "defaultInitializer.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNameSpaceImportDts.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/implementsClause.ts",
+        "files": [
+          "ns.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitResolveTypesIfNotReusable.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "compiler/destructuredDeclarationEmit.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitOfTypeofAliasedExport.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNamedImport.ts",
+        "files": [
+          "es6ImportNamedImport_1.ts"
+        ]
+      },
+      {
+        "name": "compiler/es6ImportNamedImportDts.ts",
+        "files": [
+          "client.ts"
+        ]
+      },
+      {
+        "name": "compiler/moduleDeclarationExportStarShadowingGlobalIsNameable.ts",
+        "files": [
+          "model/index.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/importDeferCallCommonJS.ts",
+        "files": [
+          "main.ts"
+        ]
+      },
+      {
+        "name": "conformance/externalModules/typeOnly/ambient.ts",
+        "files": [
+          "b.ts"
+        ]
+      },
+      {
+        "name": "compiler/trackedSymbolsNoCrash.ts",
+        "files": [
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/declarationEmitAliasExportStar.ts",
+        "files": [
+          "things.ts",
+          "index.ts"
+        ]
+      },
+      {
+        "name": "compiler/jsDocCommentOfElidedImportPreserved.ts",
+        "files": [
+          "main.ts",
+          "detachedCopyright.ts",
+          "detachedCopyrightNonJSDoc.ts"
+        ]
+      }
+    ],
+    "issues": [
+      {
+        "name": "compiler/exportDefaultProperty2.ts",
+        "category": "referenceRejected",
+        "file": "b.ts",
+        "reference": [
+          "emitted/b.ts(2,10) TS2749"
+        ],
+        "actual": []
+      }
+    ]
+  },
+  "values": [
+    {
+      "name": "conformance/dynamicImport/importCallExpression1ES2020.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitAliasFromIndirectFile.ts",
+      "outcome": "compatible",
+      "files": [
+        "app.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/noCrashUMDMergedWithGlobalValue.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/main.d.ts(4,15) TS2451",
+        "right/main.d.ts(4,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/moduleAugmentationInAmbientModule5.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitExportDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "utils.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBindingFollowedWithNamedImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportDefaultBindingFollowedWithNamedImport_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/shebangBeforeReferences.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/ambient/ambientDeclarationsPatterns.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImportsWithUnderscores4.ts",
+      "outcome": "compatible",
+      "files": [
+        "m1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/ambient/ambientShorthand_reExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "reExportX.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImports5.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionErrorInES2015.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/unusedImportWithSpread.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commentOnInterface1.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitForModuleImportingModuleAugmentationRetainsImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "child1.d.ts",
+        "parent.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionES6System.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportDeclarationWithModuleSpecifierNameOnNextLine1.ts",
+      "outcome": "compatible",
+      "files": [
+        "t1.d.ts",
+        "t2.d.ts",
+        "t4.d.ts",
+        "t5.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsSystem/anonymousDefaultExportsSystem.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/exportTypeMergedWithExportStarAsNamespace.ts",
+      "outcome": "compatible",
+      "files": [
+        "Something.d.ts",
+        "prelude.d.ts",
+        "usage.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/exportDeclaration_value.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/dynamicImportsDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "case0.d.ts",
+        "case1.d.ts",
+        "caseFallback.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/instantiateCrossFileMerge.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/first.d.ts(1,15) TS2300",
+        "left/second.d.ts(1,11) TS2300",
+        "right/first.d.ts(1,15) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/importDefer/dynamicImportDefer.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportNamedImportWithTypesAndValues.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsCommonjs/defaultExportsGetExportedCommonjs.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitMappedTypeDistributivityPreservesConstraints.ts",
+      "outcome": "compatible",
+      "files": [
+        "reexport.d.ts",
+        "types.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/awaitObjectLiteral.ts",
+      "outcome": "compatible",
+      "files": [
+        "fileB.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/privacyClassImplementsClauseDeclFile.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "privacyClassImplementsClauseDeclFile_externalModule.d.ts"
+      ],
+      "diagnostics": [
+        "left/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(14,15) TS2300",
+        "left/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(6,18) TS2300",
+        "left/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(8,18) TS2300",
+        "right/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(14,15) TS2300",
+        "right/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(6,18) TS2300",
+        "right/privacyClassImplementsClauseDeclFile_GlobalFile.d.ts(8,18) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/AmbientModuleAndNonAmbientFunctionWithTheSameNameAndCommonRoot.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInUMD2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleAugmentationGlobal3.ts",
+      "outcome": "compatible",
+      "files": [
+        "f1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleSameValueDuplicateExportedBindings1.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts",
+        "c.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/globalThisDeclarationEmit2.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "variable.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsUmd/anonymousDefaultExportsUmd.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitPartialNodeReuseTypeOf.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts",
+        "c.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitForTypesWhichNeedImportTypes.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportNamedImportInEs5.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportNamedImportInEs5_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importAttributesWithValueComments.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/TwoInternalModulesWithTheSameNameAndDifferentCommonRoot.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/part2.d.ts(5,19) TS2300",
+        "right/part2.d.ts(5,19) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/importDefer/importDeferNamespace.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionES6UMD.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitWithDefaultAsComputedName2.ts",
+      "outcome": "compatible",
+      "files": [
+        "main.d.ts",
+        "other.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/anonClassDeclarationEmitIsAnon.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "wrapClass.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/namespacesWithTypeAliasOnlyExportsMerge.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/useBeforeDeclaration.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/B.d.ts(2,9) TS2451",
+        "right/B.d.ts(2,9) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/varianceComputationNoCrash.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importExportInternalComments.ts",
+      "outcome": "compatible",
+      "files": [
+        "default.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/TwoInternalModulesThatMergeEachWithExportedAndNonExportedLocalVarsOfTheSameName.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/part2.d.ts(3,15) TS2300",
+        "right/part2.d.ts(3,15) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitPreserveReferencedImports.ts",
+      "outcome": "compatible",
+      "files": [
+        "decl.d.ts",
+        "main.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/mergedDeclarations5.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,15) TS2300",
+        "left/b.d.ts(1,11) TS2300",
+        "left/b.d.ts(3,15) TS2300",
+        "right/a.d.ts(1,15) TS2300",
+        "right/b.d.ts(3,15) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitAnyComputedPropertyInClass.ts",
+      "outcome": "compatible",
+      "files": [
+        "main.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/reexportMissingDefault5.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/privacyInterfaceExtendsClauseDeclFile.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInSystem3.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/systemObjectShorthandRename.ts",
+      "outcome": "compatible",
+      "files": [
+        "x.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/types/typeRelationships/typeInference/noInferRedeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/reexportMissingDefault4.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commentOnAmbientClass1.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(6,15) TS2300",
+        "left/a.d.ts(8,15) TS2300",
+        "left/b.d.ts(1,15) TS2300",
+        "right/a.d.ts(6,15) TS2300",
+        "right/a.d.ts(8,15) TS2300",
+        "right/b.d.ts(1,15) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/importTypeGenericArrowTypeParenthesized.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInSystem2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitQualifiedName.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts",
+        "e.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndEnum.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "collisionExportsRequireAndEnum_externalmodule.d.ts"
+      ],
+      "diagnostics": [
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(13,9) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(14,9) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(17,9) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(18,9) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(2,5) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(3,5) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(6,5) TS2300",
+        "left/collisionExportsRequireAndEnum_globalFile.d.ts(7,5) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(13,9) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(14,9) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(17,9) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(18,9) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(2,5) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(3,5) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(6,5) TS2300",
+        "right/collisionExportsRequireAndEnum_globalFile.d.ts(7,5) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/importDefer/importBindingDefer2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImportsCanPaintCrossModuleDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "file1.d.ts",
+        "file2.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/funduleUsedAcrossFileBoundary.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/umd6.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,13) TS2451",
+        "right/a.d.ts(1,13) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/missingSemicolonInModuleSpecifier.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/ambient/ambientShorthand_duplicate.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/constEnumNoEmitReexport.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "ConstEnum.d.ts",
+        "ImportExport.d.ts",
+        "ImportExportDefault.d.ts",
+        "ReExport.d.ts",
+        "ReExportDefault.d.ts"
+      ],
+      "diagnostics": [
+        "ConstEnum.d.ts right-to-left TS2322",
+        "ConstEnum.d.ts left-to-right TS2322",
+        "ImportExport.d.ts right-to-left TS2322",
+        "ImportExport.d.ts left-to-right TS2322",
+        "ImportExportDefault.d.ts right-to-left TS2322",
+        "ImportExportDefault.d.ts left-to-right TS2322",
+        "ReExport.d.ts right-to-left TS2322",
+        "ReExport.d.ts left-to-right TS2322",
+        "ReExportDefault.d.ts right-to-left TS2322",
+        "ReExportDefault.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTypeofDefaultExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitStringEnumUsedInNonlocalSpread.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "class.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": [
+        "class.d.ts right-to-left TS2322",
+        "class.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/moduleAugmentationDoesNamespaceMergeOfReexport.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/umdGlobalConflict.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/global.d.ts(1,15) TS2451",
+        "right/global.d.ts(1,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/exportDefaultProperty2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndVar.ts",
+      "outcome": "compatible",
+      "files": [
+        "collisionExportsRequireAndVar_externalmodule.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/inferrenceInfiniteLoopWithSubtyping.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/duplicateIdentifierShouldNotShortCircuitBaseTypeBinding.ts",
+      "outcome": "compatible",
+      "files": [
+        "duplicateIdentifierShouldNotShortCircuitBaseTypeBinding_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/constEnumNoPreserveDeclarationReexport.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitAliasInlineing.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "aExp.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationFileOverwriteError.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,15) TS2300",
+        "right/a.d.ts(1,15) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionES6CJS.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleAugmentationGlobal2.ts",
+      "outcome": "compatible",
+      "files": [
+        "f1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitTopLevelNodeFromCrossFile.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/inferredIndexerOnNamespaceImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "foo.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDefaultExportWithStaticAssignment.ts",
+      "outcome": "compatible",
+      "files": [
+        "foo.d.ts",
+        "index1.d.ts",
+        "index2.d.ts",
+        "index3.d.ts",
+        "index4.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/importDefaultNamedType3.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importAttributes/importAttributes3.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/importDefaultNamedType.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndAmbientVar.ts",
+      "outcome": "compatible",
+      "files": [
+        "collisionExportsRequireAndAmbientVar_externalmodule.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/nestedGenericConditionalTypeWithGenericImportType.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/index.d.ts(1,6) TS2300",
+        "right/index.d.ts(1,6) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitCrossFileCopiedGeneratedImportType.ts",
+      "outcome": "compatible",
+      "files": [
+        "projD/index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/checkInterfaceBases.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitEnumReferenceViaImportEquals.ts",
+      "outcome": "compatible",
+      "files": [
+        "test.d.ts",
+        "translation.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBindingDts.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationsForIndirectTypeAliasReference.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/umd7.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,13) TS2451",
+        "right/a.d.ts(1,13) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitScopeConsistency.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/defaultDeclarationEmitDefaultImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "main.d.ts",
+        "root.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/AmbientModuleAndAmbientFunctionWithTheSameNameAndCommonRoot.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/FunctionAndModuleWithSameNameAndDifferentCommonRoot.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnlyMerge1.ts",
+      "outcome": "compatible",
+      "files": [
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImportsWithUnderscores3.ts",
+      "outcome": "compatible",
+      "files": [
+        "m1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsUmd/defaultExportsGetExportedUmd.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitExpandoArrowFunctionParameter.ts",
+      "outcome": "compatible",
+      "files": [
+        "component.d.ts",
+        "story.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitWithDefaultAsComputedName.ts",
+      "outcome": "compatible",
+      "files": [
+        "main.d.ts",
+        "other.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/inlineMappedTypeModifierDeclarationEmit.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "index.d.ts",
+        "other.d.ts"
+      ],
+      "diagnostics": [
+        "index.d.ts right-to-left TS2322",
+        "index.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/typeQuery.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInSystem1.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/globalFunctionAugmentationOverload.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/allowSyntheticDefaultImports2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/typeofImportInstantiationExpression.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "input.d.ts"
+      ],
+      "diagnostics": [
+        "left/main.d.ts(1,6) TS2300",
+        "left/main.d.ts(2,6) TS2300",
+        "right/main.d.ts(1,6) TS2300",
+        "right/main.d.ts(2,6) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/externalModules/typeValueMerge1.ts",
+      "outcome": "compatible",
+      "files": [
+        "main.d.ts",
+        "other.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/fixCrashAliasLookupForDefauledImport.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportStarNotElided.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "register.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBinding1InEs5.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportDefaultBindingFollowedWithNamespaceBindingInEs5_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/mappedTypeGenericInstantiationPreservesHomomorphism.ts",
+      "outcome": "compatible",
+      "files": [
+        "api.d.ts",
+        "internal.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importDefer/importDeferDeclaration.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInUMD3.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/reexportWrittenCorrectlyInDeclaration.ts",
+      "outcome": "compatible",
+      "files": [
+        "Test.d.ts",
+        "ThingA.d.ts",
+        "ThingB.d.ts",
+        "Things.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/spuriousCircularityOnTypeImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBinding.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportDefaultBinding_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInCJS4.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/letDeclarations-useBeforeDefinition2.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/file2.d.ts(1,15) TS2451",
+        "right/file2.d.ts(1,15) TS2451"
+      ]
+    },
+    {
+      "name": "conformance/classes/members/instanceAndStaticMembers/superInStaticMembers1.ts",
+      "outcome": "compatible",
+      "files": [
+        "external.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportDefaultImportedType.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/circularReferenceInImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "app.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInCJS1.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsCommonjs/anonymousDefaultExportsCommonjs.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/systemDefaultImportCallable.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/assertionFunctionWildcardImport1.ts",
+      "outcome": "compatible",
+      "files": [
+        "src/core/_namespaces/ts.d.ts",
+        "src/core/debug.d.ts",
+        "src/other/_namespaces/ts.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/importDefaultNamedType2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importPropertyFromMappedType.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImports2-es6.ts",
+      "outcome": "compatible",
+      "files": [
+        "t1.d.ts",
+        "t2.d.ts",
+        "t3.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/reexportNameAliasedAndHoisted.ts",
+      "outcome": "compatible",
+      "files": [
+        "gridview.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/mergeMultipleInterfacesReexported.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportEqualsDeclaration2.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeAndNamespaceExportMerge.ts",
+      "outcome": "compatible",
+      "files": [
+        "constants.d.ts",
+        "drink.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/AmbientModuleAndNonAmbientClassWithSameNameAndCommonRoot.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/classPoint.d.ts(2,11) TS2300",
+        "right/classPoint.d.ts(2,11) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/es6/modules/reExportDefaultExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "m1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/typeOnlyExportImportAliasElidesNamespaceImport.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/expressions/asOperator/asOperator4.ts",
+      "outcome": "compatible",
+      "files": [
+        "foo.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/spreadExpressionContextualTypeWithNamespace.ts",
+      "outcome": "compatible",
+      "files": [
+        "spreadExpressionContextualTypeWithNamespace_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commentOnAmbientVariable2.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/defaultExportInAwaitExpression02.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleSameValueDuplicateExportedBindings2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts",
+        "c.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/async/es6/asyncMultiFile_es6.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBindingDts1.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionDeclarationEmit3.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/globalThisDeclarationEmit3.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "variable.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImports2.ts",
+      "outcome": "compatible",
+      "files": [
+        "t1.d.ts",
+        "t2.d.ts",
+        "t3.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleAugmentationOfAlias.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/TwoInternalModulesWithTheSameNameAndSameCommonRoot.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/part2.d.ts(4,15) TS2300",
+        "right/part2.d.ts(4,15) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/classMemberInitializerWithLamdaScoping3.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "classMemberInitializerWithLamdaScoping3_1.d.ts"
+      ],
+      "diagnostics": [
+        "classMemberInitializerWithLamdaScoping3_1.d.ts right-to-left TS2322",
+        "classMemberInitializerWithLamdaScoping3_1.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/commentOnElidedModule1.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/privacyFunctionParameterDeclFile.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "privacyFunctionParameterDeclFile_externalModule.d.ts"
+      ],
+      "diagnostics": [
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(1,15) TS2300",
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(114,18) TS2300",
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(22,18) TS2300",
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(8,15) TS2300",
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(87,18) TS2300",
+        "left/privacyFunctionParameterDeclFile_GlobalFile.d.ts(96,18) TS2300",
+        "privacyFunctionParameterDeclFile_externalModule.d.ts right-to-left TS2322",
+        "privacyFunctionParameterDeclFile_externalModule.d.ts left-to-right TS2322",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(1,15) TS2300",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(114,18) TS2300",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(22,18) TS2300",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(8,15) TS2300",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(87,18) TS2300",
+        "right/privacyFunctionParameterDeclFile_GlobalFile.d.ts(96,18) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/es6ExportClauseWithoutModuleSpecifierInEs5.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportDefaultBindingFollowedWithNamespaceBinding1.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportDefaultBindingFollowedWithNamespaceBinding_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importAssertion/importAssertion2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts",
+        "2.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commentOnAmbientEnum.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(7,5) TS2300",
+        "left/a.d.ts(8,5) TS2300",
+        "left/a.d.ts(9,5) TS2300",
+        "right/a.d.ts(7,5) TS2300",
+        "right/a.d.ts(7,5) TS2432",
+        "right/a.d.ts(8,5) TS2300",
+        "right/a.d.ts(9,5) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/es6ImportNameSpaceImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportNameSpaceImport_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/tsxDefaultImports.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndAmbientClass.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "collisionExportsRequireAndAmbientClass_externalmodule.d.ts"
+      ],
+      "diagnostics": [
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(1,15) TS2300",
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(12,11) TS2300",
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(14,11) TS2300",
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(3,15) TS2300",
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(6,11) TS2300",
+        "left/collisionExportsRequireAndAmbientClass_globalFile.d.ts(8,11) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(1,15) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(12,11) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(14,11) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(3,15) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(6,11) TS2300",
+        "right/collisionExportsRequireAndAmbientClass_globalFile.d.ts(8,11) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImportsWithContextualKeywordNames02.ts",
+      "outcome": "compatible",
+      "files": [
+        "t1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importDefer/importBindingDefer.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleResolutionWithRequire.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/index.d.ts(1,15) TS2451",
+        "right/index.d.ts(1,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitCrossFileImportTypeOfAmbientModule.ts",
+      "outcome": "compatible",
+      "files": [
+        "packages/secondpackage/index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/expressions/typeAssertions/constAssertionOnEnum.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "enum.d.ts",
+        "more.d.ts"
+      ],
+      "diagnostics": [
+        "left/ns.d.ts(3,9) TS2300",
+        "right/ns.d.ts(3,9) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitTopLevelNodeFromCrossFile2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitTypeofRest.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "v1.d.ts",
+        "v2.d.ts"
+      ],
+      "diagnostics": [
+        "v2.d.ts right-to-left TS2322",
+        "v2.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/commonjsShorthandDestructuringDefaultImportExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/classExtendsAcrossFiles.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitPartialReuseComputedProperty.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInUMD5.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commentsOnRequireStatement.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts",
+        "2.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/namespaceImportTypeQuery2.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitComputedNameConstEnumAlias.ts",
+      "outcome": "compatible",
+      "files": [
+        "EnumExample.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInCJS3.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitInlinedDistributiveConditional.ts",
+      "outcome": "compatible",
+      "files": [
+        "api.d.ts",
+        "internal.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInCJS2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/keepImportsInDts2.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpression3ES2020.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/constDeclarations-useBeforeDefinition2.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/file2.d.ts(1,15) TS2451",
+        "right/file2.d.ts(1,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/bigintAmbientMinimal.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/main.d.ts(1,15) TS2451",
+        "left/main.d.ts(2,15) TS2451",
+        "right/main.d.ts(1,15) TS2451",
+        "right/main.d.ts(2,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/bangInModuleName.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6UseOfTopLevelRequire.ts",
+      "outcome": "compatible",
+      "files": [
+        "b.d.ts",
+        "c.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/emptyDeclarationEmitIsModule.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/mergedWithLocalValue.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportDefaultQualifiedNameNoError.ts",
+      "outcome": "compatible",
+      "files": [
+        "code.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionDeclarationEmit2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/asyncFunctionsAcrossFiles.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleAugmentationDoesInterfaceMergeOfReexport.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importElisionExportNonExportAndDefault.ts",
+      "outcome": "compatible",
+      "files": [
+        "MyComponent.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/defaultExportInAwaitExpression01.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpressionInUMD1.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/systemModuleExportDefault.ts",
+      "outcome": "compatible",
+      "files": [
+        "file1.d.ts",
+        "file2.d.ts",
+        "file3.d.ts",
+        "file4.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/noErrorUsingImportExportModuleAugmentationInDeclarationFile2.ts",
+      "outcome": "compatible",
+      "files": [
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportNameSpaceImportInEs5.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportNameSpaceImportInEs5_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/assertionFunctionWildcardImport2.ts",
+      "outcome": "compatible",
+      "files": [
+        "asserts.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importElisionEnum.ts",
+      "outcome": "compatible",
+      "files": [
+        "enum.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/ambient/ambientShorthand_merging.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/noErrorUsingImportExportModuleAugmentationInDeclarationFile3.ts",
+      "outcome": "compatible",
+      "files": [
+        "1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/interfaceMergedUnconstrainedNoErrorIrrespectiveOfOrder.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleResolutionWithRequireAndImport.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "other.d.ts"
+      ],
+      "diagnostics": [
+        "left/index.d.ts(1,15) TS2451",
+        "left/index.d.ts(2,15) TS2451",
+        "right/index.d.ts(1,15) TS2451",
+        "right/index.d.ts(2,15) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/es6ExportAllInEs5.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/emitMemberAccessExpression.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/emitMemberAccessExpression_file2.d.ts(2,11) TS2300",
+        "left/emitMemberAccessExpression_file3.d.ts(3,11) TS2300",
+        "right/emitMemberAccessExpression_file2.d.ts(2,11) TS2300",
+        "right/emitMemberAccessExpression_file3.d.ts(3,11) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/contextualOverloadListFromArrayUnion.ts",
+      "outcome": "compatible",
+      "files": [
+        "one.d.ts",
+        "three.d.ts",
+        "two.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportClauseWithoutModuleSpecifier.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImportsWithUnderscores2.ts",
+      "outcome": "compatible",
+      "files": [
+        "m1.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportDefaultParenthesize.ts",
+      "outcome": "compatible",
+      "files": [
+        "comma.d.ts",
+        "commalist.d.ts",
+        "functionexpression.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importUsedInGenericImportResolves.ts",
+      "outcome": "compatible",
+      "files": [
+        "test3.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/declarationEmit/typeofImportTypeOnlyExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "button.d.ts",
+        "lit.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commonjsSafeImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "10_lib.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportAndImport-es5.ts",
+      "outcome": "compatible",
+      "files": [
+        "m1.d.ts",
+        "m2.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleAugmentationDoesNamespaceEnumMergeOfReexport.ts",
+      "outcome": "compatible",
+      "files": [
+        "reexport.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/systemModule3.ts",
+      "outcome": "compatible",
+      "files": [
+        "file1.d.ts",
+        "file2.d.ts",
+        "file3.d.ts",
+        "file4.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importAssertion/importAssertion3.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/moduleExportsSystem/defaultExportsGetExportedSystem.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/internalModules/DeclarationMerging/AmbientModuleAndAmbientWithSameNameAndCommonRoot.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/exportAssignedNamespaceIsVisibleInDeclarationEmit.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/fileReferencesWithNoExtensions.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndAmbientEnum.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "collisionExportsRequireAndAmbientEnum_externalmodule.d.ts"
+      ],
+      "diagnostics": [
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(11,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(12,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(15,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(16,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(2,5) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(21,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(22,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(25,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(26,9) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(3,5) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(6,5) TS2300",
+        "left/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(7,5) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(11,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(11,9) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(12,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(15,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(15,9) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(16,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(2,5) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(2,5) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(21,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(21,9) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(22,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(25,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(25,9) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(26,9) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(3,5) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(6,5) TS2300",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(6,5) TS2432",
+        "right/collisionExportsRequireAndAmbientEnum_globalFile.d.ts(7,5) TS2300"
+      ]
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/nestedNamespace.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/es6/modules/exportsAndImports5.ts",
+      "outcome": "compatible",
+      "files": [
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/blockScopedClassDeclarationAcrossFiles.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/b.d.ts(1,15) TS2300",
+        "left/c.d.ts(1,13) TS2451",
+        "right/b.d.ts(1,15) TS2300",
+        "right/c.d.ts(1,13) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitPartialNodeReuseTypeReferences.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts",
+        "c.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ExportAssignment4.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationsForInferredTypeFromOtherFile.ts",
+      "outcome": "compatible",
+      "files": [
+        "file1.d.ts",
+        "file2.d.ts",
+        "file3.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/importAttributes/importAttributes2.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts",
+        "1.d.ts",
+        "2.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/mergedDeclarations6.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": [
+        "a.d.ts right-to-left TS2322",
+        "a.d.ts left-to-right TS2322",
+        "b.d.ts right-to-left TS2322",
+        "b.d.ts left-to-right TS2322"
+      ]
+    },
+    {
+      "name": "compiler/keyofModuleObjectHasCorrectKeys.ts",
+      "outcome": "compatible",
+      "files": [
+        "example.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitDoesNotUseReexportedNamespaceAsLocal.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts",
+        "sub.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/commonjsExportDestructuringImportedValue.ts",
+      "outcome": "compatible",
+      "files": [
+        "aliasedNamedObject.d.ts",
+        "arrayPattern.d.ts",
+        "defaultInitializer.d.ts",
+        "defaultObject.d.ts",
+        "enum.d.ts",
+        "repro.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/salsa/sourceFileMergeWithFunction.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/systemExportAssignment3.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportNameSpaceImportDts.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/implementsClause.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/dependentDestructuringCrossFilePosition.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,17) TS2451",
+        "left/a.d.ts(1,23) TS2451",
+        "right/a.d.ts(1,17) TS2451",
+        "right/a.d.ts(1,23) TS2451"
+      ]
+    },
+    {
+      "name": "compiler/declarationEmitResolveTypesIfNotReusable.ts",
+      "outcome": "compatible",
+      "files": [
+        "decl.d.ts",
+        "main.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/jsdocCommentDefaultExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "exportDefaultClass.d.ts",
+        "exportDefaultFunction.d.ts",
+        "exportDefaultLiteral.d.ts",
+        "exportDefaultNull.d.ts",
+        "exportDefaultObject.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleMergeConstructor.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/dynamicImport/importCallExpression2ES2020.ts",
+      "outcome": "compatible",
+      "files": [
+        "0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitQualifiedAliasTypeArgument.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/destructuredDeclarationEmit.ts",
+      "outcome": "compatible",
+      "files": [
+        "foo.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitOfTypeofAliasedExport.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts",
+        "b.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/es6ImportNamedImport.ts",
+      "outcome": "compatible",
+      "files": [
+        "es6ImportNamedImport_0.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/collisionExportsRequireAndClass.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "collisionExportsRequireAndClass_externalmodule.d.ts"
+      ],
+      "diagnostics": [
+        "left/collisionExportsRequireAndClass_globalFile.d.ts(1,15) TS2300",
+        "left/collisionExportsRequireAndClass_globalFile.d.ts(10,11) TS2300",
+        "left/collisionExportsRequireAndClass_globalFile.d.ts(3,15) TS2300",
+        "left/collisionExportsRequireAndClass_globalFile.d.ts(8,11) TS2300",
+        "right/collisionExportsRequireAndClass_globalFile.d.ts(1,15) TS2300",
+        "right/collisionExportsRequireAndClass_globalFile.d.ts(10,11) TS2300",
+        "right/collisionExportsRequireAndClass_globalFile.d.ts(3,15) TS2300",
+        "right/collisionExportsRequireAndClass_globalFile.d.ts(8,11) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/es6ImportNamedImportDts.ts",
+      "outcome": "compatible",
+      "files": [
+        "client.d.ts",
+        "server.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/moduleDeclarationExportStarShadowingGlobalIsNameable.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/importDeferCallCommonJS.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    },
+    {
+      "name": "conformance/externalModules/typeOnly/ambient.ts",
+      "outcome": "compatible",
+      "files": [
+        "a.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/jsFileCompilationWithDeclarationEmitPathSameAsInput.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [],
+      "diagnostics": [
+        "left/a.d.ts(1,15) TS2300",
+        "right/a.d.ts(1,15) TS2300"
+      ]
+    },
+    {
+      "name": "compiler/trackedSymbolsNoCrash.ts",
+      "outcome": "compatible",
+      "files": [
+        "ast.d.ts",
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/declarationEmitAliasExportStar.ts",
+      "outcome": "compatible",
+      "files": [
+        "index.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/jsDocCommentOfElidedImportPreserved.ts",
+      "outcome": "compatible",
+      "files": [
+        "detachedCopyright.d.ts",
+        "detachedCopyrightNonJSDoc.d.ts",
+        "main.d.ts"
+      ],
+      "diagnostics": []
+    },
+    {
+      "name": "compiler/taggedTemplatesInModuleAndGlobal.ts",
+      "outcome": "noValues",
+      "files": [],
+      "diagnostics": []
+    }
+  ]
+}

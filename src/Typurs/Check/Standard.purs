@@ -1,11 +1,11 @@
 module Typurs.Check.Standard
-  ( names, global, definition, ref, param, field, method, fn, collection, application, iterable, iterator, typeArity ) where
+  ( receiverFunction, names, global, definition, ref, param, field, method, fn, collection, application, iterator, typeArity, parameters ) where
 
 import Prelude
 import Data.Array as A
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Iterators as Iterators
-import Typurs.Syntax (syntheticTuple, Type(..), FieldKind(..), Field, Param, typeParam)
+import Typurs.Syntax (syntheticTuple, Type(..), FieldKind(..), Field, Param, TypeParam, typeParam)
 
 -- Keep instance references lazy. Fluent methods return the same named
 -- collection and overloading Date distinguishes a call from construction.
@@ -25,24 +25,56 @@ field kind name ty = { at: -1, kind, name, ty, numeric: false, optional: false }
 method :: String -> Array Type -> Array Type -> Type -> Field
 method key args options result = field MethodKey key (fn args options result)
 
+memberContexts :: Array String
+memberContexts =
+  [ "ClassMethodDecoratorContext", "ClassGetterDecoratorContext", "ClassSetterDecoratorContext"
+  , "ClassFieldDecoratorContext", "ClassAccessorDecoratorContext" ]
+
+decoratorTypes :: Array String
+decoratorTypes = memberContexts <> ["ClassAccessorDecoratorTarget", "ClassAccessorDecoratorResult"]
+
 names :: Array String
-names = [ "Date", "DateConstructor", "PropertyDescriptor", "TypedPropertyDescriptor", "PropertyDescriptorMap"
+names = decoratorTypes <> [ "ClassDecoratorContext", "ClassMemberDecoratorContext", "DecoratorContext", "Date", "DateConstructor", "PropertyDescriptor", "TypedPropertyDescriptor", "PropertyDescriptorMap"
         , "PromiseWithResolvers", "SetConstructor", "MapConstructor"
+        , "WeakKey", "WeakSetConstructor", "WeakMapConstructor", "WeakMap", "WeakSet"
         , "Set", "ReadonlySet", "Map", "ReadonlyMap", "SetIterator", "MapIterator" ]
 
 typeArity :: String -> Int
 typeArity name
-  | name == "Map" || name == "ReadonlyMap" = 2
-  | A.elem name ["Set", "ReadonlySet", "SetIterator", "MapIterator", "PromiseWithResolvers", "TypedPropertyDescriptor"] = 1
+  | name == "Map" || name == "ReadonlyMap" || name == "WeakMap" = 2
+  | A.elem name ["Set", "ReadonlySet", "WeakSet", "SetIterator", "MapIterator", "PromiseWithResolvers", "TypedPropertyDescriptor", "ClassDecoratorContext"] = 1
+  | A.elem name decoratorTypes = 2
   | otherwise = 0
 
 collection :: String -> Boolean
-collection name = typeArity name > 0 && not (A.elem name ["PromiseWithResolvers","TypedPropertyDescriptor"])
+collection name = A.elem name ["Map", "ReadonlyMap", "WeakMap", "Set", "ReadonlySet", "WeakSet", "SetIterator", "MapIterator"]
 
 global :: String -> Maybe Type
 global name
-  | A.elem name ["Date", "Set", "Map"] = Just (ref (name <> "Constructor") [])
+  | A.elem name ["Date", "Set", "Map", "WeakMap", "WeakSet"] = Just (ref (name <> "Constructor") [])
   | otherwise = Nothing
+
+weakKey :: Type
+weakKey = ref "WeakKey" []
+
+weak :: String -> Boolean
+weak name = name == "WeakMap" || name == "WeakSet"
+
+-- The key constraint also applies when the collection is used in a
+-- type annotation. Only constructor calls may omit type arguments.
+parameters :: String -> Array TypeParam
+parameters name
+  | name == "ClassDecoratorContext" = [(typeParam (-1) "Class") { defaultType = decoratorClass, constraint = decoratorClass }]
+  | A.elem name memberContexts =
+      let bound = methodBound (TNamed (-1) "This" [])
+          value = typeParam (-1) "Value"
+      in [ (typeParam (-1) "This") { defaultType = TUnknown }
+         , if name == "ClassMethodDecoratorContext" then value { constraint = bound, defaultType = bound }
+           else value { defaultType = TUnknown } ]
+  | A.elem name decoratorTypes = [typeParam (-1) "This", typeParam (-1) "Value"]
+parameters name =
+  let key n = if weak name then (typeParam (-1) n) { constraint = weakKey } else typeParam (-1) n
+  in if typeArity name == 2 then [key "K", typeParam (-1) "V"] else [key "T"]
 
 descriptor :: Type -> Type
 descriptor t =
@@ -54,6 +86,8 @@ descriptor t =
 
 definition :: String -> Type
 definition name = case name of
+  "ClassMemberDecoratorContext" -> TUnion (map (\key -> ref key []) memberContexts)
+  "DecoratorContext" -> TUnion [ref "ClassDecoratorContext" [], ref "ClassMemberDecoratorContext" []]
   "PropertyDescriptor" -> descriptor TAny
   "PropertyDescriptorMap" -> TObject
     [ field (IndexKey false TString) "key" (ref "PropertyDescriptor" [])
@@ -88,17 +122,25 @@ definition name = case name of
                , field ReadonlyKey "prototype" date, method "now" [] [] TNumber
                , method "parse" [TString] [] TNumber
                , method "UTC" [TNumber] (A.replicate 6 TNumber) TNumber ])
-  "SetConstructor" -> constructor "Set" ["T"]
-  "MapConstructor" -> constructor "Map" ["K","V"]
+  "SetConstructor" -> constructor "Set"
+  "MapConstructor" -> constructor "Map"
+  "WeakSetConstructor" -> constructor "WeakSet"
+  "WeakMapConstructor" -> constructor "WeakMap"
+  "WeakKey" -> TUnion [TNonPrimitive, TSymbol]
   _ -> ref name []
   where
-  constructor kind variables =
-    let types = map (\n -> TNamed (-1) n []) variables
+  constructor kind =
+    let variables = parameters kind
+        types = map (\p -> TNamed (-1) p.name []) variables
         entry = case types of
           [one] -> one
           _ -> syntheticTuple true types
-        parameter n = if kind == "Map" then (typeParam (-1) n) { defaultType = TAny } else typeParam (-1) n
-        signature = TFunction (map parameter variables) [param true (TReadonlyArray entry)] (ref kind types)
+        defaulted p = case p.constraint of
+          TInfer -> p { defaultType = TAny }
+          bound -> p { defaultType = bound }
+        params = if weak kind then map defaulted variables else variables
+        prototype = if weak kind then map _.defaultType params else map (const TAny) types
+        signature = TFunction params [param true (TReadonlyArray entry)] (ref kind types)
         groupBy =
           let item = TNamed (-1) "T" []
               key = TNamed (-1) "K" []
@@ -106,7 +148,7 @@ definition name = case name of
           in field MethodKey "groupBy" (TFunction (map (typeParam (-1)) ["K", "T"])
                [param false (ref "Iterable" [item]), param false callback] (ref "Map" [key, TArray item]))
     in TObject ([ field ClassKey "" signature
-                , field ReadonlyKey "prototype" (ref kind (map (const TUnknown) types)) ] <>
+                , field ReadonlyKey "prototype" (ref kind prototype) ] <>
                 if kind == "Map" then [groupBy] else [])
 
 -- Iteration exposes a different element from keys() and values() on a
@@ -114,15 +156,70 @@ definition name = case name of
 iterator :: String -> Type -> Field
 iterator name ty = field (ComputedKey false (TUnique (-2) "Symbol.iterator")) "" (fn [] [] (ref name [ty]))
 
-iterable :: Array Field -> Maybe Type
-iterable = A.findMap element
-  where
-  element f = case f.kind, f.ty of
-    ComputedKey _ (TUnique (-2) "Symbol.iterator"), TFunction _ _ (TNamed _ _ [item]) -> Just item.ty
-    _, _ -> Nothing
+-- The default and bound of ClassDecoratorContext<Class> in lib.decorators.
+decoratorClass :: Type
+decoratorClass =
+  let args = (param false TAny) { name = "args", rest = true }
+  in TObject [field (ConstructorTypeKey true) "" (TFunction [] [args] TAny)]
+
+-- The explicit receiver participates in type checking but is not a
+-- positional argument of an initializer or an accessor.
+receiverFunction :: Type -> Array Type -> Type -> Type
+receiverFunction receiver args =
+  TFunction [] (A.cons ((param false receiver) { name = "this" }) (map (param false) args))
+
+methodBound :: Type -> Type
+methodBound receiver =
+  TFunction [] [ (param false receiver) { name = "this" }
+               , (param false TAny) { name = "args", rest = true } ] TAny
+
+contextFields :: String -> Type -> Array Field
+contextFields kind receiver =
+  [ field ReadonlyKey "kind" (TLiteral (show kind) TString)
+  , method "addInitializer" [receiverFunction receiver [] TVoid] [] TVoid
+  , field ReadonlyKey "metadata" (ref "Record" [TUnion [TString, TNumber, TSymbol], TUnknown]) ]
+
+classContext :: Type -> Type
+classContext cls = TObject (A.cons (field ReadonlyKey "name" (TUnion [TString, TUndefined])) (contextFields "class" cls))
+
+memberContext :: String -> Type -> Type -> Type
+memberContext name receiver value =
+  let kind = case name of
+        "ClassMethodDecoratorContext" -> "method"
+        "ClassGetterDecoratorContext" -> "getter"
+        "ClassSetterDecoratorContext" -> "setter"
+        "ClassAccessorDecoratorContext" -> "accessor"
+        _ -> "field"
+      read = if kind == "setter" then [] else [method "get" [receiver] [] value]
+      write = if kind == "getter" || kind == "method" then [] else [method "set" [receiver, value] [] TVoid]
+      access = TObject ([method "has" [receiver] [] TBoolean] <> read <> write)
+  in TObject (contextFields kind receiver <>
+       [ field ReadonlyKey "name" (TUnion [TString, TSymbol])
+       , field ReadonlyKey "static" TBoolean
+       , field ReadonlyKey "private" TBoolean
+       , field ReadonlyKey "access" access ])
+
+accessor :: Boolean -> Type -> Type -> Type
+accessor result receiver value =
+  let entry key args ret = (field MethodKey key (receiverFunction receiver args ret)) { optional = result }
+  in TObject ([entry "get" [] value, entry "set" [value] TVoid] <>
+      if result then [entry "init" [value] value] else [])
 
 application :: String -> Array Type -> Type
 application name types = case types of
+  [t,v] | name == "ClassAccessorDecoratorTarget" -> accessor false t v
+  [t,v] | name == "ClassAccessorDecoratorResult" -> accessor true t v
+  _ | A.elem name memberContexts ->
+    let receiver = case A.head types of
+          Just t -> t
+          Nothing -> TUnknown
+        value = case A.index types 1 of
+          Just v -> v
+          Nothing | name == "ClassMethodDecoratorContext" -> methodBound receiver
+          Nothing -> TUnknown
+    in memberContext name receiver value
+  [] | name == "ClassDecoratorContext" -> classContext decoratorClass
+  [t] | name == "ClassDecoratorContext" -> classContext t
   [_] | name == "SetIterator" || name == "MapIterator" -> Iterators.application name types
   [t] | name == "TypedPropertyDescriptor" -> descriptor t
   -- Resolver callbacks are properties. Keep
@@ -141,13 +238,15 @@ application name types = case types of
         pair = syntheticTuple false [key, value]
         sequence ty = ref iteratorType [ty]
         callback = fn [value, key, self] [] TVoid
+        has = method "has" [key] [] TBoolean
         shared =
-          [ field ReadonlyKey "size" TNumber, method "has" [key] [] TBoolean
+          [ field ReadonlyKey "size" TNumber, has
           , method "forEach" [callback] [TUnknown] TVoid
           , method "entries" [] [] (sequence pair), method "keys" [] [] (sequence key)
           , method "values" [] [] (sequence value), iterator iteratorType (if isMap then pair else value) ]
         read = if isMap then [method "get" [key] [] (TUnion [value,TUndefined])] else []
         update = if isMap then method "set" [key,value] [] self else method "add" [value] [] self
-        write = if name == "Set" || name == "Map"
-                then [update, method "delete" [key] [] TBoolean, method "clear" [] [] TVoid] else []
-    in TObject (shared <> read <> write)
+        write = [update, method "delete" [key] [] TBoolean]
+        mutable = if name == "Set" || name == "Map" then A.snoc write (method "clear" [] [] TVoid) else []
+    in if weak name then TObject ([has] <> read <> write)
+       else TObject (shared <> read <> mutable)

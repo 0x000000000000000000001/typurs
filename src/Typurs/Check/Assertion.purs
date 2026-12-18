@@ -7,7 +7,9 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust)
 import Typurs.Check.AccessorCycles as AccessorCycles
 import Typurs.Check.ObjectKeys as ObjectKeys
+import Typurs.Check.Mapped as Mapped
 import Typurs.Check.Operators as Ops
+import Typurs.Check.PropertySuggestion as Suggest
 import Typurs.Check.ObjectMembers as ObjectMembers
 import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Qualified as Qualified
@@ -25,6 +27,8 @@ constant env evaluate at expr =
       valid = case expr of
         Literal _ _ TString -> true
         Literal _ _ TNumber -> true
+        Literal _ _ TBigInt -> true
+        Unary _ "-" (Literal _ _ TBigInt) -> true
         Literal _ _ TBoolean -> true
         Template _ _ -> true
         ObjectLit _ _ -> true
@@ -89,6 +93,7 @@ constant env evaluate at expr =
       in if foldl size 0 counts < 0 then { ty: TAny, errors: A.snoc errors (expressionOverflow start) }
          else let ts = A.concatMap _.types parts
               in { ty: if A.all _.fixed parts then TTuple { at: start, starts: [], readonly: true } ts else TReadonlyArray (union ts), errors }
+    Unary _ "-" (Literal _ raw TBigInt) -> ok (TLiteral (if raw == "0n" then raw else "-" <> raw) TBigInt)
     Unary _ "-" (Literal _ raw TNumber) -> ok (TLiteral ("-" <> raw) TNumber)
     Unary _ "+" (Literal _ raw TNumber) -> ok (TLiteral raw TNumber)
     value -> infer value
@@ -99,7 +104,10 @@ constant env evaluate at expr =
 genericIndex :: Definitions -> Type -> Type -> Boolean
 genericIndex defs owner key = case resolve defs owner of
   TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> needsIndex (apparent defs key)
-  _ -> false
+  TObject fs | TLiteral raw _ <- key, isJust (readField (unquote raw) fs) -> false
+  base -> case Mapped.knownMember (resolve defs) (apparent defs) base key of
+    Just member -> member.indexed
+    _ -> false
   where
   needsIndex (TUnion keys) = A.any (needsIndex <<< apparent defs) keys
   needsIndex k =
@@ -187,6 +195,9 @@ checkProperty assigning env member obj start at owner key result =
         | depth >= 64 = indexed false
         | otherwise = case apparent defs ty, k of
             TUnion choices, _ -> foldl (\acc t -> combine acc (permission (depth + 1) k t)) (indexed false) choices
+            TMapped m, _ | m.readonly /= "" && m.readonly /= "-readonly" -> case k of
+              TLiteral raw _ -> named (unquote raw) true
+              _ -> indexed true
             t@(TObject _), _ | Ops.enumIndex env obj t k -> indexed true
             TIntersection parts, _ | arrayRestriction parts k -> case k of
               TLiteral raw TString | not (indexAccepts TNumber k) -> named (unquote raw) true
@@ -212,7 +223,7 @@ checkProperty assigning env member obj start at owner key result =
         { blocked: true, name: Just name } -> Just (denied name)
         { blocked: true } -> Just readonlyIndex
         _ -> Nothing
-      missing d = d.code == 2339 || d.code == 7053 || d.code == 2538
+      missing d = A.elem d.code [2339, 2551, 2576, 7053, 2538]
       issues = if A.any missing result.errors then [] else case resolve defs key of
         TUnion keys -> A.mapMaybe (restriction <<< resolve defs) keys
         k -> A.fromFoldable (restriction k)
@@ -221,6 +232,7 @@ checkProperty assigning env member obj start at owner key result =
       { ty: if A.any (\d -> d.code == 2540) issues then TAny else result.ty, errors: result.errors <> issues }
     _, _ | Just fs <- fieldsOf defs owner, Just ty <- writeType fs (resolve defs key) -> result { ty = ty }
     _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
+      Just name, _ | Just issue <- Suggest.member env owner at name -> { ty: TAny, errors: [issue] }
       Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }
       _, TNamed _ k [] | Just (Parameter _) <- Map.lookup k defs -> result { ty = TIndexed at owner key }
       _, _ -> { ty: TAny, errors: [diagnostic start 2862 ("Type '" <> describeType owner <> "' is generic and can only be indexed for reading.")] }

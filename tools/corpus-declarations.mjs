@@ -1,14 +1,16 @@
 // Probe standalone declaration files without loading any upstream JavaScript.
 import { strict as assert } from 'node:assert';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareValues } from './corpus-project-declarations.mjs';
 import { cases, standaloneFiles } from './corpus-inputs.mjs';
 import { check, compilers, revision, verifyCheckout } from './reference.mjs';
 
-export function compareDeclarations(tsc, typurs, source) {
+export function compareDeclarations(tsc, typurs, source, { values = false } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'typurs-declarations-'));
   const emitOptions = ['--declaration', '--emitDeclarationOnly', '--noEmitOnError'];
   const emit = (compiler, dir) => {
@@ -16,7 +18,7 @@ export function compareDeclarations(tsc, typurs, source) {
     const { result } = check({ ...compiler, args }, cwd, 'case.ts');
     if (result.status !== 0) {
       assert.ok(result.diagnostics.length, 'Declaration emission failed without diagnostics');
-      return result.diagnostics;
+      return result;
     }
     assert.deepEqual(result.diagnostics, []);
     assert.deepEqual(readdirSync(join(cwd, dir), { recursive: true }), ['case.d.ts']);
@@ -36,8 +38,8 @@ export function compareDeclarations(tsc, typurs, source) {
     const expected = emit(tsc, 'reference');
     const actual = emit(typurs, 'actual');
     if (expected || actual) {
-      if (expected && actual) return { category: 'bothRejected' };
-      return { category: expected ? 'referenceRejected' : 'typursRejected', diagnostics: expected ?? actual };
+      if (expected && actual) return { category: 'bothRejected', rejection: { expected, actual } };
+      return { category: expected ? 'referenceRejected' : 'typursRejected', diagnostics: (expected ?? actual).diagnostics };
     }
     for (const dir of ['reference', 'actual']) {
       const diagnostics = consume(dir);
@@ -52,7 +54,18 @@ export function compareDeclarations(tsc, typurs, source) {
     // conflate two empty module markers with agreement on a public API.
     const empty = text => /^\s*export\s*\{\s*\}\s*;?\s*$/.test(text);
     if (empty(before) && empty(after)) return { category: 'markerOnly' };
-    if (before === after) return { category: 'identical' };
+    // Namespace imports alone cannot detect divergent exported values.
+    // Run each direction and its controls in a fresh project so the
+    // standalone --ignoreConfig and --skipLibCheck flags do not leak in.
+    const extra = {};
+    if (values) {
+      // Comparing two recursive declarations can take longer than either import.
+      const project = { ...tsc, timeout: tsc.timeout ?? 180000, args: ['--noEmit', '--moduleDetection', 'force'] };
+      const directory = () => mkdtempSync(join(cwd, 'tree-'));
+      extra.values = compareValues(project, directory,
+        new Map([['case.d.ts', before]]), new Map([['case.d.ts', after]]), []);
+    }
+    if (before === after) return { category: 'identical', ...extra };
     // A .d.ts input is never re-emitted by tsc. Reprint a .ts copy only
     // after the unmodified declarations have passed separate consumer checks.
     for (const dir of ['actual', 'reference']) {
@@ -64,11 +77,11 @@ export function compareDeclarations(tsc, typurs, source) {
     assert.deepEqual(result, { status: 0, diagnostics: [] });
     const left = read('printed/reference.d.ts');
     const right = read('printed/actual.d.ts');
-    if (left === right) return { category: 'normalized' };
+    if (left === right) return { category: 'normalized', ...extra };
     // An empty export at the end of a declaration can affect visibility.
     // Count such differences separately and keep the raw comparison strict.
-    if (left + 'export {};\n' === right || right + 'export {};\n' === left) return { category: 'emptyExport' };
-    return { category: 'different' };
+    if (left + 'export {};\n' === right || right + 'export {};\n' === left) return { category: 'emptyExport', ...extra };
+    return { category: 'different', ...extra };
   } catch (error) {
     return { category: 'failedRun', reason: error.message };
   } finally {
@@ -77,29 +90,44 @@ export function compareDeclarations(tsc, typurs, source) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const limit = Number(process.argv[2] ?? Number.MAX_SAFE_INTEGER);
-  assert.ok(Number.isSafeInteger(limit) && limit > 0 && process.argv.length <= 3,
-    'Usage: node tools/corpus-declarations.mjs [limit]');
+  const options = process.argv.slice(2);
+  const values = options.includes('--values');
+  const explicitDeclaration = options.includes('--explicit');
+  const args = options.filter(a => a !== '--values' && a !== '--explicit');
+  const limit = Number(args[0] ?? Number.MAX_SAFE_INTEGER);
+  assert.ok(Number.isSafeInteger(limit) && limit > 0 && args.length <= 1,
+    'Usage: node tools/corpus-declarations.mjs [limit] [--values] [--explicit]');
   verifyCheckout();
   const { tsc, typurs } = compilers();
   const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
   const hashes = () => ({ tsc: digest(tsc.path), typurs: digest(typurs.path) });
   const binaries = hashes();
-  const files = standaloneFiles().filter(name => /\bexport\b/.test(readFileSync(join(cases, name), 'utf8')));
+  const files = explicitDeclaration ? standaloneFiles({ explicitDeclaration })
+    : standaloneFiles().filter(name => /\bexport\b/.test(readFileSync(join(cases, name), 'utf8')));
   assert.ok(files.length > 0);
   const counts = {
     bothRejected: 0, referenceRejected: 0, typursRejected: 0, invalidReference: 0, invalidDeclaration: 0,
     markerOnly: 0, identical: 0, normalized: 0, emptyExport: 0, different: 0, failedRun: 0,
   };
-  const issues = [];
+  const issues = [], comparisons = [], rejections = [];
+  // Keep the selection independent of the value check so a missing
+  // comparison cannot be hidden by substituting a rejected input.
+  const grouped = { bothRejected: [], markerOnly: [], identical: [], normalized: [] };
   const selected = files.slice(0, limit);
   for (const name of selected) {
-    const outcome = compareDeclarations(tsc, typurs, readFileSync(join(cases, name)));
+    const { values: comparison, rejection, ...outcome } =
+      compareDeclarations(tsc, typurs, readFileSync(join(cases, name)), { values });
+    if (rejection) rejections.push({ name, ...rejection });
+    if (comparison) comparisons.push({ name, ...comparison });
     counts[outcome.category]++;
-    if (!['bothRejected', 'markerOnly', 'identical', 'normalized'].includes(outcome.category)) issues.push({ name, ...outcome });
+    if (Object.hasOwn(grouped, outcome.category)) grouped[outcome.category].push(name);
+    else issues.push({ name, ...outcome });
   }
   assert.deepEqual(binaries, hashes());
   assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), selected.length);
-  console.log(JSON.stringify({ revision, binaries, eligible: files.length, tested: selected.length, counts, issues }, null, 2));
-  if (issues.length) process.exitCode = 1;
+  console.log(JSON.stringify({ revision, binaries, eligible: files.length, tested: selected.length,
+    ...(explicitDeclaration ? { explicitDeclaration } : {}), counts, issues, rejections,
+    ...(values ? { grouped, values: comparisons } : {}) }, null, 2));
+  const differs = rejections.some(({ expected, actual }) => !isDeepStrictEqual(expected, actual));
+  if (issues.length || differs || comparisons.some(c => c.outcome === 'different')) process.exitCode = 1;
 }

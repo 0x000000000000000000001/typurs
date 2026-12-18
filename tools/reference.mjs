@@ -39,15 +39,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 export function compilers({ script = false, noLib = false, project = false } = {}) {
   version();
   const options = ['--noEmit'];
+  // An implicit target may require a downlevel decorator transform.
+  // Projects supply their own target in tsconfig.json.
+  const target = project ? [] : ['--target', 'esnext'];
   if (!project) options.push('--ignoreConfig', '--pretty', 'false', '--strict',
-    '--skipLibCheck', '--module', 'esnext', '--target', 'esnext');
+    '--skipLibCheck', '--module', 'esnext', ...target);
   const detection = ['--moduleDetection', script ? 'legacy' : 'force'];
   options.push(...detection);
   if (noLib) options.push('--noLib');
   if (project) options.push('--project');
   return {
     tsc: { path: tsc, args: options },
-    typurs: { path: typurs, args: ['--noEmit', ...detection, ...(project ? ['--project'] : [])] },
+    typurs: { path: typurs, args: ['--noEmit', ...target, ...detection, ...(project ? ['--project'] : [])] },
   };
 }
 

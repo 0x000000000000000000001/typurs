@@ -19,7 +19,7 @@ import Typurs.Modules (NamespaceTypes, bindingIndex, lookupBindings)
 import Typurs.Parser.Cursor (Cursor(..), ExportClause, Namespace(..), Specifier)
 import Typurs.Parser.Modules (internalName, modulePath, specifierText)
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, Stmt, Type(..))
+import Typurs.Syntax (LiteralOrigin(..), Diagnostic, Stmt, Type(..))
 
 -- A named default declaration shares its local symbol with its peers.
 -- Only report declarations that overlap in the value or type space.
@@ -90,7 +90,7 @@ resolve checking shared outer imports locals c@(Cursor s i d keep h) = case h.cl
                   case owner of
                     TObject fs | Just f <- readField key fs, not (isPublic f) -> Nothing
                     _ -> project (Types.resolve shared) owner (TLiteral (show key) TString)
-            in map (\ty -> { name: source, ty, typeOnly: false, isInterface: false, params: [] })
+            in map (\ty -> { name: source, ty, typeOnly: false, origin: FixedLiteral, isInterface: false, params: [] })
                  (foldl child (map _.ty base) tail)
           _ -> Nothing
         -- Only declarations qualified by the assignment target can
@@ -123,7 +123,7 @@ resolve checking shared outer imports locals c@(Cursor s i d keep h) = case h.cl
               absent = clause.from < 0 && A.null matches && not query
               global = if not absent then Nothing else case A.find (\b -> b.name == source) outer of
                 Just b -> Just b
-                Nothing -> map (\ty -> { name: source, ty, typeOnly: false, isInterface: false, params: [] }) (Library.global source)
+                Nothing -> map (\ty -> { name: source, ty, typeOnly: false, origin: FixedLiteral, isInterface: false, params: [] }) (Library.global source)
               assignment = clause.from == -3 || (clause.from == -2 && spec.at == clause.first + 2)
               errors = case global of
                 _ | not checking -> []

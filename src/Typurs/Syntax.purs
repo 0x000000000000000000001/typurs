@@ -1,5 +1,6 @@
 module Typurs.Syntax where
 
+import Data.Map (Map)
 import Data.Maybe (Maybe)
 import Prelude (negate, (<))
 
@@ -24,11 +25,14 @@ data Type
   | TUnique Int String
   | TTemplate String (Array TemplatePart)
   | TNumber
+  | TBigInt
   | TBoolean
   | TNull
   | TUndefined
   | TLiteral String Type
-  | TEnumMember String String String Type
+  -- An ambient numeric member can have an unknown value. Keep that
+  -- separate from a known literal, including the empty string and zero.
+  | TEnumMember String String { constant :: Boolean, exported :: Boolean, literal :: Maybe String } Type
   | TNamed Int String (Array TypeArg)
   | TArray Type
   | TReadonlyArray Type
@@ -95,7 +99,7 @@ data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | Rea
   -- A property can accept values of a different type from the one it
   -- returns. Field.ty remains its read type for structural comparisons.
   | AccessorKey { key :: Type, write :: Type, getter :: Boolean }
-  | ClassProperty String String { readonly :: Boolean, method :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean, write :: Type }
+  | ClassProperty String String { declaredBy :: String, readonly :: Boolean, method :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean, write :: Type, writeAccess :: String }
   | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining
   -- names must be implemented by the first concrete subclass.
@@ -107,7 +111,7 @@ type Property = { at :: Int, numeric :: Boolean, name :: String, computed :: Typ
 
 -- A zero position denotes an inferred return type. Concise arrows have
 -- an implicit return whose expression is also the diagnostic location.
-type ReturnSpec = { at :: Int, async :: Boolean, generator :: Boolean, concise :: Boolean, declaration :: Boolean, dynamicThis :: Boolean
+type ReturnSpec = { at :: Int, async :: Boolean, generator :: Boolean, concise :: Boolean, declaration :: Boolean, dynamicThis :: Boolean, ownsNewTarget :: Boolean
                   , self :: Maybe { at :: Int, name :: String } }
 
 -- Literals carry their raw source spelling and widened type.
@@ -163,18 +167,20 @@ isUpdate = case _ of
   "post--" -> true
   _ -> false
 
+type Decorator = { at :: Int, name :: String, value :: Expr, typeArgs :: Array TypeArg, grouped :: Boolean }
+
 type ClassDecl =
   { at :: Int, name :: String, params :: Array TypeParam, parent :: Type
-  , baseExpression :: Maybe Expr, staticBlocks :: Array { at :: Int, body :: Array Stmt }
+  , decorators :: Array Decorator, baseExpression :: Maybe Expr, staticBlocks :: Array { at :: Int, body :: Array Stmt }
   , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean, abstract :: Boolean
   }
 
 type ClassMember =
-  { start :: Int, at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
+  { decorators :: Array Decorator, start :: Int, at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
   -- For a parameter property, the first modifier token precedes the name.
   , parameter :: Int, access :: String, readonly :: Boolean, accessor :: String
-  , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type
-  , definite :: Boolean, declared :: Boolean, method :: Boolean, ty :: Type, value :: Expr
+  , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type, keyExpr :: Maybe Expr
+  , literalName :: Boolean, definite :: Boolean, declared :: Boolean, method :: Boolean, constructor :: Boolean, ty :: Type, value :: Expr
   }
 
 -- Truthiness diagnostics include the parentheses around a condition.
@@ -182,14 +188,26 @@ type Condition = { at :: Int, expr :: Expr }
 
 -- Missing marks a default label. An absent catch differs from a catch
 -- without a binding, whose name is empty.
-type CaseClause = { test :: Expr, body :: Array Stmt }
+type CaseClause = { at :: Int, test :: Expr, body :: Array Stmt }
 type CatchClause = { at :: Int, name :: String, ty :: Type, typeAt :: Int, init :: Expr, body :: Array Stmt }
 
 -- Var token, storage class, name, declared type, initializer.
 type FunctionSpec = { signature :: ReturnSpec, overload :: Boolean, exported :: Boolean }
 
 -- Resolved module bindings can be attached to a lexical namespace.
-type Binding = { name :: String, ty :: Type, typeOnly :: Boolean, isInterface :: Boolean, params :: Array TypeParam }
+-- A direct literal can be folded by a template. An inferred expression
+-- may widen without being foldable. A literal annotation prevents both.
+data LiteralOrigin = FixedLiteral | InferredLiteral | FreshLiteral | WidenedKey Type
+  | NamespaceLiterals (Map String LiteralOrigin)
+
+widens :: LiteralOrigin -> Boolean
+widens FreshLiteral = true
+widens InferredLiteral = true
+widens _ = false
+
+-- A singleton may be widened when copied to a mutable variable. Preserve
+-- its origin together with its type across import and export aliases.
+type Binding = { name :: String, ty :: Type, typeOnly :: Boolean, isInterface :: Boolean, params :: Array TypeParam, origin :: LiteralOrigin }
 
 -- Preserve the declaration span for alias elision and its root for value reads.
 type NamespaceAlias =

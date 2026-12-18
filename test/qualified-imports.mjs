@@ -28,6 +28,36 @@ function sample(source, codes) {
   if (reference) assert.deepEqual(actual, run(reference, args, codes), source);
 }
 try {
+  // Lookups must stay local when a barrel re-exports two modules with
+  // identical private names and the caller uses one as a type parameter.
+  const identifiers = ['A', 'a', 'constructor', 'hasOwnProperty', '__proto__',
+    ...Array.from({ length: 256 }, (_, i) => 'Shape' + i)];
+  for (const [file, kind] of [['left', 'string'], ['right', 'number']]) {
+    const order = file === 'left' ? identifiers : identifiers.toReversed();
+    put(file + '.mts', [
+      ...order.map((name, i) => `type ${name} = { tag: ${i}, value: ${kind} };`),
+      'export interface Store {',
+      ...identifiers.map((name, i) => `  get${i}: ${name};`),
+      '}',
+      'export interface Item<Shape0> { param: Shape0, outer: Shape1 }',
+    ].join('\n'));
+  }
+  put('both.mts', 'export type { Store as First, Item } from "./left.mjs";\n' +
+    'export type { Store as Second } from "./right.mjs";');
+  const useStores = [
+    'import type { First, Second, Item } from "./both.mjs";',
+    'type Shape1 = { value: boolean };',
+    'declare const left: First, right: Second, nested: Item<boolean>;',
+    'const parameter: boolean = nested.param;',
+    'const original: string = nested.outer.value;',
+    ...[0, 1, 2, 3, 4, 5, 37, 127, 260].flatMap(i => [
+      `const fromLeft${i}: {tag: ${i}, value: string} = left.get${i};`,
+      `const fromRight${i}: {tag: ${identifiers.length - 1 - i}, value: number} = right.get${i};`,
+    ]),
+  ].join('\n');
+  sample(useStores, []);
+  sample(useStores + '\nconst a: string = right.get5.value;\nconst b: boolean = nested.outer.value;', [2322, 2322]);
+
   // The barrel must preserve lexical references in computed and
   // indexed fields, getter and setter pairs, and conditional results.
   put('library.mts', `
@@ -60,6 +90,45 @@ try {
     const source: "client" = state.assign["a"].source;
     const wrongId: string = state.select(true as const).id;
   `, [2322, 2322, 2322, 2322, 2322, 2322]);
+
+  // A closed subtree can share storage while a sibling needs a new
+  // symbol key, setter input, constructor owner or private type alias.
+  put('model.mts', `
+    type Details = { origin: 'catalog'; code: number };
+    export declare const pick: unique symbol;
+    export declare const spec: { value: 'ready' };
+    export declare function read(): {
+      plain: { ok: true; inspect<T>(x: T): [T, boolean] };
+      nested: { get [pick](): number; set [pick](v: Details) };
+      options: { mode: typeof spec };
+      tuple: readonly [Details, { owner: Details }];
+    };
+    export declare abstract class Root {
+      protected constructor(n: number);
+      abstract tag(): string;
+    }
+    export declare class Branch extends Root { tag(): string; }
+  `);
+  put('star.mts', 'export * from "./model.mjs";');
+  sample(`
+    import { read, pick as key, Root as Parent, Branch as Child } from "./star.mjs";
+    type Details = { origin: 'app'; code: string };
+    declare const pick: unique symbol;
+    declare const spec: {value:'client'};
+    class Root { constructor() {} }
+    const obj = read();
+    obj.nested[key] = {origin:'catalog', code: 2};
+    const good: number = obj.nested[key];
+    const stable: [number, boolean] = obj.plain.inspect(5);
+    const mode: 'ready' = obj.options.mode.value;
+    const local: Details = obj.tuple[1].owner;
+    const bad: string = obj.nested[key];
+    const invalid: 'client' = obj.options.mode.value;
+    obj.nested[key] = {origin:'app', code:'two'};
+    new Child(1);
+    class Derived extends Child { constructor() {super(3)} }
+    const asParent: Parent = new Derived();
+  `, [2719, 2322, 2322, 2322, 2322, 2674]);
 
   // The write type of a class accessor belongs to its declaring module.
   // A re-export must preserve it even if the caller shadows its name.

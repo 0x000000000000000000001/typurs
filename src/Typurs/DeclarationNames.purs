@@ -17,11 +17,11 @@ import Typurs.ModuleResolution (javascriptName)
 import Typurs.SourceMap (relativePath)
 import Typurs.Syntax (Type(..), FieldKind(..))
 
-type Context = { file :: String, edges :: Array Edge, lookup :: String -> Maybe Surface
+type Context = { file :: String, filePath :: String, edges :: Array Edge, lookup :: String -> Maybe { path :: String, surface :: Surface }
                , shared :: Definitions, shadowed :: Set.Set String }
 
 empty :: Context
-empty = { file: "", edges: [], lookup: const Nothing, shared: Map.empty, shadowed: Set.empty }
+empty = { file: "", filePath: "", edges: [], lookup: const Nothing, shared: Map.empty, shadowed: Set.empty }
 
 -- The exported spelling can differ from both the private symbol and the
 -- importer's local binding. Only use identities proven by the public surface.
@@ -80,10 +80,15 @@ resolve context bound query name
               owner <- Map.lookup b.name surface.origins
               -- Nested bindings have their own scope. Never equate a
               -- same-named member with a private top-level declaration.
-              member <- A.find (\m -> case m.ty of
-                TNamed (-1) target _ -> target == name && matches file surface m
-                TUnion members | Just (TEnumMember target _ _ _) <- A.head members -> target == name
-                _ -> false) owner.members
+              -- The assigned value can carry the declared name of a
+              -- namespace member directly, including an inherited interface.
+              let assigned m = b.name == "=" && not query && m.typeOnly &&
+                    name == "#" <> owner.id <> "." <> m.name
+                  visible m = assigned m || case m.ty of
+                    TNamed (-1) target _ -> target == name && matches file surface m
+                    TUnion members | Just (TEnumMember target _ _ _) <- A.head members -> target == name
+                    _ -> false
+              member <- A.find visible owner.members
               pure (if b.name == "=" then member.name else qualified b.name member.name)
         in case A.find (matches file surface) surface.public of
           Just b -> Just b.name
@@ -112,9 +117,9 @@ resolve context bound query name
       indirect _ = do
         end <- CU.lastIndexOf (Pattern "#") name
         let file = CU.drop 1 (CU.take end name)
-        surface <- context.lookup file
-        member <- exported file surface
-        path <- relative context.file file
+        found <- context.lookup file
+        member <- exported file found.surface
+        path <- relative context.filePath found.path
         pure (imported path member)
       -- A public member of a global namespace has an ordinary qualified
       -- spelling even when its definition is keyed to a different file.

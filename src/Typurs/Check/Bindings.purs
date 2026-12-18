@@ -8,6 +8,7 @@ import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Typurs.Check.ClassShape as Shape
+import Typurs.Check.Template as Template
 import Typurs.Check.Types
 import Typurs.Syntax (ClassDecl, Expr(..), Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
 
@@ -148,10 +149,14 @@ classMemberErrors defs cls =
           [diagnostic m.at 2699 ("Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function '" <> cls.name <> "'.")]
     | otherwise = []
   fixed m
+    -- Constructor declarations have their own overload set. A property
+    -- named "constructor" may coexist with that set.
+    | Shape.isConstructor m = Nothing
+    | Just _ <- m.keyExpr = Nothing
     | not (inferred m.indexKey) = Nothing
     | TQuery _ _ _ <- m.computed = case resolve defs m.computed of
         q@(TUnique _ _) -> Just (m { computed = q })
-        TEnumMember _ _ raw _ -> Just (m { name = unquote raw })
+        TEnumMember _ _ { literal: Just raw } _ -> Just (m { name = unquote raw })
         TLiteral raw TString -> Just (m { name = unquote raw })
         TLiteral raw TNumber -> Just (m { name = unquote raw })
         _ -> Nothing
@@ -166,7 +171,7 @@ classMemberErrors defs cls =
                         _ | m.access /= "public" -> Shape.instanceMember cls.name m.readonly m
                           | m.method -> MethodKey
                           | otherwise -> NamedKey }
-          instanceMembers = A.filter (\m -> not m.isStatic && inferred m.indexKey && m.name /= "constructor") cls.members
+          instanceMembers = A.filter (\m -> not m.isStatic && inferred m.indexKey && not (Shape.isConstructor m)) cls.members
       in mergedFieldErrors defs old (TObject (map field instanceMembers))
     _ -> []
   key m = (if m.access == "private-id" then "private-id:" else if m.isStatic then "static:" else "instance:") <> memberKey m.name m.computed
@@ -174,15 +179,17 @@ classMemberErrors defs cls =
     | old.isStatic /= member.isStatic =
         let problem at = diagnostic at 2804 ("Duplicate identifier '" <> member.name <> "'. Static and instance elements cannot share the same private name.")
         in [problem old.at, problem member.at]
-    | old.accessor /= "" && member.accessor /= "" && member.accessor /= old.accessor =
+    | (old.accessor == "get" && member.accessor == "set") || (old.accessor == "set" && member.accessor == "get") =
         let rank access = if access == "public" then 2 else if access == "protected" then 1 else 0
             getter = if old.accessor == "get" then old else member
             setter = if old.accessor == "set" then old else member
             issue at = diagnostic at 2808 "A get accessor must be at least as accessible as the setter"
         in if rank getter.access < rank setter.access then [issue old.at, issue member.at] else []
-    | old.method && member.method =
+    -- Getter/setter pairs were handled above. A second accessor
+    -- or an ordinary method sharing their name is a symbol conflict.
+    | old.method && member.method && old.accessor == "" && member.accessor == "" =
         let problem pos = diagnostic pos 2393 "Duplicate function implementation."
-        in if cls.ambient || Shape.isConstructor member || Shape.signatureOnly member then []
+        in if cls.ambient || Shape.signatureOnly member then []
            else if Shape.signatureOnly old then
              -- The first declaration in an overloaded group has no body.
              -- A second implementation invalidates the entire group.
@@ -208,6 +215,8 @@ declarations defs = A.mapMaybe declare
   declare raw =
     let f = resolveField (resolve defs) raw
     in case f.kind of
+      AccessorKey a | TUnique _ _ <- a.key ->
+        Just { key: memberKey f.name a.key, field: f { kind = AccessorKey (a { key = TInfer }), name = "[" <> f.name <> "]" } }
       ComputedKey ro q@(TUnique _ _) ->
         let kind = case raw.kind of
               ComputedMethod _ -> MethodKey
@@ -313,6 +322,7 @@ sameReference left right = case left, right of
   TUnique i x, TUnique j y -> i == j && x == y
   TString, TString -> true
   TNumber, TNumber -> true
+  TBigInt, TBigInt -> true
   TBoolean, TBoolean -> true
   TUnknown, TUnknown -> true
   TAny, TAny -> true
@@ -412,8 +422,16 @@ normalized defs ty = case ty of
             _ -> [t]
           parts t = [t]
           flat = A.concatMap parts ts
-      in case A.head flat of
-        Just head | A.all (\t -> render t == render head) flat -> head
+          -- A concrete string pattern either contains the literal or
+          -- excludes it. In a union the wider pattern absorbs the literal.
+          restrict literal other =
+            let pattern = resolve defs other
+            in if not (Template.closedPattern pattern) then TIntersection flat
+               else if indexAccepts pattern literal then literal else TNever
+      in case flat of
+        _ | Just head <- A.head flat, A.all (\t -> render t == render head) flat -> head
+        [literal@(TLiteral _ TString), other] -> restrict literal other
+        [other, literal@(TLiteral _ TString)] -> restrict literal other
         _ -> TIntersection flat
     TUnion ts ->
       let parts = map (resolve defs) ts
@@ -439,7 +457,7 @@ normalized defs ty = case ty of
                   else retained
       in if contains "any" then TAny
          else if contains "unknown" then TUnknown
-         else union (A.filter primitive bools)
+         else union (stringAlternatives identity (A.filter primitive bools))
     t -> t
 
 forInErrors :: Definitions -> Int -> Type -> Array Diagnostic

@@ -1,0 +1,42 @@
+PureScript → purust → native TypeScript compiler
+PureScript parses, checks and emits. Rust handles storage, I/O, workers and memoization.
+Minimal libraries · median of 10 fresh processes
+
+500 synthetic report modules, checking and JavaScript emission
+  Typurs         100.69 ms
+  TypeScript 7   88.82 ms
+  Typurs took 13.4% more time
+  Verified 503 JavaScript files and 10000 exported results
+
+Conditional key filter on 512 fields, checking only
+  Typurs         10.59 ms
+  TypeScript 7   10.98 ms
+  Typurs took 3.6% less time
+
+2,500 mapped properties, checking only
+  Typurs         12.21 ms
+  TypeScript 7   12.61 ms
+  Typurs took 3.2% less time
+
+Read both tables of 96 records, checking only
+  Typurs         9.12 ms
+  TypeScript 7   8.37 ms
+  Typurs took 9.0% more time
+
+35 generated enum modules from TypeScript, checking and emitting JS and declarations
+  Typurs         25.19 ms
+  TypeScript 7   17.08 ms
+  Typurs took 47.5% more time
+  Verified 1090 members at runtime and in both declaration sets
+
+35 linked modules with 32 interfaces each, checking only
+  Typurs         20.02 ms
+  TypeScript 7   14.93 ms
+  Typurs took 34.0% more time
+
+20,000 generated points in one file, checking only
+  Typurs         340.70 ms
+  TypeScript 7   110.33 ms
+  Typurs took 208.8% more time
+
+Experimental subset. See bench/RESULTS.md for compatibility and limitations.
