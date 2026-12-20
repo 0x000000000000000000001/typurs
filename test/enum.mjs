@@ -244,7 +244,13 @@ try {
   assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
   assert.match(blocked.stdout + blocked.stderr, /TS90001:/);
   assert.ok(!existsSync(join(cwd, 'unresolved.mjs')));
-  run('const Infinity = 3; enum External { A = Infinity }', 90001);
+  run('const Infinity = 3; export enum External { A = Infinity, B }', 0, 'shadowed-inf');
+  const { External } = await import(pathToFileURL(join(cwd, 'shadowed-inf.mjs')));
+  assert.deepEqual([External.A, External.B], [3, 4]);
+  run('export enum GlobalNums { Inf = Infinity, NotNum = NaN }', 0, 'global-nums');
+  const { GlobalNums } = await import(pathToFileURL(join(cwd, 'global-nums.mjs')));
+  assert.equal(GlobalNums.Inf, Infinity);
+  assert.ok(Number.isNaN(GlobalNums.NotNum));
   run('export enum Sample { Computed = Math.random() }', 0, 'sample');
   const { Sample } = await import(pathToFileURL(join(cwd, 'sample.mjs')));
   assert.equal(typeof Sample.Computed, 'number');

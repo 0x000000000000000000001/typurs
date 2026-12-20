@@ -84,6 +84,17 @@ forLoop expression noIn statement async start =
            collection = if ofValues then expression (next after) else sequenceExpr expression (next after)
            body = statement (expect ")" collection.rest)
        in done (ForEach {ofValues, async, collectionAt: index (next after)} (index id) storage left.node init.node collection.node [body.node]) body.rest
+     else if declared && token left.rest == "[" then
+       let comma = syntaxError 1005 "',' expected." left.rest
+           afterOpen = next comma
+           skipToClose p
+             | eof p || token p == "]" || token p == ")" || token p == ";" = p
+             | otherwise = skipToClose (next p)
+           recovered = if A.elem (kind afterOpen) ["identifier"] || token afterOpen == "{" || token afterOpen == "[" || token afterOpen == "]"
+                       then skipToClose afterOpen
+                       else skipToClose (syntaxError 1181 "Array element destructuring pattern expected." afterOpen)
+           afterBracket = if token recovered == "]" then next (syntaxError 1005 "';' expected." recovered) else expect ";" recovered
+       in done (Block []) afterBracket
      else
        let initial = if declared then init.node else [Expression left.node]
            testAt = expect ";" left.rest

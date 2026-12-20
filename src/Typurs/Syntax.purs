@@ -98,7 +98,7 @@ type ConstructorAccess = { owner :: String, access :: String, protectedOwners ::
 data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ConstructorTypeKey Boolean | ClassKey
   -- A property can accept values of a different type from the one it
   -- returns. Field.ty remains its read type for structural comparisons.
-  | AccessorKey { key :: Type, write :: Type, getter :: Boolean }
+  | AccessorKey { key :: Type, write :: Type, getter :: Boolean, otherAt :: Int }
   | ClassProperty String String { declaredBy :: String, readonly :: Boolean, method :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean, write :: Type, writeAccess :: String }
   | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining

@@ -1,15 +1,130 @@
 use purust_core::{mk_array, Func1, Func2, PursString, Value};
 use std::rc::Rc;
 
-fn jobs() -> usize {
-    let available = std::thread::available_parallelism()
+#[cfg(target_os = "macos")]
+fn default_jobs() -> usize {
+    // Prefer performance cores on Apple Silicon so critical-path compiler work
+    // avoids efficiency cores and excess filesystem lock contention.
+    extern "C" {
+        fn sysctlbyname(
+            name: *const std::ffi::c_char,
+            oldp: *mut std::ffi::c_void,
+            oldlenp: *mut usize,
+            newp: *mut std::ffi::c_void,
+            newlen: usize,
+        ) -> i32;
+    }
+    let mut perf: u32 = 0;
+    let mut len = std::mem::size_of::<u32>();
+    let key = b"hw.perflevel0.physicalcpu\0";
+    let ok = unsafe {
+        sysctlbyname(
+            key.as_ptr() as *const std::ffi::c_char,
+            &mut perf as *mut u32 as *mut std::ffi::c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 && perf > 0 {
+        return perf as usize;
+    }
+    std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(1);
+        .unwrap_or(1)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
+fn jobs() -> usize {
+    let available = default_jobs();
     std::env::var("TYPURS_JOBS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(available)
         .clamp(1, 16)
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn pin_pcore_qos() {
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // QOS_CLASS_USER_INTERACTIVE = 0x21 keeps latency-critical compiler threads on Apple Silicon P-cores.
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(0x21, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+fn pin_pcore_qos() {}
+
+fn phase_trace_start() -> Option<std::time::Instant> {
+    static START: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        if std::env::var("TYPURS_TRACE_PHASES").as_deref() == Ok("1") {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        }
+    })
+}
+
+pub fn Typurs_Parallel_tracePhase(label: PursString) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        if let Some(start) = phase_trace_start() {
+            static LAST_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let now_ns = start.elapsed().as_nanos() as u64;
+            let prev_ns = LAST_NS.swap(now_ns, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "[phase] {:7.2} ms (+{:6.2} ms) {}",
+                now_ns as f64 / 1e6,
+                now_ns.saturating_sub(prev_ns) as f64 / 1e6,
+                label.as_str()
+            );
+        }
+        Value::Unit
+    })))
+}
+
+fn trace_span_threshold_ms() -> f64 {
+    static THRESH: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *THRESH.get_or_init(|| {
+        std::env::var("TYPURS_TRACE_SPAN_MS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(1.5)
+    })
+}
+
+pub fn Typurs_Parallel_traceSpan(label: PursString, eff: Value) -> Value {
+    if phase_trace_start().is_none() {
+        return eff;
+    }
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let start = phase_trace_start().unwrap();
+        let t0 = std::time::Instant::now();
+        let offset0 = start.elapsed().as_secs_f64() * 1e3;
+        let out = eff.clone().unwrap_func1()(Value::Unit);
+        let dur_ms = t0.elapsed().as_secs_f64() * 1e3;
+        if dur_ms >= trace_span_threshold_ms() {
+            eprintln!(
+                "[span]  {:7.2}..{:7.2} ms ({:6.2} ms) {}",
+                offset0,
+                offset0 + dur_ms,
+                dur_ms,
+                label.as_str()
+            );
+        }
+        out
+    })))
 }
 
 pub fn Typurs_Parallel_parallelism() -> Value {
@@ -119,51 +234,164 @@ mod par_pool {
     use purust_core::{mk_array, Func1, Func2, PursString, Value};
     use std::cell::UnsafeCell;
     use std::collections::{HashSet, VecDeque};
+    use std::hash::{BuildHasherDefault, Hasher};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+    #[derive(Default)]
+    pub struct FastHasher(u64);
+
+    impl Hasher for FastHasher {
+        #[inline]
+        fn finish(&self) -> u64 {
+            self.0
+        }
+
+        #[inline]
+        fn write(&mut self, mut bytes: &[u8]) {
+            const K: u64 = 0x517cc1b727220a95;
+            let mut h = self.0;
+            while bytes.len() >= 8 {
+                let chunk = u64::from_ne_bytes([
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                ]);
+                h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+                bytes = &bytes[8..];
+            }
+            if bytes.len() >= 4 {
+                let chunk = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+                h = (h.rotate_left(5) ^ chunk).wrapping_mul(K);
+                bytes = &bytes[4..];
+            }
+            for &b in bytes {
+                h = (h.rotate_left(5) ^ b as u64).wrapping_mul(K);
+            }
+            self.0 = h;
+        }
+    }
+
+    pub type FastSet<T> = HashSet<T, BuildHasherDefault<FastHasher>>;
 
     const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
     type PoolTask = Box<dyn FnOnce() + Send + 'static>;
 
     struct GlobalPool {
-        workers: usize,
+        max_workers: usize,
+        worker_depth: u8,
+        spawned: AtomicUsize,
+        spawn_lock: Mutex<usize>,
         queue: Mutex<VecDeque<PoolTask>>,
         cond: Condvar,
     }
 
+    thread_local! {
+        static IN_POOL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+
+    struct PoolDepthGuard(u8);
+    impl PoolDepthGuard {
+        #[inline]
+        fn enter(depth: u8) -> Self {
+            let prev = IN_POOL.with(|c| {
+                let p = c.get();
+                if depth > p {
+                    c.set(depth);
+                }
+                p
+            });
+            Self(prev)
+        }
+    }
+    impl Drop for PoolDepthGuard {
+        #[inline]
+        fn drop(&mut self) {
+            let prev = self.0;
+            IN_POOL.with(|c| c.set(prev));
+        }
+    }
+
     static GLOBAL_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
+    static SUB_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
+    static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+    struct ActiveGuard;
+    impl ActiveGuard {
+        #[inline]
+        fn enter() -> Self {
+            ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+    impl Drop for ActiveGuard {
+        #[inline]
+        fn drop(&mut self) {
+            ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
 
     fn global_pool() -> &'static Arc<GlobalPool> {
         GLOBAL_POOL.get_or_init(|| {
-            let n = std::thread::available_parallelism()
-                .map(|p| p.get().clamp(2, 16))
-                .unwrap_or(2);
-            let pool = Arc::new(GlobalPool {
-                workers: n,
+            super::pin_pcore_qos();
+            let n = super::jobs().max(2);
+            Arc::new(GlobalPool {
+                max_workers: n,
+                worker_depth: 1,
+                spawned: AtomicUsize::new(0),
+                spawn_lock: Mutex::new(0),
                 queue: Mutex::new(VecDeque::with_capacity(n * 4 + 8)),
                 cond: Condvar::new(),
-            });
-            for _ in 0..n {
-                let p = pool.clone();
+            })
+        })
+    }
+
+    fn sub_pool() -> &'static Arc<GlobalPool> {
+        SUB_POOL.get_or_init(|| {
+            let n = super::jobs().saturating_sub(1).max(2);
+            Arc::new(GlobalPool {
+                max_workers: n,
+                worker_depth: 2,
+                spawned: AtomicUsize::new(0),
+                spawn_lock: Mutex::new(0),
+                queue: Mutex::new(VecDeque::with_capacity(n * 4 + 8)),
+                cond: Condvar::new(),
+            })
+        })
+    }
+
+    impl GlobalPool {
+        fn ensure_workers(self: &Arc<Self>, needed: usize) {
+            let target = needed.min(self.max_workers);
+            if self.spawned.load(Ordering::Acquire) >= target {
+                return;
+            }
+            let mut guard = self.spawn_lock.lock().unwrap();
+            while *guard < target {
+                let p = self.clone();
+                let depth = self.worker_depth;
                 std::thread::Builder::new()
-                    .name("typurs-pool".into())
+                    .name(if depth <= 1 { "typurs-pool".into() } else { "typurs-sub".into() })
                     .stack_size(WORKER_STACK_BYTES)
-                    .spawn(move || loop {
-                        let task = {
-                            let mut q = p.queue.lock().unwrap();
-                            while q.is_empty() {
-                                q = p.cond.wait(q).unwrap();
+                    .spawn(move || {
+                        super::pin_pcore_qos();
+                        IN_POOL.with(|c| c.set(depth));
+                        loop {
+                            let task = {
+                                let mut q = p.queue.lock().unwrap();
+                                while q.is_empty() {
+                                    q = p.cond.wait(q).unwrap();
+                                }
+                                q.pop_front()
+                            };
+                            if let Some(t) = task {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(t));
                             }
-                            q.pop_front()
-                        };
-                        if let Some(t) = task {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(t));
                         }
                     })
                     .expect("spawn typurs pool worker");
+                *guard += 1;
+                self.spawned.store(*guard, Ordering::Release);
             }
-            pool
-        })
+        }
     }
 
     struct SlotCell(UnsafeCell<Option<Value>>);
@@ -171,7 +399,7 @@ mod par_pool {
 
     struct Batch {
         f: Func1<Value, Value>,
-        xs: Arc<Vec<Value>>,
+        xs: perceus_ptr::PerceusPtr<Vec<Value>>,
         slots: Vec<SlotCell>,
         next: AtomicUsize,
         active: Mutex<usize>,
@@ -222,11 +450,45 @@ mod par_pool {
         }
     }
 
-    pub fn run(max_workers: usize, f: Func1<Value, Value>, xs: Arc<Vec<Value>>) -> Vec<Value> {
+    pub fn run(max_workers: usize, f: Func1<Value, Value>, xs: perceus_ptr::PerceusPtr<Vec<Value>>) -> Vec<Value> {
         let n = xs.len();
-        let pool = global_pool();
-        let workers = max_workers.min(n).min(pool.workers + 1);
+        let cur_depth = IN_POOL.with(|c| c.get());
+        if cur_depth >= 2 {
+            let mut out = Vec::with_capacity(n);
+            for item in xs.iter() {
+                let eff = f.invoke(item.clone());
+                out.push(eff.unwrap_func1()(Value::Unit));
+            }
+            return out;
+        }
+        let idle_budget = if cur_depth == 1 {
+            let active = ACTIVE_WORKERS.load(Ordering::Relaxed);
+            let idle = super::jobs().saturating_sub(active);
+            // Allow sub-pool helpers for large CPU-bound sub-tasks (n >= 4)
+            // even while outer workers are busy, preventing a large file parse or
+            // cyclic SCC from creating a long tail once outer workers finish.
+            let min_sub = if n >= 6 { 6 } else if n >= 4 { 3 } else { 0 };
+            let budget = idle.max(min_sub);
+            if budget == 0 {
+                let mut out = Vec::with_capacity(n);
+                for item in xs.iter() {
+                    let eff = f.invoke(item.clone());
+                    out.push(eff.unwrap_func1()(Value::Unit));
+                }
+                return out;
+            }
+            budget + 1
+        } else {
+            usize::MAX
+        };
+        let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
+        let track_sub_active = cur_depth == 1;
+        let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
+        let workers = max_workers.min(n).min(idle_budget).min(pool.max_workers + 1);
         let helpers = workers.saturating_sub(1);
+        if helpers > 0 {
+            pool.ensure_workers(helpers);
+        }
         let slots: Vec<SlotCell> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
         let batch = Arc::new(Batch {
             f,
@@ -238,15 +500,28 @@ mod par_pool {
             panic_msg: Mutex::new(None),
         });
         if helpers > 0 {
-            let mut q = pool.queue.lock().unwrap();
-            for _ in 0..helpers {
-                let b = batch.clone();
-                q.push_back(Box::new(move || {
-                    let _g = WorkerGuard(b.clone());
-                    run_loop(&b);
-                }));
+            {
+                let mut q = pool.queue.lock().unwrap();
+                for _ in 0..helpers {
+                    let b = batch.clone();
+                    q.push_back(Box::new(move || {
+                        let _g = WorkerGuard(b.clone());
+                        let _active = if track_sub_active {
+                            Some(ActiveGuard::enter())
+                        } else {
+                            None
+                        };
+                        run_loop(&b);
+                    }));
+                }
             }
-            pool.cond.notify_all();
+            if helpers >= pool.max_workers {
+                pool.cond.notify_all();
+            } else {
+                for _ in 0..helpers {
+                    pool.cond.notify_one();
+                }
+            }
         }
         run_loop(&batch);
         {
@@ -266,13 +541,37 @@ mod par_pool {
     }
 
     struct ExploreInner {
-        queue: VecDeque<Value>,
-        seen: HashSet<PursString>,
+        deques: Vec<VecDeque<Value>>,
+        total_queued: usize,
+        seen: FastSet<PursString>,
         in_flight: usize,
+        waiters: usize,
         results: Vec<Value>,
         states: Vec<Value>,
         aborted: bool,
         panic_msg: Option<String>,
+    }
+
+    impl ExploreInner {
+        #[inline]
+        fn pop_work(&mut self, wid: usize) -> Option<Value> {
+            if self.aborted || self.total_queued == 0 {
+                return None;
+            }
+            if let Some(item) = self.deques[wid].pop_back() {
+                self.total_queued -= 1;
+                return Some(item);
+            }
+            let n = self.deques.len();
+            for offset in 1..n {
+                let idx = (wid + offset) % n;
+                if let Some(item) = self.deques[idx].pop_front() {
+                    self.total_queued -= 1;
+                    return Some(item);
+                }
+            }
+            None
+        }
     }
 
     struct ExploreShared {
@@ -297,85 +596,150 @@ mod par_pool {
         }
     }
 
-    fn explore_loop(shared: &ExploreShared) {
-        let state = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    fn explore_loop(shared: &ExploreShared, wid: usize) {
+        let _depth_guard = PoolDepthGuard::enter(1);
+        let mut state = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             shared.init.unwrap_func1()(Value::Unit)
         })) {
-            Ok(s) => s,
+            Ok(s) => Some(s),
             Err(payload) => {
                 let msg = payload
                     .downcast_ref::<&str>()
                     .map(|s| (*s).to_owned())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "worker init panicked".to_owned());
-                let mut g = shared.inner.lock().unwrap();
-                if g.panic_msg.is_none() {
-                    g.panic_msg = Some(msg);
-                }
-                g.aborted = true;
-                shared.cond.notify_all();
-                return;
-            }
-        };
-        let mut used = false;
-        loop {
-            let item = {
-                let mut g = shared.inner.lock().unwrap();
-                while !g.aborted && g.queue.is_empty() && g.in_flight > 0 {
-                    g = shared.cond.wait(g).unwrap();
-                }
-                if g.aborted || g.queue.is_empty() {
-                    if used {
-                        g.states.push(state);
-                    }
-                    break;
-                }
-                g.in_flight += 1;
-                g.queue.pop_front().unwrap()
-            };
-            used = true;
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let eff = shared.step.invoke(state.clone(), item);
-                let value = eff.unwrap_func1()(Value::Unit);
-                let more = shared.next_of.invoke(value.clone()).unwrap_array();
-                let mut pairs = Vec::with_capacity(more.len());
-                for m in more.iter() {
-                    let k = shared.key_of.invoke(m.clone());
-                    pairs.push((k, m.clone()));
-                }
-                (value, pairs)
-            }));
-            let mut g = shared.inner.lock().unwrap();
-            g.in_flight -= 1;
-            match res {
-                Ok((value, pairs)) => {
-                    g.results.push(value);
-                    let mut pushed = 0usize;
-                    for (k, m) in pairs {
-                        if g.seen.insert(k) {
-                            g.queue.push_back(m);
-                            pushed += 1;
-                        }
-                    }
-                    if pushed > 0 || (g.queue.is_empty() && g.in_flight == 0) {
-                        shared.cond.notify_all();
-                    }
-                }
-                Err(payload) => {
-                    let msg = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "worker panicked".to_owned());
+                {
+                    let mut g = shared.inner.lock().unwrap();
                     if g.panic_msg.is_none() {
                         g.panic_msg = Some(msg);
                     }
                     g.aborted = true;
-                    shared.cond.notify_all();
-                    if used {
-                        g.states.push(state);
+                }
+                shared.cond.notify_all();
+                return;
+            }
+        };
+        let mut local_results: Vec<Value> = Vec::with_capacity(64);
+        let mut used = false;
+        let mut current = {
+            let mut g = shared.inner.lock().unwrap();
+            loop {
+                if let Some(item) = g.pop_work(wid) {
+                    g.in_flight += 1;
+                    break Some(item);
+                }
+                if g.aborted || g.in_flight == 0 {
+                    break None;
+                }
+                g.waiters += 1;
+                g = shared.cond.wait(g).unwrap();
+                g.waiters -= 1;
+            }
+        };
+        while let Some(item) = current {
+            used = true;
+            let st_clone = state.as_ref().unwrap().clone();
+            let res = {
+                let _active = ActiveGuard::enter();
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let eff = shared.step.invoke(st_clone, item);
+                    let value = eff.unwrap_func1()(Value::Unit);
+                    let more = shared.next_of.invoke(value.clone()).unwrap_array();
+                    let mut pairs = Vec::with_capacity(more.len());
+                    for m in more.iter() {
+                        let k = shared.key_of.invoke(m.clone());
+                        pairs.push((k, m.clone()));
                     }
-                    break;
+                    (value, pairs)
+                }))
+            };
+            let mut wake_all = false;
+            let mut wake_n = 0usize;
+            current = {
+                let mut g = shared.inner.lock().unwrap();
+                g.in_flight -= 1;
+                match res {
+                    Ok((value, pairs)) => {
+                        local_results.push(value);
+                        let mut pushed = 0usize;
+                        for (k, m) in pairs {
+                            if g.seen.insert(k) {
+                                g.deques[wid].push_back(m);
+                                g.total_queued += 1;
+                                pushed += 1;
+                            }
+                        }
+                        if g.aborted {
+                            if used {
+                                if let Some(st) = state.take() {
+                                    g.states.push(st);
+                                }
+                                g.results.append(&mut local_results);
+                            }
+                            None
+                        } else if let Some(next_item) = g.pop_work(wid) {
+                            g.in_flight += 1;
+                            if pushed > 0 && g.waiters > 0 {
+                                let avail = g.total_queued.max(pushed.saturating_sub(1));
+                                wake_n = avail.min(g.waiters);
+                            }
+                            Some(next_item)
+                        } else if g.in_flight == 0 {
+                            wake_all = g.waiters > 0;
+                            if used {
+                                if let Some(st) = state.take() {
+                                    g.states.push(st);
+                                }
+                                g.results.append(&mut local_results);
+                            }
+                            None
+                        } else {
+                            loop {
+                                g.waiters += 1;
+                                g = shared.cond.wait(g).unwrap();
+                                g.waiters -= 1;
+                                if let Some(next_item) = g.pop_work(wid) {
+                                    g.in_flight += 1;
+                                    break Some(next_item);
+                                }
+                                if g.aborted || g.in_flight == 0 {
+                                    if used {
+                                        if let Some(st) = state.take() {
+                                            g.states.push(st);
+                                        }
+                                        g.results.append(&mut local_results);
+                                    }
+                                    break None;
+                                }
+                            }
+                        }
+                    }
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "worker panicked".to_owned());
+                        if g.panic_msg.is_none() {
+                            g.panic_msg = Some(msg);
+                        }
+                        g.aborted = true;
+                        wake_all = true;
+                        if used {
+                            if let Some(st) = state.take() {
+                                g.states.push(st);
+                            }
+                            g.results.append(&mut local_results);
+                        }
+                        None
+                    }
+                }
+            };
+            if wake_all {
+                shared.cond.notify_all();
+            } else if wake_n > 0 {
+                for _ in 0..wake_n {
+                    shared.cond.notify_one();
                 }
             }
         }
@@ -388,38 +752,51 @@ mod par_pool {
         step: Func2<Value, Value, Value>,
         next_of: Func1<Value, Value>,
         merge_states: Func1<Value, Value>,
-        seeds: Arc<Vec<Value>>,
-        mut seen: HashSet<PursString>,
+        seeds: perceus_ptr::PerceusPtr<Vec<Value>>,
+        mut seen: FastSet<PursString>,
         seeded_already: bool,
     ) -> Vec<Value> {
-        let mut queue = VecDeque::with_capacity(seeds.len() * 4 + 16);
+        let pool = global_pool();
+        let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
+        let workers = max_workers.min(pool.max_workers + 1);
+        let mut deques: Vec<VecDeque<Value>> = (0..workers)
+            .map(|_| VecDeque::with_capacity(64))
+            .collect();
+        let mut total_queued = 0usize;
         if seeded_already {
-            for item in seeds.iter() {
-                queue.push_back(item.clone());
+            for (i, item) in seeds.iter().enumerate() {
+                deques[i % workers].push_back(item.clone());
+                total_queued += 1;
             }
         } else {
+            let mut idx = 0usize;
             for item in seeds.iter() {
                 let k = key_of.invoke(item.clone());
                 if seen.insert(k) {
-                    queue.push_back(item.clone());
+                    deques[idx % workers].push_back(item.clone());
+                    total_queued += 1;
+                    idx += 1;
                 }
             }
         }
-        if queue.is_empty() {
+        if total_queued == 0 {
             return Vec::new();
         }
-        let pool = global_pool();
-        let workers = max_workers.min(pool.workers + 1);
         let helpers = workers.saturating_sub(1);
+        if helpers > 0 {
+            pool.ensure_workers(helpers);
+        }
         let shared = Arc::new(ExploreShared {
             init,
             key_of,
             step,
             next_of,
             inner: Mutex::new(ExploreInner {
-                queue,
+                deques,
+                total_queued,
                 seen,
                 in_flight: 0,
+                waiters: 0,
                 results: Vec::with_capacity(seeds.len() * 4 + 16),
                 states: Vec::with_capacity(workers),
                 aborted: false,
@@ -430,17 +807,26 @@ mod par_pool {
             helpers_done: Condvar::new(),
         });
         if helpers > 0 {
-            let mut q = pool.queue.lock().unwrap();
-            for _ in 0..helpers {
-                let s = shared.clone();
-                q.push_back(Box::new(move || {
-                    let _g = ExploreGuard(s.clone());
-                    explore_loop(&s);
-                }));
+            {
+                let mut q = pool.queue.lock().unwrap();
+                for h in 0..helpers {
+                    let s = shared.clone();
+                    let wid = h + 1;
+                    q.push_back(Box::new(move || {
+                        let _g = ExploreGuard(s.clone());
+                        explore_loop(&s, wid);
+                    }));
+                }
             }
-            pool.cond.notify_all();
+            if helpers >= pool.max_workers {
+                pool.cond.notify_all();
+            } else {
+                for _ in 0..helpers {
+                    pool.cond.notify_one();
+                }
+            }
         }
-        explore_loop(&shared);
+        explore_loop(&shared, 0);
         {
             let mut a = shared.active_helpers.lock().unwrap();
             while *a > 0 {
@@ -462,6 +848,285 @@ mod par_pool {
         let _ = merge_eff.unwrap_func1()(Value::Unit);
         results
     }
+
+    struct DagInner {
+        in_degree: Vec<usize>,
+        ready: std::collections::BinaryHeap<(i64, std::cmp::Reverse<usize>)>,
+        in_flight: usize,
+        waiters: usize,
+        aborted: bool,
+        panic_msg: Option<String>,
+    }
+
+    struct DagShared {
+        items: perceus_ptr::PerceusPtr<Vec<Value>>,
+        deps: Vec<Vec<usize>>,
+        dependents: Vec<Vec<usize>>,
+        priorities: Vec<i64>,
+        run: Func2<Value, Value, Value>,
+        slots: Vec<SlotCell>,
+        inner: Mutex<DagInner>,
+        cond: Condvar,
+        active_helpers: Mutex<usize>,
+        helpers_done: Condvar,
+    }
+
+    struct DagGuard(Arc<DagShared>);
+    impl Drop for DagGuard {
+        fn drop(&mut self) {
+            let mut a = self.0.active_helpers.lock().unwrap();
+            *a -= 1;
+            if *a == 0 {
+                self.0.helpers_done.notify_one();
+            }
+        }
+    }
+
+    fn dag_loop(shared: &DagShared) {
+        let mut current = {
+            let mut g = shared.inner.lock().unwrap();
+            loop {
+                if let Some((_, std::cmp::Reverse(idx))) =
+                    if g.aborted { None } else { g.ready.pop() }
+                {
+                    g.in_flight += 1;
+                    break Some(idx);
+                }
+                if g.aborted || g.in_flight == 0 {
+                    break None;
+                }
+                g.waiters += 1;
+                g = shared.cond.wait(g).unwrap();
+                g.waiters -= 1;
+            }
+        };
+        while let Some(idx) = current {
+            let res = {
+                let _active = ActiveGuard::enter();
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let ds = &shared.deps[idx];
+                    let mut dep_vals = Vec::with_capacity(ds.len());
+                    for &d in ds {
+                        // Safe: d completed before in_degree[idx] reached 0 under shared.inner.
+                        let val = unsafe { (*shared.slots[d].0.get()).as_ref().unwrap().clone() };
+                        dep_vals.push(val);
+                    }
+                    let eff = shared.run.invoke(shared.items[idx].clone(), mk_array(dep_vals));
+                    eff.unwrap_func1()(Value::Unit)
+                }))
+            };
+            let ok = match res {
+                Ok(val) => {
+                    unsafe {
+                        *shared.slots[idx].0.get() = Some(val);
+                    }
+                    Ok(())
+                }
+                Err(payload) => Err(payload),
+            };
+            let mut wake_all = false;
+            let mut wake_n = 0usize;
+            current = {
+                let mut g = shared.inner.lock().unwrap();
+                g.in_flight -= 1;
+                match ok {
+                    Ok(()) => {
+                        let mut pushed = 0usize;
+                        for &u in &shared.dependents[idx] {
+                            g.in_degree[u] -= 1;
+                            if g.in_degree[u] == 0 {
+                                g.ready.push((shared.priorities[u], std::cmp::Reverse(u)));
+                                pushed += 1;
+                            }
+                        }
+                        if g.aborted {
+                            None
+                        } else if let Some((_, std::cmp::Reverse(next_idx))) = g.ready.pop() {
+                            g.in_flight += 1;
+                            let extra = pushed.saturating_sub(1);
+                            if extra > 0 && g.waiters > 0 {
+                                wake_n = extra.min(g.waiters);
+                            }
+                            Some(next_idx)
+                        } else if g.in_flight == 0 {
+                            wake_all = g.waiters > 0;
+                            None
+                        } else {
+                            loop {
+                                g.waiters += 1;
+                                g = shared.cond.wait(g).unwrap();
+                                g.waiters -= 1;
+                                if let Some((_, std::cmp::Reverse(next_idx))) =
+                                    if g.aborted { None } else { g.ready.pop() }
+                                {
+                                    g.in_flight += 1;
+                                    break Some(next_idx);
+                                }
+                                if g.aborted || g.in_flight == 0 {
+                                    break None;
+                                }
+                            }
+                        }
+                    }
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "worker panicked".to_owned());
+                        if g.panic_msg.is_none() {
+                            g.panic_msg = Some(msg);
+                        }
+                        g.aborted = true;
+                        wake_all = true;
+                        None
+                    }
+                }
+            };
+            if wake_all {
+                shared.cond.notify_all();
+            } else if wake_n > 0 {
+                for _ in 0..wake_n {
+                    shared.cond.notify_one();
+                }
+            }
+        }
+    }
+
+    pub fn dag(
+        max_workers: usize,
+        items: perceus_ptr::PerceusPtr<Vec<Value>>,
+        deps: Vec<Vec<usize>>,
+        priorities: Vec<i64>,
+        run: Func2<Value, Value, Value>,
+    ) -> Vec<Value> {
+        let n = items.len();
+        let mut in_degree = vec![0usize; n];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut ready = std::collections::BinaryHeap::with_capacity(n);
+        for i in 0..n {
+            in_degree[i] = deps[i].len();
+            if in_degree[i] == 0 {
+                ready.push((priorities[i], std::cmp::Reverse(i)));
+            }
+            for &d in &deps[i] {
+                dependents[d].push(i);
+            }
+        }
+        let cur_depth = IN_POOL.with(|c| c.get());
+        if cur_depth >= 2 {
+            let mut slots: Vec<Option<Value>> = vec![None; n];
+            while let Some((_, std::cmp::Reverse(i))) = ready.pop() {
+                let mut dep_vals = Vec::with_capacity(deps[i].len());
+                for &d in &deps[i] {
+                    dep_vals.push(slots[d].as_ref().unwrap().clone());
+                }
+                let eff = run.invoke(items[i].clone(), mk_array(dep_vals));
+                slots[i] = Some(eff.unwrap_func1()(Value::Unit));
+                for &u in &dependents[i] {
+                    in_degree[u] -= 1;
+                    if in_degree[u] == 0 {
+                        ready.push((priorities[u], std::cmp::Reverse(u)));
+                    }
+                }
+            }
+            return slots
+                .into_iter()
+                .map(|s| s.expect("parDag: graph had a cycle"))
+                .collect();
+        }
+        let idle_budget = if cur_depth == 1 {
+            let active = ACTIVE_WORKERS.load(Ordering::Relaxed);
+            let idle = super::jobs().saturating_sub(active);
+            let min_sub = if n >= 6 { 6 } else if n >= 4 { 3 } else { 0 };
+            let budget = idle.max(min_sub);
+            if budget == 0 {
+                let mut slots: Vec<Option<Value>> = vec![None; n];
+                while let Some((_, std::cmp::Reverse(i))) = ready.pop() {
+                    let mut dep_vals = Vec::with_capacity(deps[i].len());
+                    for &d in &deps[i] {
+                        dep_vals.push(slots[d].as_ref().unwrap().clone());
+                    }
+                    let eff = run.invoke(items[i].clone(), mk_array(dep_vals));
+                    slots[i] = Some(eff.unwrap_func1()(Value::Unit));
+                    for &u in &dependents[i] {
+                        in_degree[u] -= 1;
+                        if in_degree[u] == 0 {
+                            ready.push((priorities[u], std::cmp::Reverse(u)));
+                        }
+                    }
+                }
+                return slots
+                    .into_iter()
+                    .map(|s| s.expect("parDag: graph had a cycle"))
+                    .collect();
+            }
+            budget + 1
+        } else {
+            usize::MAX
+        };
+        let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
+        let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
+        let workers = max_workers.min(n).min(idle_budget).min(pool.max_workers + 1);
+        let helpers = workers.saturating_sub(1);
+        if helpers > 0 {
+            pool.ensure_workers(helpers);
+        }
+        let slots: Vec<SlotCell> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+        let shared = Arc::new(DagShared {
+            items,
+            deps,
+            dependents,
+            priorities,
+            run,
+            slots,
+            inner: Mutex::new(DagInner {
+                in_degree,
+                ready,
+                in_flight: 0,
+                waiters: 0,
+                aborted: false,
+                panic_msg: None,
+            }),
+            cond: Condvar::new(),
+            active_helpers: Mutex::new(helpers),
+            helpers_done: Condvar::new(),
+        });
+        if helpers > 0 {
+            {
+                let mut q = pool.queue.lock().unwrap();
+                for _ in 0..helpers {
+                    let s = shared.clone();
+                    q.push_back(Box::new(move || {
+                        let _g = DagGuard(s.clone());
+                        dag_loop(&s);
+                    }));
+                }
+            }
+            if helpers >= pool.max_workers {
+                pool.cond.notify_all();
+            } else {
+                for _ in 0..helpers {
+                    pool.cond.notify_one();
+                }
+            }
+        }
+        dag_loop(&shared);
+        {
+            let mut a = shared.active_helpers.lock().unwrap();
+            while *a > 0 {
+                a = shared.helpers_done.wait(a).unwrap();
+            }
+        }
+        if let Some(msg) = shared.inner.lock().unwrap().panic_msg.take() {
+            panic!("{msg}");
+        }
+        shared
+            .slots
+            .iter()
+            .map(|c| unsafe { (*c.0.get()).take().expect("parDag: graph had a cycle") })
+            .collect()
+    }
 }
 
 pub fn Typurs_Parallel_parExplore(
@@ -480,7 +1145,7 @@ pub fn Typurs_Parallel_parExplore(
         let max_workers = jobs();
         if max_workers <= 1 {
             let state = init.unwrap_func1()(Value::Unit);
-            let mut seen = std::collections::HashSet::with_capacity(arr.len() * 4 + 16);
+            let mut seen = par_pool::FastSet::with_capacity_and_hasher(arr.len() * 4 + 16, Default::default());
             let mut queue = std::collections::VecDeque::with_capacity(arr.len() * 4 + 16);
             for item in arr.iter() {
                 let k = key_of.invoke(item.clone());
@@ -510,7 +1175,7 @@ pub fn Typurs_Parallel_parExplore(
         // hand the remaining queue off to the parallel pool if needed.
         if arr.len() < 8 {
             let state = init.unwrap_func1()(Value::Unit);
-            let mut seen = std::collections::HashSet::with_capacity(arr.len() * 4 + 16);
+            let mut seen = par_pool::FastSet::with_capacity_and_hasher(arr.len() * 4 + 16, Default::default());
             let mut queue = std::collections::VecDeque::with_capacity(arr.len() * 4 + 16);
             for item in arr.iter() {
                 let k = key_of.invoke(item.clone());
@@ -541,7 +1206,7 @@ pub fn Typurs_Parallel_parExplore(
                         step.clone(),
                         next_of.clone(),
                         merge_states.clone(),
-                        std::sync::Arc::new(remaining),
+                        perceus_ptr::PerceusPtr::new(remaining),
                         seen,
                         true,
                     );
@@ -562,7 +1227,7 @@ pub fn Typurs_Parallel_parExplore(
             next_of.clone(),
             merge_states.clone(),
             arr,
-            std::collections::HashSet::new(),
+            par_pool::FastSet::default(),
             false,
         ))
     })))
@@ -585,5 +1250,75 @@ pub fn Typurs_Parallel_parTraverse(f: Func1<Value, Value>, items: Value) -> Valu
             return mk_array(out);
         }
         mk_array(par_pool::run(max_workers, f.clone(), arr))
+    })))
+}
+
+fn extract_ints(v: &Value) -> Vec<i64> {
+    let len = v.array_len();
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        if let Some(elem) = v.array_get_opt(i as i64) {
+            out.push(elem.unwrap_int());
+        }
+    }
+    out
+}
+
+pub fn Typurs_Parallel_parDag(
+    items: Value,
+    deps_val: Value,
+    priorities_val: Value,
+    run: Func2<Value, Value, Value>,
+) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let arr = items.unwrap_array();
+        let n = arr.len();
+        if n == 0 {
+            return mk_array(Vec::new());
+        }
+        let deps_outer = deps_val.unwrap_array();
+        let mut deps: Vec<Vec<usize>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let ints = extract_ints(&deps_outer[i]);
+            deps.push(ints.into_iter().map(|d| d as usize).collect());
+        }
+        let priorities = extract_ints(&priorities_val);
+        let max_workers = jobs();
+        if n == 1 || max_workers <= 1 {
+            let mut in_degree = vec![0usize; n];
+            let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+            let mut ready = std::collections::VecDeque::with_capacity(n);
+            for i in 0..n {
+                in_degree[i] = deps[i].len();
+                if in_degree[i] == 0 {
+                    ready.push_back(i);
+                }
+                for &d in &deps[i] {
+                    dependents[d].push(i);
+                }
+            }
+            let mut slots: Vec<Option<Value>> = vec![None; n];
+            while let Some(i) = ready.pop_front() {
+                let mut dep_vals = Vec::with_capacity(deps[i].len());
+                for &d in &deps[i] {
+                    dep_vals.push(slots[d].as_ref().unwrap().clone());
+                }
+                let eff = run.invoke(arr[i].clone(), mk_array(dep_vals));
+                slots[i] = Some(eff.unwrap_func1()(Value::Unit));
+                for &u in &dependents[i] {
+                    in_degree[u] -= 1;
+                    if in_degree[u] == 0 {
+                        ready.push_back(u);
+                    }
+                }
+            }
+            return mk_array(
+                slots
+                    .into_iter()
+                    .map(|s| s.expect("parDag: graph had a cycle"))
+                    .collect(),
+            );
+        }
+        mk_array(par_pool::dag(max_workers, arr, deps, priorities, run.clone()))
     })))
 }

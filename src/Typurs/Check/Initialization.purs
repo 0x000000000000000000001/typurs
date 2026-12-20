@@ -6,13 +6,14 @@ import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
+import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Relation (assignable)
+import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.FieldWrites (Writes)
 import Typurs.Check.Scope (Context, foldVars, isEnum)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, first, inferred, queryKey, resolve, unquote)
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (LiteralOrigin(..), ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (LiteralOrigin(..), ClassDecl, ClassMember, Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
 
 type Analysis =
   { pending :: Set.Set Int
@@ -113,6 +114,14 @@ analyze env defs cls constructor body writes =
             in acc { errors = acc.errors <> result.errors, dependencies = deps }
   in foldl field { pending: remaining, errors: defaults <> requiredCall <> end.errors <> A.concatMap static cls.staticBlocks, dependencies: Map.empty } cls.members
   where
+  inheritedAbstract = case cls.parent of
+    TInfer -> Set.empty
+    TNamed _ "null" _ -> Set.empty
+    _ -> case fieldsOf defs cls.parent of
+      Nothing -> Set.empty
+      Just fs -> Set.fromFoldable (A.mapMaybe (\f -> case f.kind of
+        ClassProperty _ _ info | info.abstract && not info.method -> Just f.name
+        _ -> Nothing) fs)
   site m = { at: m.at, parameter: m.parameter, isStatic: m.isStatic }
   missing (Missing _) = true
   missing _ = false
@@ -186,7 +195,11 @@ analyze env defs cls constructor body writes =
           inferred m.indexKey && m.isStatic == static &&
           (m.access == "private-id") == private && fieldKey m == Just key
     in if root /= "this" && root /= cls.name then state else case A.find matches cls.members of
-      Nothing -> state
+      Nothing -> case key of
+        Property name | not static && dot && Set.member name inheritedAbstract ->
+          state { errors = A.snoc state.errors (diagnostic at 2715
+            ("Abstract property '" <> name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
+        _ -> state
       Just target ->
         let name = target.name
             problem code text = [diagnostic at code text]
@@ -225,6 +238,16 @@ analyze env defs cls constructor body writes =
         -- For a destructuring assignment, evaluate the source first.
         -- Computed keys and defaults can read fields. Targets establish
         -- writes in order, even when nested in a rest binding.
+        readDestructure after rhs pat = case pat of
+          ObjectLit _ props | receiver rhs == "this" ->
+            let checkAbstract s p = case A.find (\m -> not m.isStatic && inferred m.indexKey && fieldKey m == Just (Property p.name)) cls.members of
+                  Just target | target.abstract ->
+                    s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> target.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
+                  Nothing | Set.member p.name inheritedAbstract ->
+                    s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> p.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
+                  _ -> s
+            in foldl checkAbstract after props
+          _ -> after
         target after lhs = case lhs of
           Member at obj name -> access source true true at obj (Property name) (visit after obj)
           Index _ obj key -> member true obj key (visit (visit after obj) key)
@@ -241,7 +264,9 @@ analyze env defs cls constructor body writes =
         issue at 17011 "'super' must be called before accessing a property of 'super' in the constructor of a derived class."
       Member at obj name -> access source false true at obj (Property name) (visit state obj)
       Index _ obj key -> member false obj key (visit (visit state obj) key)
-      Binary _ _ "=" pattern@(ObjectLit _ _) rhs -> target (visit state rhs) pattern
+      Binary _ _ "=" pattern@(ObjectLit _ _) rhs ->
+        let afterRhs = readDestructure (visit state rhs) rhs pattern
+        in target afterRhs pattern
       Binary _ _ "=" pattern@(ArrayLit _ _) rhs -> target (visit state rhs) pattern
       Binary _ _ "=" (Member at obj name) rhs -> access source true true at obj (Property name) (visit (visit state obj) rhs)
       Binary _ _ "=" (Index _ obj key) rhs -> member true obj key (visit (visit (visit state obj) key) rhs)
@@ -255,7 +280,27 @@ analyze env defs cls constructor body writes =
       Call _ (Identifier _ "super") _ args -> (many state args) { beforeSuper = false, callsSuper = true }
       Call _ fn _ args -> many (visit state fn) args
       New _ fn _ args -> many (visit state fn) args
-      ObjectLit _ props -> foldl (\s prop -> visit s prop.value) state props
+      ObjectLit _ props ->
+        let propKey s prop = case prop.keyExpr, prop.computed of
+              Just expr, _ -> visit s expr
+              Nothing, TQuery qAt root path | root == cls.name, Just propName <- A.head path ->
+                access source false true (qAt + 2) (Identifier qAt root) (Property propName) s
+              _, _ -> s
+        in foldl (\s prop -> visit (propKey s prop) prop.value) state props
+      ClassExpr _ nested ->
+        let afterBase = case nested.baseExpression, nested.parent of
+              Just expr, _ -> visit state expr
+              Nothing, TNamed baseAt baseName _ -> case A.uncons (split (Pattern ".") baseName) of
+                Just { head, tail } | head == cls.name, Just prop <- A.head tail ->
+                  access source false true (baseAt + 2) (Identifier baseAt head) (Property prop) state
+                _ -> state
+              _, _ -> state
+            memberKey s m = case m.keyExpr, m.computed of
+              Just expr, _ -> visit s expr
+              Nothing, TQuery qAt root path | root == cls.name, Just propName <- A.head path ->
+                access source false true (qAt + 2) (Identifier qAt root) (Property propName) s
+              _, _ -> s
+        in foldl memberKey afterBase nested.members
       Template _ template -> many state template.values
       ArrayLit _ items -> many state items
       Unary at "await" x | Just {isStatic: true} <- source ->
@@ -288,7 +333,18 @@ analyze env defs cls constructor body writes =
               _ -> declared
             local = { stable, key, initializer }
         in after { locals = Map.insert name local state.locals }
-      Destructure _ _ _ value -> visit state value
+      Destructure _ pattern _ value ->
+        let afterValue = visit state value
+        in case pattern of
+          ObjectLit _ props | receiver value == "this" ->
+            let checkAbstract s p = case A.find (\m -> not m.isStatic && inferred m.indexKey && fieldKey m == Just (Property p.name)) cls.members of
+                  Just target | target.abstract ->
+                    s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> target.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
+                  Nothing | Set.member p.name inheritedAbstract ->
+                    s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> p.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
+                  _ -> s
+            in foldl checkAbstract afterValue props
+          _ -> afterValue
       Block body' -> nestedBlock state body'
       Throw value -> (visit state value) { exits = true }
       Return at value ->

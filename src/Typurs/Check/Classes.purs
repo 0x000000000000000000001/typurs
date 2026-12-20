@@ -23,7 +23,8 @@ import Typurs.Check.Collection as Collection
 import Typurs.Check.Library as Library
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
-import Typurs.Check.Scope (Context, Scope, Typed, bind, classArguments, classInstance, classReference, derivedClass, defineClass, nullish, parentValue)
+import Typurs.Check.Structural (disjointWeak)
+import Typurs.Check.Scope (Context, Scope, Typed, bind, captureParameters, classArguments, classInstance, classReference, derivedClass, defineClass, nullish, parentValue)
 import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.NameIndex as Names
@@ -35,8 +36,9 @@ construct :: Context -> (Type -> Expr -> Typed) -> Int -> Type -> Type -> Array 
 construct env arg at expected value types args =
   let defs = env.defs
       actual = Shape.constructorType defs value
-      accessible info = info.access == "public" || info.owner == env.className ||
-        (info.access == "protected" && A.elem info.owner env.protectedOwners)
+      accessible info = info.access == "public" || info.owner == env.cold.className ||
+        A.any (\c -> c.name == info.owner) env.cold.enclosingClasses ||
+        (info.access == "protected" && A.elem info.owner env.cold.protectedOwners)
       denied info =
         let name = fromMaybe info.owner (A.last (split (Pattern "#") info.owner))
         in [diagnostic at (if info.access == "private" then 2673 else 2674)
@@ -81,22 +83,26 @@ type RunBlock = Context -> Context -> Array Stmt -> Scope
 
 -- A class expression binds its optional name only within its own body.
 -- Carry the instance shape in the constructor result across that boundary.
-type FieldContext = { target :: Type, evaluate :: Context -> Type -> Expr -> Typed }
+type FieldContext =
+  { target :: Type
+  , evaluate :: Context -> Type -> Expr -> Typed
+  , binding :: Maybe { at :: Int, storage :: String, name :: String }
+  }
 
 classExpression :: Evaluate -> RunBlock -> FieldContext -> Context -> ClassDecl -> Typed
 classExpression check run hint env cls =
   let local = env { level = env.level + 1, defs = Map.delete cls.name env.defs }
       result = checkClassForm (Just hint) check run (defineClass local cls true) cls
       value = case Map.lookup cls.name result.env.values, Map.lookup cls.name result.env.defs of
-        Just binding, Just (AliasBody _ instanceTy _ _ _) ->
-          substitute (Map.singleton cls.name instanceTy) binding.ty
+        Just binding, Just (AliasBody params instanceTy _ _ _) ->
+          inlineAlias cls.name params instanceTy binding.ty
         _, _ -> TAny
   in { ty: value, errors: result.errors }
 
 -- A nested class introduces a new receiver, while protected access can
 -- still be granted by an enclosing class. Look up the closest one first.
 enclosing :: Context -> ClassDecl -> Array { name :: String, at :: Int }
-enclosing env cls = A.cons { name: cls.name, at: cls.at } env.enclosingClasses
+enclosing env cls = A.cons { name: cls.name, at: cls.at } env.cold.enclosingClasses
 
 checkClass :: Evaluate -> RunBlock -> Context -> ClassDecl -> Scope
 checkClass = checkClassForm Nothing
@@ -127,11 +133,13 @@ checkClassForm expression check run env cls =
               Nothing -> TAny
             defs = foldl (\table p -> Map.insert p.name StaticParameter table) state.env.defs cls.params
             current = state.env
-            local = current { level = current.level + 1, defs = defs, className = cls.name, enclosingClasses = enclosing current cls
-                            , privateNames = Shape.privateNames cls <> current.privateNames
-                            , protectedOwners = Shape.protectedOwners base, constructorFn = -1
-                            , generator = Nothing, async = true, result = TInfer
-                            , loop = -1, switchDepth = -1, labels = Map.empty }
+            local = current { level = current.level + 1, defs = defs
+                            , cold = current.cold
+                                { className = cls.name, enclosingClasses = enclosing current cls
+                                , privateNames = Shape.privateNames cls <> current.cold.privateNames
+                                , protectedOwners = Shape.protectedOwners base, constructorFn = -1
+                                , generator = Nothing, async = true, result = TInfer
+                                , loop = -1, switchDepth = -1, labels = Map.empty } }
             self = bind (classArguments local b.at false) b.at "this" "this" receiver true
             block = run current (bind self b.at "super" "super" base true) b.body
         in block { errors = state.errors <> block.errors }
@@ -143,10 +151,11 @@ checkClassForm expression check run env cls =
 -- Field initializers precede method inference. A method can therefore use
 -- fields declared later, including fields without type annotations.
 checkMembers :: Maybe FieldContext -> Evaluate -> Context -> ClassDecl -> Scope
-checkMembers expression check env cls =
-  let base = parentValue env cls
+checkMembers expression check outerEnv cls =
+  let base = parentValue outerEnv cls
+      env = if A.null cls.params then outerEnv else (captureParameters outerEnv cls.params).env
       defs = parameters env.defs cls.params
-      privateNames = Shape.privateNames cls <> env.privateNames
+      privateNames = Shape.privateNames cls <> env.cold.privateNames
       protectedOwners = Shape.protectedOwners base
       self = Shape.reference cls
       nullBase = case cls.parent, base of
@@ -154,16 +163,50 @@ checkMembers expression check env cls =
         _, TNull -> true
         _, _ -> false
       memberDefs current static =
-        if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
-        else Map.insert "this" (Parameter self) (parameters current.defs cls.params)
+        let scoped = if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
+                     else Map.insert "this" (Parameter self) (parameters current.defs cls.params)
+            thisVal = if static then Shape.classValue cls base else self
+        in if Set.member "this" current.cold.queries
+           then Map.insert (queryKey "this") (AliasBody [] thisVal cls.at current.level false) scoped
+           else scoped
       receiverField f = case f.ty of
         TNamed _ "this" [] -> not f.isStatic
+        _ -> false
+      exprUsesReceiver = case _ of
+        Arrow _ ns ps ret _ stmts ->
+          usesReceiver ret || A.any (\p -> usesReceiver p.ty) ps ||
+            A.any (\p -> usesReceiver p.constraint || usesReceiver p.defaultType) ns ||
+            A.any stmtUsesReceiver stmts
+        Cast _ e ty -> usesReceiver ty || exprUsesReceiver e
+        Satisfies _ e ty -> usesReceiver ty || exprUsesReceiver e
+        Call _ fn targs args -> exprUsesReceiver fn || A.any (usesReceiver <<< _.ty) targs || A.any exprUsesReceiver args
+        New _ fn targs args -> exprUsesReceiver fn || A.any (usesReceiver <<< _.ty) targs || A.any exprUsesReceiver args
+        Binary _ _ _ a b -> exprUsesReceiver a || exprUsesReceiver b
+        Unary _ _ e -> exprUsesReceiver e
+        Conditional _ c a b -> exprUsesReceiver c || exprUsesReceiver a || exprUsesReceiver b
+        Member _ e _ -> exprUsesReceiver e
+        Index _ a b -> exprUsesReceiver a || exprUsesReceiver b
+        ArrayLit _ xs -> A.any exprUsesReceiver xs
+        ObjectLit _ ps -> A.any (\p -> exprUsesReceiver p.value) ps
+        Optional e -> exprUsesReceiver e
+        Chain _ _ e -> exprUsesReceiver e
+        Spread _ e -> exprUsesReceiver e
+        _ -> false
+      stmtUsesReceiver = case _ of
+        Var _ _ _ ty val -> usesReceiver ty || exprUsesReceiver val
+        Destructure _ _ ty val -> usesReceiver ty || exprUsesReceiver val
+        Return _ e -> exprUsesReceiver e
+        Expression e -> exprUsesReceiver e
+        Block xs -> A.any stmtUsesReceiver xs
+        If _ a b -> A.any stmtUsesReceiver a || A.any stmtUsesReceiver b
+        Loop a _ _ b -> A.any stmtUsesReceiver a || A.any stmtUsesReceiver b
+        ForEach _ _ _ _ a _ b -> A.any stmtUsesReceiver a || A.any stmtUsesReceiver b
         _ -> false
       context current decl m =
         let receiver = case m.ty of
               _ | m.isStatic -> Shape.classValue decl base
               TFunction _ _ output | usesReceiver output -> TNamed m.at "this" []
-              _ | Arrow _ _ _ output _ _ <- m.value, usesReceiver output -> TNamed m.at "this" []
+              _ | Arrow _ _ _ output _ stmts <- m.value, usesReceiver output || A.any stmtUsesReceiver stmts -> TNamed m.at "this" []
               _ | Shape.isConstructor m && A.any receiverField decl.members -> TNamed m.at "this" []
               -- Keep the class and its arguments for ordinary checking.
               -- A declaration must still distinguish this polymorphic
@@ -183,7 +226,8 @@ checkMembers expression check env cls =
               case map (\ps -> TFunction [] ps TVoid) (Shape.superParameters decl base) of
                 [one] -> one
                 signatures -> TIntersection signatures
-            receiverEnv = bind (current { defs = memberDefs current m.isStatic, className = cls.name, enclosingClasses = enclosing current cls, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn, superCall = superCall }) m.at "this" "this" receiver true
+            receiverEnv = bind (current { defs = memberDefs current m.isStatic
+              , cold = current.cold { className = cls.name, enclosingClasses = enclosing current cls, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn, superCall = superCall } }) m.at "this" "this" receiver true
             arguments = classArguments receiverEnv m.at m.method
             local = case m.value of
               Arrow _ _ _ _ info _ | ctorFn >= 0 && info.ownsNewTarget ->
@@ -208,7 +252,7 @@ checkMembers expression check env cls =
         Just m@{value: Arrow _ _ ps _ _ _}
           | A.any (\f -> not f.method && not f.isStatic && inferred f.ty) cls.members ->
               let outer = context env cls m
-                  inner = outer { level = outer.level + 1, fn = outer.fn + 1, fnLevel = outer.level + 1 }
+                  inner = outer { level = outer.level + 1, fn = outer.fn + 1, cold = outer.cold { fnLevel = outer.level + 1 } }
               in Just (Defaults.parameters check bindInput inner ps ps).scope.env
         _ -> Nothing
       evaluateWrite local value = (check local Assignment (first value) TInfer value).ty
@@ -236,7 +280,7 @@ checkMembers expression check env cls =
               _ | Just expr <- m.keyExpr ->
                 -- A computed key shares the enclosing super binding. Its own
                 -- class type parameters and receiver are unavailable.
-                let outer = if m.method then env { fn = env.fn + 1 } else env { propertyFn = env.fn }
+                let outer = if m.method then env { fn = env.fn + 1 } else env { cold = env.cold { propertyFn = env.fn } }
                     scope = bind (outer { defs = memberDefs outer true }) m.at "computed-this" "this" self true
                     checked = check scope Assignment (first expr) TInfer expr
                     ty = apparent defs checked.ty
@@ -250,12 +294,19 @@ checkMembers expression check env cls =
                 in syntax <> map contextual checked.errors <> invalid
               TQuery at name _ | name == cls.name -> [diagnostic at 2449 ("Class '" <> cls.name <> "' used before its declaration.")]
               _ -> computedKeyErrors defs keyContext m.at m.computed
-            annotation = keyErrors <> typeErrors (memberDefs env m.isStatic) m.ty
-            implicit = inferred m.ty
+            annotationDefs =
+              let baseDefs = memberDefs env m.isStatic
+              in if Shape.isConstructor m then Map.delete "this" baseDefs else baseDefs
+            annotation = keyErrors <> typeErrors annotationDefs m.ty
+            invalidReference = case m.ty of
+              TNamed pos _ _ -> A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) annotation
+              _ -> false
+            declaredTy = if invalidReference then TAny else m.ty
+            implicit = inferred declaredTy
             uninitialized = case m.value of
               Missing _ -> true
               _ -> false
-            assigned = not (Set.member m.at analysis.pending)
+            assigned = invalidReference || not (Set.member m.at analysis.pending)
             signatures = case m.ty of
               _ | cls.ambient && m.access == "private" -> []
               TFunction names ps _ | Shape.signatureOnly m && Shape.isConstructor m ->
@@ -288,7 +339,7 @@ checkMembers expression check env cls =
            else if m.method then { item: m, errors: if cls.ambient || m.abstract || Shape.signatureOnly m then annotation <> signatures else keyErrors }
            else if uninitialized then
              let ty
-                   | not implicit = m.ty
+                   | not implicit = declaredTy
                    | m.isStatic && m.name == "prototype" && m.access /= "private-id" = TAny
                    | otherwise = Writes.infer source writes m
                  source local value = case updated of
@@ -323,7 +374,7 @@ checkMembers expression check env cls =
                  -- Every property starts its own flow container. Only
                  -- instance fields defer lexical reads until construction.
                  depth = if m.isStatic then local.fn else local.fn + 1
-                 scope = local { propertyFn = depth, fn = depth }
+                 scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
                  -- A class expression can inherit context for static fields.
                  -- Infer each initializer with that hint, then check the
                  -- class as a whole to avoid excess-property errors here.
@@ -337,8 +388,8 @@ checkMembers expression check env cls =
                            other -> other
                      in case project (resolve env.defs) target key of
                        Just expected -> hint.evaluate scope expected m.value
-                       Nothing -> check scope Assignment m.at m.ty m.value
-                   _ -> check scope Assignment m.at m.ty m.value
+                       Nothing -> check scope Assignment m.at declaredTy m.value
+                   _ -> check scope Assignment m.at declaredTy m.value
                  -- Class fields adopt the declaration-site type of an
                  -- explicitly annotated initializer reference.
                  source = case m.value of
@@ -346,7 +397,7 @@ checkMembers expression check env cls =
                    _ -> checked.ty
                  ambient = if (cls.ambient || m.declared) && m.readonly && implicit
                            then ambientReferenceErrors scope.defs m.value checked.ty else []
-             in { item: m { ty = if not implicit then m.ty else if m.readonly then source else widen source }
+             in { item: m { ty = if not implicit then declaredTy else if m.readonly then source else widen source }
                 , errors: annotation <> checked.errors <> ambient }
       -- A structural comparison can read a field indirectly while
       -- inferring it. Reuse the ordinary property dependency graph.
@@ -360,8 +411,13 @@ checkMembers expression check env cls =
       typed = cls { members = map _.item fields }
       -- Instance methods can run after flow refinements have expired.
       -- Keep the class and its fields, but use declared outer types.
-      captured = if env.level == 0 then env else env { values = map (\b -> b { ty = b.declared }) env.values }
-      scope = defineClass captured typed true
+      captured = if env.level == 0 then env else env { values = map (\b -> b { ty = b.declared }) env.values, dirtyValues = Nothing }
+      definedScope = defineClass captured typed true
+      scope = case expression of
+        Just { binding: Just var }
+          | var.name /= cls.name, Just classVal <- Map.lookup cls.name definedScope.values ->
+            bind definedScope var.at var.storage var.name classVal.ty false
+        _ -> definedScope
       -- Accessors share a type when only one side has an annotation.
       -- Two explicit annotations may legitimately differ.
       counterpart kind m = A.find (\s -> s.accessor == kind && s.name == m.name && s.isStatic == m.isStatic
@@ -371,6 +427,8 @@ checkMembers expression check env cls =
           Just { ty: TFunction _ [p] _ } | not (inferred p.ty) ->
             Arrow at names ps p.ty (spec { at = at }) getterStatements
           _ -> m.value
+        "set", Arrow at names ps _ spec setterStatements ->
+          Arrow at names ps TInfer spec setterStatements
         _, _ -> m.value
       contextual m = case m.accessor, m.ty of
         "set", TFunction _ [p] _ | inferred p.ty ->
@@ -393,18 +451,56 @@ checkMembers expression check env cls =
                   [diagnostic m.at 7032 ("Property '" <> m.name <> "' implicitly has type 'any', because its set accessor lacks a parameter type annotation.")]
                 _, _ -> []
               relocate d
-                | Shape.isConstructor m && A.elem d.code [7006, 1015, 2322]
+                | Shape.isConstructor m && A.elem d.code [7006, 7019, 1015, 2322]
                 , Just prop <- A.find (\f -> f.parameter >= 0 && f.at == d.at) typed.members = d { at = prop.parameter }
                 | otherwise = d
           in { item: m { ty = checked.ty }, errors: map relocate checked.errors <> implicit <> accessorErrors m }
         else { item: m, errors: accessorErrors m }
-      methods = map method typed.members
+      hasInferTy = case _ of
+        TInfer -> true
+        TFunction _ ps ret -> hasInferTy ret || A.any (hasInferTy <<< _.ty) ps
+        TArray t -> hasInferTy t
+        TReadonlyArray t -> hasInferTy t
+        TTuple _ ts -> A.any hasInferTy ts
+        TSlot _ _ _ _ t -> hasInferTy t
+        TUnion ts -> A.any hasInferTy ts
+        TIntersection ts -> A.any hasInferTy ts
+        TObject fs -> A.any (hasInferTy <<< _.ty) fs
+        TNamed _ _ args -> A.any (hasInferTy <<< _.ty) args
+        _ -> false
+      elideInferTy = case _ of
+        TInfer -> TAny
+        TFunction ns ps ret -> TFunction ns (map (\p -> p { ty = elideInferTy p.ty }) ps) (elideInferTy ret)
+        TArray t -> TArray (elideInferTy t)
+        TReadonlyArray t -> TReadonlyArray (elideInferTy t)
+        TTuple ro ts -> TTuple ro (map elideInferTy ts)
+        TSlot at n o r t -> TSlot at n o r (elideInferTy t)
+        TUnion ts -> TUnion (map elideInferTy ts)
+        TIntersection ts -> TIntersection (map elideInferTy ts)
+        TObject fs -> TObject (map (\f -> f { ty = elideInferTy f.ty }) fs)
+        TNamed at n args -> TNamed at n (map (\a -> a { ty = elideInferTy a.ty }) args)
+        t -> t
+      unfinishedMethod entry = entry.item.method && not entry.item.abstract && not (Shape.isConstructor entry.item) && hasBody entry.item && hasInferTy entry.item.ty
+      pass1 = map method typed.members
+      methods = if not (A.any unfinishedMethod pass1) then pass1 else
+        let seed entry = if not (unfinishedMethod entry) then entry.item else case entry.item.ty of
+              TFunction ns ps _ -> entry.item { ty = TFunction ns ps TAny }
+              other -> entry.item { ty = elideInferTy other }
+            resolved1 = cls { members = map seed pass1 }
+            scope2 = defineClass captured resolved1 true
+            recheck entry = if not (unfinishedMethod entry) then entry else
+              let m = entry.item
+                  target = contextual m
+                  checked = check (context scope2 resolved1 m) Assignment m.at target (getterBody m)
+                  ty = if hasInferTy checked.ty then elideInferTy checked.ty else checked.ty
+              in entry { item = m { ty = ty }, errors = checked.errors <> accessorErrors m }
+        in map recheck pass1
       final = cls { members = map _.item methods }
       derived = final { parent = Shape.baseType cls base }
       -- A self-referential property can depend on the inferred result
       -- of a sibling method. Check its contract against the final shape.
-      completed = defineClass env final true
-      validate = contract (env { defs = parameters completed.defs cls.params }) derived
+      completed = defineClass outerEnv final true
+      validate = contract (outerEnv { defs = parameters completed.defs cls.params }) derived
       -- Walking a cycle can encounter the subclass's own declarations
       -- as apparent base members. There is no override in that case.
       circular = case derived.parent of
@@ -420,17 +516,60 @@ checkMembers expression check env cls =
         let index f = case f.kind of
               IndexKey _ _ -> true
               _ -> false
-        in if A.any index parents || A.any (\m -> m.isStatic == static && not (inferred m.indexKey)) final.members then
-             let own = Shape.members final static []
-                 declared = fieldSet own (A.length parents)
-                 extra = map (\f -> { owner: 0, field: f }) (A.filter (not <<< hasField declared) parents)
-                 relocate d
-                   | d.code == 2413
-                   , Just m <- A.find (\item -> item.isStatic == static && not (inferred item.indexKey) &&
-                       (item.at - if item.readonly then 2 else 1) == d.at) final.members = d { at = m.start }
-                   | otherwise = d
-             in map relocate (indexSignatureErrors table final.at own extra)
-           else []
+            explicit = if A.any index parents || A.any (\m -> m.isStatic == static && not (inferred m.indexKey)) final.members then
+              let own = Shape.members final static []
+                  declared = fieldSet own (A.length parents)
+                  extra = map (\f -> { owners: [0], field: f }) (A.filter (not <<< hasField declared) parents)
+                  relocate d
+                    | d.code == 2413
+                    , Just m <- A.find (\item -> item.isStatic == static && not (inferred item.indexKey) &&
+                        (item.at - if item.readonly then 2 else 1) == d.at) final.members = d { at = m.start }
+                    | otherwise = d
+              in map relocate (indexSignatureErrors table final.at own extra)
+            else []
+            -- A non-literal computed property on a class (e.g. [s]: number
+            -- or [n] = n) synthesizes an implicit index signature from the
+            -- union of valid property types; complex computed properties
+            -- must conform to those synthesized index types.
+            sameSide = A.filter (\m -> m.isStatic == static && inferred m.indexKey && not (Shape.isConstructor m)) final.members
+            validMembers = A.filter (\m -> case m.keyExpr of
+              Nothing -> true
+              Just _ -> false) sameSide
+            complexMembers = A.filter (\m -> case m.keyExpr of
+              Just _ -> not m.method
+              Nothing -> false) sameSide
+            computedKind m = case m.computed of
+              TQuery _ _ _ -> Just (resolve table m.computed)
+              _ -> Nothing
+            hasSynthStr = A.any (\m -> case computedKind m of
+              Just TString -> true
+              _ -> false) validMembers
+            hasSynthNum = A.any (\m -> case computedKind m of
+              Just TNumber -> true
+              _ -> false) validMembers
+            synthetic = if A.null complexMembers || (not hasSynthStr && not hasSynthNum) then [] else
+              let isNumericMember m = m.numeric || case computedKind m of
+                    Just TNumber -> true
+                    Just (TLiteral _ TNumber) -> true
+                    _ -> false
+                  strTy = union (map (\m -> optional m.optional m.ty) validMembers)
+                  numTy = union (map (\m -> optional m.optional m.ty) (A.filter isNumericMember validMembers))
+                  checkComplex m = case m.keyExpr of
+                    Nothing -> []
+                    Just expr ->
+                      let outer = env { cold = env.cold { propertyFn = env.fn } }
+                          scope = bind (outer { defs = memberDefs outer true }) m.at "computed-this" "this" self true
+                          keyTy = apparent table (check scope Assignment (first expr) TInfer expr).ty
+                          valTy = optional m.optional m.ty
+                          numErr = if hasSynthNum && assignable table keyTy TNumber && not (assignable table valTy numTy)
+                            then [diagnostic m.at 2411 ("Property '" <> m.name <> "' of type '" <> describeType valTy <> "' is not assignable to 'number' index type '" <> describeType numTy <> "'.")]
+                            else []
+                          strErr = if hasSynthStr && assignable table keyTy (TUnion [TString, TNumber]) && not (assignable table valTy strTy)
+                            then [diagnostic m.at 2411 ("Property '" <> m.name <> "' of type '" <> describeType valTy <> "' is not assignable to 'string' index type '" <> describeType strTy <> "'.")]
+                            else []
+                      in numErr <> strErr
+              in A.concatMap checkComplex complexMembers
+        in explicit <> synthetic
       indexErrors = indices defs false inherited <> indices env.defs true statics
       -- A newly inferred type can make a constructor read unsafe. Run
       -- definite-assignment checks with the completed member types.
@@ -442,23 +581,37 @@ checkMembers expression check env cls =
       decorators
         | A.null final.decorators && A.all (A.null <<< _.decorators) final.members = []
         | otherwise =
-            let local = completed { privateNames = privateNames, protectedOwners = protectedOwners
-                                  , className = cls.name, enclosingClasses = enclosing env cls }
-            in Decorators.validate check env local final
-      errors = decorators <> cycles <> Overloads.validate defs final <> classMemberErrors defs final <> extendsErrors env cls <> instanceErrors <> staticErrors <>
+            let local = completed { cold = completed.cold { privateNames = privateNames, protectedOwners = protectedOwners
+                                  , className = cls.name, enclosingClasses = enclosing outerEnv cls } }
+            in Decorators.validate check outerEnv local final
+      errors = decorators <> cycles <> Overloads.validate defs final <> classMemberErrors defs final <> extendsErrors outerEnv cls <> instanceErrors <> staticErrors <>
                inheritedErrors (not (isNothing expression)) defs derived base <> overrideErrors defs derived inherited analysis.pending <> indexErrors <>
                A.concatMap _.errors fields <> A.concatMap _.errors methods <> initialization
-      duplicateClass = isNothing expression && case Map.lookup cls.name env.values of
-        Just prior | prior.level == env.level && prior.at /= cls.at
+      duplicateClass = isNothing expression && case Map.lookup cls.name outerEnv.values of
+        Just prior | prior.level == outerEnv.level && prior.at /= cls.at
           && (prior.storage == "class" || prior.storage == "ambient-class") -> true
         _ -> false
-  in { errors, env: if duplicateClass then env else completed }
+  in { errors, env: if duplicateClass then outerEnv else completed }
 
 -- Only the immediate superclass supplies inherited obligations. A subclass
 -- may implement some now and pass the rest to a further subclass if abstract.
 inheritedErrors :: Boolean -> Definitions -> ClassDecl -> Type -> Array Diagnostic
 inheritedErrors expression defs cls base =
-  let implemented name = A.any (\m -> not m.isStatic && inferred m.indexKey && m.name == name) cls.members
+  let parts (TIntersection ts) = A.concatMap parts ts
+      parts t = [t]
+      mergedParts = case Map.lookup cls.name defs of
+        Just (AliasBody _ merged _ _ true) -> parts merged
+        _ -> []
+      nonAbstract f = case f.kind of
+        ClassProperty _ _ info -> not info.abstract
+        _ -> true
+      partProvides name = case _ of
+        TObject fs -> A.any (\f -> isNamed f && f.name == name && nonAbstract f) fs
+        other -> case fieldsOf defs other of
+          Just fs -> A.any (\f -> isNamed f && f.name == name && nonAbstract f) fs
+          Nothing -> false
+      implemented name = A.any (\m -> not m.isStatic && inferred m.indexKey && m.name == name) cls.members
+        || A.any (partProvides name) mergedParts
       remaining = if cls.abstract then [] else A.filter (not <<< implemented) (Shape.abstractNames base)
       source = case cls.parent of
         TNamed at name args -> render (TNamed at (fromMaybe name (A.last (split (Pattern "#") name))) args)
@@ -663,8 +816,13 @@ contract env cls atBase target =
                     index = Names.fromPairs (A.reverse pairs)
                 in \name -> Names.lookup name index
       findMember expected = case expected.kind of
-        IndexKey _ key -> A.find (\m -> instanceMember m && not (inferred m.indexKey) &&
-          render key == render m.indexKey) cls.members
+        IndexKey _ key ->
+          let expectedKey = resolve defs key
+          in case A.find (\m -> instanceMember m && not (inferred m.indexKey) &&
+               render key == render m.indexKey) cls.members of
+               Just m -> Just m
+               Nothing -> A.find (\m -> instanceMember m && not (inferred m.indexKey) &&
+                 indexAccepts (resolve defs m.indexKey) expectedKey) cls.members
         ComputedKey _ key -> A.find (\m -> instanceMember m &&
           sameType (resolve defs m.computed) (resolve defs key)) cls.members
         _ | isNamed expected && not (privateField expected) -> named expected.name
@@ -708,7 +866,7 @@ contract env cls atBase target =
       verify acc expected =
         case findMember expected of
           Just member
-            | atBase && not (inferred member.indexKey) && not (assignable defs member.ty expected.ty) ->
+            | not (inferred member.indexKey) && not (assignable defs member.ty expected.ty) ->
                 acc { inaccessible = true }
             | not (compatible member expected) || (member.optional && not expected.optional) ->
                 let issue m = diagnostic m.at 2416 ("Property '" <> member.name <> "' in type '" <> cls.name <> "' is not assignable to the same property in base type '" <> describeType target <> "'.")
@@ -749,5 +907,11 @@ contract env cls atBase target =
                 [classError (describeType target)]
             Nothing -> [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> describeType target <> "'.")]
         else []
+      weak = if not atBase && A.null missing && A.null issues.errors then
+          case resolved of
+            TObject ys | disjointWeak (TObject (Shape.members cls false inherited)) ys ->
+              [diagnostic cls.at 2559 ("Type '" <> cls.name <> "' has no properties in common with type '" <> describeType target <> "'.")]
+            _ -> []
+        else []
       invalid = if atBase then [] else implementsErrors env target
-  in if A.null invalid then missing <> issues.errors else invalid
+  in if A.null invalid then missing <> weak <> issues.errors else invalid

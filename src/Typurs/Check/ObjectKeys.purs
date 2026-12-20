@@ -29,12 +29,15 @@ prepare env infer props = if A.any dynamic props
   -- the enclosing receiver and generator. Ordinary property keys use the
   -- current flow, including definite-assignment checks on local variables.
   keyScope p = if p.method then
-    env { fn = env.fn + 1, constructorFn = if env.fn == env.constructorFn then env.fn + 1 else env.constructorFn }
+    env { fn = env.fn + 1, cold = if env.fn == env.cold.constructorFn then env.cold { constructorFn = env.fn + 1 } else env.cold }
     else env
   prepareKey p = case p.keyExpr, p.computed of
     Just expr, _ ->
       let checked = infer (keyScope p) expr
-          errors = if p.method then A.filter (\d -> d.code /= 7057) checked.errors else checked.errors
+          superError d
+            | d.code == 2660 || d.code == 2337 = diagnostic d.at 2466 "'super' cannot be referenced in a computed property name."
+            | otherwise = d
+          errors = map superError (if p.method then A.filter (\d -> d.code /= 7057) checked.errors else checked.errors)
           ty = case expr of
             Unary _ "+" (Literal _ raw TNumber) -> TLiteral raw TNumber
             _ -> apparent defs checked.ty
@@ -56,7 +59,10 @@ prepare env infer props = if A.any dynamic props
                                  TNumber -> true
                                  _ -> false }
     in case ty of
-      TEnumMember _ _ { literal: Just raw } base -> literal raw base
+      TEnumMember _ _ { literal: Just raw } base -> p { name = unquote raw, computed = ty
+                                                      , numeric = case base of
+                                                          TNumber -> true
+                                                          _ -> false }
       TLiteral raw base -> literal raw base
       -- An unresolved method result is still a dynamic key. TInfer
       -- would classify the opening bracket as a named property.
@@ -65,17 +71,21 @@ prepare env infer props = if A.any dynamic props
 
 kind :: Property -> FieldKind
 kind p = case p.computed of
-  TInfer -> NamedKey
-  TLiteral _ _ -> NamedKey
+  TInfer -> if p.method && p.accessor == "" then MethodKey else NamedKey
+  TLiteral _ _ -> if p.method && p.accessor == "" then MethodKey else NamedKey
+  key@(TEnumMember _ _ { literal: Just _ } _) -> ComputedKey false key
   key@(TUnique _ _) -> ComputedKey false key
   TAny -> IndexKey false TString
   key -> IndexKey false key
 
 expected :: Definitions -> Property -> Array Field -> Maybe Field
-expected defs p = case kind p of
-  ComputedKey _ key -> indexField (resolve defs) key
-  IndexKey _ key -> indexField (resolve defs) key
-  _ -> propertyField defs p.name
+expected defs p fs = case kind p of
+  ComputedKey _ key@(TEnumMember _ _ { literal: Just _ } _) -> case indexField (resolve defs) key fs of
+    Just f -> Just f
+    Nothing -> propertyField defs p.name fs
+  ComputedKey _ key -> indexField (resolve defs) key fs
+  IndexKey _ key -> indexField (resolve defs) key fs
+  _ -> propertyField defs p.name fs
 
 -- Keep symbols, index signatures and constructors in their original
 -- order. Only ordinary named fields can be indexed by their spelling.

@@ -2,7 +2,7 @@ module Typurs.ModuleResolution (resolveFile, resolveImport, javascriptName, isDe
 
 import Prelude
 import Data.Array as A
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as U
 import Effect (Effect)
@@ -12,6 +12,7 @@ import Typurs.Project (resolvePath)
 import Typurs.Project.Paths as Paths
 import Typurs.System as IO
 import Typurs.Lookup as Lookup
+import Typurs.SharedMap (beginShared, finishShared)
 
 isDeclaration :: String -> Boolean
 isDeclaration path = U.takeRight 5 path == ".d.ts" || U.takeRight 6 path == ".d.mts" || U.takeRight 6 path == ".d.cts"
@@ -53,14 +54,18 @@ containingDirectory cache file
 
 -- Don't carry the publishing project's module type across node_modules.
 scope :: Lookup.Cache -> String -> Effect (Maybe String)
-scope cache dir = Lookup.memo cache.scopes dir do
-  let up = resolvePath dir ".."
-  if U.takeRight 13 dir == "/node_modules" then pure Nothing
+scope cache dir = do
+  hit <- beginShared cache.scopes dir
+  if hit.found then pure hit.value
   else do
-    exists <- IO.fileExists (dir <> "/package.json")
-    if exists then pure (Just dir)
-    else if U.length up >= U.length dir then pure Nothing
-    else scope cache up
+    let up = resolvePath dir ".."
+    val <- if U.takeRight 13 dir == "/node_modules" then pure Nothing
+      else do
+        exists <- Lookup.fileExists cache (dir <> "/package.json")
+        if exists then pure (Just dir)
+        else if U.length up >= U.length dir then pure Nothing
+        else scope cache up
+    finishShared cache.scopes dir val
 
 -- .mts and .cts take priority over the nearest package's type. The caller
 -- chooses the path spelling for package references and relative imports.
@@ -131,48 +136,54 @@ candidates typed exact path = case unit of
   where
   source base = [base <> ".ts", base <> ".d.ts"]
 
-search :: Array String -> Effect (Maybe String)
-search paths = go 0
+searchWith :: (String -> Effect Boolean) -> Array String -> Effect (Maybe String)
+searchWith check paths = go 0
   where
   go i = case A.index paths i of
     Nothing -> pure Nothing
     Just file -> do
-      exists <- IO.fileExists file
+      exists <- check file
       if exists then pure (Just file) else go (i + 1)
 
-directory :: Boolean -> String -> Package -> Effect (Maybe String)
-directory typed path info =
+search :: Array String -> Effect (Maybe String)
+search = searchWith IO.fileExists
+
+searchCached :: Lookup.Cache -> Array String -> Effect (Maybe String)
+searchCached cache = searchWith (Lookup.fileExists cache)
+
+directory :: Lookup.Cache -> Boolean -> String -> Package -> Effect (Maybe String)
+directory cache typed path info =
   let entry = if typed && info.types /= "" then info.types else info.main
       file = resolvePath path entry
       probe = candidates typed false
       index dir = probe (dir <> "/index")
       fields = if entry == "" then [] else probe file <> index file
-  in search (fields <> index path)
+  in searchCached cache (fields <> index path)
 
 -- Relative directories and legacy package subpaths use their own package
 -- fields. Only a bare package request consults the root's exports map.
 local :: Lookup.Cache -> Mode -> Boolean -> String -> Effect (Maybe String)
-local cache mode typed path | mode == NodeImport = search (candidates typed true path)
+local cache mode typed path | mode == NodeImport = searchCached cache (candidates typed true path)
 local cache mode typed path = do
-  file <- search (candidates typed false path)
+  file <- searchCached cache (candidates typed false path)
   case file of
     Just _ -> pure file
     Nothing -> do
       info <- Lookup.packageInfo cache mode path ""
-      directory typed path info
+      directory cache typed path info
 
 packageAt :: Lookup.Cache -> Mode -> Boolean -> String -> String -> Effect (Maybe String)
 packageAt cache mode typed root subpath = do
   info <- Lookup.packageInfo cache mode root subpath
   case info.exports of
-    Just exports -> search (A.concatMap (candidates typed true <<< resolvePath root) exports)
+    Just exports -> searchCached cache (A.concatMap (candidates typed true <<< resolvePath root) exports)
     Nothing | subpath /= "" -> local cache mode typed (resolvePath root subpath)
-    Nothing | mode == NodeImport -> if info.present then directory typed root info else pure Nothing
+    Nothing | mode == NodeImport -> if info.present then directory cache typed root info else pure Nothing
     Nothing -> do
-      file <- search (candidates typed false root)
+      file <- searchCached cache (candidates typed false root)
       case file of
         Just _ -> pure file
-        Nothing -> directory typed root info
+        Nothing -> directory cache typed root info
 
 -- Search all ancestors for types before falling back to untyped JS. At
 -- each level, try the package's own declarations before its @types peer.
@@ -192,6 +203,7 @@ packages cache mode parent specifier = case unit of
   parts = split (Pattern "/") specifier
   scoped = U.take 1 specifier == "@"
   length = if scoped then 2 else 1
+  firstPart = fromMaybe "" (A.head parts)
   name = joinWith "/" (A.take length parts)
   types = if scoped then U.drop 1 (joinWith "__" (A.take 2 parts)) else name
   subpath = joinWith "/" (A.drop length parts)
@@ -201,9 +213,17 @@ packages cache mode parent specifier = case unit of
     loc <- Lookup.locate cache modules
     hit <- if not loc.directory || U.takeRight 13 dir == "/node_modules" then pure Nothing
            else do
-             file <- packageAt cache mode typed (resolvePath modules name) subpath
+             hasPkg <- Lookup.dirHasPackage cache modules firstPart scoped
+             file <- if not hasPkg then pure Nothing
+                     else packageAt cache mode typed (resolvePath modules name) subpath
              case file of
-               Nothing | typed -> packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+               Nothing | typed -> do
+                 hasTypesDir <- Lookup.dirHasPackage cache modules "@types" true
+                 if not hasTypesDir then pure Nothing
+                 else do
+                   hasTypesPkg <- Lookup.dirHasPackage cache (modules <> "/@types") types false
+                   if hasTypesPkg then packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+                   else pure Nothing
                _ -> pure file
     case hit of
       Nothing | U.length up < U.length dir -> ascend typed up
@@ -224,7 +244,7 @@ mappedTargets cache opts mode root targets = do
         Nothing | typed -> find false 0
         Nothing -> pure Nothing
         Just target -> do
-          hit <- if U.take 2 target == "./" then search (A.concatMap (candidates typed true) (files target))
+          hit <- if U.take 2 target == "./" then searchCached cache (A.concatMap (candidates typed true) (files target))
                  else packages cache mode (root <> "/package.json") target
           case hit of
             Just _ -> pure hit
@@ -240,8 +260,12 @@ resolveImport :: Lookup.Cache -> Options -> Mode -> String -> String ->
 resolveImport cache opts mode parent name =
   if A.null opts.mappings || not (Paths.eligible name) then ordinary unit
   else do
-      mapped <- Lookup.memo cache.mappings (Lookup.request mode "" name)
-        (try (Paths.candidates opts.mappings name) 0)
+      let mapKey = Lookup.request mode "" name
+      mapHit <- beginShared cache.mappings mapKey
+      mapped <- if mapHit.found then pure mapHit.value
+        else do
+          val <- try (Paths.candidates opts.mappings name) 0
+          finishShared cache.mappings mapKey val
       case mapped of
         Just result -> pure { path: Just result.path, configured: result.configured }
         Nothing -> ordinary unit
@@ -284,9 +308,9 @@ resolveImport cache opts mode parent name =
           probe typed
             | A.elem (U.takeRight 1 target.text) ["/", "\\"] =
                 if mode == NodeImport then pure Nothing
-                else Lookup.packageInfo cache mode candidate "" >>= directory typed candidate
+                else Lookup.packageInfo cache mode candidate "" >>= directory cache typed candidate
             | otherwise = local cache mode typed (javascriptName candidate)
-      direct <- if target.explicit then IO.fileExists candidate else pure false
+      direct <- if target.explicit then Lookup.fileExists cache candidate else pure false
       file <- if direct then pure (Just candidate) else do
         source <- probe true
         case source of
@@ -297,9 +321,13 @@ resolveImport cache opts mode parent name =
         Nothing -> try targets (i + 1)
 
 resolveFile :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
-resolveFile cache opts mode parent specifier =
-  Lookup.memo cache.files (Lookup.request mode (IO.relativeTo parent ".") specifier)
-    (resolveUncached cache opts mode parent specifier)
+resolveFile cache opts mode parent specifier = do
+  let key = Lookup.request mode (IO.relativeTo parent ".") specifier
+  hit <- beginShared cache.files key
+  if hit.found then pure hit.value
+  else do
+    val <- resolveUncached cache opts mode parent specifier
+    finishShared cache.files key val
 
 resolveUncached :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
 resolveUncached cache opts mode parent specifier
@@ -329,7 +357,7 @@ resolveUncached cache opts mode parent specifier
           probe typed
             | not folder = local cache mode typed path
             | mode == NodeImport = pure Nothing
-            | otherwise = Lookup.packageInfo cache mode path "" >>= directory typed path
+            | otherwise = Lookup.packageInfo cache mode path "" >>= directory cache typed path
       file <- probe true
       case file of
         Just _ -> pure file

@@ -1,4 +1,4 @@
-module Typurs.References (referencedImports, referencedNames, usedIn, sameReference, enumSites, EnumValues, namespaceSites, assignments, lastWrites, laterConstants, forwardReferences, forwardOrder) where
+module Typurs.References (referencedImports, referencedNames, usedIn, sameReference, enumSites, EnumValues, namespaceSites, assignments, plainAssignments, lastWrites, laterConstants, forwardReferences, forwardOrder) where
 
 import Prelude
 import Data.Array as A
@@ -153,6 +153,11 @@ forwardOrder roots body =
 assignments :: Array Stmt -> Names
 assignments = names <<< statements (Set.singleton "=") (Names Set.empty)
 
+-- Plain assignments (and destructuring/for-in/for-of targets) can initialize
+-- an unassigned variable. Compound assignments (+=, |=, ++, --) read first.
+plainAssignments :: Array Stmt -> Names
+plainAssignments = names <<< statements (Set.singleton ":=") (Names Set.empty)
+
 -- A closure preserves a narrowed variable only after its last write.
 -- A write inside another function has no fixed invocation position.
 lastWrites :: Names -> Array Stmt -> Map.Map String Int
@@ -175,7 +180,7 @@ recordWrite locals (Writes nested at found) target =
         | not (Set.member b.name locals) = seen
         | otherwise = Map.insertWith max b.name (if nested then 2147483647 else b.at) seen
   in Writes nested at (foldl add found (bindings target))
-recordWrite locals (Names found) target | Set.member "=" locals =
+recordWrite locals (Names found) target | Set.member "=" locals || Set.member ":=" locals =
   Names (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
 recordWrite _ used _ = used
 
@@ -312,15 +317,18 @@ expr locals used e =
         _ -> refs
       else refs
     Index _ obj key -> walk (walk used obj) key
-    Unary _ op x | isUpdate op -> walk (recordWrite locals used x) x
+    Unary _ op x | isUpdate op ->
+      let next = if Set.member ":=" locals then used else recordWrite locals used x
+      in walk next x
     Unary _ _ x -> walk used x
     Binary _ _ op x y ->
       let assigned = case used of
-            Writes _ _ _ -> update unit
-            Names _ | Set.member "=" locals -> update unit
+            Writes _ _ _ -> update true
+            Names _ | Set.member "=" locals -> update true
+            Names _ | Set.member ":=" locals -> update false
             _ -> used
-          update _
-            | A.elem op ["=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "&&=", "||=", "??="] =
+          update compound
+            | op == "=" || (compound && A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "&&=", "||=", "??="]) =
                 recordWrite locals used x
             | otherwise = used
       in walk (walk assigned x) y

@@ -7,6 +7,7 @@ import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Template as Template
 import Typurs.Check.Types
@@ -78,6 +79,7 @@ bindProperties props
     TInfer -> true
     TUnique _ _ -> true
     TLiteral _ _ -> true
+    TEnumMember _ _ { literal: Just _ } _ -> true
     _ -> false
   label p = case p.computed of
     TUnique _ _ -> "[" <> p.name <> "]"
@@ -141,7 +143,13 @@ memberKey name _ = "name:" <> name
 classMemberErrors :: Definitions -> ClassDecl -> Array Diagnostic
 classMemberErrors defs cls =
   let members = A.mapMaybe fixed cls.members
-  in duplicates key conflict members <> A.concatMap reserved members <> merged
+      baseErrors = duplicates key conflict members
+      conflicted = Set.fromFoldable (A.mapMaybe (\m ->
+        if A.any (\d -> d.code == 2300 && d.at == m.at) baseErrors then Just (key m) else Nothing) members)
+      extraAccessors = A.concatMap (\m ->
+        if m.accessor /= "" && Set.member (key m) conflicted && not (A.any (\d -> d.code == 2300 && d.at == m.at) baseErrors)
+        then [duplicate m.at m.name] else []) members
+  in baseErrors <> extraAccessors <> A.concatMap reserved members <> merged
   where
   reserved m
     | m.isStatic && m.name == "prototype" && m.access /= "private-id" =
@@ -198,6 +206,8 @@ classMemberErrors defs cls =
                bodies | Just second <- A.index bodies 1, second.at == member.at -> map (problem <<< _.at) group
                _ -> []
            else [problem old.at, problem member.at]
+    | (old.accessor /= "" && not member.method) || (not old.method && member.accessor /= "") =
+        memberConflict defs false (old { ty = Shape.propertyType old }) (member { ty = Shape.propertyType member })
     | old.method || member.method = [duplicate old.at old.name, duplicate member.at member.name]
     | old.parameter >= 0 || member.parameter >= 0 =
         let revise d = if old.parameter >= 0 && member.parameter >= 0 && d.code == 2717 then
@@ -246,16 +256,21 @@ mergedFieldErrors defs previous current =
   in A.concatMap check (named current)
 
 fieldConflict :: Definitions -> Boolean -> Field -> Field -> Array Diagnostic
-fieldConflict defs merged old field = case old.kind, field.kind of
-  _, _ | merged && (isPublic old /= isPublic field || isReadonly old /= isReadonly field) ->
-    let issue at = diagnostic at 2687 ("All declarations of '" <> old.name <> "' must have identical modifiers.")
-    in [issue old.at, issue field.at]
-  MethodKey, MethodKey ->
-    if old.optional == field.optional then []
-    else [diagnostic field.at 2386 "Overload signatures must all be optional or required."]
-  MethodKey, _ -> [duplicate old.at old.name, duplicate field.at field.name]
-  _, MethodKey -> [duplicate old.at old.name, duplicate field.at field.name]
-  _, _ -> memberConflict defs merged old field
+fieldConflict defs merged old field =
+  let extraPair f = case f.kind of
+        AccessorKey a | not merged && a.otherAt >= 0 -> [duplicate a.otherAt f.name]
+        _ -> []
+      base = case old.kind, field.kind of
+        _, _ | merged && (isPublic old /= isPublic field || isReadonly old /= isReadonly field) ->
+          let issue at = diagnostic at 2687 ("All declarations of '" <> old.name <> "' must have identical modifiers.")
+          in [issue old.at, issue field.at]
+        MethodKey, MethodKey ->
+          if old.optional == field.optional then []
+          else [diagnostic field.at 2386 "Overload signatures must all be optional or required."]
+        MethodKey, _ -> [duplicate old.at old.name, duplicate field.at field.name]
+        _, MethodKey -> [duplicate old.at old.name, duplicate field.at field.name]
+        _, _ -> memberConflict defs merged old field
+  in if A.any (\d -> d.code == 2300) base then base <> extraPair old <> extraPair field else base
 
 memberConflict :: forall r. Definitions -> Boolean ->
   { at :: Int, name :: String, ty :: Type, optional :: Boolean | r } ->
@@ -481,6 +496,7 @@ forInErrors defs at ty =
         TReadonlyArray _ -> true
         TTuple _ _ -> true
         TFunction _ _ _ -> true
+        TMapped _ -> true
         TIntersection _ -> true
         TNamed _ _ _ -> true
         _ -> false

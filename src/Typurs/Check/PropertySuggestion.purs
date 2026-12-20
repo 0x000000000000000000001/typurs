@@ -45,7 +45,7 @@ protectedContext env owner static =
             ClassProperty _ _ info -> info.declaredBy == owner
             _ -> false) fs
           Nothing -> false
-  in case A.find matches env.enclosingClasses of
+  in case A.find matches env.cold.enclosingClasses of
     Nothing | not static, Just b <- Map.lookup "this" env.values,
       Just { name, at } <- classInstance env b.ty, matches { name, at } -> Just { name, at }
     result -> result
@@ -60,8 +60,8 @@ properties env dot = collect 0
     | not (isNamed f) || CU.take 1 f.name == "@" = false
     | not dot = true
     | otherwise = case f.kind of
-        ClassProperty owner "private-id" _ -> A.any (\m -> m.owner == owner && m.name == f.name) env.privateNames
-        ClassProperty owner "private" _ -> env.className == owner
+        ClassProperty owner "private-id" _ -> A.any (\m -> m.owner == owner && m.name == f.name) env.cold.privateNames
+        ClassProperty owner "private" _ -> env.cold.className == owner
         ClassProperty _ "protected" info -> case protectedContext env info.declaredBy info.isStatic of
           Just _ -> true
           Nothing -> false

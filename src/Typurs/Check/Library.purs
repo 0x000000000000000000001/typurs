@@ -348,7 +348,7 @@ globalObject =
               , "String", "Boolean", "Number", "BigInt", "RegExp", "eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"
               , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
               , "alert", "fetch", "crypto", "localStorage", "sessionStorage", "document" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
-      memberOf key = map (\ty -> field NamedKey key ty false) (global key)
+      memberOf key = map (\ty -> field (if key == "globalThis" then ReadonlyKey else NamedKey) key ty false) (global key)
   in TObject ([ field NamedKey "undefined" TUndefined false, field NamedKey "NaN" TNumber false
                , field NamedKey "Infinity" TNumber false ] <> Web.eventTarget <> A.mapMaybe memberOf names)
 
@@ -375,7 +375,7 @@ global = case _ of
   "Iterator" -> Just (reference "IteratorConstructor")
   "Object" -> Just (reference "ObjectConstructor")
   "Function" -> Just (reference "FunctionConstructor")
-  "Array" -> Just arrayConstructor
+  "Array" -> Just (reference "ArrayConstructor")
   name | Just value <- namespace name -> Just value
   "Promise" -> Just (reference "PromiseConstructor")
   "Math" -> Just (reference "Math")
@@ -405,6 +405,9 @@ restParam name ty = (param name (TArray ty)) { rest = true }
 restType :: Param -> Maybe Type
 restType p = case p.ty of
   TArray element | p.rest -> Just element
+  TReadonlyArray element | p.rest -> Just element
+  TInfer | p.rest -> Just TAny
+  TAny | p.rest -> Just TAny
   _ -> Nothing
 
 isPredicate :: Param -> Boolean
@@ -437,6 +440,7 @@ maybeType t = TUnion [t, TUndefined]
 
 member :: Type -> String -> Maybe Type
 member (TNamed pos kind []) name | pos == -2, Just primitive <- wrapper kind = member primitive name
+member (TEnumMember _ _ _ base) name = member base name
 member receiver name = case ownMember receiver name of
   Just t -> Just t
   Nothing -> inherited receiver name
@@ -459,6 +463,7 @@ inherited receiver name = case receiver of
       TNumber -> TNumber
       TBigInt -> TBigInt
       TSymbol -> TSymbol
+      TUnique _ _ -> TSymbol
       _ -> TNonPrimitive))
     "isPrototypeOf" -> Just (fn [TNonPrimitive] [] TBoolean)
     method | method == "hasOwnProperty" || method == "propertyIsEnumerable" ->
@@ -564,6 +569,7 @@ ownMember receiver name = case receiver of
   TTemplate _ _ -> stringMember name
   TNamed (-3) _ _ -> stringMember name
   TSymbol | name == "description" -> Just (maybeType TString)
+  TUnique _ _ | name == "description" -> Just (maybeType TString)
   TBigInt | name == "toString" -> Just (fn [] [TNumber] TString)
   TBigInt | name == "toLocaleString" -> Just (fn [] [TUnion [TString, TArray TString], reference "Intl.NumberFormatOptions"] TString)
   TNumber | name == "toLocaleString" -> Just (fn [] [TUnion [TString, TArray TString], reference "Intl.NumberFormatOptions"] TString)
@@ -699,7 +705,15 @@ arrayMember receiver t name =
     _ | name == "findIndex" || name == "findLastIndex" ->
       Just (TFunction [] [param "callbackfn" (callback TUnknown), thisArg] TNumber)
     "some" -> Just (TFunction [] [param "callbackfn" (callback TUnknown), thisArg] TBoolean)
-    "every" -> Just (predicate TBoolean)
+    "every" ->
+      let n = fresh t
+          s = TNamed (-1) n []
+          narrow = TFunction [ (typeParam (-1) n) { constraint = t } ]
+            [ param "predicateFn" (callback (TPredicate (-1) "value" 0 false s)), thisArg ]
+            (TPredicate (-1) "this" (-1) false (case receiver of
+              TReadonlyArray _ -> TReadonlyArray s
+              _ -> TArray s))
+      in Just (TIntersection [narrow, predicate TBoolean])
     "forEach" -> Just (TFunction [] [param "callbackfn" (callback TVoid), thisArg] TVoid)
     _ | name == "reduce" || name == "reduceRight" ->
       let n = fresh t
@@ -720,7 +734,7 @@ arrayMember receiver t name =
       , TFunction [] [param "start" TNumber, param "deleteCount" TNumber, restParam "items" t] array ])
     _ | name == "reverse" || name == "toReversed" -> Just (fn [] [] array)
     _ | name == "sort" || name == "toSorted" -> Just (fn [] [fn [t, t] [] TNumber] array)
-    "concat" -> Just (variadic (TUnion [t, array]) array)
+    "concat" -> Just (TIntersection [variadic (TReadonlyArray t) array, variadic (TUnion [t, TReadonlyArray t]) array])
     _ | A.elem name ["indexOf", "lastIndexOf"] -> Just (fn [t] [TNumber] TNumber)
     _ | A.elem name ["push", "unshift"] -> Just (variadic t TNumber)
     _ | A.elem name ["pop", "shift"] -> Just (fn [] [] (maybeType t))

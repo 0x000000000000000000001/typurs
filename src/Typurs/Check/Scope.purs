@@ -65,22 +65,15 @@ derive instance eqAccessPath :: Eq AccessPath
 
 type ReadGuard = { path :: AccessPath, ty :: Type }
 
-type Context =
-  { defs :: Definitions
-  , classBases :: Map.Map Int Int
-  , reads :: Array ReadGuard
-  , queries :: Set.Set String
+type ColdContext =
+  { queries :: Set.Set String
+  , implicit :: Map.Map String { at :: Int, initialized :: Boolean }
+  , classBases :: Map.Map Int (Array Int)
   , lastWrites :: Map.Map Int Int
   , correlations :: Correlations
   , globalCorrelations :: Correlations
-  , narrowed :: Set.Set String
   , neverAssigned :: Set.Set Int
-  , implicit :: Map.Map String { at :: Int, initialized :: Boolean }
-  , values :: Map.Map String Binding
-  , level :: Int
-  , fn :: Int
   , fnLevel :: Int
-  , initializing :: Int
   , loop :: Int
   , switchDepth :: Int
   , labels :: Map.Map String { fn :: Int, iteration :: Boolean }
@@ -88,11 +81,33 @@ type Context =
   , superCall :: Type
   , unreachableFn :: Int
   , propertyFn :: Int
-  , className :: String, enclosingClasses :: Array { name :: String, at :: Int }, protectedOwners :: Array String, constructorFn :: Int, privateNames :: Array Shape.PrivateName
+  , className :: String
+  , enclosingClasses :: Array { name :: String, at :: Int }
+  , forInVars :: Set.Set String
+  , expandoOwners :: Set.Set String
+  , evolvingOwners :: Set.Set String
+  , sameFlowFns :: Set.Set Int
+  , initializingSet :: Set.Set Int
+  , protectedOwners :: Array String
+  , constructorFn :: Int
+  , privateNames :: Array Shape.PrivateName
   , async :: Boolean
   , generator :: Maybe { explicit :: Boolean, types :: Iterators.Channels }
-  , cycle :: Maybe Cycle, returnHint :: Type
+  , cycle :: Maybe Cycle
+  , returnHint :: Type
   , result :: Type
+  }
+
+type Context =
+  { defs :: Definitions
+  , values :: Map.Map String Binding
+  , dirtyValues :: Maybe (Set.Set String)
+  , reads :: Array ReadGuard
+  , narrowed :: Set.Set String
+  , level :: Int
+  , fn :: Int
+  , initializing :: Int
+  , cold :: ColdContext
   }
 
 asserted :: Expr -> Boolean
@@ -115,10 +130,27 @@ literalOrigin env = go
     _ -> Nothing
 
 fixedArgument :: Context -> Expr -> Boolean
-fixedArgument env (Identifier _ name) = case Map.lookup name env.values of
-  Just { declared: TLiteral _ _, origin: FixedLiteral } -> true
-  _ -> false
-fixedArgument _ expr = asserted expr
+fixedArgument env = go
+  where
+  literalType (TLiteral _ _) = true
+  literalType (TUnion ts) = not (A.null ts) && A.all literalType ts
+  literalType _ = false
+  nonFalsyLit = case _ of
+    TLiteral raw TString -> unquote raw /= ""
+    TLiteral raw TNumber -> raw /= "0" && raw /= "NaN"
+    TLiteral raw TBoolean -> raw == "true"
+    _ -> false
+  alwaysTruthy (Identifier _ name) = case Map.lookup name env.values of
+    Just b -> nonFalsyLit b.ty
+    _ -> false
+  alwaysTruthy (Binary _ _ "||" a _) = alwaysTruthy a
+  alwaysTruthy _ = false
+  go (Identifier _ name) = case Map.lookup name env.values of
+    Just { declared, origin: FixedLiteral } | literalType declared -> true
+    Just { ty, origin: FixedLiteral } | literalType ty -> true
+    _ -> false
+  go (Binary _ _ "||" lhs rhs) = go lhs && (go rhs || alwaysTruthy lhs)
+  go expr = asserted expr
 
 type Typed = { ty :: Type, errors :: Array Diagnostic }
 
@@ -128,19 +160,70 @@ ok ty = { ty, errors: [] }
 invalid :: Diagnostic -> Typed
 invalid problem = { ty: TAny, errors: [problem] }
 
+emptyCold :: ColdContext
+emptyCold =
+  { queries: Set.empty
+  , implicit: Map.empty
+  , classBases: Map.empty
+  , lastWrites: Map.empty
+  , correlations: Map.empty
+  , globalCorrelations: Map.empty
+  , neverAssigned: Set.empty
+  , fnLevel: 0
+  , loop: -1
+  , switchDepth: -1
+  , labels: Map.empty
+  , noUncheckedIndexedAccess: false
+  , superCall: TInfer
+  , unreachableFn: -1
+  , propertyFn: -1
+  , className: ""
+  , enclosingClasses: []
+  , forInVars: Set.empty
+  , expandoOwners: Set.empty
+  , evolvingOwners: Set.empty
+  , sameFlowFns: Set.empty
+  , initializingSet: Set.empty
+  , protectedOwners: []
+  , constructorFn: -1
+  , privateNames: []
+  , async: false
+  , generator: Nothing
+  , cycle: Nothing
+  , returnHint: TInfer
+  , result: TInfer
+  }
+
 empty :: Context
-empty = { classBases: Map.empty, reads: [], superCall: TInfer, unreachableFn: -1, propertyFn: -1, className: "", enclosingClasses: [], protectedOwners: [], privateNames: [], constructorFn: -1, async: false, generator: Nothing, noUncheckedIndexedAccess: false, queries: Set.empty, lastWrites: Map.empty, correlations: Map.empty, globalCorrelations: Map.empty, narrowed: Set.empty, neverAssigned: Set.empty, implicit: Map.empty, defs: Map.empty, values: Map.empty, level: 0, fn: 0, fnLevel: 0, initializing: -1, loop: -1, switchDepth: -1, labels: Map.empty, result: TInfer, cycle: Nothing, returnHint: TInfer }
+empty =
+  { defs: Map.empty
+  , values: Map.empty
+  , dirtyValues: Nothing
+  , reads: []
+  , narrowed: Set.empty
+  , level: 0
+  , fn: 0
+  , initializing: -1
+  , cold: emptyCold
+  }
 
 put :: Context -> String -> Binding -> Context
 put env name binding =
   -- Anonymous declarations and expressions have a synthetic "default"
   -- binding for module consumers, never a local value for type queries.
-  let defs = if Set.member name env.queries && name /= "default" then
+  let defs = if Set.member name env.cold.queries && name /= "default" then
                let ty = AliasBody [] binding.ty binding.at binding.level false
                    scope = Map.insert (queryKey name) ty env.defs
                in if binding.storage == "umd" then Map.insert ("@umd#" <> name) ty scope else scope
              else env.defs
-  in env { values = Map.insert name binding env.values, defs = defs }
+      cold = case binding.arrayState of
+        Ordinary -> env.cold
+        _ -> if Set.member name env.cold.evolvingOwners then env.cold
+             else env.cold { evolvingOwners = Set.insert name env.cold.evolvingOwners }
+      dirtyValues = case env.dirtyValues of
+        Nothing -> Nothing
+        Just s -> Just (Set.insert name s)
+  in env { values = Map.insert name binding env.values, dirtyValues = dirtyValues, defs = defs, cold = cold }
 
 bind :: Context -> Int -> String -> String -> Type -> Boolean -> Context
 bind = declareBinding true FixedLiteral
@@ -156,9 +239,9 @@ declareBinding explicit origin env at storage name ty assigned =
       closeMember f = case f.ty of
         TFunction _ _ _ -> f { ty = captureQueries lookup f.ty }
         _ -> f
-      closed = case ty of
-        TFunction _ _ _ | not (Set.isEmpty env.queries) -> captureQueries lookup ty
-        TObject fs | local && not (Set.isEmpty env.queries) -> TObject (map closeMember fs)
+      closed = if Set.isEmpty env.cold.queries then ty else case ty of
+        TFunction _ _ _ -> captureQueries lookup ty
+        TObject fs | local -> TObject (map closeMember fs)
         _ -> ty
   in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, origin, arrayState: Ordinary, assigned, level: env.level, fn: env.fn }
 
@@ -226,7 +309,7 @@ queryCycle env at root ty = case walk false [] ty of
 
 annotationCycle :: Context -> Int -> String -> Type -> Array Diagnostic
 annotationCycle env at name ty
-  | not (Set.member name env.queries) = []
+  | not (Set.member name env.cold.queries) = []
   | Just bound <- Map.lookup name env.values, bound.at /= at = []
   | otherwise = queryCycle env at (Just name) ty
 
@@ -234,7 +317,7 @@ annotationCycle env at name ty
 -- captures its flow type and no longer names its source.
 queryIssues :: Context -> Array Stmt -> Array Diagnostic
 queryIssues env statements
-  | Set.isEmpty env.queries = []
+  | Set.isEmpty env.cold.queries = []
   | otherwise =
     let result at (TFunction [] _ ty) = queryCycle env at Nothing ty
         result at (TObject fields) | [signature] <- A.filter isCall fields = result at signature.ty
@@ -255,7 +338,7 @@ restoreDeclared :: Context -> String -> Context
 restoreDeclared env name = case Map.lookup name env.values of
   Just b | Set.member name env.narrowed ->
     put (env { narrowed = Set.delete name env.narrowed }) name
-      (b { ty = b.declared, assigned = b.assigned && not (Set.member b.at env.neverAssigned) })
+      (b { ty = b.declared, assigned = b.assigned && not (Set.member b.at env.cold.neverAssigned) })
   _ -> env
 
 -- An assignment can select union constituents. Keep the declared
@@ -335,7 +418,7 @@ initialize env at name annotation checked =
             _ -> source.ty
           snapshot = captureQueries (const (Just shape)) annotation
       in put env name (b { ty = snapshot, declared = snapshot })
-    TNamed _ key [] | Just (AliasBody [] (TUnion _) _ _ _) <- Map.lookup key env.defs -> apply unit
+    TNamed _ _ _ | TUnion _ <- resolve env.defs annotation -> apply unit
     _ -> env
 
 -- Function declarations are hoisted. A function expression instead
@@ -348,7 +431,7 @@ closureScope env at =
       -- other writes by declaration position, not just spelling.
       later name = case Map.lookup name env.values of
         Just b | b.storage == "var" -> true
-               | Just write <- Map.lookup b.at env.lastWrites -> write >= at
+               | Just write <- Map.lookup b.at env.cold.lastWrites -> write >= at
         _ -> false
       restored = if Set.isEmpty env.narrowed then env else foldl restore env env.narrowed
       -- A let without an initializer or any writes stays undefined.
@@ -356,13 +439,13 @@ closureScope env at =
       -- inferred type. Mark that binding only, including for typeof.
       capture name defs source = case Map.lookup name env.values of
         Just b | source.at == b.at
-          , b.storage == "var" || source.initialized || Map.member b.at env.lastWrites
+          , b.storage == "var" || source.initialized || Map.member b.at env.cold.lastWrites
           , at < 0 || later name || not b.assigned ->
             Map.insert ("@implicit#" <> name) (AliasBody [] (TNamed b.at "any" []) b.at b.level false) defs
         _ -> defs
       scope = if A.null restored.reads then restored else restored { reads = [] }
-  in if Map.isEmpty env.implicit then scope else
-       scope { defs = foldlWithIndex capture scope.defs env.implicit }
+  in if Map.isEmpty env.cold.implicit then scope else
+       scope { defs = foldlWithIndex capture scope.defs env.cold.implicit }
 
 -- The constructor originates at the class name, even when the class is
 -- reached through a namespace. A forwarded alias need not be local.
@@ -381,10 +464,24 @@ namespaceClass env at obj field =
     -- Instance fields run when constructed. Static fields and blocks
     -- evaluate immediately, while the class itself is being initialized.
     case Map.lookup "this" env.values of
-      Just { ty: TObject _ } | env.className /= "" ->
+      Just { ty: TObject _ } | env.cold.className /= "" ->
         [diagnostic at 2729 ("Property '" <> field.name <> "' is used before its initialization.")]
-      _ | env.className /= "" -> []
+      _ | env.cold.className /= "" -> []
       _ -> [diagnostic at 2449 ("Class '" <> field.name <> "' used before its declaration.")]
+  else if env.fn == 0 && env.cold.className /= "" then
+    case Map.lookup "this" env.values of
+      Just { ty: TObject _ } -> case obj, field.kind of
+        Identifier _ root, ClassProperty _ _ info
+          | info.isStatic && (not info.method || info.accessor)
+          , Just b <- Map.lookup root env.values, b.storage == "class" && b.at > at ->
+            [diagnostic at 2729 ("Property '" <> field.name <> "' is used before its initialization.")]
+        Identifier _ root, _
+          | Just b <- Map.lookup root env.values
+          , (b.at > at && (b.storage == "enum" || b.storage == "const" || b.storage == "let"))
+            || (b.storage == "namespace" && field.at > at) ->
+            [diagnostic at 2729 ("Property '" <> field.name <> "' is used before its initialization.")]
+        _, _ -> []
+      _ -> []
   else []
   where
   local = case _ of
@@ -419,7 +516,7 @@ lookupParent suggest env ambient at name = case A.uncons (split (Pattern ".") na
          , TObject fs <- resolve env.defs (read init).ty, Just field <- fieldNamed last fs ->
            checked { errors = namespaceClass env pos (Identifier at head) field <> checked.errors }
       _ -> checked)
-  _ | Map.member name env.values || Map.member (queryKey name) env.defs -> Just (parent name)
+  _ | Map.member name env.values || Map.member (queryKey name) env.defs || Map.member ("@namespace#" <> name) env.defs -> Just (parent name)
   _ -> Nothing
   where
   parent key
@@ -439,9 +536,19 @@ parentValue env cls = case cls.parent of
   _ -> TInfer
 
 defineClass :: Context -> ClassDecl -> Boolean -> Context
-defineClass env cls assigned =
+defineClass = defineClassWith false
+
+defineClassWith :: Boolean -> Context -> ClassDecl -> Boolean -> Context
+defineClassWith skipInstance env cls assigned =
   let base = parentValue env cls
-      ty = Shape.instanceType env.defs cls base
+      isMixin = case cls.parent of
+        TNamed _ parent [] | Just b <- Map.lookup parent env.values, TNamed _ _ _ <- b.ty
+          , TNamed _ parameter [] <- resolve env.defs b.ty, Just (Parameter _) <- Map.lookup parameter env.defs
+          , Just signature <- Shape.constructSignature base, Shape.mixinSignature env.defs signature -> true
+        _ -> false
+      ty = if skipInstance && cls.ambient && not isMixin && not (Map.member cls.name env.defs)
+           then TInfer
+           else Shape.instanceType env.defs cls base
       -- A mixin's local class symbol cannot escape its function.
       -- Keep the inferred instance shape together with the original
       -- constructor parameter, not only its constraint.
@@ -450,32 +557,34 @@ defineClass env cls assigned =
       -- signatures to one value. A later member inference pass rebuilds
       -- the class shape, so carry only the merged call signatures forward.
       value = case Map.lookup cls.name env.values of
-        Just prior | cls.ambient && prior.level == env.level -> case prior.storage, prior.ty of
-          "function", _ -> Values.merge prior.ty constructor
-          "ambient-fn", _ -> Values.merge prior.ty constructor
-          "ambient-class", TObject fields | A.any isCall fields -> Values.merge (TObject (A.filter isCall fields)) constructor
+        Just prior | prior.level == env.level -> case prior.storage, prior.ty of
+          "function", _ | cls.ambient -> Values.merge prior.ty constructor
+          "ambient-fn", _ | cls.ambient -> Values.merge prior.ty constructor
+          s, TObject fields | (s == "ambient-class" || s == "class") && A.any isCall fields ->
+            Values.merge (TObject (A.filter isCall fields)) constructor
           _, _ -> constructor
         _ -> constructor
       constructor = case cls.parent of
-        TNamed _ parent [] | Just b <- Map.lookup parent env.values, TNamed _ _ _ <- b.ty
-          , TNamed _ parameter [] <- resolve env.defs b.ty, Just (Parameter _) <- Map.lookup parameter env.defs
-          , Just signature <- Shape.constructSignature base, Shape.mixinSignature env.defs signature ->
+        TNamed _ parent [] | isMixin, Just b <- Map.lookup parent env.values ->
             TIntersection [substitute (Map.singleton cls.name ty) own, b.ty]
         _ -> own
       entry = case Map.lookup cls.name env.defs of
-        Just (AliasBody names old _ level true) | level == env.level ->
+        Just (AliasBody names old first level true) | level == env.level ->
           let merged = mergeParameters env.defs names cls.params
               members = if assigned && not cls.ambient then mergeClassMembers ty old else mergeClassMembers old ty
-          in AliasBody merged.params members cls.at env.level true
+          in AliasBody merged.params members first env.level true
         _ -> AliasBody cls.params ty cls.at env.level false
-      defs = Map.insert cls.name entry env.defs
+      defs0 = Map.insert cls.name entry env.defs
+      defs = if cls.name == "" then defs0 else Map.insert ("@class#" <> cls.name) StaticParameter defs0
       -- Structural shapes alone cannot tell an empty subclass apart
       -- from an unrelated class with the same fields. Record the direct
       -- link by declaration site so shadowing cannot rewrite ancestry.
-      classBases = case classReference env (Shape.baseType cls base) of
-        Just parent -> Map.insert cls.at parent env.classBases
-        Nothing -> env.classBases
-  in bind (env { defs = defs, classBases = classBases }) cls.at (if cls.ambient then "ambient-class" else "class") cls.name value assigned
+      parentSites = case Shape.baseType cls base of
+        TIntersection parts -> A.mapMaybe (classReference env) parts
+        other -> A.fromFoldable (classReference env other)
+      nextEnv = if A.null parentSites then env { defs = defs }
+                else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at parentSites env.cold.classBases } }
+  in bind nextEnv cls.at (if cls.ambient then "ambient-class" else "class") cls.name value assigned
 
 -- Preserve declaration syntax for emit. Call and construct overloads
 -- on the instance precede all inherited signatures, in base list order.
@@ -554,7 +663,7 @@ type Scope = { env :: Context, errors :: Array Diagnostic }
 -- and must track initialization independently on each path.
 fixedBinding :: Context -> String -> Type -> Expr -> Boolean
 fixedBinding env storage ty value =
-  env.fn /= env.switchDepth && (storage == "const" || storage == "let")
+  env.fn /= env.cold.switchDepth && (storage == "const" || storage == "let")
     && not (inferred ty) && case value of
       Missing _ -> false
       _ -> true
@@ -571,8 +680,8 @@ provisional spec names ps result =
 -- Local import assignments are resolved after hoisting. Their targets can
 -- appear later, and a chain of aliases must preserve both meanings of a
 -- symbol, including any public types qualified through that symbol.
-bindAliases :: Array Stmt -> Scope -> { env :: Context, errors :: Array Diagnostic, aliases :: Array NamespaceAlias }
-bindAliases statements scope =
+bindAliases :: Boolean -> Array Stmt -> Scope -> { env :: Context, errors :: Array Diagnostic, aliases :: Array NamespaceAlias }
+bindAliases checkErrors statements scope =
   let collect = case _ of
         ImportAlias item -> Just item
         _ -> Nothing
@@ -581,7 +690,13 @@ bindAliases statements scope =
       visit current rest =
         let keys = Set.fromFoldable (map _.name rest)
             groups = A.partition (\item -> Set.member item.root keys) rest
-            cyclic state item = recover state item (diagnostic item.first 2303 ("Circular definition of import alias '" <> item.name <> "'."))
+            cyclic state item =
+              if not checkErrors then
+                let env = state.env
+                    unresolved = TNamed (-1) "@unresolved" []
+                    nextDefs = Map.insert item.name (AliasBody [] unresolved item.at env.level false) env.defs
+                in state { env = bind (env { defs = nextDefs }) item.at "import" item.name unresolved true }
+              else recover state item (diagnostic item.first 2303 ("Circular definition of import alias '" <> item.name <> "'."))
         in if A.null groups.no then foldl cyclic current rest
            else visit (foldl declare current groups.no) groups.yes
       recover state item issue =
@@ -679,13 +794,18 @@ bindAliases statements scope =
             -- Reading an unresolved alias at runtime also requires its
             -- root to exist in value space. An erased alias never reads it.
             failed _ =
-              let issue = Qualified.missing env.defs (item.at + 2) target
-                  recovered = recover state item issue
-                  used _ = Set.member name (referencedNames (Set.singleton name) Nil statements Nil)
-              in case base of
-                Nothing | issue.code == 2503 && (item.exported || used unit) ->
-                  recovered { errors = A.snoc recovered.errors (unknownName (item.at + 2) item.root) }
-                _ -> recovered
+              if not checkErrors then
+                let unresolved = TNamed (-1) "@unresolved" []
+                    nextDefs = Map.insert item.name (AliasBody [] unresolved item.at env.level false) env.defs
+                in state { env = bind (env { defs = nextDefs }) item.at "import" item.name unresolved true }
+              else
+                let issue = Qualified.missing env.defs (item.at + 2) target
+                    recovered = recover state item issue
+                    used _ = Set.member name (referencedNames (Set.singleton name) Nil statements Nil)
+                in case base of
+                  Nothing | issue.code == 2503 && (item.exported || used unit) ->
+                    recovered { errors = A.snoc recovered.errors (unknownName (item.at + 2) item.root) }
+                  _ -> recovered
             -- Alias resolution checks the first restricted segment.
             -- It can occur past a namespace that is itself a value.
             restriction owner keys = case A.uncons keys of
@@ -784,7 +904,7 @@ captureParameters env params =
           in if pending || mayReferTo captured signature
                then TFunction (map rename ns) (map (\p -> p { ty = exit p.ty }) ps) (exit ret)
                else signature
-    in { env: env { defs = defs, values = map value env.values }, enter, leave }
+    in { env: env { defs = defs, values = map value env.values, dirtyValues = Nothing }, enter, leave }
   where
   privateName key = "#captured#" <> key
   reserved key = Map.member key env.defs || Map.member (privateName key) env.defs
@@ -825,14 +945,29 @@ captureEnum env name at =
             Map.insert saved (AliasBody [] body (if info.exported then pos else hiddenDeclaration) (-1) false) outer
         _ -> outer
       defs = retain (queryKey name) (queryKey saved) aliases
-  in env { defs = defs, values = map binding env.values }
+  in env { defs = defs, values = map binding env.values, dirtyValues = Nothing }
 
 -- Prebind both namespaces. An unevaluated lexical binding shadows outer
 -- declarations even before execution reaches the declaration.
 hoist :: Context -> Array Stmt -> Scope
-hoist env statements =
+hoist = hoistWith false
+
+hoistWith :: Boolean -> Context -> Array Stmt -> Scope
+hoistWith skipInstance env statements =
   let scope = foldl declare { env, errors: overloads.errors } statements
-  in scope { errors = scope.errors <> queryIssues scope.env statements }
+      -- Duplicate function implementations still trigger TS2393 even when an
+      -- earlier non-function binding (e.g. var) already triggered TS2300.
+      fnGroups = foldl (\acc s -> case s of
+        Function at name _ _ _ spec _ | not spec.overload && not (Map.member name overloads.groups) ->
+          Map.insertWith (flip (<>)) name [at] acc
+        _ -> acc) Map.empty statements
+      extraImpls = foldlWithIndex (\name errs sites ->
+        if A.length sites > 1 then case Map.lookup name scope.env.values of
+          Just b | b.level == scope.env.level && b.storage /= "function" ->
+            errs <> map (\pos -> diagnostic pos 2393 "Duplicate function implementation.") sites
+          _ -> errs
+        else errs) [] fnGroups
+  in scope { errors = scope.errors <> extraImpls <> queryIssues scope.env statements }
   where
   overloads = Overloads.collect statements
   publish scope name at signatures
@@ -910,12 +1045,23 @@ hoist env statements =
                     Alias at key _ _ true | key == cls.name && at < cls.at -> Just (duplicate at key)
                     _ -> Nothing
               in if A.any (\d -> d.code == 2300) issues then issues <> A.mapMaybe merged statements else issues
-      in { errors: scope.errors <> clash, env: if A.null clash then defineClass scope.env cls cls.ambient else scope.env }
+      in { errors: scope.errors <> clash
+         , env: if A.null clash then defineClassWith skipInstance scope.env cls cls.ambient
+                else if A.all (\d -> d.code == 2813 || d.code == 2814) clash then
+                  let defined = defineClassWith skipInstance scope.env cls cls.ambient
+                  in case Map.lookup cls.name scope.env.values, Map.lookup cls.name defined.values of
+                    Just old, Just cur ->
+                      let mergedTy = case cur.ty, Values.merge (TObject []) old.ty of
+                            TObject earlier, TObject calls -> TObject (earlier <> calls)
+                            _, _ -> Values.merge cur.ty old.ty
+                      in put defined cls.name (cur { ty = mergedTy, declared = mergedTy })
+                    _, _ -> defined
+                else scope.env }
     Function at name names ps result spec _ -> case Map.lookup name overloads.groups of
       Just signatures -> publish scope name at signatures
       _ -> symbol scope at "function" name (provisional spec.signature names ps result) true
     Destructure storage pattern _ _
-      | storage == "var" && scope.env.level /= scope.env.fnLevel -> scope
+      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> scope
       | otherwise -> foldl (\s b -> symbol s b.at storage b.name TInfer false) scope (bindings pattern)
     Var at storage name ty value
       -- Handle both ambient cases here. A fall-through pattern guard
@@ -930,17 +1076,17 @@ hoist env statements =
       | storage == "ambient-fn" -> case Map.lookup name overloads.groups of
           Just signatures -> publish scope name at signatures
           Nothing -> symbol scope at storage name ty true
-      | storage == "var" && scope.env.level /= scope.env.fnLevel -> scope
+      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> scope
       | TInfer <- ty, Just Implicit.Scalar <- Implicit.evolving storage value ->
           let ctx = scope.env
               initialized = case value of
                 Missing _ -> false
                 _ -> true
-              implicit = Map.insert name { at, initialized } ctx.implicit
-          in symbol (scope { env = ctx { implicit = implicit } }) at storage name ty false
+              implicit = Map.insert name { at, initialized } ctx.cold.implicit
+          in symbol (scope { env = ctx { cold = ctx.cold { implicit = implicit } } }) at storage name ty false
       | fixedBinding scope.env storage ty value -> symbol scope at storage name ty true
       | otherwise -> symbol scope at storage name ty (A.elem storage ["ambient", "ambient-let", "ambient-var"])
-    _ | scope.env.level == scope.env.fnLevel -> foldVars (\s at name ty -> symbol s at "var" name ty false) scope stmt
+    _ | scope.env.level == scope.env.cold.fnLevel -> foldVars (\s at name ty -> symbol s at "var" name ty false) scope stmt
     _ -> scope
 
   classAt ctx pos name = case Map.lookup name ctx.values of
@@ -954,9 +1100,11 @@ hoist env statements =
     Just old | old.level == ctx.level ->
       let issues = if isEnum old.storage || isEnum storage then enumConflict old.at at
                    else valueConflict old.at old.storage at storage name
-      in case A.head issues of
+      in case A.find (\d -> d.at == old.at) issues of
         Just problem | not (A.null old.repeated) -> issues <> map (\pos -> problem { at = pos }) old.repeated
-        _ -> issues
+        _ -> case A.head issues of
+          Just problem | not (A.null old.repeated) -> issues <> map (\pos -> problem { at = pos }) old.repeated
+          _ -> issues
     _ -> []
 
   symbol scope at storage name ty assigned =
@@ -984,12 +1132,18 @@ hoist env statements =
   register scope prior at storage name ty assigned =
     let reserved
           | name /= "await" = []
-          | scope.env.async = [diagnostic at 1359 "Identifier expected. 'await' is a reserved word that cannot be used here."]
+          | scope.env.cold.async = [diagnostic at 1359 "Identifier expected. 'await' is a reserved word that cannot be used here."]
           | scope.env.fn == 0 = [diagnostic at 1262 "Identifier expected. 'await' is a reserved word at the top-level of a module."]
           | otherwise = []
         issues = reserved <> conflictWith prior scope.env at storage name
+        nextEnv
+          | A.null issues = bind scope.env at storage name ty assigned
+          | Just old <- prior, old.level == scope.env.level
+          , A.any (\d -> d.code == 2813 || d.code == 2814) issues =
+              put scope.env name (old { repeated = A.snoc old.repeated at })
+          | otherwise = scope.env
     in { errors: scope.errors <> issues
-       , env: if A.null issues then bind scope.env at storage name ty assigned else scope.env
+       , env: nextEnv
        }
 
 -- Walk only statements sharing a function scope. A nested function or
@@ -1041,7 +1195,7 @@ declareVariable explicit origin env at storage name ty assigned
             -- runtime initialization for a preceding local declaration.
             value = current { assigned = b.assigned || assigned && (first || storage /= "ambient-var") }
         in { errors, env: put env name value }
-      Just b | b.fn == env.fn && b.level > env.fnLevel && (b.storage == "let" || b.storage == "const") ->
+      Just b | b.fn == env.fn && b.level > env.cold.fnLevel && (b.storage == "let" || b.storage == "const") ->
         { env, errors: [diagnostic at 2481 ("Cannot initialize outer scoped variable '" <> name <> "' in the same scope as block scoped declaration '" <> name <> "'.")] }
       _ -> { env, errors: [] }
   | otherwise = { env: declareBinding explicit origin env at storage name ty assigned, errors: [] }
@@ -1062,7 +1216,7 @@ classArguments :: Context -> Int -> Boolean -> Context
 classArguments outer at method =
   -- Methods, class fields and static blocks hide an enclosing
   -- function's new.target. Constructors install their own binding.
-  let env = if outer.fn > 0 && Map.member "new.target" outer.values then outer { values = Map.delete "new.target" outer.values } else outer
+  let env = if outer.fn > 0 && Map.member "new.target" outer.values then outer { values = Map.delete "new.target" outer.values, dirtyValues = map (Set.insert "new.target") outer.dirtyValues } else outer
   in if method then bind env at "arguments" "arguments" (Library.reference "IArguments") true
      else if Map.member "arguments" env.values then bind env at "class-arguments" "arguments" TAny true
      else env
@@ -1074,13 +1228,13 @@ missingValue env at name
       diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.")
   -- Instance members are visible through lexical arrows, but a
   -- nested ordinary function no longer has the class receiver.
-  | env.className /= "", Just self <- Map.lookup "this" env.values
+  | env.cold.className /= "", Just self <- Map.lookup "this" env.values
   , Just fields <- fieldsOf env.defs self.ty
   , not (A.any isClassKey fields), Just _ <- fieldNamed name fields =
       diagnostic at 2663 ("Cannot find name '" <> name <> "'. Did you mean the instance member 'this." <> name <> "'?")
-  | env.className /= "", Just cls <- Map.lookup env.className env.values
+  | env.cold.className /= "", Just cls <- Map.lookup env.cold.className env.values
   , Just fields <- fieldsOf env.defs cls.ty, Just _ <- fieldNamed name fields =
-      diagnostic at 2662 ("Cannot find name '" <> name <> "'. Did you mean the static member '" <> env.className <> "." <> name <> "'?")
+      diagnostic at 2662 ("Cannot find name '" <> name <> "'. Did you mean the static member '" <> env.cold.className <> "." <> name <> "'?")
   | otherwise =
       let locals = Map.keys env.values
           nearby = Suggestion.local name (A.fromFoldable locals)
@@ -1115,8 +1269,8 @@ lookupValue suggest env at name = case Map.lookup name env.values of
     invalid (diagnostic at 2815 "'arguments' cannot be referenced in property initializers or class static initialization blocks.")
   Nothing -> case name of
     "new.target" -> invalid (diagnostic at 17013 "Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.")
-    "arguments" | env.className /= "" ->
-      let owner = if A.head (split (Pattern "#") env.className) == Just "" then "this.constructor" else env.className
+    "arguments" | env.cold.className /= "" ->
+      let owner = if A.head (split (Pattern "#") env.cold.className) == Just "" then "this.constructor" else env.cold.className
       in invalid (diagnostic at 2662 ("Cannot find name 'arguments'. Did you mean the static member '" <> owner <> ".arguments'?"))
     "this" | env.fn > 0 -> invalid (diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation.")
     "super" -> invalid (diagnostic at 2660 "'super' can only be referenced in members of derived classes or object literal expressions.")
@@ -1141,7 +1295,7 @@ lookupValue suggest env at name = case Map.lookup name env.values of
   Just binding ->
     let implicit
           | binding.storage == "import" && possible binding.declared = Implicit.read env.defs binding.at at name
-          | env.fn /= binding.fn && Map.member name env.implicit
+          | env.fn /= binding.fn && Map.member name env.cold.implicit
           , not (binding.assigned && Set.member name env.narrowed) = Implicit.read env.defs binding.at at name
           | otherwise = []
         errors = accessErrors env at name binding true <> arrayDepthErrors binding <> implicit
@@ -1151,7 +1305,11 @@ lookupValue suggest env at name = case Map.lookup name env.values of
           | env.fn /= binding.fn && binding.storage == "const" && inferred binding.ty = binding.declared
           | A.any (\d -> d.code == 2454) errors = binding.declared
           | otherwise = binding.ty
-    in { ty: if inferred value then TAny else value, errors }
+        unassignedEvolving = (inferred value || isAny value) && not binding.assigned && env.fn == binding.fn
+          && not (isInitializing env binding.at) && case Map.lookup name env.cold.implicit of
+            Just source -> source.at == binding.at && not source.initialized
+            Nothing -> false
+    in { ty: if unassignedEvolving then TUndefined else if inferred value then TAny else value, errors }
   where
   possible TAny = true
   possible (TArray TAny) = true
@@ -1163,11 +1321,14 @@ lookupValue suggest env at name = case Map.lookup name env.values of
     Incomplete, _ -> true
     _, _ -> env.fn /= binding.fn
 
+isInitializing :: Context -> Int -> Boolean
+isInitializing env target = env.initializing == target || Set.member target env.cold.initializingSet
+
 -- Reads, writes and refinements all use the identifier's source position.
 -- A nested function can capture the binding before its initializer runs.
 beforeDeclaration :: Context -> Int -> Binding -> Boolean
 beforeDeclaration env at binding =
-  env.fn == binding.fn && (at < binding.at || env.initializing == binding.at)
+  env.fn == binding.fn && (at < binding.at || isInitializing env binding.at)
     && (binding.storage == "let" || binding.storage == "const" || binding.storage == "class")
 
 -- A plain assignment does not need a previous value. Compound assignments
@@ -1177,19 +1338,19 @@ accessErrors env at name binding reads =
   let before = beforeDeclaration env at binding
       -- A field initializer starts a new flow container, but it does
       -- not defer static lexical reads past subsequent declarations.
-      sameFlow = env.fn == binding.fn && env.propertyFn /= env.fn
-      pending = before || not binding.assigned && (sameFlow || Set.member binding.at env.neverAssigned)
-      self = pending && env.initializing == binding.at
+      sameFlow = (env.fn == binding.fn || Set.member binding.fn env.cold.sameFlowFns) && env.cold.propertyFn /= env.fn
+      pending = (before && env.cold.propertyFn /= env.fn) || not binding.assigned && (sameFlow || Set.member binding.at env.cold.neverAssigned)
+      self = (before || pending) && isInitializing env binding.at
       cycle = if self && inferred binding.ty then
           [diagnostic binding.at 7022 ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")]
         else []
       early = if before then [ diagnostic at 2448 ("Block-scoped variable '" <> name <> "' used before its declaration.") ] else []
       -- The evolving type of an uninitialized let includes undefined.
       -- A read in its temporal dead zone still gets the lexical error.
-      evolving = case Map.lookup name env.implicit of
+      evolving = case Map.lookup name env.cold.implicit of
         Just source -> source.at == binding.at
         Nothing -> false
-      uninitialized = if reads && pending && env.unreachableFn < binding.fn && ((before && not self && inferred binding.ty && not evolving) || not (assignable env.defs TUndefined binding.ty))
+      uninitialized = if reads && pending && env.cold.unreachableFn < binding.fn && ((before && not self && inferred binding.ty && not evolving) || not (assignable env.defs TUndefined binding.ty))
         then [ diagnostic at 2454 ("Variable '" <> name <> "' is used before being assigned.") ] else []
   in if isEnum binding.storage then
        if binding.storage == "enum" && env.fn == binding.fn && at < binding.at then
@@ -1225,7 +1386,7 @@ correlate env name key transform
       _ -> env
   where
   global = key.level < 0
-  table = if global then env.globalCorrelations else env.correlations
+  table = if global then env.cold.globalCorrelations else env.cold.correlations
 
 accessPath :: Context -> Expr -> Maybe AccessPath
 accessPath env = go
@@ -1244,7 +1405,7 @@ accessPath env = go
         TLiteral raw _ | b.storage == "const" || b.storage == "ambient" -> Just (Fixed path (unquote raw))
         TEnumMember _ _ { literal: Just raw } _ | b.storage == "const" || b.storage == "ambient" -> Just (Fixed path (unquote raw))
         _ | b.storage == "const" || b.storage == "ambient" ||
-            ((b.storage == "let" || b.storage == "parameter") && not (Map.member b.at env.lastWrites)) ->
+            ((b.storage == "let" || b.storage == "parameter") && not (Map.member b.at env.cold.lastWrites)) ->
               Just (Dynamic path name b.at)
         _ -> Nothing
     Member _ (Identifier _ name) prop | Just b <- Map.lookup name env.values
@@ -1309,11 +1470,11 @@ remember env path ty =
           in TObject (map update fields)
         _ -> t
       refresh (Fixed parent key) keys = refresh parent (A.cons key keys)
-      refresh (Root name site) keys | Set.member name env.queries
+      refresh (Root name site) keys | Set.member name env.cold.queries
         , Just (AliasBody ps t at level own) <- Map.lookup (queryKey name) env.defs
         , site == at = Map.insert (queryKey name) (AliasBody ps (replace t keys) at level own) env.defs
       refresh _ _ = env.defs
-  in if Set.isEmpty env.queries then env { reads = reads }
+  in if Set.isEmpty env.cold.queries then env { reads = reads }
      else env { reads = reads, defs = refresh path [] }
 
 -- Removing a read also removes it from the view used by qualified
@@ -1321,10 +1482,11 @@ remember env path ty =
 -- surviving sibling paths from oldest to newest.
 retainReads :: Context -> Array ReadGuard -> Context
 retainReads env kept
-  | Set.isEmpty env.queries || A.length kept == A.length env.reads = env { reads = kept }
+  | Set.isEmpty env.cold.queries || A.length kept == A.length env.reads =
+      if A.null env.reads && A.null kept then env else env { reads = kept }
   | otherwise =
     let reset defs (Fixed parent _) = reset defs parent
-        reset defs (Root name site) | Set.member name env.queries
+        reset defs (Root name site) | Set.member name env.cold.queries
           , Just b <- Map.lookup name env.values, b.at == site =
             Map.insert (queryKey name) (AliasBody [] b.ty site b.level false) defs
         reset defs _ = defs
@@ -1361,7 +1523,7 @@ aliasTag env at expr = case accessPath env expr of
   _ -> env
   where
   stable (Root name site) | Just b <- Map.lookup name env.values, b.at == site =
-    b.storage == "const" || name == "this" || not (Map.member site env.lastWrites)
+    b.storage == "const" || name == "this" || not (Map.member site env.cold.lastWrites)
   stable (Fixed parent _) = stable parent
   stable _ = false
   unitType t = case resolve env.defs t of
@@ -1390,21 +1552,23 @@ namedInstance interfaces env = go []
     case Map.lookup name env.values, Map.lookup name env.defs of
       _, Just (Parameter bound) -> go (A.cons name path) bound
       _, Just (AliasBody _ _ at _ true) | interfaces -> Just { at, name, ty }
-      Just b, Just (AliasBody _ _ at _ _) | b.at == at && (b.storage == "class" || b.storage == "ambient-class") -> Just { at, name, ty }
+      Just b, Just (AliasBody _ _ at level merged) | (b.at == at || (merged && b.level == level)) && (b.storage == "class" || b.storage == "ambient-class") -> Just { at: b.at, name, ty }
       _, Just (AliasBody params ref@(TNamed _ _ _) _ _ _) ->
         go (A.cons name path) (if A.null params then ref else substitute (instantiate params (map _.ty args)) ref)
       _, _ -> Nothing
   go _ _ = Nothing
 
 derivedClass :: Context -> Int -> Int -> Boolean
-derivedClass env child parent = go child []
+derivedClass env child parent = go [child] Set.empty
   where
-  go at seen
-    | at == parent = true
-    | A.elem at seen = false
-    | otherwise = case Map.lookup at env.classBases of
-        Just base -> go base (A.cons at seen)
-        Nothing -> false
+  go queue visited = case A.uncons queue of
+    Nothing -> false
+    Just { head: at, tail }
+      | at == parent -> true
+      | Set.member at visited -> go tail visited
+      | otherwise -> case Map.lookup at env.cold.classBases of
+          Just bases -> go (bases <> tail) (Set.insert at visited)
+          Nothing -> go tail (Set.insert at visited)
 
 -- Keep an instantiated subclass's type arguments on a successful test.
 -- For an unrelated source, a positive guard may still describe a value
@@ -1591,7 +1755,9 @@ narrowBy env expr positive predicate = case expr of
                 "undefined" -> refine subject equal TUndefined
                 "function" -> refine subject equal (Library.reference "Function")
                 "bigint" -> refine subject equal TBigInt
-                _ -> if equal then refine subject true TNever else env
+                _ -> case subject of
+                  Identifier at name -> update at name (distribute (otherTypeofGuard equal))
+                  _ -> env
             _, Literal _ _ TNull -> refine x equal (nullable loose TNull)
             _, Literal _ _ TUndefined -> refine x equal (nullable loose TUndefined)
             _, Literal _ text ty -> refine x equal (TLiteral text ty)
@@ -1601,6 +1767,32 @@ narrowBy env expr positive predicate = case expr of
               , TObject fields <- resolve env.defs binding.ty
               , Just _ <- enumName fields
               , Just member <- fieldNamed key fields -> refine x equal member.ty
+            _, Identifier at name
+              | Just b <- Map.lookup name env.values
+              , not (beforeDeclaration env at b) ->
+                let rhs = resolve env.defs b.ty
+                    isUnit = case _ of
+                      TNull -> true
+                      TUndefined -> true
+                      TLiteral _ _ -> true
+                      TEnumMember _ _ _ _ -> true
+                      _ -> false
+                    isParam t = case resolve env.defs t of
+                      TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs -> true
+                      _ -> false
+                in if isUnit rhs then refine x equal (nullable loose rhs)
+                   else if equal && not (isAny rhs) && not (isParam rhs) then
+                     let lhsTy = case x of
+                           Identifier xat xname | Just xb <- Map.lookup xname env.values, not (beforeDeclaration env xat xb) -> Just xb.ty
+                           _ -> Nothing
+                         narrowedX = case lhsTy of
+                           Just lt | isParam lt -> env
+                           _ -> refine x true (nullable loose rhs)
+                     in case x, lhsTy of
+                       Identifier _ xname, Just lt | xname /= name && not (isAny (resolve env.defs lt)) && not (isParam lt) ->
+                         refineIn narrowedX (Identifier at name) true (nullable loose (resolve env.defs lt))
+                       _, _ -> narrowedX
+                   else env
             _, _ -> env
       in case a, b of
         Literal _ _ _, _ -> test b a
@@ -1633,7 +1825,19 @@ narrowBy env expr positive predicate = case expr of
     TArray _ -> if keep then ty else TNever
     TNull -> if keep then ty else TNever
     TUnknown -> if keep then union [TNonPrimitive, TNull] else ty
-    TNonPrimitive -> ty
+    TNonPrimitive -> if keep then ty else TNever
+    TAny -> ty
+    TInfer -> ty
+    _ -> if keep then TNever else ty
+  otherTypeofGuard keep ty = case apparent env.defs ty of
+    TUnion ts -> union (map (otherTypeofGuard keep) ts)
+    TObject _ -> if keep then ty else TNever
+    TFunction _ _ _ -> if keep then ty else TNever
+    TTuple _ _ -> if keep then ty else TNever
+    TReadonlyArray _ -> if keep then ty else TNever
+    TArray _ -> if keep then ty else TNever
+    TNonPrimitive -> if keep then ty else TNever
+    TUnknown -> if keep then TNonPrimitive else ty
     TAny -> ty
     TInfer -> ty
     _ -> if keep then TNever else ty
@@ -1643,9 +1847,12 @@ narrowBy env expr positive predicate = case expr of
       -- An unassigned variable has an implicit undefined alternative.
       -- Keep the error on its first read, but let a guard exclude that
       -- alternative on the branch that proves the value is present.
-      let assigned = b.assigned || case transform TUndefined of
+      let emptyType t = case resolve ctx.defs t of
             TNever -> true
+            TUnion [] -> true
+            TIntersection parts -> A.any emptyType parts
             _ -> false
+          assigned = b.assigned || emptyType (transform TUndefined)
           current = correlate ctx name b transform
       in refined current name (b { ty = transform b.ty, assigned = assigned })
     _ -> ctx
@@ -1664,6 +1871,9 @@ narrowBy env expr positive predicate = case expr of
       TEnumMember _ _ { literal: Just value } TString -> retain (unquote value /= "")
       TEnumMember _ _ { literal: Just value } TNumber | Just n <- parseNumber value -> retain (n /= 0.0)
       TUnknown | positive -> TNonNullUnknown
+      TConditional binder probe test yes TNever
+        | positive && binder /= "" && sameArgument (substitute (Map.singleton binder probe) yes) probe ->
+          TConditional binder probe (distribute truthy test) yes TNever
       TNonPrimitive -> retain true
       -- Only an anonymous empty object admits falsy primitive values.
       TObject [] | Just _ <- namedInstance true env ty -> retain true
@@ -1697,16 +1907,17 @@ narrowBy env expr positive predicate = case expr of
     in case resolve env.defs t of
       TUnion types -> union (map filterArm types)
       _ -> filterArm t
-  updateAlias at name narrowOne =
+  updateAliasWith ctx at name narrowOne =
     let linked b fact = case fact.path of
           Discriminant path site | b.at == site -> Just path
           _ -> Nothing
-        current = case A.null env.reads of
-          false | Just b <- Map.lookup name env.values, b.storage == "const"
-            , Just path <- A.findMap (linked b) env.reads ->
+        current = case A.null ctx.reads of
+          false | Just b <- Map.lookup name ctx.values, b.storage == "const"
+            , Just path <- A.findMap (linked b) ctx.reads ->
             guardPath at false path narrowOne
-          _ -> env
+          _ -> ctx
     in updateWith current at name (distribute narrowOne)
+  updateAlias = updateAliasWith env
   guardPath at throughOptional path narrowOne =
     let scope = case path of
           Fixed (Root name site) key | Just binding <- Map.lookup name env.values
@@ -1779,7 +1990,7 @@ narrowBy env expr positive predicate = case expr of
               nullableArms = case narrowOne TUndefined of
                 TNever | throughOptional -> []
                 _ -> parts.yes
-              present = if discriminant key parts.no || (A.length parts.no == 1 && prior unit)
+              present = if discriminant key parts.no || (not (A.null parts.no) && prior unit)
                         then A.filter viable parts.no else parts.no
               kept = present <> nullableArms
           in if A.length kept == A.length arms then t else union (map wrap kept)
@@ -1802,7 +2013,8 @@ narrowBy env expr positive predicate = case expr of
           _ -> TObject (map (\f -> if sameField f field then f { ty = constrained, optional = false } else f) fs)
       _ -> t
     _ -> t
-  refine subject keep target =
+  refine subject keep target = refineIn env subject keep target
+  refineIn ctx subject keep target =
     let -- A primitive typeof test or a specific class narrows any.
         -- Object and Function only test broad runtime categories.
         narrowsAny = case predicate, expr, target of
@@ -1823,17 +2035,17 @@ narrowBy env expr positive predicate = case expr of
         -- and the broader alternative remains possible on its negative edge.
         addsMembers t = case predicate of
           Just _
-            | Just before <- fieldsOf env.defs t
-            , Just after <- fieldsOf env.defs target
+            | Just before <- fieldsOf ctx.defs t
+            , Just after <- fieldsOf ctx.defs target
             , A.length after > A.length before
             , A.all (\f -> isNamed f && A.any (sameField f) after) before
             , A.null before || A.any (\f -> isNamed f && not (A.any (sameField f) before)) after ->
-                assignable env.defs target t
+                assignable ctx.defs target t
           _ -> false
         refineOne t
           | isAny t, keep && narrowsAny = target
           | isAny t = t
-          | not keep, TUnknown <- resolve env.defs t = case target of
+          | not keep, TUnknown <- resolve ctx.defs t = case target of
               TUnion [TNull, TUndefined] -> TNonNullUnknown
               TUnion [TUndefined, TNull] -> TNonNullUnknown
               TNull -> TUnion [TNonNullUnknown, TUndefined]
@@ -1842,52 +2054,52 @@ narrowBy env expr positive predicate = case expr of
           -- The Object interface also accepts primitives structurally.
           -- instanceof tests their runtime representation instead.
           | TNamed (-2) "Object" [] <- target, Binary _ _ "instanceof" _ _ <- expr
-          , assignable env.defs t (TUnion [TString, TBoolean, TNumber, TBigInt, TSymbol]) =
+          , assignable ctx.defs t (TUnion [TString, TBoolean, TNumber, TBigInt, TSymbol]) =
               if keep then TNever else t
           | TNamed (-2) "Object" [] <- target, Binary _ _ "instanceof" _ _ <- expr
-          , TObject [] <- resolve env.defs t =
+          , TObject [] <- resolve ctx.defs t =
               if keep then target else t
           -- An enum member equals its runtime literal in comparisons,
           -- even when the reverse assignment to the enum is forbidden.
           | TEnumMember _ _ { literal: Just raw } base <- target, Nothing <- predicate
-          , actual@(TLiteral _ _) <- resolve env.defs t, sameType actual (TLiteral raw base) =
+          , actual@(TLiteral _ _) <- resolve ctx.defs t, sameType actual (TLiteral raw base) =
               if keep then t else TNever
           | TBoolean <- t, TLiteral value TBoolean <- target, not keep =
               TLiteral (if value == "true" then "false" else "true") TBoolean
-          | assignable env.defs t target =
+          | assignable ctx.defs t target =
               if addsMembers t then (if keep then target else t)
               else if keep then t else TNever
-          | keep && assignable env.defs target t = target
-          | keep, TNamed (-2) "Function" [] <- target = case resolve env.defs t of
+          | keep && assignable ctx.defs target t = target
+          | keep, TNamed (-2) "Function" [] <- target = case resolve ctx.defs t of
               TNonPrimitive -> target
               TObject [] -> target
               -- Retain the original generic type alongside the guard.
-              TNamed _ name [] | Just (Parameter bound) <- Map.lookup name env.defs ->
-                case resolve env.defs bound of
+              TNamed _ name [] | Just (Parameter bound) <- Map.lookup name ctx.defs ->
+                case resolve ctx.defs bound of
                   TInfer -> TIntersection [t, target]
                   TUnknown -> TIntersection [t, target]
                   TObject [] -> TIntersection [t, target]
                   _ -> TNever
               TIndexed _ _ _ -> TIntersection [t, target]
               _ -> TNever
-          | keep, Just _ <- predicate, TObject _ <- resolve env.defs t, TObject _ <- resolve env.defs target =
+          | keep, Just _ <- predicate, TObject _ <- resolve ctx.defs t, TObject _ <- resolve ctx.defs target =
               TIntersection [t, target]
           | keep = TNever
           | otherwise = t
     in case subject of
       Chain _ _ (Member _ (Optional (Identifier at name)) key)
-        | keep /= assignable env.defs TUndefined target ->
-          let present t = case resolve env.defs t of
+        | keep /= assignable ctx.defs TUndefined target ->
+          let present t = case resolve ctx.defs t of
                 TNull -> TNever
                 TUndefined -> TNever
                 _ -> refineField refineOne key t
-          in update at name (distribute present)
+          in updateWith ctx at name (distribute present)
       Chain _ _ inner@(Member _ (Optional _) _)
-        | Nothing <- predicate, Just path <- accessPath env inner ->
+        | Nothing <- predicate, Just path <- accessPath ctx inner ->
         guardPath (first inner) true path refineOne
-      Chain _ _ inner | keep /= assignable env.defs TUndefined target -> reached env inner
-      Unary _ "nonNull" child -> refine child keep target
-      Identifier at name -> updateAlias at name refineOne
+      Chain _ _ inner | keep /= assignable ctx.defs TUndefined target -> reached ctx inner
+      Unary _ "nonNull" child -> refineIn ctx child keep target
+      Identifier at name -> updateAliasWith ctx at name refineOne
       Member _ _ _ -> guardRead subject refineOne
       Index _ _ _ -> guardRead subject refineOne
-      _ -> env
+      _ -> ctx

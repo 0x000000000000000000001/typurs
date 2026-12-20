@@ -1,4 +1,4 @@
-module Typurs.Check.Mapped (reduce, primitive, readonly, sequenceBound, indexTemplate, indexValues, uniformIndex, genericIndex, parameterRead, knownMember, preservesKeys, identitySource) where
+module Typurs.Check.Mapped (reduce, reduceMember, primitive, readonly, sequenceBound, indexTemplate, indexValues, uniformIndex, genericIndex, parameterRead, knownMember, preservesKeys, filtersKeys, identitySource) where
 
 import Prelude
 import Data.Array as A
@@ -277,15 +277,91 @@ reduce owner expand generic raw m =
       if ro false then TReadonlyArray (member TNumber) else TArray (member TNumber)
     TReadonlyArray _ | inferred m.rename ->
       if ro true then TReadonlyArray (member TNumber) else TArray (member TNumber)
-    _ -> case domain unit of
-      TKeyOf _ -> TMapped m
-      TNamed _ _ _ -> TMapped m
-      TConditional _ _ _ _ _ -> TMapped m
+    _ ->
+      let openDomain = case _ of
+            TKeyOf _ -> true
+            TNamed _ _ _ -> true
+            TConditional _ _ _ _ _ -> true
+            _ -> false
+          deferredKeyOf = case _ of
+            TKeyOf _ -> true
+            _ -> false
+          openRename = not (inferred m.rename) && not (mayReferTo (_ == m.name) m.rename) && openDomain (expand m.rename)
+      in if openRename then TMapped m else case domain unit of
+      d | openDomain d -> TMapped m
       TIntersection parts | TIntersection _ <- m.keys -> restricted parts
+      TUnion keys | not (A.null keys) && A.all deferredKeyOf keys -> TMapped m
       TUnion keys | TInfer <- owner, inferred m.rename
         , members <- A.concatMap propertyKeys keys, A.all namedKey members -> group members
       TUnion keys -> make keys
       key -> make [key]
+
+-- Project a single named property from a mapped type without evaluating
+-- the template for unrelated keys. Returns Nothing when key remapping or
+-- non-object/open domains require full materialization.
+reduceMember :: String -> Type -> (Type -> Type) -> Boolean -> Mapped -> Mapped -> Maybe Type
+reduceMember targetKey owner expand generic raw m
+  | generic && primitive owner = Just owner
+  | not (inferred m.rename) = Nothing
+  | otherwise =
+      let ro inherited = if m.readonly == "" then inherited else m.readonly /= "-readonly"
+          opt inherited = mappedOptional m.optional inherited
+          present t = case expand t of
+            TUndefined -> false
+            _ -> true
+          required inherited v
+            | inherited && m.optional == "-?" = case expand v of
+                TUnion choices -> union (A.filter present choices)
+                actual -> actual
+            | otherwise = v
+          specialize k = substitute (Map.singleton m.name k)
+          direct = case m.keys, m.value of
+            TKeyOf base, TIndexed _ item (TNamed _ n []) -> n == m.name && sameType base item
+            _, _ -> false
+          value origin k =
+            let v = case origin of
+                  Just f | direct -> f.ty
+                  Just f -> application raw m k (optional f.optional f.ty) raw.value m.value
+                  Nothing -> specialize k m.value
+            in required (maybe false _.optional origin) v
+          keyOf f = if f.numeric then TLiteral f.name TNumber else TLiteral (show f.name) TString
+          mapped f =
+            let kind = if ro (isReadonly f) then ReadonlyKey else NamedKey
+            in f { at = -1, kind = kind, optional = opt f.optional, ty = value (Just f) (keyOf f) }
+          nonEmptySentinel =
+            TObject [{ at: -1, name: "@nonempty", ty: TUnknown, optional: true, numeric: false, kind: NamedKey }]
+          propertyKeys key = case expand key of
+            TUnion parts -> parts
+            other -> [other]
+          namedKey (TLiteral _ _) = true
+          namedKey (TEnumMember _ _ { literal: Just _ } _) = true
+          namedKey _ = false
+          matchesTarget = case _ of
+            TLiteral rawLit _ -> unquote rawLit == targetKey
+            TEnumMember _ _ { literal: Just rawLit } _ -> unquote rawLit == targetKey
+            _ -> false
+          group keys =
+            let entry key = case recordType expand key key of
+                  TObject fs -> fs
+                  _ -> []
+                finish f = (copyReadonly (ro false) f) { ty = value Nothing f.ty, optional = opt false }
+            in TObject (map finish (mergeFields (A.concatMap entry keys)))
+      in case owner of
+        TObject fs | distinctNames fs ->
+          case A.find (\f -> f.name == targetKey) fs of
+            Just f -> Just (TObject [mapped f])
+            Nothing -> Just (if A.null fs then TObject [] else nonEmptySentinel)
+        TInfer -> case expand m.keys of
+          TUnion keys
+            | members <- A.concatMap propertyKeys keys, A.all namedKey members ->
+                let hits = A.filter matchesTarget members
+                in if A.null hits then Just (if A.null members then TObject [] else nonEmptySentinel)
+                   else Just (group hits)
+          key | namedKey key ->
+            if matchesTarget key then Just (group [key])
+            else Just nonEmptySentinel
+          _ -> Nothing
+        _ -> Nothing
 
 -- Homomorphic maps of constrained type parameters still have the shape
 -- of a sequence when every constituent of the constraint is a sequence.
@@ -416,6 +492,17 @@ preservesKeys :: Mapped -> Boolean
 preservesKeys m = case m.rename of
   TNamed _ name [] -> name == m.name
   _ -> inferred m.rename
+
+-- A key-remapping filter only keeps the original key or maps it to never.
+filtersKeys :: Mapped -> Boolean
+filtersKeys m = preservesKeys m || kept m.rename
+  where
+  kept TNever = true
+  kept (TNamed _ name []) = name == m.name
+  kept (TConditional _ _ test yes no) =
+    not (A.any (\p -> p.name == m.name) (inferences test)) && kept yes && kept no
+  kept (TUnion parts) = A.all kept parts
+  kept _ = false
 
 atKey :: Mapped -> Type -> Type
 atKey m key = optional (mappedOptional m.optional false) (substitute (Map.singleton m.name key) m.value)

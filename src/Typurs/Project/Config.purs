@@ -22,7 +22,7 @@ type Config =
   , outDir :: String, rootDir :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -36,7 +36,7 @@ defaults =
   , outDir: "", rootDir: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
 
@@ -148,6 +148,7 @@ option cfg key raw =
     "noEmit" | bool -> cfg { noEmit = flag }
     "noEmitOnError" | bool -> cfg { noEmitOnError = flag }
     "allowUmdGlobalAccess" | bool -> cfg { allowUmdGlobalAccess = flag }
+    "allowImportingTsExtensions" | bool -> cfg { allowImportingTsExtensions = flag }
     "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
@@ -260,6 +261,7 @@ overlay parent child =
      , target: pick "target" child.target parent.target
      , experimentalDecorators: pick "experimentalDecorators" child.experimentalDecorators parent.experimentalDecorators
      , allowUmdGlobalAccess: pick "allowUmdGlobalAccess" child.allowUmdGlobalAccess parent.allowUmdGlobalAccess
+     , allowImportingTsExtensions: pick "allowImportingTsExtensions" child.allowImportingTsExtensions parent.allowImportingTsExtensions
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
      , noCheck: pick "noCheck" child.noCheck parent.noCheck
      , noEmitOnError: pick "noEmitOnError" child.noEmitOnError parent.noEmitOnError

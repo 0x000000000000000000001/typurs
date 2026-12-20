@@ -6,7 +6,7 @@ import Data.Foldable (foldl)
 import Data.Char (fromCharCode, toCharCode)
 import Data.List (List(..))
 import Data.List as List
-import Data.Maybe (fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), contains)
 import Data.String.CodeUnits as CU
 
@@ -80,6 +80,16 @@ quote ascii value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape un
   where
   units = CU.toCharArray value
   hex n = CU.take 1 (CU.drop (mod n 16) "0123456789ABCDEF")
+  isHigh n = n >= 55296 && n <= 56319
+  isLow n = n >= 56320 && n <= 57343
+  loneSurrogate i n
+    | isHigh n = case A.index units (i + 1) of
+        Just next -> not (isLow (toCharCode next))
+        Nothing -> true
+    | isLow n = case A.index units (i - 1) of
+        Just prev -> not (isHigh (toCharCode prev))
+        Nothing -> true
+    | otherwise = false
   escape i c
     | c == '"' || c == '\\' = ['\\', c]
     | c == '\x0' =
@@ -91,7 +101,7 @@ quote ascii value = "\"" <> CU.fromCharArray (A.concat (A.mapWithIndex escape un
     | c == '\t' = ['\\', 't']
     | c == '\n' = ['\\', 'n']
     | c == '\r' = ['\\', 'r']
-    | c < ' ' || c == '\x2028' || c == '\x2029' || ascii && c > '\x7F' =
+    | c < ' ' || c == '\x2028' || c == '\x2029' || loneSurrogate i (toCharCode c) || ascii && c > '\x7F' =
         let n = toCharCode c
         in CU.toCharArray ("\\u" <> hex (n / 4096) <> hex (n / 256) <> hex (n / 16) <> hex n)
     | otherwise = [c]

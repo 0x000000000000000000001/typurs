@@ -4,6 +4,7 @@ import Prelude hiding (bind)
 import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
 import Typurs.Check.Bindings (bindProperties)
 import Typurs.Check.Classes (accessorErrors)
 import Typurs.Check.ObjectKeys as Keys
@@ -20,8 +21,8 @@ field p ty = { at: p.at, numeric: p.numeric, kind: Keys.kind p, name: p.name, op
 
 withSetter :: Boolean -> Type -> Field -> Field
 withSetter getter write f = case f.kind of
-  NamedKey -> f { kind = AccessorKey { getter, write, key: TInfer } }
-  ComputedKey _ key -> f { kind = AccessorKey { getter, write, key } }
+  NamedKey -> f { kind = AccessorKey { getter, write, key: TInfer, otherAt: -1 } }
+  ComputedKey _ key -> f { kind = AccessorKey { getter, write, key, otherAt: -1 } }
   _ -> f
 
 -- A method has its own receiver. Arrow-valued properties instead capture
@@ -34,15 +35,19 @@ localValue value = case value of
       _ -> Arrow at names params result (spec { dynamicThis = false }) body
   _ -> value
 
-receiver :: Context -> Context -> Type -> Expr -> Context
-receiver _ scope expected (Arrow at _ _ _ spec _) | spec.dynamicThis =
+receiver :: Context -> Context -> Boolean -> Type -> Expr -> Context
+receiver _ scope isMethod expected (Arrow at _ _ _ spec _) | spec.dynamicThis =
   -- A this parameter in the contextual signature takes precedence over
   -- a marker on the object. A local annotation still wins in localValue.
-  case resolve scope.defs expected of
+  -- Object literal methods cannot refer to an enclosing class's polymorphic this type,
+  -- and shorthand methods may reference 'super'.
+  let cleaned = scope { defs = Map.delete "this" scope.defs }
+      withSuper = if isMethod then bind cleaned at "super" "super" TAny true else cleaned
+  in case resolve withSuper.defs expected of
     TFunction _ ps _ | Just p <- A.head ps, p.name == "this" ->
-      bind scope at "this" "this" p.ty true
-    _ -> scope
-receiver env _ _ _ = env
+      bind withSuper at "this" "this" p.ty true
+    _ -> withSuper
+receiver env _ _ _ _ = env
 
 -- Read the marker before ordinary resolution erases it to {}. Follow
 -- only top-level components, never a marker inside a sibling property.
@@ -106,7 +111,7 @@ prepareWith env infer target marker props =
               TUnknown -> TObject []
               TNonPrimitive -> TObject []
               _ -> target
-          scope = classArguments (bind (env { values = Map.delete "super" env.values })
+          scope = classArguments (bind (env { values = Map.delete "super" env.values, dirtyValues = map (Set.insert "super") env.dirtyValues })
                      firstMethod.at "this" "this" self true) firstMethod.at true
       in { scope, props: visible, errors, pairs }
 
@@ -120,7 +125,8 @@ accessor scope infer pairs p =
         _ -> TInfer
       evaluate item value =
         let input = localValue value
-            checked = infer scope input
+            withSuper = bind (scope { defs = Map.delete "this" scope.defs }) item.at "super" "super" TAny true
+            checked = infer withSuper input
             errors = accessorErrors { at: item.at, accessor: item.accessor, ty: signature item.value, value: item.value }
         in checked { errors = errors <> checked.errors }
       setter item contextual =

@@ -26,6 +26,7 @@ fresh env value ty = case ty of
     Just { origin: FreshLiteral } -> true
     _ -> false
   reference (Member _ _ _) | TEnumMember _ _ _ _ <- ty = true
+  reference (Index _ _ _) | TEnumMember _ _ _ _ <- ty = true
   reference member@(Member _ _ _) = case literalOrigin env member of
     Just FreshLiteral -> true
     _ -> false
@@ -92,9 +93,15 @@ wideningNames env statements = (foldl remember { names: Set.empty, fields: Set.e
       _ -> false
   remember sources = case _ of
     Var _ storage name TInfer value
-      | storage == "const" || storage == "ambient"
-      , Just (TLiteral _ _) <- lookup name
-      , widening lookup imported sources value -> sources { names = Set.insert name sources.names }
+      | storage == "const" || storage == "ambient" -> case lookup name of
+          Just (TLiteral _ _) | widening lookup imported sources value ->
+            sources { names = Set.insert name sources.names }
+          Just (TEnumMember _ _ _ _) | (case value of
+            Member _ _ _ -> true
+            Index _ _ _ -> true
+            _ -> widening lookup imported sources value) ->
+            sources { names = Set.insert name sources.names }
+          _ -> sources
     Class cls ->
       let field fields m
             | m.readonly && inferred m.ty && widening lookup imported sources m.value =

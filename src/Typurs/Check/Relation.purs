@@ -1,23 +1,33 @@
-module Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, reductionOverflow, mismatch, failedRelation, constraintError, fieldsOf, intersect) where
+module Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, reductionOverflow, mismatch, failedRelation, constraintError, fieldsOf, fieldsOfMember, intersect) where
 
 import Prelude
 import Data.Array as A
 import Data.Map as Map
 import Data.Set as Set
 import Data.Traversable (traverse)
-import Data.Maybe (Maybe(..), isNothing)
+import Data.Maybe (Maybe(..), isJust, isNothing)
+import Data.String (Pattern(..), split)
 import Data.String.Common (joinWith)
 import Typurs.Check.Complexity as Complexity
 import Typurs.Check.Library as Library
+import Typurs.Check.Mapped as Mapped
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Types
-import Typurs.Syntax (Diagnostic, Field, Type(..))
+import Typurs.Syntax (Diagnostic, Field, FieldKind(..), Type(..))
 
 data Use = Assignment | Argument | Satisfaction
 
 fieldsOf :: Definitions -> Type -> Maybe (Array Field)
-fieldsOf defs ty = fields [] ty (apparent defs ty)
+fieldsOf defs ty = fieldsWith resolve defs Nothing ty (apparent defs ty)
+
+fieldsOfMember :: Definitions -> String -> Type -> Maybe (Array Field)
+fieldsOfMember defs name ty =
+  let res d t = resolveOwnMember d name t
+  in fieldsWith res defs (Just name) ty (apparentOwnMember defs name ty)
+
+fieldsWith :: (Definitions -> Type -> Type) -> Definitions -> Maybe String -> Type -> Type -> Maybe (Array Field)
+fieldsWith res defs wanted = fields []
   where
   -- The parser records each extends list together with the declared
   -- fields. An interface gives priority to its own declarations, then
@@ -30,12 +40,12 @@ fieldsOf defs ty = fields [] ty (apparent defs ty)
         if A.elem name path || A.length path >= 64 then Nothing
         else
           let groups = A.partition own (A.concatMap flatten members)
-              inherited t = fields (A.cons name path) t (resolve defs t)
+              inherited t = fields (A.cons name path) t (res defs t)
           in do
             parents <- traverse inherited groups.no
             pure (A.foldl add (declared level groups.yes) parents)
     -- Explicit intersections combine all property constraints.
-    | otherwise = case intersect defs members of
+    | otherwise = case Structural.intersectFor res defs wanted members of
         TObject fs -> Just fs
         _ -> Nothing
   fields _ _ _ = Nothing
@@ -47,7 +57,7 @@ fieldsOf defs ty = fields [] ty (apparent defs ty)
   -- objects and their augmentations. Intersect these fragments before
   -- applying inheritance so the declared properties keep both constraints.
   declared level objects
-    | level < 0 && A.length objects > 1 = direct (intersect defs objects)
+    | level < 0 && A.length objects > 1 = direct (Structural.intersectFor res defs wanted objects)
     | otherwise = A.concatMap direct objects
   direct (TObject fs) = fs
   direct _ = []
@@ -158,6 +168,19 @@ constraintError defs at actual bound =
        let failure = failedRelation defs Assignment at actual bound
        in if A.elem failure.code [2559, 2560, 2739, 2740, 2741] then failure else generic
 
+couldBeCalled :: Definitions -> Type -> Type -> Boolean
+couldBeCalled defs source target =
+  let checkSig ns result =
+        let scoped = A.foldl (\m p -> Map.insert p.name (Parameter TUnknown) m) defs ns
+            resolved = resolve scoped result
+        in not (isAny resolved) && assignable scoped result target
+  in case apparent defs source of
+    TFunction ns _ result -> checkSig ns result
+    TObject fs -> A.any (\f -> case f.ty of
+      TFunction ns _ result | isCall f || isConstruct f -> checkSig ns result
+      _ -> false) fs
+    _ -> false
+
 failedRelation :: Definitions -> Use -> Int -> Type -> Type -> Diagnostic
 failedRelation defs use at source target =
       let sourceType = diagnosticType defs source
@@ -170,8 +193,41 @@ failedRelation defs use at source target =
           expected = case targetType of
             TNamed _ "NoInfer" [a] | Library.isLibrary target || not (Map.member "NoInfer" defs) -> describeType a.ty
             _ -> describeType targetType
-          targetFields = fieldsOf defs target
-          missing = case fieldsOf defs source, targetFields of
+          explicitIntersection = case resolve defs target of
+            TIntersection _ -> case target of
+              TNamed _ name _ | Just (AliasBody _ _ _ _ true) <- Map.lookup name defs -> false
+              TNamed _ name _ | (Library.isLibrary target || not (Map.member name defs)) && Library.owner name -> false
+              _ -> true
+            _ -> false
+          isTypeParam t = case t of
+            TNamed site _ _ | site == (-4) -> true -- ClassShape.receiverSite
+            TNamed _ name [] -> case Map.lookup name defs of
+              Just (Parameter _) -> true
+              _ -> false
+            _ -> false
+          emptyDerived t mfs = case t of
+            TNamed _ name _ -> case Map.lookup name defs of
+              Just (AliasBody _ (TIntersection parts) _ _ true) ->
+                A.any (case _ of
+                  TObject [] -> true
+                  _ -> false) parts && A.any (case _ of
+                  TNamed _ _ _ -> true
+                  _ -> false) parts
+              Just (AliasBody _ (TObject _) aliasAt _ false) | aliasAt > 0, Just fs <- mfs, not (A.null fs) ->
+                A.all (\f -> f.at > 0 && f.at < aliasAt) fs
+              _ -> false
+            _ -> false
+          sourceFields = fieldsOf defs source
+          targetFields = case fieldsOf defs target of
+            Just fs -> Just fs
+            Nothing | not explicitIntersection, TIntersection parts <- resolve defs target ->
+              let fs = A.concatMap (\p -> case resolve defs p of
+                    TObject xs -> xs
+                    _ -> []) parts
+              in if A.null fs then Nothing else Just fs
+            Nothing -> Nothing
+          suppressMissing = explicitIntersection || isTypeParam source || emptyDerived source sourceFields || emptyDerived target targetFields
+          missing = if suppressMissing then [] else case sourceFields, targetFields of
             Just fs, Just gs ->
               -- The relation can fail on the last property. Reporting
               -- missing fields must not rescan a large source for every
@@ -196,8 +252,30 @@ failedRelation defs use at source target =
                 t@(TArray _) -> fromArray t
                 t@(TReadonlyArray _) -> fromArray t
                 TTuple { readonly: ro } ts -> fromArray (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
+                TFunction _ _ _ | A.any (\g -> isCall g || isConstruct g) gs ->
+                  let absentFn g = isNamed g && not g.optional && isNothing (Library.member (Library.reference "Function") g.name)
+                  in map _.name (A.filter absentFn gs)
+                _ -> []
+            Just fs, Nothing | not (mappedOverSequence source) ->
+              let missingFrom ro = A.filter (\name -> isNothing (fieldNamed name fs)) (Library.arrayKeys ro)
+              in case resolve defs target of
+                TArray _ -> missingFrom false
+                TReadonlyArray _ -> missingFrom true
                 _ -> []
             _, _ -> []
+          mappedOverSequence ty =
+            let sequenceMapped m = Mapped.preservesKeys m && case m.keys of
+                  TKeyOf owner -> case resolve defs owner of
+                    TArray _ -> true
+                    TReadonlyArray _ -> true
+                    TTuple _ _ -> true
+                    _ -> false
+                  _ -> false
+            in isJust (Mapped.sequenceBound defs (resolve defs) ty) || case ty of
+              TNamed _ name args | Just (AliasBody ps (TMapped raw) _ _ _) <- Map.lookup name defs
+                , TMapped m <- substitute (instantiate ps (map _.ty args)) (TMapped raw) -> sequenceMapped m
+              TMapped m -> sequenceMapped m
+              _ -> false
           mutable = mutableArray (resolve defs target)
           weak = case targetFields of
             Just fs -> case apparent defs source of

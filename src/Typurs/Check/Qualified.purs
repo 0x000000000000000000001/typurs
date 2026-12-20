@@ -5,11 +5,11 @@ import Data.Array as A
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
-import Typurs.Check.Types (Definition(..), Definitions, namespaceTarget, diagnostic, fieldNamed, isNamed, isPublic, resolve)
+import Typurs.Check.Types (Definition(..), Definitions, apparent, namespaceTarget, diagnostic, fieldNamed, isNamed, isPublic, resolve)
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Syntax (Diagnostic, Type(..))
 
@@ -75,13 +75,35 @@ missing defs at name =
             _, _ -> case Suggestion.suggest key candidates of
               Just similar -> diagnostic pos 2724 ("'" <> label <> "' has no exported member named '" <> key <> "'. Did you mean '" <> similar <> "'?")
               Nothing -> diagnostic pos 2694 ("Namespace '" <> label <> "' has no exported member '" <> key <> "'.")
+      enumMember key = case _ of
+        TEnumMember _ k _ _ -> k == key
+        _ -> false
+      followValue value rest = case A.uncons rest of
+        Nothing -> true
+        Just { head: k, tail: more } -> case apparent defs value of
+          TObject fs | Just f <- fieldNamed k fs -> followValue f.ty more
+          TEnumMember _ _ _ base | Just ty <- Library.member base k -> followValue ty more
+          other | Just ty <- Library.member other k -> followValue ty more
+          _ -> false
   in case A.uncons (split (Pattern ".") name) of
     Just { head: root, tail } -> case namespace defs root of
       Just space -> visit (at + 2) root space.label space.value tail
       Nothing | Just (AliasBody _ (TUnion ts) _ _ _) <- Map.lookup root defs
-              , Just (TEnumMember _ _ _ _) <- A.head ts -> visit (at + 2) root root TInfer tail
-      Nothing | Map.member root defs ->
-        diagnostic at 2702 ("'" <> root <> "' only refers to a type, but is being used as a namespace here.")
+              , Just (TEnumMember _ _ _ _) <- A.head ts -> case A.uncons tail of
+        Just { head: key, tail: rest } | Just member <- A.find (enumMember key) ts -> case A.uncons rest of
+          Just { head: leaf } ->
+            if followValue member rest then
+              diagnostic at 2749 ("'" <> name <> "' refers to a value, but is being used as a type here. Did you mean 'typeof " <> name <> "'?")
+            else
+              diagnostic (at + 4) 2713 ("Cannot access '" <> key <> "." <> leaf <> "' because '" <> key <>
+                "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> key <> "' with '" <> key <> "[\"" <> leaf <> "\"]'?")
+          Nothing -> visit (at + 2) root root TInfer tail
+        _ -> visit (at + 2) root root TInfer tail
+      Nothing | Map.member root defs -> case A.uncons tail of
+        Just { head: leaf } | TObject fs <- apparent defs (TNamed at root []), isJust (fieldNamed leaf fs) ->
+          diagnostic at 2713 ("Cannot access '" <> root <> "." <> leaf <> "' because '" <> root <>
+            "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> root <> "' with '" <> root <> "[\"" <> leaf <> "\"]'?")
+        _ -> diagnostic at 2702 ("'" <> root <> "' only refers to a type, but is being used as a namespace here.")
       _ ->
         let collect key acc = case Map.lookupGT key defs of
               Just item | CU.take 11 item.key == "@namespace#" ->

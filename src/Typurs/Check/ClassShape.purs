@@ -3,8 +3,11 @@ module Typurs.Check.ClassShape
 
 import Prelude
 import Data.Array as A
-import Data.String (joinWith)
+import Data.Foldable (foldl)
+import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Set as Set
+import Data.String (joinWith)
 import Typurs.Check.Async as Async
 import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Types (Definitions, apparent, resolve, resolveField, fieldNamed, fieldSet, hasField, privateField, sameField, sameType, inferred, isNamed, isConstruct, instantiate, substitute)
@@ -42,9 +45,14 @@ surfaceMembers cls =
       dynamic m = not (isNothing m.keyExpr)
       named = if A.any dynamic cls.members then A.filter (not <<< dynamic) cls.members else cls.members
   in if A.any implementation named then
-       let signatures = A.filter signatureOnly named
-           visible m = not (implementation m) || not (A.any (sameMethod m) signatures)
-       in if A.null signatures then named else A.filter visible named
+       let methodKey m =
+             (if m.isStatic then "S" else "I")
+               <> (if m.constructor then "C" else "M")
+               <> (if m.access == "private-id" then "#" else "")
+               <> m.name
+           sigKeys = foldl (\acc m -> if signatureOnly m then Set.insert (methodKey m) acc else acc) Set.empty named
+           visible m = not (implementation m) || not (Set.member (methodKey m) sigKeys)
+       in if Set.isEmpty sigKeys then named else A.filter visible named
      else named
 
 isConstructor :: ClassMember -> Boolean
@@ -113,12 +121,23 @@ provisionalType m = case m.ty, m.value of
 -- lookup favors declared overrides. The checker validates them separately.
 members :: ClassDecl -> Boolean -> Array Field -> Array Field
 members cls static inherited =
-  let own = A.mapMaybe field (surfaceMembers cls)
+  let hasAccessors = A.any (\m -> m.isStatic == static && m.accessor /= "") cls.members
+      accessorKey m = (if m.access == "private-id" then "#" else "") <> m.name
+      getters =
+        if not hasAccessors then Set.empty
+        else foldl (\acc m -> if m.isStatic == static && m.accessor == "get" then Set.insert (accessorKey m) acc else acc) Set.empty cls.members
+      setters =
+        if not hasAccessors then Map.empty
+        else foldl (\acc m -> if m.isStatic == static && m.accessor == "set" && not (Map.member (accessorKey m) acc) then Map.insert (accessorKey m) m acc else acc) Map.empty cls.members
+      hasGet m = hasAccessors && Set.member (accessorKey m) getters
+      hasSet m = hasAccessors && Map.member (accessorKey m) setters
+      findSetter m = if hasAccessors then Map.lookup (accessorKey m) setters else Nothing
+      own = A.mapMaybe field (surfaceMembers cls)
       field m
         | m.isStatic /= static || isConstructor m = Nothing
-        | m.accessor == "set" && has "get" m = Nothing
+        | m.accessor == "set" && hasGet m = Nothing
         | otherwise =
-            let readonly = m.readonly || (m.accessor == "get" && not (has "set" m))
+            let readonly = m.readonly || (m.accessor == "get" && not (hasSet m))
                 -- A protected override still descends from the original
                 -- declaration when comparing the subclass structurally.
                 origin = if m.access /= "protected" then cls.name else case fieldNamed m.name inherited of
@@ -130,7 +149,7 @@ members cls static inherited =
                   | m.access == "public" && m.method && m.accessor == "" = MethodKey
                   | otherwise = case instanceMember cls.name readonly m of
                       ClassProperty _ visibility info | m.accessor == "get"
-                        , Just setter <- A.find (matches "set" m) cls.members ->
+                        , Just setter <- findSetter m ->
                         let writeTy = case setter.ty of
                               TFunction _ [arg] _ -> arg.ty
                               _ -> info.write
@@ -149,9 +168,6 @@ members cls static inherited =
                   "set", TFunction _ [param] _ -> param.ty
                   _, _ -> provisionalType m
             in Just {at: m.at, numeric: m.numeric, kind, name, ty, optional: m.optional}
-      matches accessor key m = m.name == key.name && (m.access == "private-id") == (key.access == "private-id")
-        && m.isStatic == static && m.accessor == accessor
-      has accessor key = A.any (matches accessor key) cls.members
       -- A constructor owns its prototype. Inheriting the base field
       -- hides the instance type synthesized by fieldNamed, including
       -- when a built-in or imported class supplied that field explicitly.
@@ -301,12 +317,15 @@ superParameters :: ClassDecl -> Type -> Array (Array Param)
 superParameters cls parentValue =
   let apply t = case t, cls.parent of
         TFunction names ps _, TNamed _ _ args ->
-          let table = instantiate names (map _.ty args)
-          in map (\p -> p { ty = substitute table p.ty }) ps
-        _, _ -> []
+          let count = A.length args
+              valid = A.null names || (count <= A.length names && A.all (not <<< inferred <<< _.defaultType) (A.drop count names))
+          in if not valid then Nothing
+             else let table = instantiate names (map _.ty args)
+                  in Just (map (\p -> p { ty = substitute table p.ty }) ps)
+        _, _ -> Just []
   in case constructSignatures parentValue of
     [] -> [[]]
-    signatures -> map apply signatures
+    signatures -> A.mapMaybe apply signatures
 
 abstractNames :: Type -> Array String
 abstractNames (TObject fields) = case A.find isConstruct fields of
@@ -322,6 +341,7 @@ constructorAccess (TObject fields) = case A.find isConstruct fields of
 constructorAccess _ = Nothing
 
 protectedOwners :: Type -> Array String
+protectedOwners (TIntersection parts) = A.nub (A.concatMap protectedOwners parts)
 protectedOwners parent = case constructorAccess parent of
   Just info -> info.protectedOwners
   Nothing -> []

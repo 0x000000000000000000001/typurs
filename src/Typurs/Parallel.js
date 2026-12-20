@@ -2,6 +2,10 @@
 // worker threads.
 export const parallelism = () => 1;
 export const traceWorkers = _count => () => {};
+export const tracePhase = label => () => {
+  if (process.env.TYPURS_TRACE_PHASES === "1") process.stderr.write(`[phase] ${label}\n`);
+};
+export const traceSpan = _label => eff => eff;
 export const tryParallel = _run => _batches => () => [];
 export const parTraverse = f => xs => () => xs.map(x => f(x)());
 export const parExplore = init => keyOf => step => nextOf => mergeStates => seeds => () => {
@@ -31,4 +35,36 @@ export const parExplore = init => keyOf => step => nextOf => mergeStates => seed
   }
   mergeStates([state])();
   return results;
+};
+export const parDag = items => deps => _priorities => run => () => {
+  const n = items.length;
+  if (n === 0) return [];
+  const indeg = new Int32Array(n);
+  const dependents = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++) {
+    const ds = deps[i];
+    indeg[i] = ds.length;
+    for (let j = 0; j < ds.length; j++) {
+      dependents[ds[j]].push(i);
+    }
+  }
+  const ready = [];
+  for (let i = 0; i < n; i++) {
+    if (indeg[i] === 0) ready.push(i);
+  }
+  const out = new Array(n);
+  for (let head = 0; head < ready.length; head++) {
+    const i = ready[head];
+    const ds = deps[i];
+    const depVals = new Array(ds.length);
+    for (let j = 0; j < ds.length; j++) depVals[j] = out[ds[j]];
+    out[i] = run(items[i])(depVals)();
+    const nexts = dependents[i];
+    for (let j = 0; j < nexts.length; j++) {
+      const u = nexts[j];
+      indeg[u]--;
+      if (indeg[u] === 0) ready.push(u);
+    }
+  }
+  return out;
 };

@@ -1,4 +1,4 @@
-module Typurs.Package (Mode(..), Package, readPackage, readConfigPackage) where
+module Typurs.Package (Mode(..), Package, RawPackage(..), emptyPackage, parsePackage, resolvePackage, readPackage, readConfigPackage) where
 
 import Prelude
 import Data.Array as A
@@ -25,6 +25,60 @@ type Package =
   , name :: String, imports :: Array String, esm :: Boolean, present :: Boolean }
 type Entry = { key :: String, at :: Int }
 
+data RawPackage
+  = MissingPackage
+  | ParsedPackage
+      { stream :: S.Stream
+      , types :: String
+      , main :: String
+      , tsconfig :: String
+      , name :: String
+      , esm :: Boolean
+      , exportsAt :: Maybe Int
+      , importsAt :: Maybe Int
+      }
+
+emptyPackage :: Package
+emptyPackage =
+  { types: "", tsconfig: "", main: "", exports: Nothing, name: "", imports: [], esm: false, present: false }
+
+parsePackage :: String -> Effect RawPackage
+parsePackage directory = do
+  input <- IO.readText (directory <> "/package.json")
+  if input.error /= "" then pure MissingPackage
+  else do
+    let s = S.scan input.text
+        fields = if S.issueCode s == 0 && S.lexeme s 0 == "{" then entries s 0 else []
+        field key = A.find (\e -> e.key == key) fields
+        string key = fromMaybe "" (field key >>= \e -> decode (S.lexeme s e.at))
+        typings = string "typings"
+        exportsAt = case field "exports" of
+          Just e | S.lexeme s e.at /= "null" -> Just e.at
+          _ -> Nothing
+        importsAt = map _.at (field "imports")
+    pure (ParsedPackage
+      { stream: s
+      , types: if typings == "" then string "types" else typings
+      , main: string "main"
+      , tsconfig: string "tsconfig"
+      , name: string "name"
+      , esm: string "type" == "module"
+      , exportsAt
+      , importsAt
+      })
+
+resolvePackage :: Boolean -> Mode -> RawPackage -> String -> Package
+resolvePackage _ _ MissingPackage _ = emptyPackage
+resolvePackage config mode (ParsedPackage raw) subpath =
+  let path = if subpath == "" then "." else "./" <> subpath
+      exports = map (\at -> mapped mode raw.stream at path) raw.exportsAt
+      imports = case raw.importsAt of
+        Just at | U.take 1 subpath == "#" -> mapped mode raw.stream at subpath
+        _ -> []
+  in { types: raw.types, main: raw.main
+     , tsconfig: if config then raw.tsconfig else ""
+     , name: raw.name, exports, imports, esm: raw.esm, present: true }
+
 readPackage :: Mode -> String -> String -> Effect Package
 readPackage = inspect false
 
@@ -35,25 +89,8 @@ readConfigPackage = inspect true NodeRequire
 
 inspect :: Boolean -> Mode -> String -> String -> Effect Package
 inspect config mode directory subpath = do
-  input <- IO.readText (directory <> "/package.json")
-  if input.error /= "" then pure
-    { types: "", tsconfig: "", main: "", exports: Nothing, name: "", imports: [], esm: false, present: false }
-  else do
-    let s = S.scan input.text
-        fields = if S.issueCode s == 0 && S.lexeme s 0 == "{" then entries s 0 else []
-        field key = A.find (\e -> e.key == key) fields
-        string key = fromMaybe "" (field key >>= \e -> decode (S.lexeme s e.at))
-        typings = string "typings"
-        path = if subpath == "" then "." else "./" <> subpath
-        exports = case field "exports" of
-          Just e | S.lexeme s e.at /= "null" -> Just (mapped mode s e.at path)
-          _ -> Nothing
-        imports = case field "imports" of
-          Just e | U.take 1 subpath == "#" -> mapped mode s e.at subpath
-          _ -> []
-    pure { types: if typings == "" then string "types" else typings, main: string "main"
-         , tsconfig: if config then string "tsconfig" else ""
-         , name: string "name", exports, imports, esm: string "type" == "module", present: true }
+  raw <- parsePackage directory
+  pure (resolvePackage config mode raw subpath)
 
 -- Inspect only direct children, with the project scanner and JSON string
 -- decoder. Metadata such as scripts and dependencies can be arbitrarily

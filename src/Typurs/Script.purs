@@ -1,4 +1,4 @@
-module Typurs.Script (Entry, Augmentation, Target, State, empty, recordExports, install, augment, target, values, signatures, visible, merged, hideNamespaces, rootOrder, validate, validateWith) where
+module Typurs.Script (Entry, Augmentation, Target, State, Installed, empty, recordExports, prepareInstall, applyInstall, install, augment, target, values, signatures, visible, merged, hideNamespaces, rootOrder, validate, validateWith) where
 
 import Prelude
 import Typurs.CommentDirectives as Comments
@@ -69,8 +69,18 @@ recordExports key file s spaces state =
             in Map.insertWith Set.union ("." <> owner) (Set.singleton site.name) table
   in state { exports = foldl add state.exports sites }
 
-install :: Boolean -> String -> String -> S.Stream -> Boolean -> Array Stmt -> List.List Namespace -> Array Binding -> State -> State
-install extension key file s skip body spaces bindings state =
+type Installed =
+  { extension :: Boolean
+  , key :: String
+  , entries :: Array Entry
+  , sites :: Array Merge.Site
+  , overloads :: Boolean
+  , spaceNames :: Array String
+  , memberPairs :: Array (Tuple String String)
+  }
+
+prepareInstall :: Boolean -> String -> String -> S.Stream -> Boolean -> Array Stmt -> List.List Namespace -> Array Binding -> Maybe Installed
+prepareInstall extension key file s skip body spaces bindings =
   let add acc b = if b.typeOnly then acc else Map.insert b.name b.ty acc
       published = foldl add Map.empty bindings
       -- The namespace binder publishes overload declarations as
@@ -89,26 +99,40 @@ install extension key file s skip body spaces bindings state =
       sites = Merge.collect key file s skip (const true) body spaces
       -- Restrict unqualified lookup inside a reopening to actual
       -- namespace exports. Class statics belong to the value only.
-      member acc m
-        | A.elem m.kind ["namespace", "ambient-namespace", "erased"] = Map.insert m.path "namespace" acc
-        | m.path == m.name || A.elem m.kind ["static", "prototype", "interface", "type"] = acc
-        | otherwise = Map.insert m.path m.kind acc
-      members = if List.null spaces then state.members else foldl member state.members sites
+      memberPair m
+        | A.elem m.kind ["namespace", "ambient-namespace", "erased"] = Just (Tuple m.path "namespace")
+        | m.path == m.name || A.elem m.kind ["static", "prototype", "interface", "type"] = Nothing
+        | otherwise = Just (Tuple m.path m.kind)
+      memberPairs = if List.null spaces then [] else A.mapMaybe memberPair sites
       entries = A.mapMaybe collect sites
+      overloads = A.any (\e -> e.kind == "ambient-fn") entries
+      spaceNames = map (\(Namespace n) -> n.name) (A.fromFoldable spaces)
+  in if A.null entries && A.null sites then Nothing
+     else Just { extension, key, entries, sites, overloads, spaceNames, memberPairs }
+
+applyInstall :: Installed -> State -> State
+applyInstall inst state =
+  let members = if A.null inst.memberPairs then state.members
+                else foldl (\acc (Tuple p k) -> Map.insert p k acc) state.members inst.memberPairs
       -- A later script may redeclare a global by mistake. Its reads
       -- still refer to the first declaration in project order.
       remember table entry
         | not (lexical entry.kind) = table
         | Just previous <- Map.lookup entry.name table, previous.key /= entry.key = table
         | otherwise = Map.insert entry.name entry table
-      lexicals = foldl remember state.lexicals entries
-      overloads = state.overloads || A.any (\e -> e.kind == "ambient-fn") entries
-      extensions = if extension then Set.insert key state.extensions else state.extensions
-      order = if Map.member key state.files then state.order else List.Cons key state.order
-      space k (Namespace n) = if Map.member n.name k then k else Map.insert n.name "namespace" k
-      kinds = foldl (\k e -> Map.insert e.name e.kind k) (foldl space state.kinds spaces) entries
-  in if A.null entries && A.null sites then state else
-       state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert key entries state.files, sites = Map.insert key sites state.sites }
+      lexicals = foldl remember state.lexicals inst.entries
+      overloads = state.overloads || inst.overloads
+      extensions = if inst.extension then Set.insert inst.key state.extensions else state.extensions
+      order = if Map.member inst.key state.files then state.order else List.Cons inst.key state.order
+      space k name = if Map.member name k then k else Map.insert name "namespace" k
+      kinds = foldl (\k e -> Map.insert e.name e.kind k) (foldl space state.kinds inst.spaceNames) inst.entries
+  in state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert inst.key inst.entries state.files, sites = Map.insert inst.key inst.sites state.sites }
+
+install :: Boolean -> String -> String -> S.Stream -> Boolean -> Array Stmt -> List.List Namespace -> Array Binding -> State -> State
+install extension key file s skip body spaces bindings state =
+  case prepareInstall extension key file s skip body spaces bindings of
+    Nothing -> state
+    Just inst -> applyInstall inst state
 
 -- Store augmentations by resolved module identity, and replace rather than
 -- append a block when graph retries revisit it. Only targeted modules need

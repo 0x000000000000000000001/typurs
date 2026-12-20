@@ -205,13 +205,29 @@ objectFields defs ty = case apparent defs ty of
                , optional = A.length entries < A.length arms || A.any _.optional entries }
     in if A.length arms == A.length ts && A.any contributes ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
        else Nothing
-  t -> map (A.filter copyable) (fieldsOf defs t)
+  t -> map (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t)))) (fieldsOf defs t)
   where
-  copyable f = case f.kind of
+  isClassType depth
+    | depth > 16 = const false
+    | otherwise = case _ of
+        TNamed _ name _ -> case Map.lookup (queryKey name) defs of
+          Just (AliasBody _ (TObject fs) _ _ _) | A.any isClassKey fs -> true
+          _ -> case Map.lookup name defs of
+            Just (Parameter bound) -> isClassType (depth + 1) bound
+            Just (AliasBody [] rhs _ _ false) -> isClassType (depth + 1) rhs
+            Nothing -> true
+            _ -> false
+        TIntersection parts -> A.any (isClassType (depth + 1)) parts
+        TObject fs -> A.any (case _ of
+          { kind: ClassProperty _ _ _ } -> true
+          _ -> false) fs
+        _ -> false
+  copyable allowMethod f = case f.kind of
     ComputedKey _ _ -> true
     AccessorKey _ -> true
     IndexKey _ _ -> true
-    MethodKey -> false
+    MethodKey -> allowMethod
+    ClassProperty _ _ info -> not info.method && not info.accessor && isNamed f && isPublic f
     _ -> isNamed f && isPublic f
 
 parameter :: Definitions -> Type -> Boolean
@@ -270,7 +286,8 @@ objectLiteral env infer property props =
               Just _ -> map replace state.fields
             errors = case existing of
               Just prev | spread && not field.optional && A.elem prev.at state.explicit ->
-                A.snoc state.errors (diagnostic prev.at 2783 ("'" <> field.name <> "' is specified more than once, so this usage will be overwritten."))
+                let kept = A.filter (\d -> not (d.at == prev.at && A.elem d.code [2322, 2739, 2740, 2741])) state.errors
+                in A.snoc kept (diagnostic prev.at 2783 ("'" <> field.name <> "' is specified more than once, so this usage will be overwritten."))
               _ -> state.errors
         in state { fields = fields, errors = errors }
       -- A spread of A | B preserves the alternatives. Collapse an

@@ -50,14 +50,19 @@ function runCase(name, binaries) {
     const actual = run('typurs').result;
     assert.equal(actual.status, 2);
     assert.ok(actual.diagnostics.length > 0);
-    if (name !== recursiveFile) assert.deepEqual(actual, expected);
-    assert.deepEqual(run('before').result, actual);
+    if (name !== recursiveFile) {
+      assert.deepEqual(actual, expected);
+      assert.deepEqual(run('before').result, actual);
+    }
+    const prior = name === recursiveFile ? run('before').result : actual;
+    assert.equal(prior.status, 2);
+    const resultsByTool = { before: prior, typurs: actual };
     const samples = { before: [], typurs: [] };
     const order = Array.from({ length: 6 }, (_, index) =>
       index % 2 ? ['typurs', 'before'] : ['before', 'typurs']);
     for (const pair of order) for (const tool of pair) {
       const { result, ms } = run(tool);
-      assert.deepEqual(result, actual);
+      assert.deepEqual(result, resultsByTool[tool]);
       samples[tool].push(ms);
     }
     assert.equal(sha256(readFileSync(join(cwd, 'case.ts'))), sha256(input));

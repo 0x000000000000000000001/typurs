@@ -2,8 +2,10 @@ module Typurs.Check.Evolving (begin, receiver, direct, slot, append, update, mer
 
 import Prelude
 import Data.Array as A
+import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
 import Typurs.Literal (unquote)
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.Scope (ArrayState(..), Binding, Context, Typed, arrayDepthErrors, put)
@@ -133,10 +135,15 @@ merge a b = case a.arrayState, b.arrayState, a.ty, b.ty of
 -- A loop may execute zero times. Keep all other bindings' established
 -- assignment state, and discard names introduced by the loop body.
 loop :: Context -> Context -> Context
-loop outer body =
-  let combine name old = case old.arrayState of
-        Ordinary -> Just old
-        _ -> case Map.lookup name body.values of
-          Just recent | recent.at == old.at -> Just (merge old recent)
-          _ -> Just old
-  in outer { values = Map.mapMaybeWithKey combine outer.values }
+loop outer body
+  | Set.isEmpty outer.cold.evolvingOwners = outer
+  | otherwise =
+      let combineKey vals name = case Map.lookup name vals of
+            Just old -> case old.arrayState of
+              Ordinary -> vals
+              _ -> case Map.lookup name body.values of
+                Just recent | recent.at == old.at -> Map.insert name (merge old recent) vals
+                _ -> vals
+            Nothing -> vals
+          dirty = map (\s -> Set.union s outer.cold.evolvingOwners) outer.dirtyValues
+      in outer { values = foldl combineKey outer.values outer.cold.evolvingOwners, dirtyValues = dirty }

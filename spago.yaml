@@ -11,6 +11,7 @@ package:
     - ordered-collections
     - prelude
     - refs
+    - st
     - strings
     - tuples
 workspace:

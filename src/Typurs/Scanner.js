@@ -7,7 +7,7 @@ export const fromText = text => {
     lines.push(match.index + match[0].length);
   }
   return { text, lines, tokens: [], length: 0, regexes: [], marked: 0,
-    error: 0, eof: text.length, trailing: lines.length > 1 };
+    error: 0, eof: text.length, trailing: lines.length > 1, escaped: false };
 };
 
 // Each snapshot owns a prefix. Appending to the latest prefix can reuse
@@ -21,7 +21,7 @@ const gap = (s, at) => newline.test(s.text.slice(s.tokens[s.length - 1]?.end ?? 
 export const appendToken = s => start => end => tag => {
   const span = { start, end, tag, lineBreak: gap(s, start) };
   return { ...s, tokens: append(s.tokens, s.length, span), length: s.length + 1,
-    trailing: end < s.lines.at(-1) };
+    trailing: end < s.lines.at(-1), escaped: s.escaped || tag === 10 };
 };
 export const markRegex = s => ({
   ...s, regexes: append(s.regexes, s.marked, s.length), marked: s.marked + 1,
@@ -32,12 +32,21 @@ export const stopAt = s => at => error => {
   return { ...s, error, eof, trailing: gap(s, eof) };
 };
 const token = (s, i) => i < s.length ? s.tokens[i] : undefined;
+export const shareStream = s => s;
 export const count = s => s.length;
 export const start = s => i => token(s, i)?.start ?? s.eof;
 export const end = s => i => token(s, i)?.end ?? s.eof;
 export const tokenTag = s => i => token(s, i)?.tag ?? 0;
 export const tokenText = s => i => s.text.slice(start(s)(i), end(s)(i));
+export const tokenEquals = s => i => expected => tokenText(s)(i) === expected;
+export const containsAny = s => needles => {
+  for (let i = 0; i < needles.length; i++) {
+    if (s.text.includes(needles[i])) return true;
+  }
+  return false;
+};
 export const hasLineBreak = s => i => token(s, i)?.lineBreak ?? s.trailing;
+export const hasEscaped = s => s.escaped;
 export const issueCode = s => s.error;
 export const size = s => s.text.length;
 export const unitAt = s => i => s.text[i] ?? '\0';

@@ -1,10 +1,9 @@
-module Typurs.Modules (Surface, Edge, Origin, Publication, NamespaceTypes, namespaces, namespaceMarker, emptySurface, withLocals, expose, exposeAmbient, exposeScope, exposeNested, link, linkWith, linkWithIndex, unresolved, BindingIndex, bindingIndex, lookupBindings) where
+module Typurs.Modules (Surface, Edge, Origin, Publication, NamespaceTypes, namespaces, namespaceMarker, emptySurface, withLocals, expose, exposeAmbient, exposeScope, exposeNested, exposeNestedValues, link, linkWith, linkWithIndex, unresolved, BindingIndex, bindingIndex, lookupBindings) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.List (List)
-import Data.List as List
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.Map as Map
@@ -19,6 +18,7 @@ import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Relation (fieldsOf)
 import Typurs.Check.Types as Types
 import Typurs.Check.Types (Definitions, optional, receiverType, isCall, isConstruct, isClassKey, fieldNamed, isNamed, isPublic, queryKey)
+import Typurs.Memo (withTypeMemo)
 import Typurs.Modules.Qualification as Qualification
 import Typurs.NameIndex as Names
 import Typurs.NamespaceMembers as Members
@@ -234,30 +234,43 @@ publishStars surface edges =
        in { surface: surface { public = public, origins = origins }, errors: invalidStars <> result.errors }
 
 expose :: Array Stmt -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-expose body globals = publishScope false body true Nothing globals Set.empty []
+expose body globals = publishScope false false body true Nothing globals Set.empty []
 
 -- Imports of a quoted ambient module come from link and already refer
 -- to their declaring file. Its enclosing declarations can be re-exported.
 exposeAmbient :: Maybe String -> Array Stmt -> Array Binding -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeAmbient target body globals = publishScope false body true target globals Set.empty
+exposeAmbient target body globals = publishScope false false body true target globals Set.empty
 
 -- An ambient namespace resolves aliases against the enclosing declarations.
 -- Only names declared in its own scope are captured and renamed here.
 exposeScope :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeScope = publishScope false [] false Nothing []
+exposeScope = publishScope false false [] false Nothing []
 
 -- Nested namespaces inside the same file already assign file-unique keys
 -- based on their token offset. Keep descendant private definitions under
 -- their existing keys until the enclosing module or global boundary.
+-- Reopened namespace peers already point to globally qualified shared keys,
+-- so forward them directly without emitting redundant private wrapper aliases.
 exposeNested :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-exposeNested = publishScope true [] false Nothing []
+exposeNested = publishScopeWith false true true [] false Nothing []
+
+exposeNestedValues :: Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+exposeNestedValues = publishScopeWith true true true [] false Nothing []
 
 -- At a module boundary every imported type has already been qualified
 -- in its declaring module. A second walk would capture unrelated names
 -- from the importer, for example a private alias shadowing Array.
 -- Lexical peers in namespaces still need their enclosing scope.
-publishScope :: Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-publishScope keepPrivate body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
+publishScope :: Boolean -> Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+publishScope = publishScopeWith false
+
+publishScopeWith :: Boolean -> Boolean -> Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+publishScopeWith valuesOnly keepPrivate directPeers body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
+  let run _ = publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces
+  in if A.length locals >= 2 || not (Map.isEmpty spaces) then withTypeMemo run else run unit
+
+publishScopeBody :: Boolean -> Boolean -> Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
+publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
   let byType = A.partition (\b -> b.typeOnly && CU.charAt 0 b.name == Just '@' && CU.take 8 b.name == "@typeof#") imports
       importedAliases = A.filter namespaceType byType.no
       localAliases = A.filter namespaceType locals
@@ -274,8 +287,9 @@ publishScope keepPrivate body linked targetFile globals globalInterfaces enclosi
         TNamed (-1) name [] -> param.name == name
         _ -> false
       directAlias b
-        | linked, TNamed (-1) target args <- b.ty
-        , CU.charAt 0 target == Just '#' && A.length args == A.length b.params
+        | TNamed (-1) target args <- b.ty
+        , (linked && CU.charAt 0 target == Just '#') || directPeers
+        , A.length args == A.length b.params
         , A.null args || A.all identity (A.zipWith forwarded b.params args) = Just target
         | otherwise = Nothing
       -- Recursive references in an augmentation follow the target's
@@ -311,11 +325,16 @@ publishScope keepPrivate body linked targetFile globals globalInterfaces enclosi
       -- aliases. Capture its lexical references once per declaration.
       sources = Set.fromFoldable (map _.source specs)
       qualifyLocal b =
-        if namespaceType b || visible b || Set.member b.name sources || Set.member b.name queries
-        then exported b else b
+        if valuesOnly then
+          if not b.typeOnly && (visible b || Set.member b.name sources || Set.member b.name queries)
+          then exported b else b
+        else if namespaceType b || visible b || Set.member b.name sources || Set.member b.name queries
+          then exported b else b
       captured = map qualifyLocal locals
-      qualifyOuter b = if Set.member b.name sources then exported b else b
-      imported = if linked then identity else exported
+      qualifyOuter b =
+        if valuesOnly && b.typeOnly then b
+        else if Set.member b.name sources then exported b else b
+      imported = if linked || directPeers then identity else exported
       hidden capture b = if keepPrivate && isPrivate b then capture b else (capture b) { name = private b.name }
       retained b = case directAlias b of
         Just _ -> Nothing
@@ -394,8 +413,13 @@ publishScope keepPrivate body linked targetFile globals globalInterfaces enclosi
         in entries <> if spec.typeOnly || A.all _.typeOnly entries then
              hiddenValues imported importIndex <> hiddenValues exported localIndex else []
   in publishStars
-     { shorthand: false, public: map (publish identity) (A.filter visible captured) <> A.concatMap select specs
-     , definitions: map (query identity) globalValues <> map (query imported) importedValues <> map (query identity) (selected captured) <> map (query imported) typeValues
+     { shorthand: false
+     , public: if valuesOnly
+               then map (publish identity) (A.filter (\b -> not b.typeOnly && visible b) captured)
+                    <> A.filter (not <<< _.typeOnly) (A.concatMap select specs)
+               else map (publish identity) (A.filter visible captured) <> A.concatMap select specs
+     , definitions: if valuesOnly then [] else
+         map (query identity) globalValues <> map (query imported) importedValues <> map (query identity) (selected captured) <> map (query imported) typeValues
          <> A.mapMaybe retained importedAliases <> map (hidden identity) (A.filter namespaceType captured)
      , origins: Map.union direct (namedOrigins file declared localIndex edges specs)
      , locals: [], renamed: Map.empty
@@ -436,7 +460,7 @@ mergedInterface defs key binding = case unit of
           bind name bound = { name: private name, ty: bound, typeOnly: true, origin: FixedLiteral, isInterface: false, params: [] }
           scope = Types.instantiate binding.params (map (parameter <<< _.name) binding.params)
           capture p = bind p.name (Types.substitute scope p.constraint)
-          ty = Types.replaceParams (\n -> if n == "this" then Just (parameter n) else Nothing) body
+          ty = Types.replaceSingle "this" (parameter "this") body
           self = bind "this" (Types.substitute scope ty)
       in [binding { ty = ty }, self] <> map capture binding.params
   _ -> [binding]
@@ -484,13 +508,13 @@ link stream commonJs file dep surface =
 linkWith :: Definitions -> S.Stream -> Boolean -> Maybe String -> Dependency -> Surface ->
   { bindings :: Array Binding, errors :: Array Diagnostic, shared :: Definitions, added :: Array Binding }
 linkWith defs stream commonJs file dep surface =
-  linkWithIndex (const Nothing) (bindingIndex (A.length dep.names) surface.public) defs stream commonJs file dep surface
+  linkWithIndex true (const Nothing) (bindingIndex (A.length dep.names) surface.public) defs stream commonJs file dep surface
 
 -- Callers linking multiple clauses can share an index. Ambient overlays
 -- and transient views still use linkWith on their own current surface.
-linkWithIndex :: (String -> Maybe (List String)) -> BindingIndex -> Definitions -> S.Stream -> Boolean -> Maybe String -> Dependency -> Surface ->
+linkWithIndex :: Boolean -> (String -> Maybe (Set.Set String)) -> BindingIndex -> Definitions -> S.Stream -> Boolean -> Maybe String -> Dependency -> Surface ->
   { bindings :: Array Binding, errors :: Array Diagnostic, shared :: Definitions, added :: Array Binding }
-linkWithIndex requested index defs stream commonJs file dep surface =
+linkWithIndex suggestErrors requested index defs stream commonJs file dep surface =
   let activeSpecs = A.filter (\spec -> spec.local /= "*") dep.names
   in if A.null activeSpecs then { bindings: [], errors: [], shared: defs, added: [] }
      else
@@ -580,7 +604,7 @@ linkWithIndex requested index defs stream commonJs file dep surface =
               error
                 | CU.take 7 spec.local == "import(" =
                     { at: spec.at, site: -1, code: 2694, message: "Namespace '\"" <> dep.path <> "\"' has no exported member '" <> spec.source <> "'." }
-                | not spec.defaultImport && not isAssigned
+                | suggestErrors && not spec.defaultImport && not isAssigned
                 , Just similar <- Suggestion.suggest spec.source (map _.name surface.public) =
                     { at: spec.at, site: -1, code: 2724, message: "'\"" <> dep.path <> "\"' has no exported member named '" <>
                         spec.source <> "'. Did you mean '" <> similar <> "'?" }
@@ -616,8 +640,8 @@ linkWithIndex requested index defs stream commonJs file dep surface =
               -- Skip building the full namespace table when a star import
               -- needs zero qualified types in a passive declaration file.
               skipStarTypes = keyFor spec == "*" && case req of
-                Just List.Nil -> true
-                _ -> false
+                Just used -> Set.isEmpty used
+                Nothing -> false
               types
                 | isAssigned && (spec.source == "*" || keyFor spec == "=") = assignmentTypes
                 | skipStarTypes = []
@@ -640,9 +664,8 @@ linkWithIndex requested index defs stream commonJs file dep surface =
                     in case req of
                       -- If the file contains at least one use per member on
                       -- average, it is cheaper to keep the full namespace.
-                      Just uses | List.length uses < A.length types ->
-                        let used = Set.fromFoldable uses
-                        in A.mapMaybe (\b -> if Set.member b.name used then Just (qualify b) else Nothing) types
+                      Just used | Set.size used < A.length types ->
+                        A.mapMaybe (\b -> if Set.member b.name used then Just (qualify b) else Nothing) types
                       _ -> map qualify types
               fromImport = case sourceOrigin of
                 Just item -> item.importedOnly

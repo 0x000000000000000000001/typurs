@@ -38,8 +38,9 @@ related writes env pattern source = case resolve env.defs source of
           TEnumMember _ _ _ _ -> true
           TUnion parts -> not (A.null parts) && A.all literal parts
           _ -> false
-        add acc tag = if A.all literal tag.types then Map.insert tag.name { tag, siblings: columns } acc else acc
-    in if A.length columns < 2 then env else env { correlations = foldl add env.correlations columns }
+        tagged = A.filter (\tag -> A.all literal tag.types) columns
+    in if A.length columns < 2 || A.null tagged then env
+       else env { cold = env.cold { correlations = foldl (\acc tag -> Map.insert tag.name { tag, siblings: columns } acc) env.cold.correlations tagged } }
   _ -> env
 
 -- Binding defaults can supply the inputs of a callback. They impose
@@ -64,7 +65,8 @@ destructure check inferSource env storage pattern annotation value =
       at = first pattern
       pending = case names of
         [one] -> env { initializing = one.at }
-        _ -> env
+        [] -> env
+        _ -> env { cold = env.cold { initializingSet = foldl (\acc b -> Set.insert b.at acc) env.cold.initializingSet names } }
       source = case value of
         Missing _ | storage == "parameter" -> ok (if inferred annotation then TAny else annotation)
         Missing _ ->
@@ -78,7 +80,24 @@ destructure check inferSource env storage pattern annotation value =
         _ -> check pending Assignment at annotation value
       annotated = not (inferred annotation)
       linked = if storage == "const" && A.length names > 1 then related Set.empty env pattern (if annotated then annotation else source.ty) else env
-      initial = { env: linked, errors: typeErrors env.defs annotation <> source.errors }
+      seededEnv = if not annotated && isAny source.ty then
+                    let markAny ctx b = case Map.lookup b.name ctx.values of
+                          Just old | old.at == b.at && inferred old.ty ->
+                            ctx { values = Map.insert b.name (old { ty = TAny, declared = TAny }) ctx.values
+                                , dirtyValues = map (Set.insert b.name) ctx.dirtyValues }
+                          _ -> ctx
+                    in foldl markAny linked names
+                  else linked
+      nullishAnnotation = case pattern of
+        ObjectLit _ [] | annotated -> case resolve env.defs annotation of
+          TNull -> true
+          TUndefined -> true
+          _ -> false
+        _ -> false
+      sourceErrors = if nullishAnnotation
+                     then A.filter (\d -> not (d.code == 2322 && d.at == at)) source.errors
+                     else source.errors
+      initial = { env: seededEnv, errors: typeErrors env.defs annotation <> sourceErrors }
       bind ctx (Identifier pos name) ty =
         let actual = if storage == "const" || storage == "ambient" || storage == "parameter" then ty else widen ty
         in variable ctx pos storage name actual true
@@ -192,15 +211,30 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
             _ -> ty
           fallback = check (state.env { initializing = first lhs }) Assignment (first lhs) expected rhs
           t = if inferred annotation then
-                if not (simple lhs) && assignable defs fallback.ty present then present
+                if assignable defs fallback.ty present then present
                 else union [present, fallback.ty]
               else case fallback.ty of
                 TUndefined -> ty
                 _ -> present
           next = if assigning && A.null fallback.errors then effects state.env rhs else state.env
       in visit { env: next, errors: state.errors <> fallback.errors } lhs t source
-    ObjectLit _ props ->
-      let fixed p = case p.keyExpr, p.computed of
+    ObjectLit objAt props ->
+      let nullabilityError = if not (A.null props) then [] else case resolve defs ty of
+            TNull -> [diagnostic objAt 2531 "Object is possibly 'null'."]
+            TUndefined -> [diagnostic objAt 2532 "Object is possibly 'undefined'."]
+            TUnion parts ->
+              let hasNull = A.any (\p -> case resolve defs p of
+                    TNull -> true
+                    _ -> false) parts
+                  hasUndef = A.any (\p -> case resolve defs p of
+                    TUndefined -> true
+                    _ -> false) parts
+              in if hasNull && hasUndef then [diagnostic objAt 2533 "Object is possibly 'null' or 'undefined'."]
+                 else if hasNull then [diagnostic objAt 2531 "Object is possibly 'null'."]
+                 else if hasUndef then [diagnostic objAt 2532 "Object is possibly 'undefined'."]
+                 else []
+            _ -> []
+          fixed p = case p.keyExpr, p.computed of
             Just (Identifier _ name), _ -> local name
             Just (Literal _ raw _), _ -> Just (unquote raw)
             Just _, _ -> Nothing
@@ -277,22 +311,38 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                     err = diagnostic (first lhs) 2778 "The target of an object rest assignment may not be an optional property access."
                 in checked { errors = checked.errors <> A.snoc read.errors err }
               Spread _ lhs ->
-                let result = if isAny ty then ok TAny else case copiedFields initial.env source ty of
-                      -- The constraint need not list all keys supplied
-                      -- by the caller. Keep the symbolic remainder when
-                      -- omitting keys describes the copy exactly. A class
-                      -- can also lose methods and non-public members.
-                      copied | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs
-                             , not (Map.member "Omit" defs)
-                             , (case copied, apparent defs ty of
-                                 Just own, TObject all -> A.length own == A.length all
-                                 Nothing, _ -> deferredSpread defs ty
-                                 _, _ -> false)
-                             , keys <- A.mapMaybe excluded (A.take pair.i props), A.length keys == pair.i ->
-                        let arg t = { at: p.at, ty: t }
-                        in ok (TNamed p.at "Omit" [arg ty, arg (union keys)])
-                      Just fs -> ok (TObject (A.filter (\f -> not (isNamed f && A.elem f.name names)) fs))
-                      Nothing -> invalid (diagnostic (first lhs) 2700 "Rest types may only be created from object types.")
+                let stripRest fs = TObject (A.filter (\f -> not (isNamed f && A.elem f.name names)) fs)
+                    unionRest arms =
+                      let nonNull = A.filter (\a -> case apparent defs a of
+                            TNull -> false
+                            TUndefined -> false
+                            _ -> true) arms
+                          armFields a = map stripRest (copiedFields initial.env source a)
+                          mapped = A.mapMaybe armFields nonNull
+                      in if not (A.null nonNull) && A.length mapped == A.length nonNull
+                         then Just (union mapped) else Nothing
+                    result = if isAny ty then ok TAny else case apparent defs ty of
+                      TUnion arms | Just distributed <- unionRest arms -> ok distributed
+                      _ -> case copiedFields initial.env source ty of
+                        -- The constraint need not list all keys supplied
+                        -- by the caller. Keep the symbolic remainder when
+                        -- omitting keys describes the copy exactly. A class
+                        -- can also lose methods and non-public members.
+                        copied | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs
+                               , not (Map.member "Omit" defs)
+                               , (case copied, apparent defs ty of
+                                   Just own, TObject all -> A.length own == A.length all
+                                   Nothing, _ -> deferredSpread defs ty
+                                   _, _ -> false)
+                               , keys <- A.mapMaybe excluded (A.take pair.i props), A.length keys == pair.i ->
+                          let arg t = { at: p.at, ty: t }
+                          in ok (TNamed p.at "Omit" [arg ty, arg (union keys)])
+                        Just fs -> ok (stripRest fs)
+                        Nothing | deferredSpread defs ty ->
+                          let arg t = { at: p.at, ty: t }
+                              keys = A.mapMaybe excluded (A.take pair.i props)
+                          in ok (if A.null keys || Map.member "Omit" defs then ty else TNamed p.at "Omit" [arg ty, arg (union keys)])
+                        Nothing -> invalid (diagnostic (first lhs) 2700 "Rest types may only be created from object types.")
                     next = restPosition acc (if assigning then p.value else lhs) pair.i (A.length props)
                     bind scope = visit scope lhs result.ty (Missing p.at)
                 in if A.null result.errors then bind next
@@ -336,7 +386,8 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                           Just _ -> indexedErrors defs (p.at + 1) ty key
                           _ -> [diagnostic p.at 2339 ("Property '" <> p.name <> "' does not exist on type '" <> render ty <> "'.")]
                     in recover lhs acc.errors missing (read (acc { errors = [] }) TAny)
-      in foldl member extra (A.mapWithIndex (\i prop -> { i, prop }) props)
+      in if A.null props then state { errors = state.errors <> nullabilityError }
+         else foldl member extra (A.mapWithIndex (\i prop -> { i, prop }) props)
     ArrayLit at slots ->
       let element = Generators.consuming state.env.defs false 2765 at ty
           start = state { errors = state.errors <> element.errors }
@@ -352,9 +403,9 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
           -- Project a union of tuples by position. Its iterator's
           -- element type mixes unrelated slots, losing the tag literals.
           indexed i arm = case apparent defs arm of
-            TTuple _ ts -> tupleAt initial.env.noUncheckedIndexedAccess ts i
-            TArray t -> Just (optional initial.env.noUncheckedIndexedAccess t)
-            TReadonlyArray t -> Just (optional initial.env.noUncheckedIndexedAccess t)
+            TTuple _ ts -> tupleAt initial.env.cold.noUncheckedIndexedAccess ts i
+            TArray t -> Just (optional initial.env.cold.noUncheckedIndexedAccess t)
+            TReadonlyArray t -> Just (optional initial.env.cold.noUncheckedIndexedAccess t)
             _ -> Nothing
           positional arm = case apparent defs arm of
             TTuple _ _ -> true
@@ -366,7 +417,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
               let parts = A.mapMaybe (indexed i) arms
               in if A.null parts then Nothing
                  else Just (optional (A.length parts < A.length arms) (union parts))
-            _ -> Just (optional initial.env.noUncheckedIndexedAccess element.ty)
+            _ -> Just (optional initial.env.cold.noUncheckedIndexedAccess element.ty)
           part acc pair =
             let i = pair.i
                 absent = Missing at
@@ -376,15 +427,20 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
               Spread _ (Binary _ pos "=" _ _) | assigning ->
                 note acc (diagnostic (pos - 1) 1186 "A rest element cannot have an initializer.")
               Spread _ lhs ->
-                let rest = case tuple of
-                      Just xs ->
+                let objectTarget (ObjectLit _ _) = true
+                    objectTarget (Binary _ _ "=" left _) = objectTarget left
+                    objectTarget _ = false
+                    rest = case tuple, resolved of
+                      Just xs, TTuple _ _ ->
                         let ts = map _.ty xs
                         in case A.findIndex restSlot ts of
                           Just pos | i >= pos && pos == A.length ts - 1 -> TArray (tupleElement (A.drop pos ts))
                           _ -> syntheticTuple false (A.drop i ts)
+                      Just xs, _ | objectTarget lhs -> TArray (union (map (widen <<< _.ty) (A.drop i xs)))
+                      Just xs, _ -> syntheticTuple false (map _.ty (A.drop i xs))
                       -- Remove the fixed prefix from every tuple before
                       -- combining the rest. The full iterator includes its tag.
-                      Nothing | TUnion arms <- resolved ->
+                      Nothing, TUnion arms ->
                         let tail arm = case apparent defs arm of
                               TTuple _ ts -> case A.findIndex restSlot ts of
                                 Just pos | i >= pos -> TArray (tupleElement (A.drop pos ts))
@@ -393,7 +449,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                               t@(TArray _) -> t
                               _ -> TArray element.ty
                         in union (map tail arms)
-                      Nothing -> TArray element.ty
+                      Nothing, _ -> TArray element.ty
                 in visit (restPosition acc (if assigning then pair.slot else lhs) i (A.length slots)) lhs rest absent
               _ -> case tuple of
                 Nothing -> case stored i of
@@ -402,7 +458,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                   Nothing ->
                     let msg = "Property '" <> show i <> "' does not exist on type '" <> render ty <> "'."
                     in visit (note acc (diagnostic (first pair.slot) 2339 msg)) pair.slot TAny absent
-                Just xs -> case tupleAt initial.env.noUncheckedIndexedAccess (map _.ty xs) i of
+                Just xs -> case tupleAt initial.env.cold.noUncheckedIndexedAccess (map _.ty xs) i of
                   Just x -> read x (fromMaybe absent (map _.value (A.index xs i)))
                   Nothing | defaulted pair.slot -> read TUndefined absent
                   Nothing ->

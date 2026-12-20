@@ -1,0 +1,96 @@
+{
+  "scope": "Credo Web. Check and emit JS and declarations with installed packages and default libraries.",
+  "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
+  "binaries": {
+    "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
+    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+  },
+  "sources": {
+    "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
+    "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
+    "package.json": "5eb4b0a9299709745eaf3628a3d7cc207ed4878c21a9eeb4c05752a821dffcb9",
+    "package-lock.json": "d5ab7862684fe726866ae4cfa0514c5ad561be5d68a9bce42b55d1abcb91173a"
+  },
+  "dependencyFiles": 117,
+  "dependencySha256": "bd6b02aff018422de5f15189e627c46fd048bd67287211c9d901cc0beafc5b36",
+  "flags": [
+    "--ignoreConfig",
+    "--pretty",
+    "false",
+    "--strict",
+    "--module",
+    "nodenext",
+    "--moduleResolution",
+    "nodenext",
+    "--target",
+    "es2022",
+    "--noUncheckedIndexedAccess",
+    "--experimentalDecorators",
+    "--skipLibCheck",
+    "--declaration",
+    "--rootDir",
+    "examples/web/src/Web"
+  ],
+  "files": [
+    "examples/web/src/Web/Qr.ts",
+    "examples/web/src/Web/Http.ts"
+  ],
+  "outputs": [
+    "Http.d.ts",
+    "Http.js",
+    "Qr.d.ts",
+    "Qr.js"
+  ],
+  "outputHashes": {
+    "tsc": "0aa68ea51d698b084da9aafb48a017c6632d2ca02ba1b734b918edbc8a0e9c50",
+    "typurs": "5e938097994a74279067bc5058826a108d4221dc2626785fb437cce8891c1a9a"
+  },
+  "rounds": 10,
+  "warmupRounds": 1,
+  "node": "v24.8.0",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "parallelism": {
+    "available": 14,
+    "TYPURS_JOBS": null,
+    "GOMAXPROCS": null
+  },
+  "tsc": {
+    "medianMs": 28.154291999999998,
+    "minMs": 27.134334,
+    "maxMs": 29.153,
+    "samplesMs": [
+      27.783583,
+      28.802833,
+      28.09225,
+      27.134334,
+      28.216334,
+      27.782875,
+      28.665083,
+      28.560417,
+      29.153,
+      27.348167
+    ]
+  },
+  "typurs": {
+    "medianMs": 207.8940205,
+    "minMs": 206.260042,
+    "maxMs": 209.851041,
+    "samplesMs": [
+      206.260042,
+      206.841209,
+      207.921541,
+      209.851041,
+      206.762583,
+      207.8665,
+      208.449916,
+      209.42325,
+      207.534917,
+      208.037416
+    ]
+  }
+}

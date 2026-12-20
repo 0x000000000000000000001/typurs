@@ -150,13 +150,24 @@ clauses isInterface expression = loop false false { ty: TInfer, value: Nothing, 
             args = typeArguments path.rest
         in optionalPath first (done (TNamed first path.node args.node) args.rest)
     | otherwise = ref
+  skipCall depth c
+    | failed c || eof c = c
+    | token c == "(" = skipCall (depth + 1) (next c)
+    | token c == ")" = if depth <= 1 then next c else skipCall (depth - 1) (next c)
+    | otherwise = skipCall depth (next c)
   references skip acc c =
     let raw = heritage c
-        ref = if token raw.rest /= "?." || failed raw.rest then raw else
-          let code = if isInterface then 2499 else 2500
-              label = if isInterface then "An interface can only extend" else "A class can only implement"
-              after = issueAt (index c) code (label <> " an identifier/qualified-name with optional type arguments.") raw.rest
-          in optionalPath (index c) (done raw.node after)
+        ref = if not (failed raw.rest) && token raw.rest == "?." then
+                let code = if isInterface then 2499 else 2500
+                    label = if isInterface then "An interface can only extend" else "A class can only implement"
+                    after = issueAt (index c) code (label <> " an identifier/qualified-name with optional type arguments.") raw.rest
+                in optionalPath (index c) (done raw.node after)
+              else if not (failed raw.rest) && token raw.rest == "(" then
+                let code = if isInterface then 2499 else 2500
+                    label = if isInterface then "An interface can only extend" else "A class can only implement"
+                    after = issueAt (index c) code (label <> " an identifier/qualified-name with optional type arguments.") (skipCall 0 raw.rest)
+                in done raw.node after
+              else raw
         items = A.snoc acc ref.node
         comma = ref.rest
     in if failed comma || token comma /= "," then done items comma
@@ -169,9 +180,46 @@ type ClassBody = { members :: Array ClassMember, blocks :: Array { at :: Int, bo
 members :: BodyParser -> ExpressionParser -> DecoratorParser -> Boolean -> Boolean -> Boolean -> Cursor -> Parsed ClassBody
 members block expression decoratorList ambient abstractClass derived = loop Nil []
   where
+  isClassLeadingKw = case _ of
+    "static" -> true
+    "private" -> true
+    "public" -> true
+    "protected" -> true
+    "readonly" -> true
+    "abstract" -> true
+    "declare" -> true
+    "override" -> true
+    "async" -> true
+    "accessor" -> true
+    "get" -> true
+    "set" -> true
+    "const" -> true
+    "in" -> true
+    "out" -> true
+    "export" -> true
+    "class" -> true
+    "interface" -> true
+    "enum" -> true
+    "function" -> true
+    "var" -> true
+    "let" -> true
+    "type" -> true
+    "namespace" -> true
+    "module" -> true
+    "global" -> true
+    _ -> false
   staticStart c
-    | token c == "static" && peek c == "{" = Just c
-    | A.elem (token c) ["private", "public", "protected", "readonly", "abstract", "declare", "override", "async"] =
+    | at "static" c && peekAt "{" c = Just c
+    | isIdent c && (case token c of
+        "private" -> true
+        "public" -> true
+        "protected" -> true
+        "readonly" -> true
+        "abstract" -> true
+        "declare" -> true
+        "override" -> true
+        "async" -> true
+        _ -> false) =
         staticStart (next c)
     | otherwise = Nothing
   -- Constructors, static blocks and index signatures have no decorator
@@ -182,50 +230,126 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
     | otherwise =
         let key = if accessibility c then next c else c
         in propertyName key == "constructor"
+  plainMember acc c tok =
+    let privateId = S.unitAt (stream c) (S.start (stream c) (index c)) == '#'
+        access = if privateId then "private-id" else "public"
+        constructor = tok == "constructor"
+        after = if constructor then nextKeyword c else name c
+        optional = at "?" after
+        definite = at "!" after
+        a = if optional || definite then erase after (next after) else after
+        method = at "(" a || at "<" a
+        result = if method then methodBody block expression
+                   { ambient, declared: false, abstract: false, async: false, generator: false, constructor, derived, accessor: false } c a
+                 else field expression ambient false a
+        implemented = case result.node.value of
+          Missing _ -> false
+          _ -> true
+        erased = method && not implemented
+        item =
+          { decorators: [], start: index c, at: index c, name: tok, numeric: false, isStatic: false
+          , literalName: false, optional, definite, declared: false, method
+          , abstract: false, override: false, indexKey: TInfer, computed: TInfer, keyExpr: Nothing
+          , parameter: -1, access, readonly: false, accessor: "", constructor: method && constructor, ty: result.node.ty, value: result.node.value
+          }
+        checked
+          | definite && ambient = issueAt (index after) 1255 "A definite assignment assertion '!' is not permitted in this context." result.rest
+          | definite && implemented = issueAt (index after) 1263 "Declarations with initializers cannot also have definite assignment assertions." result.rest
+          | definite && not (at ":" a) = issueAt (index after) 1264 "Declarations with definite assignment assertions must also have type annotations." result.rest
+          | constructor && not method = problem 1005 "'(' expected." after
+          | constructor && at "<" a = issueAfter (index a) 1092 "Type parameters cannot appear on a constructor declaration." result.rest
+          | constructor && peekAt "this" a = issueAt (index a + 1) 2681 "A constructor cannot have a 'this' parameter." result.rest
+          | tok == "#constructor" = issueAt (index c) 18012 "'#constructor' is a reserved word." result.rest
+          | otherwise = result.rest
+        output = if erased then erase c checked else checked
+    in done (foldl (flip Cons) (Cons item acc) result.node.properties) output
   loop acc blocks c
-    | failed c || eof c || token c == "}" =
+    | failed c || eof c =
         done { members: A.fromFoldable (List.reverse acc), blocks } (expect "}" c)
-    | token c == ";" = loop acc blocks (next c)
-    | token c == "@" =
-        let list = decoratorList c
-            word = list.rest
-        in case unit of
-          _ | failed word -> loop acc blocks word
-            | token word == "}" || token word == ";" || eof word ->
-                loop acc blocks (afterDecorator 1146 "Declaration expected." word)
-            | invalidTarget word ->
-                let invalid = issueAt (index c) 1206 "Decorators are not valid here." (erase c word)
-                in loop acc blocks (rememberDecorator (index c) true invalid)
-            | otherwise ->
-                let parsed = member acc c list.node word
-                in loop parsed.node blocks parsed.rest
-    | Just word <- staticStart c =
-        let start = if index word == index c then word else issueAt (index c) 1184 "Modifiers cannot appear here." word
-            body = functionBody true false (block []) (next (next start))
-            item = { at: index word, body: body.node }
-        in loop acc (A.snoc blocks item) body.rest
-    | Just sig <- indexSignature true c =
-        let f = sig.node
-            item =
-              { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
-              , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, constructor: false
-              , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
-              , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
-              }
-        in loop (if f.name == "" then acc else Cons item acc) blocks (erase c (semi sig.rest))
-    | A.elem (token c) ["class", "interface", "enum", "function", "var", "let", "type", "namespace", "module", "global"] &&
-      kind (next c) == "identifier" && not (lineBreak (next c)) =
-        -- The declaration starts a statement outside the class. Leave its
-        -- first token for the enclosing list, which can recover the extra brace.
-        done { members: A.fromFoldable (List.reverse acc), blocks }
-          (syntaxError 1068 "Unexpected token. A constructor, method, accessor, or property was expected." c)
-    | modifier c "const" || modifier c "in" || modifier c "out" =
-        loop acc blocks (invalidModifiers c)
-    | modifier c "export" =
-        loop acc blocks (erase c (next (issue 1031 "'export' modifier cannot appear on class elements of this kind." c)))
     | otherwise =
-        let parsed = member acc c [] c
-        in loop parsed.node blocks parsed.rest
+        let tTag = tag c
+        in if tTag == 1 || tTag == 10 then
+             let tok = token c
+             in if not (isClassLeadingKw tok) then
+                  let parsed = plainMember acc c tok
+                  in loop parsed.node blocks parsed.rest
+                else case staticStart c of
+                  Just word ->
+                    let start = if index word == index c then word else issueAt (index c) 1184 "Modifiers cannot appear here." word
+                        body = functionBody true false (block []) (next (next start))
+                        item = { at: index word, body: body.node }
+                    in loop acc (A.snoc blocks item) body.rest
+                  Nothing -> case indexSignature true c of
+                    Just sig ->
+                      let f = sig.node
+                          item =
+                            { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
+                            , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, constructor: false
+                            , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
+                            , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
+                            }
+                      in loop (if f.name == "" then acc else Cons item acc) blocks (erase c (semi sig.rest))
+                    Nothing ->
+                      if (case tok of
+                        "class" -> true
+                        "interface" -> true
+                        "enum" -> true
+                        "function" -> true
+                        "var" -> true
+                        "let" -> true
+                        "type" -> true
+                        "namespace" -> true
+                        "module" -> true
+                        "global" -> true
+                        _ -> false) && isIdent (next c) && not (lineBreak (next c)) then
+                        -- The declaration starts a statement outside the class. Leave its
+                        -- first token for the enclosing list, which can recover the extra brace.
+                        done { members: A.fromFoldable (List.reverse acc), blocks }
+                          (syntaxError 1068 "Unexpected token. A constructor, method, accessor, or property was expected." c)
+                      else if modifier c "const" || modifier c "in" || modifier c "out" then
+                        loop acc blocks (invalidModifiers c)
+                      else if modifier c "export" then
+                        loop acc blocks (erase c (next (issue 1031 "'export' modifier cannot appear on class elements of this kind." c)))
+                      else
+                        let parsed = member acc c [] c
+                        in loop parsed.node blocks parsed.rest
+           else if tTag == 6 then
+             if at "}" c then
+               done { members: A.fromFoldable (List.reverse acc), blocks } (expect "}" c)
+             else if at ";" c then loop acc blocks (next c)
+             else if at "@" c then
+               let list = decoratorList c
+                   word = list.rest
+               in case unit of
+                 _ | failed word -> loop acc blocks word
+                   | at "}" word || at ";" word || eof word ->
+                       loop acc blocks (afterDecorator 1146 "Declaration expected." word)
+                   | invalidTarget word ->
+                       let invalid = issueAt (index c) 1206 "Decorators are not valid here." (erase c word)
+                       in loop acc blocks (rememberDecorator (index c) true invalid)
+                   | otherwise ->
+                       let parsed = member acc c list.node word
+                       in loop parsed.node blocks parsed.rest
+             else if at "[" c then
+               case indexSignature true c of
+                 Just sig ->
+                   let f = sig.node
+                       item =
+                         { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
+                         , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, constructor: false
+                         , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
+                         , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
+                         }
+                   in loop (if f.name == "" then acc else Cons item acc) blocks (erase c (semi sig.rest))
+                 Nothing ->
+                   let parsed = member acc c [] c
+                   in loop parsed.node blocks parsed.rest
+             else
+               let parsed = member acc c [] c
+               in loop parsed.node blocks parsed.rest
+           else
+             let parsed = member acc c [] c
+             in loop parsed.node blocks parsed.rest
   member acc first decorators c =
         let skipDeclare p = if modifier p "declare" then next p else p
             start = skipDeclare c
@@ -394,7 +518,13 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
                       else issue 1029 ("'" <> token c <> "' modifier must precede '" <> earlier <> "' modifier.") c
             skip p = if accessibility p then skip (next p) else p
         in erase c (skip (next checked))
-  modifier c word = token c == word && (word == "static" || not (lineBreak (next c))) && (kind (next c) == "identifier" || kind (next c) == "string" || kind (next c) == "number" || peek c == "[" || peek c == "*")
+  modifier c word =
+    at word c &&
+      (let s = stream c
+           nIdx = index c + 1
+           nt = S.tokenTag s nIdx
+       in (word == "static" || not (S.hasLineBreak s nIdx))
+            && (nt == 1 || nt == 10 || nt == 3 || nt == 2 || (nt == 6 && (S.isToken s nIdx "[" || S.isToken s nIdx "*"))))
 
 type Content = { ty :: Type, value :: Expr, properties :: Array ClassMember }
 
@@ -443,7 +573,7 @@ methodBody block expression { ambient, declared, abstract, async, generator, con
      else
        let start = if ambient || declared && not constructor then issue 1183 "An implementation cannot be declared in ambient contexts." valid else valid
            body = functionBody async generator (block ps) (expect "{" start)
-           value = Arrow (index key) generics.node ps ret.node { at: returnAt, async, generator, declaration: true, dynamicThis: false, ownsNewTarget: constructor && (history body.rest).lastNewTarget >= index key, concise: false, self: Nothing } body.node
+           value = Arrow (index key) generics.node ps ret.node { at: returnAt, async, generator, declaration: true, dynamicThis: false, ownsNewTarget: constructor && (history body.rest).cold.lastNewTarget >= index key, concise: false, self: Nothing } body.node
            properties = if allowed then A.mapMaybe Properties.property parsed.node else []
            rest = Properties.initialize derived (index start) properties body.node body.rest
        in done { ty, value, properties } rest
@@ -494,9 +624,7 @@ ambientInitializer literalOnly eq init =
 elementKey :: ExpressionParser -> Cursor -> Parsed Expr
 elementKey expression c
   | peek c == "]" =
-      let malformed = problem 1011 "An element access expression should take an argument." (next c)
-          point (Cursor s i d keep h) = Cursor s i d keep (h { problem = h.problem { at = -1 - index c } })
-      in done (Missing (index c)) (point malformed)
+      done (Missing (index c)) (syntaxErrorAfter (index c) 1011 "An element access expression should take an argument." (next c))
   | otherwise = expression (next c)
 
 construct :: ExpressionParser -> ExpressionParser -> (Int -> Expr -> Array TypeArg -> ExpressionParser) -> ExpressionParser
@@ -508,7 +636,7 @@ construct _ _ _ c | peek c == "." =
       after = name key
       checked = if token key == "target" then after else issueAt (index key) 17012
         ("'" <> token key <> "' is not a valid meta-property for keyword 'new'. Did you mean 'target'?") after
-      marked (Cursor s i d keep h) = Cursor s i d keep (h { lastNewTarget = index c })
+      marked (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { lastNewTarget = index c } })
   in done (Identifier (index c) "new.target") (marked checked)
 construct expression atom tagged c =
   let initial

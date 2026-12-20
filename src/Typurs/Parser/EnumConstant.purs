@@ -70,10 +70,42 @@ parseNumber raw =
                  rounded = if guard == 1 && (sticky || lsb == 1) then mantissa + 1.0 else mantissa
              in rounded * pow2 (len - 53)
   in if CU.takeRight 1 text == "n" then Nothing
-     else if bitsPerDigit == 0 then Number.fromString text
+     else if bitsPerDigit == 0 then case Number.fromString text of
+       Just n -> Just n
+       Nothing | overflowDecimal magnitude -> Just (if negative then negate Number.infinity else Number.infinity)
+       Nothing -> Nothing
      else
        let n = radixValue (CU.toCharArray (CU.drop 2 magnitude))
        in Just (if negative then negate n else n)
+  where
+  -- Decimal literals that exceed IEEE-754 finite double range (e.g. 1e999)
+  -- evaluate to Infinity in ECMAScript, whereas Data.Number.fromString rejects
+  -- non-finite results.
+  overflowDecimal s =
+    let chars = CU.toCharArray s
+        isDigit c = c >= '0' && c <= '9'
+        expIdx = A.findIndex (\c -> c == 'e' || c == 'E') chars
+        mantissa = case expIdx of
+          Just idx -> A.take idx chars
+          Nothing -> chars
+        exponent = case expIdx of
+          Just idx -> Just (A.drop (idx + 1) chars)
+          Nothing -> Nothing
+        dotIdx = A.findIndex (_ == '.') mantissa
+        validMantissa = case dotIdx of
+          Nothing -> not (A.null mantissa) && A.all isDigit mantissa
+          Just idx ->
+            let pre = A.take idx mantissa
+                post = A.drop (idx + 1) mantissa
+            in (not (A.null pre) || not (A.null post)) && A.all isDigit pre && A.all isDigit post
+        nonzero = A.any (\c -> c >= '1' && c <= '9') mantissa
+        validExp = case exponent of
+          Nothing -> true
+          Just expChars -> case A.uncons expChars of
+            Just { head: '-', tail } -> false
+            Just { head: '+', tail } -> not (A.null tail) && A.all isDigit tail
+            _ -> not (A.null expChars) && A.all isDigit expChars
+    in validMantissa && nonzero && validExp
 
 -- Keep one representation for enum identity, declarations and runtime values.
 literal :: EnumValue -> String
@@ -305,8 +337,8 @@ reference :: Scope -> Cursor -> Parsed EnumValue
 reference scope c =
   let owner path cursor
         | token cursor == scope.owner && (peek cursor == "." || peek cursor == "[")
-        , path == "" || path == (history c).namespacePath = Just cursor
-        | kind cursor == "identifier" && peek cursor == "." && path /= (history c).namespacePath =
+        , path == "" || path == (history c).cold.namespacePath = Just cursor
+        | kind cursor == "identifier" && peek cursor == "." && path /= (history c).cold.namespacePath =
             owner (path <> token cursor <> ".") (next (next cursor))
         | otherwise = Nothing
       outer = owner "" c
@@ -319,9 +351,9 @@ reference scope c =
       item = next access
       -- Earlier enum declarations in this lexical scope and imported
       -- enum objects are safe to fold. Never execute arbitrary getters.
-      peer = case Map.lookup (Tuple scope.scope (token c)) (history c).enumGroups of
+      peer = case Map.lookup (Tuple scope.scope (token c)) (history c).cold.enumGroups of
         Just group -> Just group
-        Nothing | scope.scope == 0 -> Map.lookup (Tuple (-2) (token c)) (history c).enumGroups
+        Nothing | scope.scope == 0 -> Map.lookup (Tuple (-2) (token c)) (history c).cold.enumGroups
         _ -> Nothing
       peerMember group key after = case Map.lookup key group.values of
         -- Preserve the reference in the expression tree. A runtime
@@ -333,9 +365,9 @@ reference scope c =
         Just { value: Dynamic _ } -> done (Dynamic (scope.owner <> "[" <> literal (Text key) <> "]")) after
         Just result -> done result.value after
         Nothing | key == scope.current ->
-          invalid (problem 2565 ("Property '" <> key <> "' is used before being assigned.") c)
+          done (Numeric 0.0) (issueAt (index c) 2565 ("Property '" <> key <> "' is used before being assigned.") after)
         Nothing | declaredLater scope.owner key after ->
-          invalid (problem 2651 "A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums." c)
+          done (Numeric 0.0) (issueAt (index c) 2651 "A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums." after)
         Nothing | qualified -> invalid (problem 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> scope.owner <> "'.") item)
         -- Both compilers serialize non-finite numeric values this way.
         -- In source code these names may instead refer to local bindings.

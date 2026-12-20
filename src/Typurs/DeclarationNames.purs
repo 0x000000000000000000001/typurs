@@ -17,11 +17,11 @@ import Typurs.ModuleResolution (javascriptName)
 import Typurs.SourceMap (relativePath)
 import Typurs.Syntax (Type(..), FieldKind(..))
 
-type Context = { file :: String, filePath :: String, edges :: Array Edge, lookup :: String -> Maybe { path :: String, surface :: Surface }
+type Context = { file :: String, filePath :: String, extensionless :: Boolean, edges :: Array Edge, lookup :: String -> Maybe { path :: String, surface :: Surface }
                , shared :: Definitions, shadowed :: Set.Set String }
 
 empty :: Context
-empty = { file: "", filePath: "", edges: [], lookup: const Nothing, shared: Map.empty, shadowed: Set.empty }
+empty = { file: "", filePath: "", extensionless: false, edges: [], lookup: const Nothing, shared: Map.empty, shadowed: Set.empty }
 
 -- The exported spelling can differ from both the private symbol and the
 -- importer's local binding. Only use identities proven by the public surface.
@@ -40,13 +40,22 @@ symbol file surface b =
 -- An indirect dependency has no source specifier here. Its declaration
 -- is emitted at the same relative path, including any index filename.
 -- Never manufacture a deep import into a package's private files.
-relative :: String -> String -> Maybe String
-relative file target
+relative :: Boolean -> String -> String -> Maybe String
+relative extensionless file target
   | file == "" || file == target || CU.contains (Pattern "/node_modules/") target = Nothing
   | otherwise =
       let parts = split (Pattern "/")
-          path = relativePath (A.dropEnd 1 (parts file)) (parts (javascriptName target))
-      in Just (if CU.take 3 path == "../" then path else "./" <> path)
+          rawTarget
+            | not extensionless = javascriptName target
+            | CU.takeRight 5 target == ".d.ts" = CU.dropRight 5 target
+            | CU.takeRight 3 target == ".ts" = CU.dropRight 3 target
+            | CU.takeRight 4 target == ".tsx" = CU.dropRight 4 target
+            | otherwise = javascriptName target
+          path0 = relativePath (A.dropEnd 1 (parts file)) (parts rawTarget)
+          path1 = if CU.take 3 path0 == "../" then path0 else "./" <> path0
+          path = if extensionless && CU.length path1 > 7 && CU.takeRight 6 path1 == "/index"
+                 then CU.dropRight 6 path1 else path1
+      in Just path
 
 qualified :: String -> String -> String
 qualified root name = if name == "=" then root else root <> "." <> name
@@ -117,9 +126,12 @@ resolve context bound query name
       indirect _ = do
         end <- CU.lastIndexOf (Pattern "#") name
         let file = CU.drop 1 (CU.take end name)
+            usesJs = A.any (\edge ->
+              let p = edge.dep.path
+              in CU.takeRight 3 p == ".js" || CU.takeRight 4 p == ".mjs" || CU.takeRight 4 p == ".cjs") context.edges
         found <- context.lookup file
         member <- exported file found.surface
-        path <- relative context.filePath found.path
+        path <- relative (context.extensionless && not usesJs) context.filePath found.path
         pure (imported path member)
       -- A public member of a global namespace has an ordinary qualified
       -- spelling even when its definition is keyed to a different file.

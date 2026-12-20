@@ -70,8 +70,8 @@ checkDecorators check env complete spec = A.concatMap inspect
   inspect d =
     let at = d.at + 1
         expression = case d.value of
-          Arrow _ _ _ _ _ _ -> check env Assignment 0 hint d.value
-          _ -> check env Assignment 0 TInfer d.value
+          Arrow _ _ _ _ _ _ -> check env Assignment (-1) hint d.value
+          _ -> check env Assignment (-1) TInfer d.value
         value = if A.null d.typeArgs then { ty: expression.ty, errors: [] } else
           checkInstantiation env.defs (resolve env.defs expression.ty) d.typeArgs
         typeIssues = A.concatMap (typeErrors env.defs <<< _.ty) d.typeArgs

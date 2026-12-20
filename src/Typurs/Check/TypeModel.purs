@@ -2,7 +2,7 @@ module Typurs.Check.TypeModel where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (any, foldl, foldr)
+import Data.Foldable (any, foldl)
 import Data.List (List(..))
 import Data.List as List
 import Data.Set as Set
@@ -12,10 +12,13 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.String.CodeUnits as CU
 import Data.String.Common (joinWith, split)
 import Data.String.Pattern (Pattern(..))
+import Data.Tuple (Tuple(..))
 import Typurs.Check.Library as Library
 import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Template as Template
 import Typurs.Literal as Literal
+import Typurs.Memo (memoTypeInScope, reuseTypeFlag, sameTypeRef, withTypeMemo)
+import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (decimal, parseNumber)
 import Typurs.Syntax (TupleInfo, typeParam, FieldKind(..), TypeParam, TypeArg, Diagnostic, Expr(..), Field, Param, Type(..))
 
@@ -36,7 +39,14 @@ umdAccess :: Int -> String -> Diagnostic
 umdAccess at name = diagnostic at 2686 ("'" <> name <> "' refers to a UMD global, but the current file is a module. Consider adding an import instead.")
 
 unknownName :: Int -> String -> Diagnostic
-unknownName at name = diagnostic at 2304 ("Cannot find name '" <> name <> "'.")
+unknownName at name
+  | A.elem name ["module", "require", "process", "Buffer"] =
+      diagnostic at 2591 ("Cannot find name '" <> name <> "'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.")
+  | name == "$" =
+      diagnostic at 2592 "Cannot find name '$'. Do you need to install type definitions for jQuery? Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig."
+  | A.elem name ["describe", "it", "test", "suite"] =
+      diagnostic at 2593 ("Cannot find name '" <> name <> "'. Do you need to install type definitions for a test runner? Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` and then add 'jest' or 'mocha' to the types field in your tsconfig.")
+  | otherwise = diagnostic at 2304 ("Cannot find name '" <> name <> "'.")
 
 -- Member and operator nodes carry the property/operator token. AliasArgument and
 -- operand diagnostics instead underline the expression from its left edge.
@@ -60,7 +70,7 @@ first = case _ of
   Binary _ _ _ left _ -> first left
   Conditional _ cond _ _ -> first cond
   Arrow at _ _ _ _ _ -> at
-  Cast _ value _ -> first value
+  Cast at value _ -> min at (first value)
   Satisfies _ value _ -> first value
   Missing at -> at
 
@@ -77,67 +87,90 @@ describeType :: Type -> String
 describeType ty = formatType true ty
 
 formatType :: Boolean -> Type -> String
-formatType pretty input = case input of
-  TInfer -> "any"
-  TAny -> "any"
-  TUnknown -> "unknown"
-  TNonNullUnknown -> "{}"
-  TNever -> "never"
-  TVoid -> "void"
-  TString -> "string"
-  TNonPrimitive -> "object"
-  TSymbol -> "symbol"
-  TUnique _ _ -> "unique symbol"
-  TTemplate head ps -> head <> joinWith "" (map (\p -> recur p.ty <> p.tail) ps)
-  TNumber -> "number"
-  TBigInt -> "bigint"
-  TBoolean -> "boolean"
-  TNull -> "null"
-  TUndefined -> "undefined"
-  TLiteral value TString -> Literal.quoted (unquote value)
-  TLiteral value _ -> value
-  TEnumMember name key _ _ -> label name <> "." <> key
-  TNamed _ name args -> label name <> renderParams (map (recur <<< _.ty) args)
-  TInstantiation t args -> recur t <> "<" <> joinWith ", " (map (recur <<< _.ty) args) <> ">"
-  TQuery _ root path -> "typeof " <> joinWith "." (A.cons (label root) path)
-  TConditional _ t bound yes no -> "(" <> recur t <> " extends " <> recur bound <> " ? " <> recur yes <> " : " <> recur no <> ")"
-  TInference _ n bound -> "infer " <> n <> (if inferred bound then "" else " extends " <> recur bound)
-  TMapped m -> "{ " <> (if m.readonly == "" then "" else m.readonly <> " ") <> "[" <> m.name <> " in " <> recur m.keys <>
-    (if inferred m.rename then "" else " as " <> recur m.rename) <> "]" <> m.optional <> ": " <> recur m.value <> " }"
-  TPredicate _ name _ assertion target ->
-    (if assertion then "asserts " else "") <> name <> (if inferred target then "" else " is " <> recur target)
-  TKeyOf t -> "keyof " <> recur t
-  TIndexed _ t key -> recur t <> "[" <> recur key <> "]"
-  TSlot _ name opt spread ty ->
-    (if spread then "..." else "") <> (if name == "" then "" else name <> (if opt then "?: " else ": ")) <>
-      recur ty <> (if opt && name == "" then "?" else "")
-  TTupleOverflow -> "any"
-  TTuple { readonly: ro } ts -> (if ro then "readonly " else "") <> "[" <> joinWith ", " (map recur ts) <> "]"
-  TReadonlyArray t -> "readonly " <> recur (TArray t)
-  TArray t -> case t of
-    TUnion _ -> "(" <> recur t <> ")[]"
-    TIntersection _ -> "(" <> recur t <> ")[]"
-    _ -> recur t <> "[]"
-  TUnion ts -> joinWith " | " (map recur ts)
-  TIntersection ts -> joinWith " & " (map recur ts)
-  TObject fs | Just {ty: TFunction _ _ (TNamed _ name _)} <- A.find isClassKey fs -> "typeof " <> label name
-  TObject fs ->
-    let field f = case f.kind of
-          AccessorKey a | a.getter && not pretty ->
-            "get " <> f.name <> "(): " <> recur f.ty <> "; set " <> f.name <> "(value: " <> recur a.write <> "); "
-          CallKey -> recur f.ty <> "; "
-          ConstructorTypeKey abstract -> (if abstract then "abstract new " else "new ") <> recur f.ty <> "; "
-          ConstructKey -> "new " <> recur f.ty <> "; "
-          IndexKey ro key -> (if ro then "readonly [" else "[") <> f.name <> ": " <> recur key <> "]: " <> recur f.ty <> "; "
-          _ -> (if isReadonly f then "readonly " else "") <> f.name <> (if f.optional then "?" else "") <> ": " <> recur f.ty <> "; "
-    in case enumName fs of
-      Just name -> "typeof " <> label name
-      Nothing -> if A.null fs then "{}" else "{ " <> joinWith "" (map field fs) <> "}"
-  TFunction names ps result ->
-    let param p = (if p.rest then "..." else "") <> p.name <> (if p.optional then "?" else "") <> ": " <> recur p.ty
-    in renderParams (map _.name names) <> "(" <> joinWith ", " (map param ps) <> ") => " <> recur result
+formatType pretty input = go (if pretty then 8 else 24) input
   where
-  recur t = formatType pretty t
+  go depth ty = case ty of
+    TInfer -> "any"
+    TAny -> "any"
+    TUnknown -> "unknown"
+    TNonNullUnknown -> "{}"
+    TNever -> "never"
+    TVoid -> "void"
+    TString -> "string"
+    TNonPrimitive -> "object"
+    TSymbol -> "symbol"
+    TUnique _ _ -> "unique symbol"
+    TTemplate head ps -> head <> joinWith "" (map (\p -> recur p.ty <> p.tail) ps)
+    TNumber -> "number"
+    TBigInt -> "bigint"
+    TBoolean -> "boolean"
+    TNull -> "null"
+    TUndefined -> "undefined"
+    TLiteral value TString -> Literal.quoted (unquote value)
+    TLiteral value _ -> value
+    TEnumMember name key _ _ -> label name <> "." <> key
+    TNamed _ name args
+      | A.null args -> label name
+      | depth <= 0 -> label name <> "<...>"
+      | otherwise -> label name <> renderParams (map (recur <<< _.ty) args)
+    TInstantiation t args
+      | depth <= 0 -> recur t <> "<...>"
+      | otherwise -> recur t <> "<" <> joinWith ", " (map (recur <<< _.ty) args) <> ">"
+    TQuery _ root path -> "typeof " <> joinWith "." (A.cons (label root) path)
+    TConditional _ t bound yes no
+      | depth <= 0 -> "(... ? ... : ...)"
+      | otherwise -> "(" <> recur t <> " extends " <> recur bound <> " ? " <> recur yes <> " : " <> recur no <> ")"
+    TInference _ n bound -> "infer " <> n <> (if inferred bound then "" else " extends " <> recur bound)
+    TMapped m
+      | depth <= 0 -> "{ ... }"
+      | otherwise -> "{ " <> (if m.readonly == "" then "" else m.readonly <> " ") <> "[" <> m.name <> " in " <> recur m.keys <>
+          (if inferred m.rename then "" else " as " <> recur m.rename) <> "]" <> m.optional <> ": " <> recur m.value <> " }"
+    TPredicate _ name _ assertion target ->
+      (if assertion then "asserts " else "") <> name <> (if inferred target then "" else " is " <> recur target)
+    TKeyOf t -> "keyof " <> recur t
+    TIndexed _ t key -> recur t <> "[" <> recur key <> "]"
+    TSlot _ name opt spread t ->
+      (if spread then "..." else "") <> (if name == "" then "" else name <> (if opt then "?: " else ": ")) <>
+        recur t <> (if opt && name == "" then "?" else "")
+    TTupleOverflow -> "any"
+    TTuple { readonly: ro } ts
+      | depth <= 0 -> (if ro then "readonly [...]" else "[...]")
+      | otherwise -> (if ro then "readonly " else "") <> "[" <> joinWith ", " (map recur ts) <> "]"
+    TReadonlyArray t -> "readonly " <> go depth (TArray t)
+    TArray t -> case t of
+      TUnion _ -> "(" <> recur t <> ")[]"
+      TIntersection _ -> "(" <> recur t <> ")[]"
+      _ -> recur t <> "[]"
+    TUnion ts
+      | depth <= 0 -> "..."
+      | otherwise -> joinWith " | " (map recur ts)
+    TIntersection ts
+      | depth <= 0 -> "..."
+      | otherwise -> joinWith " & " (map recur ts)
+    TObject fs | Just {ty: TFunction _ _ (TNamed _ name _)} <- A.find isClassKey fs -> "typeof " <> label name
+    TObject fs ->
+      let field f = case f.kind of
+            AccessorKey a | a.getter && not pretty ->
+              "get " <> f.name <> "(): " <> recur f.ty <> "; set " <> f.name <> "(value: " <> recur a.write <> "); "
+            CallKey -> recur f.ty <> "; "
+            ConstructorTypeKey abstract -> (if abstract then "abstract new " else "new ") <> recur f.ty <> "; "
+            ConstructKey -> "new " <> recur f.ty <> "; "
+            IndexKey ro key -> (if ro then "readonly [" else "[") <> f.name <> ": " <> recur key <> "]: " <> recur f.ty <> "; "
+            _ -> (if isReadonly f then "readonly " else "") <> f.name <> (if f.optional then "?" else "") <> ": " <> recur f.ty <> "; "
+      in case enumName fs of
+        Just name -> "typeof " <> label name
+        Nothing ->
+          if A.null fs then "{}"
+          else if depth <= 0 then "{ ... }"
+          else if pretty && A.length fs > 24 then "{ " <> joinWith "" (map field (A.take 24 fs)) <> "...; }"
+          else "{ " <> joinWith "" (map field fs) <> "}"
+    TFunction names ps result
+      | depth <= 0 -> "(...) => ..."
+      | otherwise ->
+          let param p = (if p.rest then "..." else "") <> p.name <> (if p.optional then "?" else "") <> ": " <> recur p.ty
+          in renderParams (map _.name names) <> "(" <> joinWith ", " (map param ps) <> ") => " <> recur result
+    where
+    recur t = go (depth - 1) t
   label n
     | pretty && CU.take 1 n == "#" && CU.contains (Pattern "#") (CU.drop 1 n) =
         fromMaybe n (A.last (split (Pattern "#") n))
@@ -172,8 +205,30 @@ restParameters wrap ps p ty =
       slot t = p { rest = restSlot t, optional = optionalSlot t
                  , ty = if restSlot t then TArray (wrap (slotType t)) else wrap (slotType t) }
       array t = A.snoc fixed (p { ty = TArray (wrap t) })
+      tupleSlots = case _ of
+        TTuple _ ts | not (A.any restSlot (A.dropEnd 1 ts)) -> Just ts
+        _ -> Nothing
+      unionTuples arms =
+        let lists = A.mapMaybe tupleSlots arms
+        in if A.length lists /= A.length arms || A.null lists then Nothing
+           else
+             let fixedOf ts = A.takeWhile (not <<< restSlot) ts
+                 restOf ts = case A.last ts of
+                   Just s | restSlot s -> Just (slotType s)
+                   _ -> Nothing
+                 fixedLists = map fixedOf lists
+                 maxFixed = foldl (\m xs -> max m (A.length xs)) 0 fixedLists
+                 atPos i =
+                   let items = A.mapMaybe (\xs -> A.index xs i) fixedLists
+                       opt = A.length items < A.length fixedLists || A.any optionalSlot items
+                   in p { rest = false, optional = opt, ty = wrap (union (map slotType items)) }
+                 built = A.mapWithIndex (\i _ -> atPos i) (A.replicate maxFixed unit)
+                 rests = A.mapMaybe restOf lists
+                 tail = if A.null rests then [] else [p { rest = true, optional = false, ty = TArray (wrap (union rests)) }]
+             in Just (fixed <> built <> tail)
   in case ty of
     TTuple _ ts | not (A.any restSlot (A.dropEnd 1 ts)) -> fixed <> map slot ts
+    TUnion arms | Just expanded <- unionTuples arms -> expanded
     TArray t -> array t
     TReadonlyArray t -> array t
     _ -> ps
@@ -219,12 +274,17 @@ lookupType defs name = case Map.lookup name defs of
 
 qualified :: Definitions -> String -> Maybe Type
 qualified defs fullName = case A.unsnoc (split (Pattern ".") fullName) of
-  Just {init, last: key} | not (A.null init) -> case Map.lookup (joinWith "." init) defs of
-    Just (AliasBody _ (TUnion ts) _ _ _) ->
-      A.find (\t -> case t of
-        TEnumMember _ member _ _ -> member == key
-        _ -> false) ts
-    _ -> Nothing
+  Just {init, last: key} | not (A.null init) -> follow 0 (joinWith "." init)
+    where
+    follow depth owner
+      | depth >= 8 = Nothing
+      | otherwise = case Map.lookup owner defs of
+          Just (AliasBody _ (TUnion ts) _ _ _) ->
+            A.find (\t -> case t of
+              TEnumMember _ member _ _ -> member == key
+              _ -> false) ts
+          Just (AliasBody [] (TNamed at next []) _ _ _) | at /= -2 -> follow (depth + 1) next
+          _ -> Nothing
   _ -> Nothing
 
 inferred :: Type -> Boolean
@@ -238,22 +298,58 @@ isAny _ = false
 
 -- Collapse primitive repetitions while retaining the original union order.
 union :: Array Type -> Type
-union types =
+union [] = TNever
+union [t] = case t of
+  TUnion _ -> unionMany [t]
+  _ -> t
+union [a, b] = case a, b of
+  TNever, TUnion _ -> unionMany [b]
+  TNever, _ -> b
+  TUnion _, TNever -> unionMany [a]
+  _, TNever -> a
+  TAny, _ -> TAny
+  _, TAny -> TAny
+  TUnion _, _ -> unionMany [a, b]
+  _, TUnion _ -> unionMany [a, b]
+  TUnknown, TInfer -> TUnion [a, b]
+  TInfer, TUnknown -> TUnion [a, b]
+  TUnknown, _ -> TUnknown
+  _, TUnknown -> TUnknown
+  _, _ -> if sameType a b then a else TUnion [a, b]
+union types = unionMany types
+
+unionMany :: Array Type -> Type
+unionMany types =
   let large (TUnion xs) = A.length xs > 16
       large _ = false
-      parts = if A.length types > 16 || A.any large types then distinctUnion types else foldl add [] types
+      parts =
+        if A.length types > 16 || A.any large types then distinctUnion types
+        else case collectSmall 0 types Nil of
+          Nothing -> [ TAny ]
+          Just rev -> A.fromFoldable (List.reverse rev)
+      isUnknown TUnknown = true
+      isUnknown _ = false
+      isInfer TInfer = true
+      isInfer _ = false
   in case parts of
     [] -> TNever
     [t] -> t
+    ts | A.any isUnknown ts && not (A.any isInfer ts) -> TUnknown
     ts -> TUnion ts
   where
-  add ts t = case t of
-    TNever -> ts
-    TUnion nested -> foldl add ts nested
-    TAny -> [ TAny ]
-    _ -> case ts of
-      [ TAny ] -> ts
-      _ -> if A.any (sameType t) ts then ts else A.snoc ts t
+  hasSame _ Nil = false
+  hasSame t (Cons x xs) = if sameType t x then true else hasSame t xs
+  collectSmall i arr acc = case A.index arr i of
+    Nothing -> Just acc
+    Just t -> case t of
+      TNever -> collectSmall (i + 1) arr acc
+      TAny -> Nothing
+      TUnion nested -> case collectSmall 0 nested acc of
+        Nothing -> Nothing
+        Just acc' -> collectSmall (i + 1) arr acc'
+      _ ->
+        let acc' = if hasSame t acc then acc else Cons t acc
+        in collectSmall (i + 1) arr acc'
 
 -- A printed type is only a bucket key. Two alternatives can print
 -- alike despite different grouping or nested unique symbol identities.
@@ -266,8 +362,38 @@ distinctUnion types =
       anyType TAny = true
       anyType _ = false
       values = A.concatMap flatten types
-      key (TUnique i n) = "U" <> show i <> ":" <> n
-      key t = "T" <> render t
+      key = case _ of
+        TString -> "P:s"
+        TNumber -> "P:n"
+        TBigInt -> "P:bi"
+        TBoolean -> "P:b"
+        TNull -> "P:null"
+        TUndefined -> "P:u"
+        TVoid -> "P:v"
+        TSymbol -> "P:sym"
+        TUnknown -> "P:unk"
+        TNonPrimitive -> "P:obj"
+        TUnique i n -> "U:" <> show i <> ":" <> n
+        TLiteral raw TString -> "Ls:" <> unquote raw
+        TLiteral raw TNumber -> "Ln:" <> raw
+        TLiteral raw _ -> "Lo:" <> raw
+        TEnumMember nm k _ _ -> "E:" <> nm <> "." <> k
+        TNamed _ nm [] -> "N0:" <> nm
+        TNamed _ nm args -> "N:" <> nm <> "#" <> show (A.length args)
+        TObject fs -> case A.head fs of
+          Just f -> "O:" <> show (A.length fs) <> ":" <> f.name
+          Nothing -> "O:0"
+        TArray _ -> "Arr"
+        TReadonlyArray _ -> "RArr"
+        TTuple _ xs -> "Tup:" <> show (A.length xs)
+        TFunction _ ps _ -> "Fn:" <> show (A.length ps)
+        TIntersection xs -> "Int:" <> show (A.length xs)
+        TIndexed _ _ _ -> "Idx"
+        TKeyOf _ -> "KeyOf"
+        TConditional _ _ _ _ _ -> "Cond"
+        TMapped _ -> "Map"
+        TTemplate h _ -> "Tpl:" <> h
+        _ -> "T:" <> render TAny
       collect state t =
         let name = key t
             bucket = fromMaybe Nil (Map.lookup name state.seen)
@@ -277,8 +403,13 @@ distinctUnion types =
      else A.fromFoldable (List.reverse (foldl collect { seen: Map.empty, result: Nil } values).result)
 
 optional :: Boolean -> Type -> Type
-optional true t = union [ t, TUndefined ]
 optional false t = t
+optional true t = case t of
+  TUndefined -> TUndefined
+  TNever -> TUndefined
+  TAny -> TAny
+  TUnion _ -> unionMany [ t, TUndefined ]
+  _ -> TUnion [ t, TUndefined ]
 
 -- A bare ? adds optionality just like +?. An unmodified mapping
 -- preserves the source property when its declaration is available.
@@ -492,6 +623,7 @@ isNamed f = case f.kind of
   AccessorKey a -> inferred a.key
   ReadonlyKey -> true
   MethodKey -> true
+  ComputedKey _ (TEnumMember _ _ { literal: Just _ } _) -> true
   _ -> false
 
 isClassKey :: Field -> Boolean
@@ -530,6 +662,26 @@ sameElements equal xs ys = A.length xs == A.length ys && go 0
     Just x, Just y -> if equal x y then go (i + 1) else false
     _, _ -> true
 
+allZip :: forall a b. (a -> b -> Boolean) -> Array a -> Array b -> Boolean
+allZip f xs ys = go 0
+  where
+  n = min (A.length xs) (A.length ys)
+  go i
+    | i >= n = true
+    | otherwise = case A.index xs i, A.index ys i of
+        Just x, Just y | f x y -> go (i + 1)
+        _, _ -> false
+
+foldZip :: forall a b c. (c -> a -> b -> c) -> c -> Array a -> Array b -> c
+foldZip f init xs ys = go 0 init
+  where
+  n = min (A.length xs) (A.length ys)
+  go i acc
+    | i >= n = acc
+    | otherwise = case A.index xs i, A.index ys i of
+        Just x, Just y -> go (i + 1) (f acc x y)
+        _, _ -> acc
+
 primitiveMatch :: Type -> Type -> Boolean
 primitiveMatch a b = case a, b of
   TNumber, TNumber -> true
@@ -545,12 +697,13 @@ primitiveMatch a b = case a, b of
 sameArgument :: Type -> Type -> Boolean
 sameArgument a b = case a, b of
   TNamed i x xs, TNamed j y ys ->
-    x == y && (i == j || i >= 0 && j >= 0) && A.length xs == A.length ys
-      && A.all identity (A.zipWith (\p q -> sameArgument p.ty q.ty) xs ys)
+    x == y && (i == j || i >= 0 && j >= 0) && sameElements (\p q -> sameArgument p.ty q.ty) xs ys
   TLiteral x p, TLiteral y q -> x == y && primitiveMatch p q
   TUnique i x, TUnique j y -> i == j && x == y
   TArray p, TArray q -> sameArgument p q
   TReadonlyArray p, TReadonlyArray q -> sameArgument p q
+  TKeyOf p, TKeyOf q -> sameArgument p q
+  TIndexed _ a b, TIndexed _ c d -> sameArgument a c && sameArgument b d
   TUndefined, TUndefined -> true
   TNull, TNull -> true
   TVoid, TVoid -> true
@@ -560,6 +713,7 @@ sameArgument a b = case a, b of
   _, _ -> primitiveMatch a b
 
 sameType :: Type -> Type -> Boolean
+sameType a b | sameTypeRef a b = true
 sameType TUndefined TUndefined = true
 sameType TUndefined _ = false
 sameType _ TUndefined = false
@@ -616,30 +770,103 @@ sameType (TFunction n1 p1 r1) (TFunction n2 p2 r2) =
   sameElements (\x y -> x.rest == y.rest && x.name == y.name && x.optional == y.optional && sameType x.ty y.ty) p1 p2 &&
   sameType r1 r2
 sameType (TObject []) (TObject []) = true
-sameType (TObject xs) (TObject ys)
-  | not (A.any isClassKey xs || A.any isClassKey ys)
-  , isNothing (enumName xs) && isNothing (enumName ys) =
-      let sameRenderedField f g = case f.kind, g.kind of
-            AccessorKey a, AccessorKey b | a.getter && b.getter ->
-              f.name == g.name && sameType f.ty g.ty && sameType a.write b.write
-            AccessorKey a, _ | a.getter -> false
-            _, AccessorKey b | b.getter -> false
-            CallKey, CallKey -> sameType f.ty g.ty
-            CallKey, _ -> false
-            _, CallKey -> false
-            ConstructorTypeKey a, ConstructorTypeKey b -> a == b && sameType f.ty g.ty
-            ConstructorTypeKey _, _ -> false
-            _, ConstructorTypeKey _ -> false
-            ConstructKey, ConstructKey -> sameType f.ty g.ty
-            ConstructKey, _ -> false
-            _, ConstructKey -> false
-            IndexKey ro1 k1, IndexKey ro2 k2 ->
-              ro1 == ro2 && f.name == g.name && sameType k1 k2 && sameType f.ty g.ty
-            IndexKey _ _, _ -> false
-            _, IndexKey _ _ -> false
-            _, _ -> isReadonly f == isReadonly g && f.name == g.name && f.optional == g.optional && sameType f.ty g.ty
-      in sameElements sameRenderedField xs ys
-sameType a b = render a == render b
+sameType (TObject xs) (TObject ys) =
+  let typeofName fs = case A.find isClassKey fs of
+        Just { ty: TFunction _ _ (TNamed _ nm _) } -> Just nm
+        _ -> enumName fs
+      sameRenderedField f g = case f.kind, g.kind of
+        AccessorKey a, AccessorKey b | a.getter && b.getter ->
+          f.name == g.name && sameType f.ty g.ty && sameType a.write b.write
+        AccessorKey a, _ | a.getter -> false
+        _, AccessorKey b | b.getter -> false
+        CallKey, CallKey -> sameType f.ty g.ty
+        CallKey, _ -> false
+        _, CallKey -> false
+        ConstructorTypeKey a, ConstructorTypeKey b -> a == b && sameType f.ty g.ty
+        ConstructorTypeKey _, _ -> false
+        _, ConstructorTypeKey _ -> false
+        ConstructKey, ConstructKey -> sameType f.ty g.ty
+        ConstructKey, _ -> false
+        _, ConstructKey -> false
+        IndexKey ro1 k1, IndexKey ro2 k2 ->
+          ro1 == ro2 && f.name == g.name && sameType k1 k2 && sameType f.ty g.ty
+        IndexKey _ _, _ -> false
+        _, IndexKey _ _ -> false
+        _, _ -> isReadonly f == isReadonly g && f.name == g.name && f.optional == g.optional && sameType f.ty g.ty
+  in case typeofName xs, typeofName ys of
+    Just n1, Just n2 -> n1 == n2
+    Just _, Nothing -> false
+    Nothing, Just _ -> false
+    Nothing, Nothing -> sameElements sameRenderedField xs ys
+sameType (TUnion [x]) b = sameType x b
+sameType a (TUnion [y]) = sameType a y
+sameType (TIntersection [x]) b = sameType x b
+sameType a (TIntersection [y]) = sameType a y
+sameType TTupleOverflow b = sameType TAny b
+sameType a TTupleOverflow = sameType a TAny
+sameType TNonNullUnknown TNonNullUnknown = true
+sameType TNonNullUnknown (TObject []) = true
+sameType (TObject []) TNonNullUnknown = true
+sameType (TLiteral a k1) (TLiteral b k2) = case k1, k2 of
+  TString, TString -> a == b || unquote a == unquote b
+  TNumber, TNumber -> a == b || case parseNumber a, parseNumber b of
+    Just x, Just y -> x == y
+    _, _ -> false
+  _, _ -> a == b
+sameType (TTemplate h1 p1) (TTemplate h2 p2) =
+  h1 == h2 && sameElements (\x y -> x.tail == y.tail && sameType x.ty y.ty) p1 p2
+sameType (TQuery _ r []) (TObject fs) = case A.find isClassKey fs of
+  Just { ty: TFunction _ _ (TNamed _ nm _) } -> nm == r
+  _ -> enumName fs == Just r
+sameType (TObject fs) (TQuery _ r []) = case A.find isClassKey fs of
+  Just { ty: TFunction _ _ (TNamed _ nm _) } -> nm == r
+  _ -> enumName fs == Just r
+sameType a b =
+  let ta = disjointTag a
+      tb = disjointTag b
+  in if ta > 0 && tb > 0 && ta /= tb then false else render a == render b
+  where
+  -- Unambiguous structural tags whose `formatType false` representations
+  -- can never collide across distinct tags.
+  disjointTag = case _ of
+    TString -> 1
+    TNumber -> 2
+    TBigInt -> 3
+    TBoolean -> 4
+    TNull -> 5
+    TUndefined -> 6
+    TVoid -> 7
+    TSymbol -> 8
+    TUnknown -> 9
+    TNever -> 10
+    TNonPrimitive -> 11
+    TArray _ -> 12
+    TReadonlyArray _ -> 13
+    TTuple _ _ -> 14
+    TFunction _ _ _ -> 15
+    TUnion _ -> 16
+    TIntersection _ -> 17
+    TConditional _ _ _ _ _ -> 18
+    TMapped _ -> 19
+    TUnique _ _ -> 20
+    TLiteral _ TString -> 21
+    TLiteral _ TNumber -> 22
+    TLiteral _ _ -> 25
+    TNamed _ _ _ -> 23
+    TObject _ -> 24
+    TNonNullUnknown -> 26
+    TInstantiation _ _ -> 27
+    TIndexed _ _ _ -> 28
+    TKeyOf _ -> 29
+    TInference _ _ _ -> 30
+    TPredicate _ _ _ _ _ -> 31
+    TSlot _ _ _ _ _ -> 32
+    TEnumMember _ _ _ _ -> 33
+    TQuery _ _ _ -> 34
+    TAny -> 35
+    TInfer -> 35
+    TTupleOverflow -> 35
+    _ -> 0
 
 sameField :: Field -> Field -> Boolean
 sameField a b = case a.kind, b.kind of
@@ -649,13 +876,14 @@ sameField a b = case a.kind, b.kind of
   NamedKey, _ -> a.name == b.name && isNamed b && not (privateField b)
   ReadonlyKey, _ -> a.name == b.name && isNamed b && not (privateField b)
   ClassProperty _ _ _, _ | a.name /= b.name -> false
+  ComputedKey _ (TEnumMember _ _ { literal: Just _ } _), _ -> a.name == b.name && isNamed b && not (privateField b)
   ComputedKey _ x, ComputedKey _ y -> sameType x y
   AccessorKey a1, ComputedKey _ y -> sameType a1.key y
   ComputedKey _ x, AccessorKey b1 -> sameType x b1.key
   AccessorKey a1, AccessorKey b1 | not (inferred a1.key) -> sameType a1.key b1.key
   ClassProperty x "private-id" _, ClassProperty y "private-id" _ -> x == y && a.name == b.name
   _, _ | privateField a || privateField b -> false
-  IndexKey _ x, IndexKey _ y -> render x == render y
+  IndexKey _ x, IndexKey _ y -> sameType x y
   CallKey, CallKey -> true
   _, _ | isConstruct a -> isConstruct b
   _, _ -> isNamed a && isNamed b && a.name == b.name
@@ -665,13 +893,47 @@ sameField a b = case a.kind, b.kind of
 -- comparisons can try the remaining overloads in declaration order.
 type FieldIndex = Map.Map String (List Field)
 
+isPlainPublicKind :: FieldKind -> Boolean
+isPlainPublicKind = case _ of
+  NamedKey -> true
+  ReadonlyKey -> true
+  MethodKey -> true
+  CallKey -> true
+  AccessorKey _ -> true
+  ComputedKey _ _ -> true
+  ComputedMethod _ -> true
+  IndexKey _ _ -> true
+  _ -> false
+
 indexByName :: Array Field -> FieldIndex
-indexByName = foldr add Map.empty
+indexByName fields = go (A.length fields - 1) Map.empty
   where
-  add f table
-    | isNamed f && not (privateField f) =
-        Map.insertWith (flip (<>)) f.name (Cons f Nil) table
-    | otherwise = table
+  go i table
+    | i < 0 = table
+    | otherwise = case A.index fields i of
+        Just f | isNamed f && not (privateField f) ->
+          go (i - 1) (Map.alter (Just <<< case _ of
+            Nothing -> Cons f Nil
+            Just xs -> Cons f xs) f.name table)
+        _ -> go (i - 1) table
+
+buildFieldIndex :: Type -> Names.Index (List Field)
+buildFieldIndex (TObject fields) =
+  Names.fromPairs (Map.toUnfoldable (indexByName fields) :: Array (Tuple String (List Field)))
+buildFieldIndex _ = Names.fromPairs []
+
+findFieldIndexed :: Maybe (Names.Index (List Field)) -> Array Field -> Field -> Maybe Field
+findFieldIndexed mbIdx fields p = case mbIdx of
+  Just table | isPlainNamed p.kind -> case Names.lookup p.name table of
+    Just (Cons f _) -> Just f
+    _ -> Nothing
+  _ -> A.find (sameField p) fields
+  where
+  isPlainNamed = case _ of
+    MethodKey -> true
+    NamedKey -> true
+    ReadonlyKey -> true
+    _ -> false
 
 manyLookups :: Array Field -> Int -> Boolean
 manyLookups fields probes = probes >= 16 && A.length fields >= 16
@@ -717,7 +979,7 @@ mapField f field =
 numericName :: String -> Boolean
 numericName name = case parseNumber name of
   Just n -> decimal n == name
-  Nothing -> false
+  Nothing -> name == "Infinity" || name == "-Infinity" || name == "NaN"
 
 -- Reduce the string domain before distributing a conditional or
 -- comparing repeated declarations. Preserve the original evidence for
@@ -742,13 +1004,20 @@ indexAccepts signature key = case signature, key of
   TString, TNamed (-3) _ _ -> true
   TString, TNumber -> true
   TNumber, TNumber -> true
+  TNumber, TTemplate "`${" [{ ty: TNumber, tail: "}`" }] -> true
   TSymbol, TSymbol -> true
   TSymbol, TUnique _ _ -> true
   TUnique x owner, TUnique y other -> x == y && owner == other
+  TEnumMember a1 k1 _ _, TEnumMember a2 k2 _ _ -> a1 == a2 && k1 == k2
+  TEnumMember _ _ { literal: Just raw1 } base1, TLiteral raw2 base2 -> unquote raw1 == unquote raw2 && sameType base1 base2
+  _, TEnumMember _ _ { literal: Just raw } base -> indexAccepts signature (TLiteral raw base)
+  _, TEnumMember _ _ { literal: Nothing } base -> indexAccepts signature base
   TNamed (-3) name [t], TLiteral raw TString -> Template.mappedLiteral name t.ty (unquote raw)
   TTemplate h ps, TLiteral raw TString -> Template.matches h ps (unquote raw)
   TTemplate h ps, TTemplate k qs -> Template.included sameType k qs h ps
   TKeyOf owner, TKeyOf source -> sameType owner source
+  TIndexed _ b1 k1, TIndexed _ b2 k2 -> sameType b1 b2 && sameType k1 k2
+  TNamed _ n1 a1, TNamed _ n2 a2 -> n1 == n2 && A.length a1 == A.length a2 && A.all identity (A.zipWith (\x y -> sameArgument x.ty y.ty) a1 a2)
   TNumber, TLiteral value TString -> numericName (unquote value)
   _, TLiteral _ primitive -> indexAccepts signature primitive
   _, _ -> false
@@ -907,13 +1176,26 @@ project expand = go 0
           TAny, _ -> Just TAny
           TNever, _ -> Just TNever
           _, TUnion keys -> allParts keys (access owner <<< expand)
-          -- A narrowed key such as K & "id" has at most one possible
-          -- value. Preserve the union of reads across discriminants.
+          -- A narrowed key such as K & "id" or K & string has at most
+          -- the values reachable through any constituent of the intersection.
           _, TIntersection parts | [one] <- A.filter singleton parts -> access owner one
+          _, TIntersection parts -> case A.mapMaybe (access owner <<< expand) parts of
+            [] -> Nothing
+            [one] -> Just one
+            multiple -> Just (intersectTypes multiple)
           TUnion parts, _ -> allParts parts (\p -> access (expand p) key)
           -- A deferred homomorphic map need not enumerate the owner's
           -- keys to apply its value template at the same symbolic domain.
-          TMapped m, TKeyOf _ | inferred m.rename, sameType (expand m.keys) key ->
+          TMapped m, _ | inferred m.rename
+            , (let dom = expand m.keys
+               in sameType dom key
+                  || (case dom of
+                        TUnion parts -> A.any (sameType key) parts
+                        _ -> false)
+                  || (not (mentionsTypeName m.name m.value) && indexAccepts dom key))
+            , (case key of
+                TKeyOf _ -> true
+                _ -> not (mentionsTypeName m.name m.value)) ->
             Just (optional (mappedOptional m.optional false) (substitute (Map.singleton m.name key) m.value))
           TIntersection parts, _ ->
             case A.mapMaybe (\p -> access (expand p) key) parts of
@@ -1009,7 +1291,28 @@ mapBound f p = p { constraint = f p.constraint, defaultType = f p.defaultType }
 -- Retain the implicit receiver through inheritance. A concrete instance,
 -- an intersection or a generic subtype can all supply the final type.
 usesReceiver :: Type -> Boolean
-usesReceiver = case _ of
+usesReceiver ty = case ty of
+  TNamed _ name [] -> name == "this"
+  TNamed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TFunction _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TIndexed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TKeyOf _ -> reuseTypeFlag ty usesReceiverWalk
+  TArray _ -> reuseTypeFlag ty usesReceiverWalk
+  TReadonlyArray _ -> reuseTypeFlag ty usesReceiverWalk
+  TUnion _ -> reuseTypeFlag ty usesReceiverWalk
+  TIntersection _ -> reuseTypeFlag ty usesReceiverWalk
+  TTuple _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TPredicate _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TTemplate _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TMapped _ -> reuseTypeFlag ty usesReceiverWalk
+  TInference _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> usesReceiver inner
+  _ -> false
+
+usesReceiverWalk :: Type -> Boolean
+usesReceiverWalk = case _ of
   TNamed _ name [] -> name == "this"
   TNamed _ _ args -> A.any (usesReceiver <<< _.ty) args
   TFunction names ps result -> usesReceiver result || A.any (usesReceiver <<< _.ty) ps ||
@@ -1032,29 +1335,58 @@ usesReceiver = case _ of
 
 receiverType :: Type -> Type -> Type
 receiverType self ty
-  | usesReceiver ty = replaceParams (\n -> if n == "this" then Just self else Nothing) ty
+  | usesReceiver ty = replaceSingle "this" self ty
   | otherwise = ty
+
+replaceSingle :: String -> Type -> Type -> Type
+replaceSingle name value ty = fromMaybe ty (replaceWithEnv (SubstSingle name value) ty)
+
+inlineAlias :: String -> Array TypeParam -> Type -> Type -> Type
+inlineAlias name params body ty = fromMaybe ty (replaceWithEnv (SubstInline name params body) ty)
 
 substitute :: Substitution -> Type -> Type
 substitute table ty
   | Map.isEmpty table = ty
-  | otherwise = replaceParams (\name -> Map.lookup name table) ty
+  | otherwise = fromMaybe ty (replaceWithEnv (SubstMap table) ty)
 
 materialize :: AliasArguments -> Type -> Type
 materialize env ty
   | Map.isEmpty env = ty
-  | otherwise = replaceParams lookupArg ty
-  where
-  lookupArg name = case Map.lookup name env of
-    Just (AliasArgument t parent _) -> Just (materialize parent t)
-    Nothing -> Nothing
+  | otherwise = fromMaybe ty (replaceWithEnv (SubstAlias env) ty)
 
 -- Evidence collection asks only whether a subtree binds an infer.
 -- Avoid allocating intermediate arrays of names for each visited field.
 -- Follow the same children as inferences, including slot and template
 -- captures. Leave all other cases to that traversal's scoping rules.
 hasInference :: Type -> Boolean
-hasInference = case _ of
+hasInference ty = case ty of
+  TInference _ _ _ -> true
+  TNamed _ _ [] -> false
+  TNamed _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TInstantiation _ [] -> false
+  TInstantiation _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TTemplate _ [] -> false
+  TTemplate _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TArray _ -> reuseTypeFlag ty hasInferenceWalk
+  TReadonlyArray _ -> reuseTypeFlag ty hasInferenceWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TTuple _ [] -> false
+  TTuple _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TUnion [] -> false
+  TUnion _ -> reuseTypeFlag ty hasInferenceWalk
+  TIntersection [] -> false
+  TIntersection _ -> reuseTypeFlag ty hasInferenceWalk
+  TFunction _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TObject [] -> false
+  TObject _ -> reuseTypeFlag ty hasInferenceWalk
+  TKeyOf _ -> reuseTypeFlag ty hasInferenceWalk
+  TIndexed _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TMapped _ -> reuseTypeFlag ty hasInferenceWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  _ -> false
+
+hasInferenceWalk :: Type -> Boolean
+hasInferenceWalk = case _ of
   TInference _ _ _ -> true
   TNamed _ _ args -> A.any (hasInference <<< _.ty) args
   TInstantiation _ args -> A.any (hasInference <<< _.ty) args
@@ -1067,16 +1399,22 @@ hasInference = case _ of
   TIntersection ts -> A.any hasInference ts
   TFunction _ ps result -> hasInference result || A.any (hasInference <<< _.ty) ps
   TObject fs -> A.any (hasInference <<< _.ty) fs
-  t -> not (A.null (inferences t))
+  TKeyOf owner -> hasInference owner
+  TIndexed _ base key -> hasInference base || hasInference key
+  TMapped m -> hasInference m.keys || hasInference m.rename || hasInference m.value
+  TConditional _ probe _ yes no -> hasInference probe || hasInference yes || hasInference no
+  _ -> false
 
 -- Inferred names are scoped to the true branch of the nearest conditional.
 inferences :: Type -> Array TypeParam
 inferences = case _ of
   TInstantiation _ args -> A.concatMap (inferences <<< _.ty) args
-  TInference at name constraint -> [(typeParam at name) { constraint = constraint }]
+  TInference at name constraint -> A.cons ((typeParam at name) { constraint = constraint }) (inferences constraint)
+  TConditional _ probe _ yes no -> inferences probe <> inferences yes <> inferences no
   TNamed _ _ args -> A.concatMap (inferences <<< _.ty) args
   TKeyOf owner -> inferences owner
-  TMapped m -> inferences m.keys <> inferences m.value
+  TIndexed _ base key -> inferences base <> inferences key
+  TMapped m -> inferences m.keys <> inferences m.rename <> inferences m.value
   TArray t -> inferences t
   TReadonlyArray t -> inferences t
   TTemplate _ ps ->
@@ -1141,69 +1479,484 @@ mayReferTo matches = go
 enumCaptureKey :: String -> String
 enumCaptureKey owner = "@enum#" <> owner
 
-replaceParams :: (String -> Maybe Type) -> Type -> Type
-replaceParams lookupArg ty = case ty of
-  TEnumMember owner key info base
-    | Just (TNamed _ saved []) <- lookupArg (enumCaptureKey owner) ->
-        TEnumMember saved key info base
-  TQuery at owner path
-    | Just (TNamed _ saved []) <- lookupArg (enumCaptureKey owner) ->
-        TQuery at saved path
+-- Structural-sharing array rewriter: copies the prefix once only if at least
+-- one element changes, avoiding redundant allocations on untouched subtrees.
+rewriteArray :: forall s a. (s -> a -> Maybe a) -> s -> Array a -> Maybe (Array a)
+rewriteArray change s values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case change s value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (change s original)
+        in Just (A.mapWithIndex replace values)
+
+mapFieldMaybe :: forall s. (s -> Type -> Maybe Type) -> s -> Field -> Maybe Field
+mapFieldMaybe f s field =
+  let kind' = case field.kind of
+        ComputedKey ro key -> map (ComputedKey ro) (f s key)
+        AccessorKey a ->
+          let w' = f s a.write
+              k' = if inferred a.key then Nothing else f s a.key
+          in case w', k' of
+               Nothing, Nothing -> Nothing
+               _, _ -> Just (AccessorKey (a { write = fromMaybe a.write w', key = if inferred a.key then TInfer else fromMaybe a.key k' }))
+        ClassProperty owner access info | not (inferred info.write) ->
+          map (\w -> ClassProperty owner access (info { write = w })) (f s info.write)
+        ComputedMethod key -> map ComputedMethod (f s key)
+        IndexKey ro key -> map (IndexKey ro) (f s key)
+        _ -> Nothing
+      ty' = f s field.ty
+  in case kind', ty' of
+       Nothing, Nothing -> Nothing
+       _, _ -> Just (field { kind = fromMaybe field.kind kind', ty = fromMaybe field.ty ty' })
+
+data SubstEnv
+  = SubstEmpty
+  | SubstMap Substitution
+  | SubstAlias AliasArguments
+  | SubstSingle String Type
+  | SubstInline String (Array TypeParam) Type
+  | SubstMask String SubstEnv
+  | SubstMaskMany (Array String) SubstEnv
+  | SubstRename (Map.Map String Type) SubstEnv
+  | SubstFn (String -> Maybe Type)
+
+lookupSubst :: SubstEnv -> String -> Maybe Type
+lookupSubst env name = case env of
+  SubstEmpty -> Nothing
+  SubstMap table -> Map.lookup name table
+  SubstAlias args -> case Map.lookup name args of
+    Just (AliasArgument t parent _) -> Just (materialize parent t)
+    Nothing -> Nothing
+  SubstSingle k v -> if name == k then Just v else Nothing
+  SubstInline _ _ _ -> Nothing
+  SubstMask b inner -> if name == b then Nothing else lookupSubst inner name
+  SubstMaskMany bs inner -> if A.any (_ == name) bs then Nothing else lookupSubst inner name
+  SubstRename ren inner -> case Map.lookup name ren of
+    Just v -> Just v
+    Nothing -> lookupSubst inner name
+  SubstFn f -> f name
+
+lookupInline :: SubstEnv -> String -> Maybe { params :: Array TypeParam, body :: Type }
+lookupInline env name = case env of
+  SubstInline k ps b -> if name == k then Just { params: ps, body: b } else Nothing
+  SubstMask b inner -> if name == b then Nothing else lookupInline inner name
+  SubstMaskMany bs inner -> if A.any (_ == name) bs then Nothing else lookupInline inner name
+  SubstRename _ inner -> lookupInline inner name
+  _ -> Nothing
+
+maskSubstOne :: String -> SubstEnv -> SubstEnv
+maskSubstOne binder env = case env of
+  SubstEmpty -> SubstEmpty
+  SubstMap m ->
+    if Map.member binder m then
+      let m' = Map.delete binder m
+      in if Map.isEmpty m' then SubstEmpty else SubstMap m'
+    else env
+  SubstAlias m ->
+    if Map.member binder m then
+      let m' = Map.delete binder m
+      in if Map.isEmpty m' then SubstEmpty else SubstAlias m'
+    else env
+  SubstSingle k _ -> if k == binder then SubstEmpty else env
+  SubstInline k _ _ -> if k == binder then SubstEmpty else env
+  SubstRename ren inner ->
+    let ren' = Map.delete binder ren
+        inner' = maskSubstOne binder inner
+    in if Map.isEmpty ren' then inner' else SubstRename ren' inner'
+  other -> SubstMask binder other
+
+maskSubstMany :: Array TypeParam -> SubstEnv -> SubstEnv
+maskSubstMany names env = case env of
+  SubstEmpty -> SubstEmpty
+  SubstMap m ->
+    let m' = foldl (\acc p -> Map.delete p.name acc) m names
+    in if Map.isEmpty m' then SubstEmpty else SubstMap m'
+  SubstAlias m ->
+    let m' = foldl (\acc p -> Map.delete p.name acc) m names
+    in if Map.isEmpty m' then SubstEmpty else SubstAlias m'
+  SubstSingle k _ -> if A.any (\p -> p.name == k) names then SubstEmpty else env
+  SubstInline k _ _ -> if A.any (\p -> p.name == k) names then SubstEmpty else env
+  SubstRename ren inner ->
+    let ren' = foldl (\acc p -> Map.delete p.name acc) ren names
+        inner' = maskSubstMany names inner
+    in if Map.isEmpty ren' then inner' else SubstRename ren' inner'
+  other -> SubstMaskMany (map _.name names) other
+
+isCompoundType :: Type -> Boolean
+isCompoundType = case _ of
+  TObject _ -> true
+  TFunction _ _ _ -> true
+  TIntersection _ -> true
+  TUnion _ -> true
+  TInstantiation _ _ -> true
+  TMapped _ -> true
+  TConditional _ _ _ _ _ -> true
+  TTuple _ _ -> true
+  TNamed _ _ args -> not (A.null args)
+  _ -> false
+
+mentionsTypeNameGo :: String -> Type -> Boolean
+mentionsTypeNameGo tgt t = case t of
+  TNamed _ n args
+    | n == tgt -> true
+    | A.null args -> false
+    | otherwise -> memoTypeInScope tgt t mentionsTypeNameNode
+  TObject _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TFunction _ _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TIntersection _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TUnion _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TInstantiation _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TMapped _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TConditional _ _ _ _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  TTuple _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
+  _ -> mentionsTypeNameNode tgt t
+
+mentionsTypeNameNode :: String -> Type -> Boolean
+mentionsTypeNameNode tgt = case _ of
+  TNamed _ n args -> n == tgt || A.any (mentionsTypeNameGo tgt <<< _.ty) args
+  TInstantiation t args -> mentionsTypeNameGo tgt t || A.any (mentionsTypeNameGo tgt <<< _.ty) args
+  TConditional binder c b y n ->
+    mentionsTypeNameGo tgt c || (binder /= tgt && (mentionsTypeNameGo tgt b || mentionsTypeNameGo tgt y || mentionsTypeNameGo tgt n))
+  TInference _ _ b -> mentionsTypeNameGo tgt b
+  TMapped m -> mentionsTypeNameGo tgt m.keys || (m.name /= tgt && (mentionsTypeNameGo tgt m.rename || mentionsTypeNameGo tgt m.value))
+  TTemplate _ ps -> A.any (mentionsTypeNameGo tgt <<< _.ty) ps
+  TSlot _ _ _ _ t -> mentionsTypeNameGo tgt t
+  TTuple _ xs -> A.any (mentionsTypeNameGo tgt) xs
+  TReadonlyArray t -> mentionsTypeNameGo tgt t
+  TArray t -> mentionsTypeNameGo tgt t
+  TPredicate _ _ _ _ t -> mentionsTypeNameGo tgt t
+  TKeyOf t -> mentionsTypeNameGo tgt t
+  TIndexed _ t k -> mentionsTypeNameGo tgt t || mentionsTypeNameGo tgt k
+  TUnion ts -> A.any (mentionsTypeNameGo tgt) ts
+  TIntersection ts -> A.any (mentionsTypeNameGo tgt) ts
+  TObject fs -> A.any (mentionsTypeNameGo tgt <<< _.ty) fs
+  TFunction ns ps ret ->
+    not (A.any (\p -> p.name == tgt) ns) &&
+      (mentionsTypeNameGo tgt ret || A.any (mentionsTypeNameGo tgt <<< _.ty) ps || A.any (\p -> mentionsTypeNameGo tgt p.constraint || mentionsTypeNameGo tgt p.defaultType) ns)
+  _ -> false
+
+mentionsTypeNameLeaf :: String -> Type -> Boolean
+mentionsTypeNameLeaf name = case _ of
+  TNamed _ n [] -> n == name
+  TInference _ _ b -> mentionsTypeNameDepth 0 name b
+  TSlot _ _ _ _ t -> mentionsTypeNameDepth 0 name t
+  TReadonlyArray t -> mentionsTypeNameDepth 0 name t
+  TArray t -> mentionsTypeNameDepth 0 name t
+  TPredicate _ _ _ _ t -> mentionsTypeNameDepth 0 name t
+  TKeyOf t -> mentionsTypeNameDepth 0 name t
+  TIndexed _ t k -> mentionsTypeNameDepth 0 name t || mentionsTypeNameDepth 0 name k
+  TTemplate _ ps -> A.any (\p -> mentionsTypeNameDepth 0 name p.ty) ps
+  _ -> false
+
+mentionsTypeNameDepth :: Int -> String -> Type -> Boolean
+mentionsTypeNameDepth d tgt ty
+  | d <= 0 =
+      if isCompoundType ty then withTypeMemo (\_ -> mentionsTypeNameGo tgt ty)
+      else mentionsTypeNameLeaf tgt ty
+  | otherwise = case ty of
+      TNamed _ n [] -> n == tgt
+      TNamed _ n args -> n == tgt || A.any (\a -> mentionsTypeNameDepth (d - 1) tgt a.ty) args
+      TInstantiation t args -> mentionsTypeNameDepth (d - 1) tgt t || A.any (\a -> mentionsTypeNameDepth (d - 1) tgt a.ty) args
+      TConditional binder c b y n ->
+        mentionsTypeNameDepth (d - 1) tgt c || (binder /= tgt && (mentionsTypeNameDepth (d - 1) tgt b || mentionsTypeNameDepth (d - 1) tgt y || mentionsTypeNameDepth (d - 1) tgt n))
+      TInference _ _ b -> mentionsTypeNameDepth (d - 1) tgt b
+      TMapped m -> mentionsTypeNameDepth (d - 1) tgt m.keys || (m.name /= tgt && (mentionsTypeNameDepth (d - 1) tgt m.rename || mentionsTypeNameDepth (d - 1) tgt m.value))
+      TTemplate _ ps -> A.any (\p -> mentionsTypeNameDepth (d - 1) tgt p.ty) ps
+      TSlot _ _ _ _ t -> mentionsTypeNameDepth (d - 1) tgt t
+      TTuple _ xs -> A.any (mentionsTypeNameDepth (d - 1) tgt) xs
+      TReadonlyArray t -> mentionsTypeNameDepth (d - 1) tgt t
+      TArray t -> mentionsTypeNameDepth (d - 1) tgt t
+      TPredicate _ _ _ _ t -> mentionsTypeNameDepth (d - 1) tgt t
+      TKeyOf t -> mentionsTypeNameDepth (d - 1) tgt t
+      TIndexed _ t k -> mentionsTypeNameDepth (d - 1) tgt t || mentionsTypeNameDepth (d - 1) tgt k
+      TUnion ts -> A.any (mentionsTypeNameDepth (d - 1) tgt) ts
+      TIntersection ts -> A.any (mentionsTypeNameDepth (d - 1) tgt) ts
+      TObject fs -> A.any (\f -> mentionsTypeNameDepth (d - 1) tgt f.ty) fs
+      TFunction ns ps ret ->
+        not (A.any (\p -> p.name == tgt) ns) &&
+          (mentionsTypeNameDepth (d - 1) tgt ret || A.any (\p -> mentionsTypeNameDepth (d - 1) tgt p.ty) ps || A.any (\p -> mentionsTypeNameDepth (d - 1) tgt p.constraint || mentionsTypeNameDepth (d - 1) tgt p.defaultType) ns)
+      _ -> false
+
+mentionsTypeName :: String -> Type -> Boolean
+mentionsTypeName target ty = mentionsTypeNameDepth 4 target ty
+
+substMentions :: SubstEnv -> String -> Boolean
+substMentions env target = case env of
+  SubstEmpty -> false
+  SubstSingle _ v -> mentionsTypeName target v
+  SubstInline _ ps v -> not (A.any (\p -> p.name == target) ps) && mentionsTypeName target v
+  SubstMap m -> Map.any (mentionsTypeName target) m
+  SubstAlias m -> Map.any (\(AliasArgument t _ _) -> mentionsTypeName target t) m
+  SubstMask _ inner -> substMentions inner target
+  SubstMaskMany _ inner -> substMentions inner target
+  SubstRename ren inner -> Map.any (mentionsTypeName target) ren || substMentions inner target
+  SubstFn _ -> false
+
+canMatchEnumSubst :: SubstEnv -> Boolean
+canMatchEnumSubst = case _ of
+  SubstEmpty -> false
+  SubstSingle k _ -> CU.take 6 k == "@enum#"
+  SubstInline _ _ _ -> false
+  _ -> true
+
+replaceFieldEnvMaybe :: Int -> SubstEnv -> Field -> Maybe Field
+replaceFieldEnvMaybe mode env field = mapFieldMaybe (replaceWithEnvLoop mode) env field
+
+replaceArgEnvMaybe :: Int -> SubstEnv -> TypeArg -> Maybe TypeArg
+replaceArgEnvMaybe mode env arg = map (\ty -> arg { ty = ty }) (replaceWithEnvLoop mode env arg.ty)
+
+replaceParamEnvMaybe :: Int -> SubstEnv -> Param -> Maybe Param
+replaceParamEnvMaybe mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop mode env p.ty)
+
+replaceBoundEnvMaybe :: Int -> SubstEnv -> TypeParam -> Maybe TypeParam
+replaceBoundEnvMaybe mode env tp =
+  let c' = replaceWithEnvLoop mode env tp.constraint
+      d' = replaceWithEnvLoop mode env tp.defaultType
+  in case c', d' of
+       Nothing, Nothing -> Nothing
+       _, _ -> Just (tp { constraint = fromMaybe tp.constraint c', defaultType = fromMaybe tp.defaultType d' })
+
+replacePartEnvMaybe :: Int -> SubstEnv -> { headAt :: Int, ty :: Type, tail :: String } -> Maybe { headAt :: Int, ty :: Type, tail :: String }
+replacePartEnvMaybe mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop mode env p.ty)
+
+-- Monomorphic structural-sharing array rewriters keep SubstEnv unboxed/borrowed
+-- without polymorphic Value boxing or Func2 indirect dispatch.
+rewriteEnvTypes :: Int -> SubstEnv -> Array Type -> Maybe (Array Type)
+rewriteEnvTypes mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replaceWithEnvLoop mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replaceWithEnvLoop mode env original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteEnvFields :: Int -> SubstEnv -> Array Field -> Maybe (Array Field)
+rewriteEnvFields mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replaceFieldEnvMaybe mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replaceFieldEnvMaybe mode env original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteEnvArgs :: Int -> SubstEnv -> Array TypeArg -> Maybe (Array TypeArg)
+rewriteEnvArgs mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replaceArgEnvMaybe mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replaceArgEnvMaybe mode env original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteEnvParams :: Int -> SubstEnv -> Array Param -> Maybe (Array Param)
+rewriteEnvParams mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replaceParamEnvMaybe mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replaceParamEnvMaybe mode env original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteEnvBounds :: Int -> SubstEnv -> Array TypeParam -> Maybe (Array TypeParam)
+rewriteEnvBounds mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replaceBoundEnvMaybe mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replaceBoundEnvMaybe mode env original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteEnvParts :: Int -> SubstEnv -> Array { headAt :: Int, ty :: Type, tail :: String } -> Maybe (Array { headAt :: Int, ty :: Type, tail :: String })
+rewriteEnvParts mode env values = scan 0
+  where
+  scan i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case replacePartEnvMaybe mode env value of
+      Nothing -> scan (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (replacePartEnvMaybe mode env original)
+        in Just (A.mapWithIndex replace values)
+
+replaceWithEnv :: SubstEnv -> Type -> Maybe Type
+replaceWithEnv SubstEmpty _ = Nothing
+replaceWithEnv env ty = replaceWithEnvLoop 4 env ty
+
+replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type
+replaceWithEnvMemoNode env ty = replaceWithEnvNode 0 env ty
+
+-- mode == 0: inside active withTypeMemo frame (memoize compound nodes).
+-- mode == 1: depth threshold reached; open a scoped memo frame on compound nodes.
+-- mode > 1: shallow fast path with zero TLS/HashMap overhead.
+replaceWithEnvLoop :: Int -> SubstEnv -> Type -> Maybe Type
+replaceWithEnvLoop _ SubstEmpty _ = Nothing
+replaceWithEnvLoop mode env ty
+  | mode == 0 =
+      if isCompoundType ty then memoTypeInScope env ty replaceWithEnvMemoNode
+      else replaceWithEnvNode 0 env ty
+  | mode == 1 && isCompoundType ty =
+      withTypeMemo (\_ -> memoTypeInScope env ty replaceWithEnvMemoNode)
+  | otherwise = replaceWithEnvNode (max 1 (mode - 1)) env ty
+
+replaceWithEnvNode :: Int -> SubstEnv -> Type -> Maybe Type
+replaceWithEnvNode _ SubstEmpty _ = Nothing
+replaceWithEnvNode mode env ty = case ty of
   TNamed at name args ->
-    let apply owner = TNamed at owner (map (\arg -> arg { ty = sub arg.ty }) args)
-    in case lookupArg name of
-      -- A lexical rename can target a generic alias. Its arguments
-      -- still belong to the surrounding substitution.
-      Just (TNamed _ owner []) | not (A.null args) -> apply owner
-      Just result -> result
-      Nothing | A.null args -> ty
-      Nothing -> apply name
-  TInstantiation target args -> TInstantiation (sub target) (map (\arg -> arg { ty = sub arg.ty }) args)
+    case lookupInline env name of
+      Just { params, body } ->
+        let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs mode env args)
+        in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
+      Nothing -> case lookupSubst env name of
+        -- A lexical rename can target a generic alias. Its arguments
+        -- still belong to the surrounding substitution.
+        Just (TNamed _ owner []) | not (A.null args) ->
+          Just (TNamed at owner (fromMaybe args (rewriteEnvArgs mode env args)))
+        Just result -> Just result
+        Nothing | A.null args -> Nothing
+        Nothing -> map (TNamed at name) (rewriteEnvArgs mode env args)
+  TEnumMember owner key info base ->
+    if not (canMatchEnumSubst env) then Nothing
+    else case lookupSubst env (enumCaptureKey owner) of
+      Just (TNamed _ saved []) -> Just (TEnumMember saved key info base)
+      _ -> Nothing
+  TQuery at owner path ->
+    if not (canMatchEnumSubst env) then Nothing
+    else case lookupSubst env (enumCaptureKey owner) of
+      Just (TNamed _ saved []) -> Just (TQuery at saved path)
+      _ -> Nothing
+  TInstantiation target args ->
+    let t' = replaceWithEnvLoop mode env target
+        a' = if A.null args then Nothing else rewriteEnvArgs mode env args
+    in case t', a' of
+         Nothing, Nothing -> Nothing
+         _, _ -> Just (TInstantiation (fromMaybe target t') (fromMaybe args a'))
   TConditional binder check bound yes no ->
     let name = case check of
-          TNamed _ n [] | binder == "", Just _ <- lookupArg n -> n
+          TNamed _ n [] | binder == "", isJust (lookupSubst env n) -> n
           _ -> binder
-        lookupOuter n = if n == name then Nothing else lookupArg n
-        -- Every occurrence in the true branch sees the same infer
-        -- declarations. Collect them once for this substitution.
-        outer = replaceParams lookupOuter
-        scoped = case inferences bound of
-          [] -> outer
-          captures -> replaceParams (\n -> if A.any (\p -> p.name == n) captures then Nothing else lookupOuter n)
-    in TConditional name (sub check) (outer bound) (scoped yes) (outer no)
-  TInference at n bound -> TInference at n (sub bound)
+        outerEnv = maskSubstOne name env
+        scopedEnv =
+          if hasInference bound then maskSubstMany (inferences bound) outerEnv
+          else outerEnv
+        c' = replaceWithEnvLoop mode env check
+        b' = replaceWithEnvLoop 4 outerEnv bound
+        y' = replaceWithEnvLoop 4 scopedEnv yes
+        n' = replaceWithEnvLoop 4 outerEnv no
+    in if name == binder && isNothing c' && isNothing b' && isNothing y' && isNothing n' then Nothing
+       else Just (TConditional name (fromMaybe check c') (fromMaybe bound b') (fromMaybe yes y') (fromMaybe no n'))
+  TInference at n bound -> map (TInference at n) (replaceWithEnvLoop mode env bound)
   TMapped m ->
-    let inner = replaceParams (\n -> if n == m.name then Nothing else lookupArg n)
-    in TMapped (m { keys = sub m.keys, rename = inner m.rename, value = inner m.value })
-  TTemplate h ps -> TTemplate h (map (\p -> p { ty = sub p.ty }) ps)
-  TSlot at n o r t -> TSlot at n o r (sub t)
-  TTuple ro xs -> TTuple ro (map sub xs)
-  TReadonlyArray t -> TReadonlyArray (sub t)
-  TArray element -> TArray (sub element)
-  TPredicate at name i assertion t -> TPredicate at name i assertion (sub t)
-  TKeyOf t -> TKeyOf (sub t)
-  TIndexed at t key -> TIndexed at (sub t) (sub key)
-  TUnion ts -> TUnion (map sub ts)
-  TIntersection ts -> TIntersection (map sub ts)
-  TObject fs -> TObject (map (mapField sub) fs)
+    let innerEnv = maskSubstOne m.name env
+        k' = replaceWithEnvLoop mode env m.keys
+        r' = replaceWithEnvLoop 4 innerEnv m.rename
+        v' = replaceWithEnvLoop 4 innerEnv m.value
+    in case k', r', v' of
+         Nothing, Nothing, Nothing -> Nothing
+         _, _, _ -> Just (TMapped (m { keys = fromMaybe m.keys k', rename = fromMaybe m.rename r', value = fromMaybe m.value v' }))
+  TTemplate h ps -> if A.null ps then Nothing else map (TTemplate h) (rewriteEnvParts mode env ps)
+  TSlot at n o r t -> map (TSlot at n o r) (replaceWithEnvLoop mode env t)
+  TTuple ro xs -> if A.null xs then Nothing else map (TTuple ro) (rewriteEnvTypes mode env xs)
+  TReadonlyArray t -> map TReadonlyArray (replaceWithEnvLoop mode env t)
+  TArray element -> map TArray (replaceWithEnvLoop mode env element)
+  TPredicate at name i assertion t -> map (TPredicate at name i assertion) (replaceWithEnvLoop mode env t)
+  TKeyOf t -> map TKeyOf (replaceWithEnvLoop mode env t)
+  TIndexed at t key ->
+    case replaceWithEnvLoop mode env t, replaceWithEnvLoop mode env key of
+      Nothing, Nothing -> Nothing
+      t', k' -> Just (TIndexed at (fromMaybe t t') (fromMaybe key k'))
+  TUnion ts -> if A.null ts then Nothing else map TUnion (rewriteEnvTypes mode env ts)
+  TIntersection ts -> if A.null ts then Nothing else map TIntersection (rewriteEnvTypes mode env ts)
+  TObject fs -> if A.null fs then Nothing else map TObject (rewriteEnvFields mode env fs)
   TFunction names ps result ->
-    let find name = if A.any (\p -> p.name == name) names then Nothing else lookupArg name
-        inner = replaceParams find
-    in if not (needsSubstitution find ty) then ty
-       else TFunction (map (mapBound inner) names) (map (\p -> p { ty = inner p.ty }) ps) (inner result)
-  _ -> ty
-  where
-  sub = replaceParams lookupArg
+    let isUnmasked = A.null names
+        findEnv = if isUnmasked then env else maskSubstMany names env
+        captured = not isUnmasked && case findEnv of
+          SubstEmpty -> false
+          _ -> A.any (\p -> substMentions findEnv p.name) names
+    in if captured then
+         let pickFresh base =
+               let go cand =
+                     if substMentions findEnv cand || A.any (\q -> q.name == cand) names
+                     then go (cand <> "'") else cand
+               in go base
+             step acc p =
+               if substMentions findEnv p.name then
+                 let fresh = pickFresh ("#alpha#" <> p.name <> "#" <> show p.at)
+                 in { ps: A.snoc acc.ps (p { name = fresh }), ren: Map.insert p.name (TNamed (-1) fresh []) acc.ren }
+               else { ps: A.snoc acc.ps p, ren: acc.ren }
+             renamed = foldl step { ps: [], ren: Map.empty } names
+             bodyEnv = SubstRename renamed.ren findEnv
+             ns' = fromMaybe renamed.ps (rewriteEnvBounds 4 bodyEnv renamed.ps)
+             ps' = fromMaybe ps (rewriteEnvParams 4 bodyEnv ps)
+             r' = fromMaybe result (replaceWithEnvLoop 4 bodyEnv result)
+         in Just (TFunction ns' ps' r')
+       else
+         let innerMode = if isUnmasked then mode else 4
+             ns' = if isUnmasked then Nothing else rewriteEnvBounds 4 findEnv names
+             ps' = if A.null ps then Nothing else rewriteEnvParams innerMode findEnv ps
+             r' = replaceWithEnvLoop innerMode findEnv result
+         in case ns', ps', r' of
+              Nothing, Nothing, Nothing -> Nothing
+              _, _, _ -> Just (TFunction (fromMaybe names ns') (fromMaybe ps ps') (fromMaybe result r'))
+  _ -> Nothing
+
+replaceParamsMaybe :: (String -> Maybe Type) -> Type -> Maybe Type
+replaceParamsMaybe lookupArg = replaceWithEnv (SubstFn lookupArg)
+
+replaceParams :: (String -> Maybe Type) -> Type -> Type
+replaceParams lookupArg ty = fromMaybe ty (replaceWithEnv (SubstFn lookupArg) ty)
 
 instantiate :: Array TypeParam -> Array Type -> Substitution
 instantiate [] _ = Map.empty
+instantiate [p] [arg] = Map.singleton p.name arg
 instantiate params args =
-  let add table p = case Map.lookup p.name table of
-        Just _ -> table
-        Nothing | inferred p.defaultType -> table
-        _ -> Map.insert p.name (substitute table p.defaultType) table
-      provided = foldl (\m f -> f m) Map.empty (A.zipWith (\p -> Map.insert p.name) params args)
-  in foldl add provided (A.drop (A.length args) params)
+  let nParams = A.length params
+      nArgs = A.length args
+      go i table
+        | i >= nParams = table
+        | otherwise = case A.index params i of
+            Nothing -> table
+            Just p
+              | i < nArgs, Just arg <- A.index args i ->
+                  go (i + 1) (Map.insert p.name arg table)
+              | Map.member p.name table || inferred p.defaultType ->
+                  go (i + 1) table
+              | otherwise ->
+                  go (i + 1) (Map.insert p.name (substitute table p.defaultType) table)
+  in go 0 Map.empty
 
 -- Union and intersection membership are idempotent. Walk each closed alias
 -- once per flat component, including shared subgraphs. Do not distribute
@@ -1211,7 +1964,7 @@ instantiate params args =
 components :: Definitions -> Boolean -> Array Type -> Array Type
 components defs isUnion ts =
   if not (A.any closed ts) then ts
-  else (foldl visit { seen: Map.empty, parts: [] } ts).parts
+  else A.fromFoldable (List.reverse (foldl visit { seen: Map.empty, parts: Nil } ts).parts)
   where
   closed (TNamed _ _ []) = true
   closed (TUnion _) = isUnion
@@ -1227,8 +1980,8 @@ components defs isUnion ts =
           in case Map.lookup name defs of
             Just (AliasBody [] (TUnion ys) _ _ _) | isUnion -> foldl visit next ys
             Just (AliasBody [] (TIntersection ys) _ _ _) | not isUnion -> foldl visit next ys
-            _ -> next { parts = A.snoc next.parts t }
-    _ -> state { parts = A.snoc state.parts t }
+            _ -> next { parts = Cons t next.parts }
+    _ -> state { parts = Cons t state.parts }
 
 -- An argument belongs to the caller's scope and declaration path. Following
 -- it leaves the callee, so Id<Id<number>> does not recurse into Id's body.
@@ -1239,20 +1992,27 @@ type AliasArguments = Map.Map String AliasArgument
 
 bindAliasArguments :: AliasArguments -> Array String -> Array TypeParam -> Array TypeArg -> AliasArguments
 bindAliasArguments _ _ [] _ = Map.empty
+bindAliasArguments env path [p] [arg] = Map.singleton p.name (AliasArgument arg.ty env path)
 bindAliasArguments env path params args =
-  let bindExplicit p arg = Map.insert p.name (AliasArgument arg.ty env path)
-      supplied = foldl (\m f -> f m) Map.empty (A.zipWith bindExplicit params args)
-      -- A default is evaluated in the declaration's scope. Earlier type
-      -- parameters are available, even when their arguments are aliases.
-      add table p = if inferred p.defaultType then table
-                    else Map.insert p.name (AliasArgument p.defaultType table path) table
-  in foldl add supplied (A.drop (A.length args) params)
+  let nParams = A.length params
+      nArgs = A.length args
+      go i table
+        | i >= nParams = table
+        | otherwise = case A.index params i of
+            Nothing -> table
+            Just p
+              | i < nArgs, Just arg <- A.index args i ->
+                  go (i + 1) (Map.insert p.name (AliasArgument arg.ty env path) table)
+              | not (inferred p.defaultType) ->
+                  go (i + 1) (Map.insert p.name (AliasArgument p.defaultType table path) table)
+              | otherwise -> go (i + 1) table
+  in go 0 Map.empty
 
 -- Instantiation expressions select matching call and construct signatures,
 -- retaining ordinary static properties. Substitute after removing the
 -- signature's own binder, never through an unrelated nested binder.
-specialize :: Type -> Array TypeArg -> { ty :: Type, candidates :: Array (Array TypeParam) }
-specialize owner args =
+specialize :: (Type -> Type) -> Type -> Array TypeArg -> { ty :: Type, candidates :: Array (Array TypeParam) }
+specialize expand owner args =
   let signature = case _ of
         TFunction names ps ret | A.length args >= minimumArity names && A.length args <= A.length names ->
           let subst = instantiate names (map _.ty args)
@@ -1261,11 +2021,18 @@ specialize owner args =
       field f
         | not (isCall f || isConstruct f) = Just { field: f, candidates: [] }
         | otherwise = map (\s -> { field: f { ty = s.ty }, candidates: [s.names] }) (signature f.ty)
-  in case owner of
+  in case expand owner of
     TObject fs ->
       let choices = A.mapMaybe field fs
       in { ty: TObject (map _.field choices), candidates: A.concatMap _.candidates choices }
-    _ -> case signature owner of
+    TIntersection ts ->
+      let parts = map (\t ->
+            let r = specialize expand t args
+            in if A.null r.candidates then { ty: t, candidates: [] } else r) ts
+          cands = A.concatMap _.candidates parts
+      in if A.null cands then { ty: TAny, candidates: [] }
+         else { ty: TIntersection (map _.ty parts), candidates: cands }
+    resolved -> case signature resolved of
       Just s -> { ty: s.ty, candidates: [s.names] }
       Nothing -> { ty: TAny, candidates: [] }
 
@@ -1371,6 +2138,7 @@ recordType expand keys value =
             TLiteral literal TNumber -> [field NamedKey literal true]
             q@(TUnique _ _) -> [field (ComputedKey false q) (render q) false]
             TEnumMember _ _ { literal: Just raw } base -> fields (depth + 1) (TLiteral raw base)
+            TEnumMember _ _ { literal: Nothing } base -> fields (depth + 1) base
             TUnion choices -> A.nubByEq sameField (A.concatMap (fields (depth + 1)) choices)
             TNever -> []
             TAny -> [field (IndexKey false TString) "key" false]
@@ -1431,6 +2199,24 @@ selectFields expand keep obj key =
             _ -> false
   in case obj of
     TObject fs -> TObject (A.filter (\f -> includes 0 key f == keep) fs)
+    TTuple { readonly: ro } _ | keep ->
+      let literalKeys depth t
+            | depth > 64 = Nothing
+            | otherwise = case expand t of
+                TLiteral raw base -> Just [{ raw, base }]
+                TUnion ks -> map A.concat (A.foldM (\acc k -> map (\r -> A.snoc acc r) (literalKeys (depth + 1) k)) [] ks)
+                TNever -> Just []
+                _ -> Nothing
+          toField { raw, base } =
+            let name = unquote raw
+                numeric = case base of
+                  TNumber -> true
+                  _ -> false
+                k = TLiteral raw base
+            in map (\ty -> { at: -1, name, numeric, kind: if ro then ReadonlyKey else NamedKey, optional: false, ty }) (project expand obj k)
+      in case literalKeys 0 key of
+        Just ks -> TObject (A.mapMaybe toField ks)
+        Nothing -> TAny
     _ -> TAny
 
 -- Only an explicit void constituent permits omission. A union with

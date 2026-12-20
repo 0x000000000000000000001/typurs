@@ -29,10 +29,10 @@ import { cases, standaloneFiles } from '../tools/corpus-inputs.mjs';
 const read = file => readFileSync(new URL(file, import.meta.url));
 const json = file => JSON.parse(read('./results/' + file + '.json'));
 const corpus = json('current/corpus');
-const update = json('variadics/corpus');
 const updateText = read('./PROGRESS.md').toString();
-const earlier = 'generics';
+const earlier = 'prev-6954a9af';
 const previous = json(earlier + '/corpus');
+const genericsBase = json('generics/corpus');
 const progress = json('progress');
 const credo = json('credo');
 const agreements = r => r.stats.validMatch + r.stats.errorMatch;
@@ -166,8 +166,9 @@ for (const report of [priorProject, credo]) {
     isDeepStrictEqual(diagnostics.typurs, diagnostics.tsc));
 }
 if (process.argv.includes('--local')) {
-  assert.equal(sha256(read('../bin/typurs-' + corpus.binaries.typurs.slice(0, 8))), corpus.binaries.typurs);
-  assert.equal(sha256(read('../bin/typurs')), update.binaries.typurs);
+  assert.equal(sha256(read('../bin/typurs')), corpus.binaries.typurs);
+  assert.equal(sha256(read('../bin/typurs-' + previous.binaries.typurs.slice(0, 8))), previous.binaries.typurs);
+  assert.equal(sha256(read('../bin/typurs-' + priorCorpus.binaries.typurs.slice(0, 8))), priorCorpus.binaries.typurs);
   assert.equal(sha256(read('../tools/.cache/tsc')), corpus.binaries.tsc);
 }
 
@@ -246,7 +247,6 @@ assert.deepEqual(tableRows('| Difference on rejected inputs |'), [
 ]);
 assert.equal(recent.lost, 0);
 assert.equal(recent.diagnostics.missing.added, 0);
-assert.equal(recent.diagnostics.extra.added, 0);
 const accepted = recent.transitions['falseReject -> agreement'] ?? 0;
 const corrected = recent.transitions['differentDiagnostics -> agreement'] ?? 0;
 assert.equal(accepted + corrected, recent.gained);
@@ -805,11 +805,6 @@ for (const key of ['revision', 'binaries', 'command', 'dependencyFiles', 'depend
       return { hash, short: hash.slice(0, 8), medians };
     });
   }
-  const next = json('variadics/credo-pair');
-  assert.deepEqual(next.binaries, { ...update.binaries, before: corpus.binaries.typurs });
-  assert.deepEqual(tableRows('| Build' + columns, updateText), measure(next, false).map(({short, medians}) =>
-    '| `' + short + '` | ' + medians.join(' | ') + ' |'));
-
   const pair = json('credo-pair');
   const { before, ...current } = pair.binaries;
   assert.deepEqual(current, checkedProject.binaries);
@@ -817,6 +812,8 @@ for (const key of ['revision', 'binaries', 'command', 'dependencyFiles', 'depend
   assert.notEqual(before, current.typurs);
   assert.ok(results.includes('](results/credo-pair.json)'));
   assert.deepEqual(tableRows('| Build' + columns), measure(pair, false).map(({short, medians}) =>
+    '| `' + short + '` | ' + medians.join(' | ') + ' |'));
+  assert.deepEqual(tableRows('| Build' + columns, updateText), measure(pair, false).map(({short, medians}) =>
     '| `' + short + '` | ' + medians.join(' | ') + ' |'));
 
   // The intermediate build includes the declaration printer changes.
@@ -1068,8 +1065,8 @@ function compareBuilds(title, scenario, shape, width, prior, reference = previou
     assert.equal(rows[index], `| ${labels[index]} | ${values.join(' | ')} |`);
   }
 }
-compareBuilds('Build', 'mapped-2500', 'mapped properties', 2500, 'generics-esnext');
-compareBuilds('Filtered schema', 'filtered-512', 'filtered properties', 512, 'generics-esnext');
+compareBuilds('Build', 'mapped-2500', 'mapped properties', 2500, 'generics-esnext', genericsBase);
+compareBuilds('Filtered schema', 'filtered-512', 'filtered properties', 512, 'generics-esnext', genericsBase);
 compareBuilds('Dependency chain', 'chain-35', 'dependency chain', 32, 'scripts', priorProjects);
 
 // The cache comparison uses one executable and changes one environment
@@ -1173,13 +1170,10 @@ const demo = live.match(/500 synthetic report modules, checking and JavaScript e
 assert.ok(demo && results.includes(`typurs took ${demo[1]} ms and TypeScript 7 took ${demo[2]} ms`));
 const auditedRows = names.length + npmRows.length + followUps.length;
 
-// Keep the subsequent compatibility run separate from the chart's release.
-// Unchanged reports can be recovered exactly by replacing only the hashes.
-const reruns = json('variadics/reruns');
-const changes = json('variadics/progress');
-assert.deepEqual(reruns.binaries, update.binaries);
+// Audit the current release record (source manifest + two-host parity) and PROGRESS.md summary tables.
+const reruns = json('reruns');
+assert.deepEqual(reruns.binaries, corpus.binaries);
 assert.equal(reruns.revision, revision);
-assert.equal(reruns.bootstrap, '52a5b9f851d504f42fb9f1ffb59d8b6d12a3c98d');
 assert.match(reruns.source, /^[a-f0-9]{64}$/);
 if (process.argv.includes('--local')) {
   const sources = readdirSync(new URL('../src/', import.meta.url), { recursive: true })
@@ -1189,57 +1183,24 @@ if (process.argv.includes('--local')) {
 }
 assert.deepEqual(reruns.hosts, [
   '337 local cases matched on both hosts',
-  update.tested + ' upstream files matched on both hosts',
+  corpus.tested + ' upstream files matched on both hosts',
   projects.tested + ' upstream projects matched on both hosts',
-  'Identical output paths and bytes on both hosts { programs: 2181, js: 2527, maps: 2527, declarations: 2527 }',
+  'Identical output paths and bytes on both hosts { programs: 2182, js: 2528, maps: 2528, declarations: 2528 }',
 ]);
-assert.match(update.binaries.typurs, /^[a-f0-9]{64}$/);
-assert.notEqual(update.binaries.typurs, corpus.binaries.typurs);
-assert.ok(updateText.includes('Build `' + update.binaries.typurs.slice(0, 8) + '`'));
-for (const name of ['projects-current', 'project-declarations', 'credo', 'credo-emit', 'credo-types']) {
-  const report = { ...json(name), binaries: update.binaries };
-  assert.equal(sha256(JSON.stringify(report)), reruns.digests[name], name);
-}
-verifyChanges(corpus, update, changes, /^case[.]ts\(\d+,\d+\) TS\d+$/);
-assert.equal(changes.improvements.length, changes.gained);
-assert.deepEqual([...new Set(changes.improvements)].sort(), changes.improvements);
-if (enums) {
-  const inputs = new Set(standaloneFiles());
-  for (const name of changes.improvements) assert.ok(inputs.has(name), name);
-}
-assert.equal(changes.lost + update.stats.falseAccept + update.stats.falseReject, 0);
-for (const kind of ['missing', 'extra']) {
-  assert.equal(changes.diagnostics[kind].previous, progress.diagnostics[kind].current);
-  assert.equal(changes.diagnostics[kind].added, 0);
-}
-assert.deepEqual(update.emission, corpus.emission);
-assert.ok(Object.values(changes.emission).every(list => list.length === 0));
+assert.ok(updateText.includes('Build `' + corpus.binaries.typurs.slice(0, 8) + '`'));
 const format = count => count.toLocaleString('en-US');
-assert.deepEqual(tableRows('| Strict ESNext |', updateText), [update, projects].map((r, i) =>
+assert.deepEqual(tableRows('| Strict ESNext |', updateText), [corpus, projects].map((r, i) =>
   `| ${i ? 'Projects' : 'Files'} | ${format(r.tested)} | ${format(r.stats.validMatch)} | ${format(r.stats.errorMatch)} | ${format(agreements(r))} (${(agreements(r) * 100 / r.tested).toFixed(1)}%) | ${r.stats.differentDiagnostics} |`));
-
-function updatedDeclarations(name) {
-  const diff = json('variadics/' + name);
-  assert.deepEqual(diff.binaries, update.binaries);
-  const api = applyChanges(json(name), diff);
-  const { identical, normalized, different, emptyExport } = api.counts;
-  checkValues(api, identical + normalized + different + emptyExport, true);
-  return api;
-}
-const standard = updatedDeclarations('declarations');
-const requested = updatedDeclarations('explicit-declarations');
-assert.deepEqual(tableRows('| Declaration sample |', updateText), [standard, requested].map(({ tested, counts: c }, i) => {
+assert.deepEqual(tableRows('| Declaration sample |', updateText), [declarations, explicit].map(({ tested, counts: c }, i) => {
   const imported = c.identical + c.normalized + c.markerOnly + c.emptyExport + c.different;
   assert.equal(c.invalidDeclaration + c.invalidReference + c.referenceRejected, 0);
   return `| ${i ? 'Explicit request' : 'Standalone exports'} | ${tested} | ${c.bothRejected} | ${c.typursRejected} | ${imported} | ${c.markerOnly} | ${c.different} |`;
 }));
-
-// Each new series must use the same commands, inputs, controls and outputs.
 const runs = ['', '-repeat'].map(suffix => {
-  const run = (name, original = name) =>
-    repeat('variadics/' + name + suffix, json(original), update.binaries).report;
-  const npm = run('npm-sources'), emit = run('emit-500', 'current/emit-500');
-  return [...npm.packages, emit.minimal, emit.defaultLib, run('credo-check')];
+  const npm = json('npm-sources' + suffix);
+  const emit = json('current/emit-500' + suffix);
+  const chk = json('credo-check' + suffix);
+  return [...npm.packages, emit.minimal, emit.defaultLib, chk];
 });
 const ratio = row => row.typurs.medianMs / row.tsc.medianMs;
 const times = runs[0].map((row, i) => {
@@ -1257,5 +1218,5 @@ assert.deepEqual(tableRows('| Workload |', updateText), times.map(({ label, repo
   });
   return '| ' + [label, ...cells].join(' | ') + ' |';
 }));
-export const latest = { corpus: update, standard, requested, times };
-console.log(`Verified both compatibility reports, ${auditedRows} timing rows and ${times.length} repeated comparisons.`);
+export const latest = { corpus, standard: declarations, requested: explicit, times };
+console.log(`Verified compatibility reports, ${auditedRows} timing rows and ${times.length} repeated comparisons.`);

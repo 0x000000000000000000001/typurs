@@ -50,6 +50,6 @@ pub fn offsets(keys: Value) -> Offsets {
 }
 
 #[inline]
-pub fn position(table: &Offsets, key: PursString) -> i64 {
-    table.0.get(&key).map_or(-1, |i| *i as i64)
+pub fn position(table: &Offsets, key: &PursString) -> i64 {
+    table.0.get(key).map_or(-1, |i| *i as i64)
 }

@@ -15,13 +15,42 @@ pub fn stdout(s: &str) {
 pub fn stderr(s: &str) {
     eprintln!("{s}");
 }
+pub fn cleanExit() -> bool {
+    std::env::var_os("MIMALLOC_SHOW_STATS").is_some()
+        || std::env::var_os("LLVM_PROFILE_FILE").is_some()
+}
+
 pub fn exitStatus(code: i32) {
-    std::process::exit(code);
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    if std::env::var_os("MIMALLOC_SHOW_STATS").is_some()
+        || std::env::var_os("LLVM_PROFILE_FILE").is_some()
+    {
+        std::process::exit(code);
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn _exit(status: i32) -> !;
+        }
+        unsafe { _exit(code) }
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(code);
+    }
 }
 
 pub struct ReadResult {
     pub text: String,
     pub error: String,
+}
+
+pub struct DirResult {
+    pub status: i32,
+    pub names: Vec<String>,
+    pub kinds: Vec<i32>,
 }
 
 pub fn readText(path: &str) -> ReadResult {
@@ -37,14 +66,62 @@ pub fn readText(path: &str) -> ReadResult {
     }
 }
 
+pub fn readDir(path: &str) -> DirResult {
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            let mut names = Vec::new();
+            let mut kinds = Vec::new();
+            for entry in entries {
+                let Ok(entry) = entry else { continue };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let kind = match entry.file_type() {
+                    Ok(ft) if ft.is_symlink() => 3,
+                    Ok(ft) if ft.is_file() => 1,
+                    Ok(ft) if ft.is_dir() => 2,
+                    _ => 3,
+                };
+                names.push(name);
+                kinds.push(kind);
+            }
+            DirResult {
+                status: 0,
+                names,
+                kinds,
+            }
+        }
+        Err(e) => {
+            use std::io::ErrorKind;
+            let status = match e.kind() {
+                ErrorKind::NotFound | ErrorKind::NotADirectory => 1,
+                _ => 2,
+            };
+            DirResult {
+                status,
+                names: Vec::new(),
+                kinds: Vec::new(),
+            }
+        }
+    }
+}
+
 pub fn fileExists(path: &str) -> bool {
     Path::new(path).is_file()
 }
 
 pub fn writeText(path: &str, text: &str) -> String {
     let dst = Path::new(path);
-    let result = std::fs::create_dir_all(dst.parent().unwrap_or(Path::new("")))
-        .and_then(|_| std::fs::write(dst, text));
+    let result = match std::fs::write(dst, text) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = dst.parent().unwrap_or(Path::new(""));
+            if parent.as_os_str().is_empty() {
+                Err(e)
+            } else {
+                std::fs::create_dir_all(parent).and_then(|_| std::fs::write(dst, text))
+            }
+        }
+        Err(e) => Err(e),
+    };
     result.err().map(|e| e.to_string()).unwrap_or_default()
 }
 

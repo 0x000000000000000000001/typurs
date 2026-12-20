@@ -127,7 +127,7 @@ importDecl start =
         | not deferred || bare = after
         | kind head == "identifier" = issueAt (index c) 18058 "Default imports are not allowed in a deferred import." after
         | token head == "{" = issueAt (index c) 18059 "Named imports are not allowed in a deferred import." after
-        | not (history c).allowDefer = deferError (index c) after
+        | not (history c).cfg.allowDefer = deferError (index c) after
         | otherwise = after
       -- Invalid import modifiers are grammar errors. The local bindings
       -- still participate in module resolution, but are never re-exported.
@@ -149,7 +149,7 @@ importDecl start =
            checked = if only then issueAt (index start) 1392 "An import alias cannot use 'import type'" edit else edit
        in done alias (report (if exported then addExport (token head) checked else checked))
      else if (history start).namespaceDepth > 0 && not (history start).declarationFile then
-       let save (Cursor s i d keep h) = Cursor s i d keep (h { invalidImports = Cons dep h.invalidImports })
+       let save (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { invalidImports = Cons dep h.cold.invalidImports } })
            recovered = if bare then rest else save rest
        in done (Block []) (issueAt (index path) 1147 "Import declarations in a namespace cannot reference a module." (erase start recovered))
      else done (Block []) (addImport dep rest)
@@ -164,7 +164,9 @@ namespaceDecl parseBody start id =
       legacy = not quoted && S.lexeme (stream id) (index id - 1) == "module"
       parts keys c =
         let checked = if legacy then issue 1540 "A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead." c else c
-        in if not (failed c) && peek c == "." then parts (Cons c keys) (next (next checked))
+        in if not (failed c) && peek c == "." then
+             let validated = if quoted || ambient then next checked else Names.binding checked
+             in parts (Cons c keys) (next validated)
            else { keys, final: checked }
       initial =
         if (history start).declarationFile && (history id).namespaceDepth == 0 && A.elem (token start) ["module", "namespace"]
@@ -183,33 +185,35 @@ namespaceDecl parseBody start id =
       -- Enum member types capture their full enclosing path, including
       -- segments introduced by a dotted namespace declaration.
       prefix = if quoted || token id == "global" && S.lexeme (stream id) (index id - 1) /= "namespace" then ""
-               else outer.namespacePath <> foldl (\rest part -> token part <> "." <> rest) (token names.final <> ".") names.keys
+               else outer.cold.namespacePath <> foldl (\rest part -> token part <> "." <> rest) (token names.final <> ".") names.keys
       -- A non-exported child namespace belongs to its enclosing block.
       -- Its public enums cannot join a child of another reopening.
       scope = if outer.namespaceDepth > 0 && not ambient && token start /= "export"
-              then outer.enumOwner.parent else outer.enumOwner.scope
+              then outer.cold.enumOwner.parent else outer.cold.enumOwner.scope
       begin (Cursor s i d keep h) = Cursor s i d keep
-        (h { invalidImports = Nil, exports = Nil, clauses = Nil, namespaces = Nil, members = Nil, namespaceDepth = d, namespacePath = prefix
-           , enumOwner = { scope, parent: i } })
+        (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d
+           , cold = h.cold { invalidImports = Nil, members = Nil, namespacePath = prefix, enumOwner = { scope, parent: i } } })
       result = if shorthand then done [] (semi (begin open)) else parseBody (begin open)
       finish (Cursor s i d keep h) =
         let node c key body children exports clauses members =
               let dotted = index c /= index id
               in Namespace { name: key, at: index c, first: if dotted then index c else index start
                            , open: if shorthand then -1 else index open - 1, last: i - 1, attributes: required.node, body, children, exports, clauses, members, ambient
-                           , invalidImports: if index c == index names.final then h.invalidImports else Nil
+                           , invalidImports: if index c == index names.final then h.cold.invalidImports else Nil
                            , recovered: [], dotted, exported: dotted || token start == "export" }
             wrap child@(Namespace n) c = node c (token c) [] (Cons child Nil) (Cons (Exposed.both n.name) Nil) Nil Nil
             label
               | quoted = "@module#" <> propertyName id
               | token id == "global" && S.lexeme s (index id - 1) /= "namespace" = "@global"
               | otherwise = token names.final
-            inner = node names.final label result.node h.namespaces h.exports h.clauses h.members
+            inner = node names.final label result.node h.namespaces h.exports h.clauses h.cold.members
             item = foldl wrap inner names.keys
-        in Cursor s i d keep (h { invalidImports = outer.invalidImports, namespaces = Cons item outer.namespaces
+        in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
              , exports = outer.exports, clauses = outer.clauses
-             , members = outer.members, declarationFile = outer.declarationFile
-             , namespaceDepth = outer.namespaceDepth, namespacePath = outer.namespacePath, enumOwner = outer.enumOwner })
+             , declarationFile = outer.declarationFile
+             , namespaceDepth = outer.namespaceDepth
+             , cold = h.cold { invalidImports = outer.cold.invalidImports, members = outer.cold.members
+                             , namespacePath = outer.cold.namespacePath, enumOwner = outer.cold.enumOwner } })
       after = finish result.rest
   in done (Block []) (if ambient then erase start after else after)
 
@@ -218,7 +222,7 @@ namespaceDecl parseBody start id =
 globalExport :: Cursor -> Parsed Stmt
 globalExport start =
   let id = expect "namespace" (next (next start))
-      record (Cursor s i d keep h) = Cursor s i d keep (h { globals = Cons (index start) h.globals })
+      record (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { globals = Cons (index start) h.cold.globals } })
       after = semi (name id)
       checked
         | depth start /= 0 = issueAt (index start) 1316 "Global module exports may only appear at top level." after

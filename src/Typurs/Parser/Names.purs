@@ -1,4 +1,4 @@
-module Typurs.Parser.Names (binding, parameter, reference, typeName, declaration, keyword) where
+module Typurs.Parser.Names (binding, parameter, reference, strictWord, typeName, declaration, keyword) where
 
 import Prelude
 import Data.String.CodeUnits as CU
@@ -73,18 +73,26 @@ predefined word = case word of
   "undefined" -> true
   _ -> false
 
+strictWord :: Boolean -> Boolean -> String -> Cursor -> Cursor
+strictWord inClassScope writes word c
+  | (history c).declarationFile = c
+  | reserved word =
+      let inClass = inClassScope || (history c).inClass
+          reason = if inClass then "Class definitions are automatically in strict mode."
+                   else "Modules are automatically in strict mode."
+      in issue (if inClass then 1213 else 1214)
+        ("Identifier expected. '" <> word <> "' is a reserved word in strict mode. " <> reason) c
+  | writes && (word == "eval" || word == "arguments") =
+      let inClass = inClassScope || (history c).inClass
+          reason = if inClass then "Class definitions are automatically in strict mode."
+                   else "Modules are automatically in strict mode."
+      in issue (if inClass then 1210 else 1215) ("Invalid use of '" <> word <> "'. " <> reason) c
+  | otherwise = c
+
 strict :: Boolean -> Boolean -> Cursor -> Cursor
-strict inClassScope writes c =
-  let inClass = inClassScope || (history c).inClass
-      word = token c
-      reason = if inClass then "Class definitions are automatically in strict mode."
-               else "Modules are automatically in strict mode."
-  in if (history c).declarationFile then c
-     else if reserved word then issue (if inClass then 1213 else 1214)
-       ("Identifier expected. '" <> word <> "' is a reserved word in strict mode. " <> reason) c
-     else if writes && (word == "eval" || word == "arguments") then
-       issue (if inClass then 1210 else 1215) ("Invalid use of '" <> word <> "'. " <> reason) c
-     else c
+strict inClassScope writes c
+  | (history c).declarationFile = c
+  | otherwise = strictWord inClassScope writes (token c) c
 
 reference :: Cursor -> Cursor
 reference = name <<< strict false false

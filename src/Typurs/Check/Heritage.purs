@@ -82,12 +82,22 @@ interfaceErrors env at name body
   parts ty = [ty]
   checkMerged merged =
     let all = parts merged
-        own = A.concatMap (case _ of
+        allOwn = A.concatMap (case _ of
           TObject fs -> map (resolveField (resolve defs)) fs
           _ -> []) all
-        bases = A.filter (case _ of
+        inheritedFrom f = case f.kind of
+          ClassProperty _ _ info | info.declaredBy /= name && info.declaredBy /= "" -> Just info.declaredBy
+          _ -> Nothing
+        own = A.filter (\f -> case inheritedFrom f of
+          Just _ -> false
+          Nothing -> true) allOwn
+        interfaceBases = A.filter (case _ of
           TNamed _ _ _ -> true
           _ -> false) all
+        classParents = if A.null interfaceBases then []
+                       else map (\owner -> TNamed at owner []) (A.nub (A.mapMaybe inheritedFrom allOwn))
+        bases = map (\b -> { base: b, fromClass: true }) classParents <>
+                map (\b -> { base: b, fromClass: false }) interfaceBases
         invalid base = diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> describeType base <> "'.")
         conflict first base key = diagnostic at 2320 ("Interface '" <> name <> "' cannot simultaneously extend types '" <>
           describeType first <> "' and '" <> describeType base <> "'.\n  Named property '" <> key <> "' of types '" <>
@@ -102,25 +112,30 @@ interfaceErrors env at name body
           _, _ -> isPublic a && isPublic b
         identical a b = sameVisibility a b && a.optional == b.optional &&
           isReadonly a == isReadonly b && sameDeclarationType defs a.ty b.ty
-        add state base =
+        add state { base, fromClass } =
           let fields = fromMaybe [] (fieldsOf defs base)
               -- Own call and construct signatures add overloads. They
               -- never replace or constrain inherited signatures.
               compareField acc field | isCall field || isConstruct field = acc
               compareField acc field = case A.find (sameField field) own of
-                Just actual -> acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
+                Just actual ->
+                  if fromClass then acc
+                  else acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
                 Nothing -> case A.find (sameField field <<< _.field) state.inherited of
                   Just other | fixedField field ->
-                    if identical other.field field then acc
+                    if identical other.field field then
+                      let record e = if sameField field e.field && not (A.elem state.owner e.owners)
+                                     then e { owners = A.snoc e.owners state.owner } else e
+                      in acc { inherited = map record acc.inherited }
                     else acc { errors = A.snoc acc.errors (conflict other.base base (fieldLabel field)) }
                   Just other -> case field.kind of
-                    IndexKey _ _ -> acc { bad = acc.bad || incompatible other.field field }
+                    IndexKey _ _ -> acc { bad = acc.bad || (not fromClass && incompatible other.field field) }
                     _ -> acc
-                  Nothing -> acc { inherited = A.snoc acc.inherited { owner: state.owner, base, field } }
+                  Nothing -> acc { inherited = A.snoc acc.inherited { owners: [state.owner], base, field } }
               next = foldl compareField (state { bad = false }) fields
-          in next { owner = state.owner + 1, errors = if next.bad then A.snoc next.errors (invalid base) else next.errors }
+          in next { owner = state.owner + 1, errors = if next.bad && not fromClass then A.snoc next.errors (invalid base) else next.errors }
         result = foldl add { owner: 0, inherited: [], bad: false, errors: [] } bases
-        inherited = map (\v -> { owner: v.owner, field: v.field }) result.inherited
+        inherited = map (\v -> { owners: v.owners, field: v.field }) result.inherited
         -- A redeclared property is one symbol for index compatibility.
         indexed = case merged of
           TIntersection _ -> A.nubByEq (\a b -> isNamed a && sameField a b) own
@@ -193,9 +208,11 @@ extendsErrors env cls = case cls.parent of
           in issues <> case constructSignature actual of
             Just (TFunction names _ result) ->
               let table = Map.insert name (AliasBody names TAny at env.level false) defs
+                  accessibleOwner owner =
+                    owner == env.cold.className || A.any (\e -> e.name == owner) env.cold.enclosingClasses
                   privateOwner f = case f.kind of
-                    AbstractClass info _ | info.access == "private" -> Just info.owner
-                    ClassConstructor info | info.access == "private" -> Just info.owner
+                    AbstractClass info _ | info.access == "private" && not (accessibleOwner info.owner) -> Just info.owner
+                    ClassConstructor info | info.access == "private" && not (accessibleOwner info.owner) -> Just info.owner
                     _ -> Nothing
                   access = case actual of
                     TObject fs | Just owner <- A.head (A.mapMaybe privateOwner fs) ->
@@ -203,6 +220,24 @@ extendsErrors env cls = case cls.parent of
                     _ -> []
                   instanceResult ns ty = substitute (instantiate ns (map _.ty args)) ty
                   initial = instanceResult names result
+                  mentionsSelf = case _ of
+                    TNamed _ n xs -> n == cls.name || A.any (mentionsSelf <<< _.ty) xs
+                    TArray t -> mentionsSelf t
+                    TReadonlyArray t -> mentionsSelf t
+                    TUnion ts -> A.any mentionsSelf ts
+                    TIntersection ts -> A.any mentionsSelf ts
+                    TIndexed _ a b -> mentionsSelf a || mentionsSelf b
+                    _ -> false
+                  indexesParam targetNames = case _ of
+                    TIndexed _ (TNamed _ pName []) _ -> A.elem pName targetNames
+                    TNamed _ _ xs -> A.any (indexesParam targetNames <<< _.ty) xs
+                    TUnion ts -> A.any (indexesParam targetNames) ts
+                    TIntersection ts -> A.any (indexesParam targetNames) ts
+                    _ -> false
+                  selfParams = A.catMaybes (A.zipWith (\p a -> if mentionsSelf a.ty then Just p.name else Nothing) names args)
+                  circularDefault = if not (A.null selfParams) && A.any (\p -> indexesParam selfParams p.defaultType) (A.drop (A.length args) names)
+                    then [diagnostic cls.at 2310 ("Type '" <> cls.name <> "' recursively references itself as a base type.")]
+                    else []
                   different (TFunction ns _ ty) =
                     let other = instanceResult ns ty
                     in not (sameType initial other || assignable defs initial other && assignable defs other initial)
@@ -238,7 +273,7 @@ extendsErrors env cls = case cls.parent of
                     | otherwise = []
               in if not classType && A.any (\d -> d.code == 2314 || d.code == 2315 || d.code == 2707) arguments then
                    [diagnostic at 2508 "No base constructor has the specified number of type arguments."]
-                 else invalid <> access <> overloads <> arguments
+                 else circularDefault <> invalid <> access <> overloads <> arguments
             _ | TNull <- actual -> []
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
             _ -> notConstructor
@@ -248,5 +283,5 @@ extendsErrors env cls = case cls.parent of
           _ -> case Library.parent name >>= constructSignature of
             Just _ | name == "Array" && A.null args -> []
             Just _ -> typeErrors (parameters env.defs cls.params) cls.parent
-            Nothing -> [ unknownName at name ]
+            Nothing -> A.cons (unknownName at name) (A.concatMap (typeErrors (parameters env.defs cls.params) <<< _.ty) args)
   _ -> []

@@ -8,7 +8,7 @@ import Typurs.Check.Relation (Use(..), assignable)
 import Typurs.Check.Scope (Context, Scope, Typed)
 import Typurs.Check.Scope as Scope
 import Typurs.Check.Spread (isSpread, withoutUndefined)
-import Typurs.Check.Types (diagnostic, first, inferred, optional, resolve, union, widen)
+import Typurs.Check.Types (describeType, diagnostic, first, inferred, optional, resolve, union, widen)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Param, Type(..), syntheticTuple)
 
@@ -68,11 +68,27 @@ parameters check bind env raw ps =
       -- patterns for TS7031 and the local binding analysis.
       implied (ArrayLit _ slots) | not (A.null slots) && A.all fixed slots =
         syntheticTuple false (map implied slots)
+      implied (ArrayLit _ slots) | Just { init, last: Spread spreadAt _ } <- A.unsnoc slots
+        , not (A.null init) && A.all fixed init =
+        syntheticTuple false (A.snoc (map implied init) (TSlot { at: spreadAt, start: spreadAt } "" false true (TArray TAny)))
+      implied (ObjectLit _ fields) | not (A.null fields) && not (A.any (isSpread <<< _.value) fields)
+        && A.all (\f -> (case f.keyExpr of
+            Nothing -> true
+            Just _ -> false) && inferred f.computed) fields =
+        let member f = case f.value of
+              Binary _ _ "=" inner defVal ->
+                let defTy = case defVal of
+                      Literal _ _ base -> base
+                      _ -> implied inner
+                in { at: f.at, name: f.name, numeric: f.numeric, kind: NamedKey, optional: true, ty: defTy }
+              inner -> { at: f.at, name: f.name, numeric: f.numeric, kind: NamedKey, optional: false, ty: implied inner }
+        in TObject (map member fields)
       implied _ = TAny
       fixed (Binary _ _ "=" _ _) = false
       fixed value = not (isSpread value)
       publicShape p = case p.pattern, p.ty of
         Just pattern@(ArrayLit _ _), TInfer | not p.rest -> p { ty = implied pattern }
+        Just pattern@(ObjectLit _ _), TInfer | not p.rest -> p { ty = implied pattern }
         _, _ -> p
       -- A contextual unknown cannot describe a destructuring pattern.
       -- Use its implied input shape for inference and for the eventual
@@ -115,6 +131,35 @@ parameters check bind env raw ps =
                     _ -> result { ty = widen result.ty }
                 parts = A.mapWithIndex item values
             in { ty: syntheticTuple false (map _.ty parts), errors: A.concatMap _.errors parts }
+        ObjectLit _ patternFields, ObjectLit _ valueFields
+          | not (A.any (isSpread <<< _.value) patternFields || A.any (isSpread <<< _.value) valueFields)
+          , A.any (\p -> case p.value of
+              Binary _ _ "=" _ _ -> true
+              _ -> false) patternFields ->
+            let match p = A.find (\v -> v.name == p.name) valueFields
+                step acc p = case p.value, match p of
+                  Binary _ _ "=" inner defVal, Just v ->
+                    let fromVal = initializer scope inner v.value
+                        fromDef = initializer scope inner defVal
+                        field = { at: p.at, name: p.name, numeric: p.numeric, kind: NamedKey
+                                , optional: true, ty: union [widen fromVal.ty, widen fromDef.ty] }
+                    in { fields: A.snoc acc.fields field, errors: acc.errors <> fromVal.errors <> fromDef.errors }
+                  Binary _ _ "=" inner defVal, Nothing ->
+                    let fromDef = initializer scope inner defVal
+                        field = { at: p.at, name: p.name, numeric: p.numeric, kind: NamedKey
+                                , optional: true, ty: widen fromDef.ty }
+                    in { fields: A.snoc acc.fields field, errors: acc.errors <> fromDef.errors }
+                  inner, Just v ->
+                    let fromVal = initializer scope inner v.value
+                        field = { at: p.at, name: p.name, numeric: p.numeric, kind: NamedKey
+                                , optional: false, ty: widen fromVal.ty }
+                    in { fields: A.snoc acc.fields field, errors: acc.errors <> fromVal.errors }
+                  _, Nothing -> acc
+                built = foldl step { fields: [], errors: [] } patternFields
+                extra v = not (A.any (\p -> p.name == v.name) patternFields)
+                excess = A.filter extra valueFields
+                excessIssues = map (\v -> diagnostic v.at 2353 ("Object literal may only specify known properties, and '" <> v.name <> "' does not exist in type '" <> describeType (TObject built.fields) <> "'.")) excess
+            in { ty: TObject built.fields, errors: built.errors <> excessIssues }
         _, _ -> check scope Assignment (first rhs) TInfer rhs
       -- Defaults on the individual bindings widen their local values,
       -- not the tuple exposed by a parameter initializer.

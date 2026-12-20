@@ -1,4 +1,4 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, blocks, inside, register, lookup, reopened, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, reopened, patternSlot, bind) where
 
 import Prelude
 import Data.Array as A
@@ -16,6 +16,7 @@ import Typurs.Checker (Binding, Pass)
 import Typurs.Check.Bindings (mergedFieldErrors)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Library as Library
+import Typurs.Check.Structural (mergeFieldsAll)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
 import Typurs.Modules (Surface, Edge, emptySurface, exposeAmbient, withLocals)
@@ -36,33 +37,71 @@ type Registry = Map.Map String (Map.Map String Variant)
 -- interface fragment by its file, so a cycle retry replaces it in place.
 type Fragments = Map.Map String (Map.Map String Binding)
 
-install :: String -> Set.Set String -> Definitions -> Fragments -> Array Binding ->
-  { defs :: Definitions, parts :: Fragments }
-install id merge defs parts bindings = foldl add { defs, parts } bindings
+materializeFragment :: Definitions -> Fragments -> String -> Definitions
+materializeFragment defs parts name = case Map.lookup name parts of
+  Nothing -> defs
+  Just fragment ->
+    let declarations = Map.values fragment
+        longest acc item = if A.length item.params > A.length acc then item.params else acc
+        params = foldl longest [] declarations
+        builtin = if A.null params && Library.owner name then
+            case Library.definition name of
+              object@(TObject _) -> [object]
+              _ -> []
+          else []
+        isTObject (TObject _) = true
+        isTObject _ = false
+        objectFields (TObject fs) = fs
+        objectFields _ = []
+        maybeFinite = case _ of
+          TLiteral _ _ -> true
+          TBoolean -> true
+          TNull -> true
+          TUndefined -> true
+          TUnion _ -> true
+          TNever -> true
+          _ -> false
+        canPreMerge objs = A.all isTObject objs
+          && not (A.any (A.any (\f -> maybeFinite f.ty) <<< objectFields) (A.drop 1 objs))
+        combined = case builtin <> map _.ty (A.fromFoldable declarations) of
+          [one] -> one
+          many | canPreMerge many -> TObject (mergeFieldsAll (A.concatMap objectFields many))
+          many -> TIntersection many
+        key = if A.elem name ["Array", "ReadonlyArray"] then "@augment#" <> name else name
+        definition = AliasBody params combined 0 (-1) true
+        table = Map.insert ("#global#" <> name) definition defs
+    in Map.insert key definition table
+
+installDeferred :: String -> Set.Set String -> Definitions -> Fragments -> Set.Set String -> Array Binding ->
+  { defs :: Definitions, parts :: Fragments, pending :: Set.Set String }
+installDeferred id merge defs parts pending bindings = foldl add { defs, parts, pending } bindings
   where
+  sameFragment a b =
+    a.name == b.name && a.typeOnly == b.typeOnly && a.isInterface == b.isInterface
+      && A.length a.params == A.length b.params && sameType a.ty b.ty
   add state b
     | not (Set.member b.name merge) =
         state { defs = Map.insert b.name (AliasBody b.params b.ty 0 (-1) b.isInterface) state.defs }
     | otherwise =
-        let fragment = case Map.lookup b.name state.parts of
-              Nothing -> Map.singleton id b
-              Just entries -> Map.insert id b entries
-            declarations = Map.values fragment
-            longest acc item = if A.length item.params > A.length acc then item.params else acc
-            params = foldl longest [] declarations
-            builtin = if A.null params && Library.owner b.name then
-                case Library.definition b.name of
-                  object@(TObject _) -> [object]
-                  _ -> []
-              else []
-            combined = case builtin <> map _.ty (A.fromFoldable declarations) of
-              [one] -> one
-              many -> TIntersection many
-            key = if A.elem b.name ["Array", "ReadonlyArray"] then "@augment#" <> b.name else b.name
-            definition = AliasBody params combined 0 (-1) true
-            table = Map.insert ("#global#" <> b.name) definition state.defs
-        in { defs: Map.insert key definition table
-           , parts: Map.insert b.name fragment state.parts }
+        case Map.lookup b.name state.parts of
+          Nothing ->
+            state { parts = Map.insert b.name (Map.singleton id b) state.parts
+                  , pending = Set.insert b.name state.pending }
+          Just entries -> case Map.lookup id entries of
+            Just old | sameFragment old b -> state
+            _ ->
+              state { parts = Map.insert b.name (Map.insert id b entries) state.parts
+                    , pending = Set.insert b.name state.pending }
+
+materializeFragments :: Definitions -> Fragments -> Set.Set String -> Definitions
+materializeFragments defs parts pending =
+  foldl (\d name -> materializeFragment d parts name) defs pending
+
+install :: String -> Set.Set String -> Definitions -> Fragments -> Array Binding ->
+  { defs :: Definitions, parts :: Fragments }
+install id merge defs parts bindings =
+  let res = installDeferred id merge defs parts Set.empty bindings
+  in { defs: materializeFragments res.defs res.parts res.pending, parts: res.parts }
 
 blocks :: List Namespace -> { external :: List Namespace, local :: List Namespace }
 blocks spaces =
@@ -511,13 +550,23 @@ bind _ _ _ _ file _ _ (Namespace n) _ _ _ | n.open < 0 =
 bind target pass checking strict file shared cursor (Namespace n) outer imports edges =
   let id = file <> "#" <> show n.at
       name = CU.drop 8 n.name
-      queries = (history cursor).queries
+      queries = (history cursor).cold.queries
       -- The augmentation has its own declaration scope. A member can
       -- shadow an import of that same member in the surrounding file.
-      declared = Set.fromFoldable (map _.name (A.concatMap Members.declared n.body))
-      active = A.filter (\b -> not (Set.member b.name declared)) outer <> imports
       extra = Namespaces.augmentations true pass id shared queries strict outer imports n.body n.children
-      checked = Namespaces.check pass shared queries strict (active <> extra.names) n.body extra.local
+      localSpaces = Set.fromFoldable (map (\(Namespace c) -> c.name) (A.fromFoldable extra.local))
+      declared = Set.union (Set.fromFoldable (map _.name (A.concatMap Members.declared n.body))) localSpaces
+      shadowed b = Set.member b.name declared || case A.head (split (Pattern ".") b.name) of
+        Just root -> Set.member root localSpaces
+        Nothing -> false
+      active = A.filter (not <<< shadowed) outer <> imports
+      dropPrefix prefix table =
+        let go key acc = case Map.lookupGT key acc of
+              Just item | CU.take (CU.length prefix) item.key == prefix -> go item.key (Map.delete item.key acc)
+              _ -> acc
+        in go prefix table
+      moduleShared = foldl (\d k -> dropPrefix (k <> ".") (Map.delete ("@namespace#" <> k) (Map.delete k d))) shared localSpaces
+      checked = Namespaces.check pass moduleShared queries strict (active <> extra.names) n.body extra.local
       local (Cursor s i depth _ h) = Cursor s i depth false
         (h { clauses = n.clauses, exports = n.exports, namespaces = n.children, edits = List.Nil })
       -- An export list in an ambient module can name a global type.

@@ -22,6 +22,7 @@ import Typurs.Parser.Cursor
 import Typurs.Scanner as S
 import Typurs.References (namespaceSites)
 import Typurs.Literal as Literal
+import Typurs.Pattern as Pattern
 import Typurs.Syntax (Param, FieldKind(..), Expr(..), Stmt(..), Type(..))
 
 type Runtime = { first :: Int, last :: Int, expr :: Expr }
@@ -34,12 +35,17 @@ type Member =
 -- A type annotation can widen a const, making its initializer computed.
 localValue :: Array Param -> List Stmt -> String -> String -> Maybe EnumValue
 localValue params previous owner key
-  | owner == key || A.elem key ["Infinity", "NaN", "undefined", "arguments"] = Nothing
+  | owner == key || A.elem key ["undefined", "arguments"] = Nothing
   | otherwise = find previous
   where
   find Nil
     | A.any (\p -> p.name == key && p.name /= "this") params = Just (Dynamic key)
+    | key == "Infinity" = Just (Numeric Number.infinity)
+    | key == "NaN" = Just (Numeric Number.nan)
     | otherwise = Nothing
+  find (Cons (Destructure _ pattern _ _) rest)
+    | A.any (\b -> b.name == key) (Pattern.bindings pattern) = Just (Dynamic key)
+    | otherwise = find rest
   find (Cons (Var _ storage name ty value) _) | name == key =
     case storage, ty, value of
       "const", TInfer, Literal _ raw TNumber -> map Numeric (Numbers.parseNumber raw)
@@ -67,9 +73,9 @@ enumDecl parse params previous scope runtime start id =
       -- Visibility is checked within one lexical block. Only public enum
       -- members are also visible across reopenings of the same namespace.
       localKey = Tuple scope owner
-      publicKey = Tuple h.enumOwner.scope (h.namespacePath <> owner)
+      publicKey = Tuple h.cold.enumOwner.scope (h.cold.namespacePath <> owner)
       lookup key = fromMaybe { values: Map.empty, implicit: false, local: Nil, exported: Nil }
-        (Map.lookup key h.enumGroups)
+        (Map.lookup key h.cold.enumGroups)
       local = lookup localKey
       prior = if published then lookup publicKey else local
       implicit = token first /= "}" && token (next first) /= "="
@@ -95,9 +101,9 @@ enumDecl parse params previous scope runtime start id =
               , implicit = local.implicit || implicit
               , exported = if exported then Cons at local.exported else local.exported
               , local = if exported then local.local else Cons at local.local }
-            locals = Map.insert localKey group info.enumGroups
+            locals = Map.insert localKey group info.cold.enumGroups
             groups = if published then Map.insert publicKey (prior { values = parsed.node.values, implicit = prior.implicit || implicit }) locals else locals
-        in Cursor s i d keep (info { enumGroups = groups, hasConstEnums = info.hasConstEnums || constant })
+        in Cursor s i d keep (info { cold = info.cold { enumGroups = groups }, hasConstEnums = info.hasConstEnums || constant })
       after = remember parsed.rest
       memberType key v =
         let known = case v of
@@ -106,10 +112,11 @@ enumDecl parse params previous scope runtime start id =
             base = case v of
               Text _ -> TString
               _ -> TNumber
-        in TEnumMember (h.namespacePath <> owner) key { constant, exported, literal: known } base
+        in TEnumMember (h.cold.namespacePath <> owner) key { constant, exported, literal: known } base
       field m = { at: m.at, numeric: false, kind: ReadonlyKey, name: m.key
                 , ty: memberType m.key m.value, optional: false }
-      fields = map field parsed.node.items
+      namedItems = A.filter (\m -> m.at >= 0) parsed.node.items
+      fields = map field namedItems
       alias = Alias at owner [] { at, ty: TUnion (map _.ty fields) } false
       storage = if constant then "const-enum" else if runtime then "enum" else "ambient-enum"
       value = Var at storage owner (TObject fields) (Missing at)
@@ -131,8 +138,8 @@ enumDecl parse params previous scope runtime start id =
               qualify ref =
                 let prefix = if ref.shorthand then ref.name <> ": " else ""
                 in { lo: S.start s ref.at, hi: S.end s ref.at, text: prefix <> owner <> "." <> ref.name }
-              spans = emitEnum s site.first site.last published owner parsed.node.items
-          in Cursor s i d true (info { enums = Cons site info.enums, edits = spans <> map qualify sites <> info.edits })
+              spans = emitEnum s site.first site.last published owner namedItems
+          in Cursor s i d true (info { cold = info.cold { enums = Cons site info.cold.enums }, edits = spans <> map qualify sites <> info.edits })
         _ -> after
   in if failed parsed.rest then recoverReference start owner parsed.rest
      else done ([alias, value] <> scoped) (if exported then addExport owner edited else edited)
@@ -177,17 +184,29 @@ invalidMembers = done { items: [], values: Map.empty }
 members :: (Cursor -> Parsed Expr) -> (String -> Maybe EnumValue) -> Int -> Boolean -> Boolean -> String -> Cursor -> Maybe Number -> Map.Map String EnumEntry -> List Member -> Parsed Members
 members parse binding scope constant ambient owner c auto names acc
   | failed c = invalidMembers c
+  | kind c == "invalid" = members parse binding scope constant ambient owner (next c) auto names acc
   | token c == "}" = done { items: A.fromFoldable (List.reverse acc), values: names } (next c)
   | eof c = invalidMembers (expect "}" c)
   | token c == "[" =
       let key = parse (next c)
           afterKey = expect "]" key.rest
           hasInit = token afterKey == "="
-          afterInit = if hasInit then (parse (next afterKey)).rest else afterKey
+          initParsed = if hasInit then Just (parse (next afterKey)) else Nothing
+          afterInit = case initParsed of
+            Just p -> p.rest
+            Nothing -> afterKey
           diagnosed = issueAt (index c) 1164 "Computed property names are not allowed in enums." afterInit
+          nextAcc = case initParsed of
+            Just p ->
+              let rt = { first: index (next afterKey), last: index p.rest - 1, expr: p.node }
+              in Cons { at: -1, key: "", quoted: "", value: Dynamic "", numeric: true, runtime: Just rt } acc
+            Nothing -> acc
       in if failed diagnosed then invalidMembers diagnosed
-         else if token diagnosed /= "," && token diagnosed /= "}" then invalidMembers (expect "}" diagnosed)
-         else members parse binding scope constant ambient owner (eat "," diagnosed) auto names acc
+         else if token diagnosed /= "," && token diagnosed /= "}" then
+           invalidMembers (if eof diagnosed then expect "}" diagnosed else problem 1357 "An enum member name must be followed by a ',', '=', or '}'." diagnosed)
+         else members parse binding scope constant ambient owner (eat "," diagnosed) auto names nextAcc
+  | token c == "@" =
+      done { items: A.fromFoldable (List.reverse acc), values: names } (syntaxError 1132 "Enum member expected." c)
   | kind c /= "identifier" && kind c /= "string" && kind c /= "number" = invalidMembers (problem 1132 "Enum member expected." c)
   | otherwise =
       let raw = token c
@@ -215,7 +234,7 @@ members parse binding scope constant ambient owner c auto names acc
               let resumed = case expr.rest of
                     Cursor s i d keep h | scope == 0 && code == 90001
                       , A.elem (S.lexeme s ((history folded.rest).problem.at + 1)) [".", "["] ->
-                        Cursor s i d keep (h { retryEnums = true })
+                        Cursor s i d keep (h { cold = h.cold { retryEnums = true } })
                     other -> other
               in done (Dynamic "") resumed
             Nothing | code == 1061 -> done (Dynamic "void 0") (issueAt (index c) 1061 "Enum member must have initializer." (next c))
@@ -283,10 +302,20 @@ computed = case _ of
   Chain _ _ x -> computed x
   Cast _ x _ -> computed x
   Satisfies _ x _ -> computed x
-  Unary _ _ x -> computed x
+  Unary _ op x -> case op of
+    "+" -> nonNumeric x || computed x
+    "-" -> nonNumeric x || computed x
+    "~" -> nonNumeric x || computed x
+    _ -> true
   Binary _ _ _ a b -> computed a || computed b
   Conditional _ _ _ _ -> true
   _ -> false
+  where
+  nonNumeric = case _ of
+    Literal _ _ TNumber -> false
+    Literal _ _ _ -> true
+    Template _ _ -> true
+    _ -> false
 
 -- A failed reference may denote an imported enum. Only a call is
 -- unambiguously nonconstant before linking the enclosing file.

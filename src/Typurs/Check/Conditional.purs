@@ -9,6 +9,7 @@ import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel
 import Typurs.Check.Structural (intersectWith)
 import Typurs.Check.Template as Template
+import Typurs.Memo (reuseTypeValue)
 import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
 
 -- An unresolved check remains symbolic until the caller instantiates it.
@@ -37,10 +38,12 @@ replaceInferences :: (Int -> String -> Type -> Type) -> Type -> Type
 replaceInferences f = go
   where
   go = case _ of
-    TInference at n bound -> f at n bound
+    TInference at n bound -> f at n (go bound)
+    TConditional binder probe bound yes no -> TConditional binder (go probe) bound (go yes) (go no)
     TNamed at n args -> TNamed at n (map (\p -> p { ty = go p.ty }) args)
     TKeyOf owner -> TKeyOf (go owner)
-    TMapped m -> TMapped (m { keys = go m.keys, value = go m.value })
+    TIndexed at base key -> TIndexed at (go base) (go key)
+    TMapped m -> TMapped (m { keys = go m.keys, rename = go m.rename, value = go m.value })
     TArray t -> TArray (go t)
     TReadonlyArray t -> TReadonlyArray (go t)
     TTemplate h ps -> TTemplate h (map (\p -> p { ty = go p.ty }) ps)
@@ -66,7 +69,7 @@ inferPattern defs expand match pattern actual =
     | depth > 0 && not (hasInference pat) = table
     | otherwise =
         let collect = go (depth + 1)
-            pairs ps vs = foldl (\m step -> step m) table (A.zipWith collect ps vs)
+            pairs ps vs = foldZip (\m p v -> collect p v m) table ps vs
             -- A blocked binder is in scope, but contributes no evidence.
             -- Other occurrences can still supply its actual candidate.
             blocked acc p = if Map.member p.name acc then acc else Map.insert p.name TInfer acc
@@ -133,8 +136,11 @@ inferPattern defs expand match pattern actual =
               let members = case source of
                     TIntersection parts -> intersectWith (const expand) defs parts
                     _ -> source
+                  mbIdx = case members of
+                    TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (reuseTypeValue members buildFieldIndex)
+                    _ -> Nothing
                   field p = case members of
-                    TObject gs -> map _.ty (A.find (sameField p) gs)
+                    TObject gs -> map _.ty (findFieldIndexed mbIdx gs p)
                     -- An array, function or primitive with extra properties
                     -- need not have an object-only intersection shape.
                     TIntersection _ | isNamed p -> project expand source (TLiteral (show p.name) TString)

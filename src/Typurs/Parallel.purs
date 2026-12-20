@@ -1,12 +1,12 @@
 module Typurs.Parallel
-  ( Output, Batch, Task, tryParallel, parTraverse, parExplore, parallelism, traceWorkers
+  ( Output, Batch, Task, tryParallel, parTraverse, parExplore, parDag, parallelism, traceWorkers, tracePhase, traceSpan
   , module Typurs.Memo
   ) where
 
 import Prelude (Unit)
 import Effect (Effect)
 import Typurs.Directives (Reference)
-import Typurs.Memo (ComparisonInput(..), reuseResolution, reuseComparison, clearResolutions)
+import Typurs.Memo (ComparisonInput(..), reuseResolution, reuseComparison, clearResolutions, reportVerified)
 import Typurs.Options (Options)
 
 type Output =
@@ -20,6 +20,8 @@ type Task = { options :: Options, scripts :: Array String }
 
 foreign import parallelism :: Effect Int
 foreign import traceWorkers :: Int -> Effect Unit
+foreign import tracePhase :: String -> Effect Unit
+foreign import traceSpan :: forall a. String -> Effect a -> Effect a
 
 -- Only options, root paths and completed outputs leave their owning thread. The empty
 -- result requests a serial retry if the transport cannot run all batches.
@@ -39,4 +41,16 @@ foreign import parExplore :: forall s a b.
   (b -> Array a) ->
   (Array s -> Effect Unit) ->
   Array a ->
+  Effect (Array b)
+
+-- Execute an acyclic dependency graph of tasks in parallel without wave
+-- barriers. Each node's `deps` are indices into `items` that must finish
+-- before the node runs; `run` receives the item and the completed results of
+-- its `deps` in exact `deps` order. Higher `priorities` run first among ready
+-- nodes. Non-threaded backends run sequentially in topological order.
+foreign import parDag :: forall a b.
+  Array a ->
+  Array (Array Int) ->
+  Array Int ->
+  (a -> Array b -> Effect b) ->
   Effect (Array b)

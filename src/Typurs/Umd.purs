@@ -32,7 +32,7 @@ reopens registry spaces = not (Map.isEmpty registry) && any (\(Namespace n) -> M
 extend :: String -> S.Stream -> History -> Registry -> Map.Map String String -> Array Binding -> Definitions -> Surface -> Surface
 extend owner s history registry members globals shared surface
   | Map.isEmpty members = surface
-  | otherwise = foldl reopen surface history.globals
+  | otherwise = foldl reopen surface history.cold.globals
   where
   reopen base at =
     let name = S.lexeme s (at + 3)
@@ -91,7 +91,7 @@ overlay members aliases globals
         || not (A.any (\u -> u.name == b.name && not u.typeOnly) aliases)
 
 publish :: String -> String -> S.Stream -> Boolean -> History -> Array Stmt -> Surface -> Registry -> Registry
-publish owner file s skip history body surface registry = foldl register registry history.globals
+publish owner file s skip history body surface registry = foldl register registry history.cold.globals
   where
   members = Merge.moduleSites owner file s skip history body surface.public
   register table at =
@@ -123,12 +123,16 @@ publish owner file s skip history body surface registry = foldl register registr
 visible :: S.Stream -> Boolean -> Boolean -> Boolean -> String -> Array Binding -> Array Stmt -> List Namespace -> List ExportClause -> Registry ->
   { bindings :: Array Binding, kinds :: Map.Map String String, errors :: Array Diagnostic }
 visible s skip script allow key imports body spaces clauses registry =
-  if Map.isEmpty registry then empty else
-      let text = if skip && not script then S.slice s 0 (S.start s (S.count s)) else ""
-          allNames = script || not skip || contains (Pattern "\\u") text
-          mentioned entry = allNames || contains (Pattern entry.name) text
-          candidates = A.filter mentioned (A.fromFoldable (Map.values registry))
-      in if A.null candidates then empty else resolve candidates
+  if Map.isEmpty registry then empty
+  else if script || not skip || S.hasEscaped s then resolve (A.fromFoldable (Map.values registry))
+  else
+    let keys = Set.toUnfoldable (Map.keys registry) :: Array String
+    in if not (S.containsAny s keys) then empty
+       else
+         let text = S.slice s 0 (S.start s (S.count s))
+             mentioned entry = contains (Pattern entry.name) text
+             candidates = A.filter mentioned (A.fromFoldable (Map.values registry))
+         in if A.null candidates then empty else resolve candidates
   where
   empty = { bindings: [], kinds: Map.empty, errors: [] }
   -- Imports and module-local declarations shadow UMD names. Only value

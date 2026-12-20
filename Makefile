@@ -171,6 +171,7 @@ test: typecheck build
 	node test/type-reduction.mjs
 	node test/inference-candidates.mjs
 	node test/umd-augment.mjs
+	node test/demand-skiplib.mjs
 	node test/merged-arguments.mjs
 	node test/inference-cycles.mjs
 	node test/conditional-cache.mjs
@@ -195,6 +196,8 @@ test: typecheck build
 	node test/overloads.mjs
 	node test/contextual-results.mjs
 	node test/iterator-helpers.mjs
+	node test/phase3-compatibility.mjs
+	node test/phase4-declarations.mjs
 	$(PURUST) --spago-test --output output/test --dev --main ScannerTest -o bin/scanner-test.new
 	mv bin/scanner-test.new bin/scanner-test
 	./bin/scanner-test
@@ -363,6 +366,7 @@ compare: build reference
 	node test/type-reduction.mjs tools/.cache/tsc
 	node test/inference-candidates.mjs tools/.cache/tsc
 	node test/umd-augment.mjs tools/.cache/tsc
+	node test/demand-skiplib.mjs tools/.cache/tsc
 	node test/merged-arguments.mjs tools/.cache/tsc
 	node test/inference-cycles.mjs tools/.cache/tsc
 	node test/conditional-cache.mjs tools/.cache/tsc
@@ -389,6 +393,8 @@ compare: build reference
 	node test/overloads.mjs tools/.cache/tsc
 	node test/contextual-results.mjs tools/.cache/tsc
 	node test/iterator-helpers.mjs tools/.cache/tsc
+	node test/phase3-compatibility.mjs tools/.cache/tsc
+	node test/phase4-declarations.mjs tools/.cache/tsc
 	node test/regexp.mjs tools/.cache/tsc
 	node test/sourcemap.mjs tools/.cache/tsc
 

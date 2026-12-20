@@ -18,7 +18,7 @@ elements = [ "Element", "HTMLElement", "HTMLButtonElement", "HTMLSpanElement", "
            , "SVGElement", "SVGGraphicsElement", "SVGGeometryElement", "SVGRectElement", "SVGCircleElement" ]
 
 names :: Array String
-names = [ "EventTarget", "Event", "EventInit", "MessageEvent", "Storage", "Window", "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
+names = [ "EventTarget", "Event", "EventInit", "CustomEvent", "CustomEventInit", "MessageEvent", "Storage", "Window", "URL", "URLSearchParams", "Headers", "Request", "Response", "RequestInit"
         , "KeyboardEvent", "MouseEvent", "PointerEvent", "FocusEvent"
         , "WindowEventMap", "EventListener", "EventListenerObject", "EventListenerOrEventListenerObject"
         , "AddEventListenerOptions", "EventListenerOptions", "AbortSignal", "Document"
@@ -129,6 +129,7 @@ global = case _ of
   "alert" -> Just (fn [] [TAny] TVoid)
   "EventTarget" -> Just (constructor "EventTarget" [] [])
   "Event" -> Just (constructor "Event" [TString] [ref "EventInit"])
+  "CustomEvent" -> Just (constructor "CustomEvent" [TString] [ref "CustomEventInit"])
   "document" -> Just (ref "Document")
   "Document" -> Just (constructor "Document" [] [])
   "Node" -> Just (constructor "Node" [] [])
@@ -166,7 +167,7 @@ global = case _ of
 -- Blob.stream() carries the backing buffer through the stream, reader
 -- and read result. Keep recursive stream references lazy, like Response.
 generic :: String -> Boolean
-generic n = A.elem n ["ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "MessageEvent"]
+generic n = A.elem n ["ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "MessageEvent", "CustomEvent", "CustomEventInit"]
 
 application :: String -> Array Type -> Type
 application name types =
@@ -183,6 +184,11 @@ application name types =
   in case name of
     "MessageEvent" -> TObject (eventFields <> [field ReadonlyKey "data" item, field ReadonlyKey "lastEventId" TString
       , field ReadonlyKey "origin" TString])
+    "CustomEvent" -> TObject (eventFields <>
+      [ field ReadonlyKey "detail" item
+      , method "initCustomEvent" [TString] [TBoolean, TBoolean, item] TVoid ])
+    "CustomEventInit" -> TObject
+      [ opt "bubbles" TBoolean, opt "cancelable" TBoolean, opt "composed" TBoolean, opt "detail" item ]
     "ReadableStreamReadResult" -> TUnion
       [done false item, done true (TUnion [item, TUndefined])]
     "ReadableStreamDefaultReader" -> TObject
@@ -352,6 +358,8 @@ definition name =
       [ field ReadonlyKey "pointerId" TNumber, field ReadonlyKey "pointerType" TString, field ReadonlyKey "pressure" TNumber
       , field ReadonlyKey "isPrimary" TBoolean, field ReadonlyKey "width" TNumber, field ReadonlyKey "height" TNumber ])
     "MessageEvent" -> application name []
+    "CustomEvent" -> application name []
+    "CustomEventInit" -> application name []
     "WindowEventMap" ->
       let entry key = prop key (if key == "message" || key == "messageerror" then ref "MessageEvent" else ref "Event")
       in TObject (map entry ["message", "messageerror", "online", "offline", "load", "unload", "focus", "blur"

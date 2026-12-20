@@ -192,6 +192,712 @@ try {
   checkDifferential('ambient-parallel-skiplib', ambientFiles, 2, ['TS2322'], ['--skipLibCheck']);
   checkDifferential('ambient-parallel-full', ambientFiles, 2, ['TS2322'], []);
 
+  // 4. Lazy pureUmd triggering: unreferenced UMD (even with substring in strings/comments and \u in comments) is skipped,
+  // while identifier usage, \u-escaped identifier usage, and direct imports trigger it accurately.
+  const umdBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        types: ['unused-umd', 'used-umd', 'escaped-umd'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/unused-umd/index.d.ts': [
+      'export as namespace UnusedUmd;',
+      'export interface Broken { bad: DefinitelyMissing; }',
+      'export const x: number;',
+    ].join('\n') + '\n',
+    'node_modules/@types/used-umd/index.d.ts': [
+      'export as namespace UsedUmd;',
+      'export interface Box { n: number; label: string; }',
+      'export function make(): Box;',
+    ].join('\n') + '\n',
+    'node_modules/@types/escaped-umd/index.d.ts': [
+      'export as namespace EscUmd;',
+      'export interface Tag { kind: "esc"; }',
+    ].join('\n') + '\n',
+    'src/main.ts': [
+      '// comment mentioning UnusedUmd and \\u0000 escape',
+      'export const note = "UnusedUmd \\u0041";',
+      'export const okBox: UsedUmd.Box = { n: 1, label: "hi" };',
+      'export const badBox: UsedUmd.Box = { n: "nope", label: "hi" };',
+      'export const okEsc: \\u0045scUmd.Tag = { kind: "esc" };',
+      'export const badEsc: \\u0045scUmd.Tag = { kind: "other" };',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('lazy-umd-trigger', umdBase, 2, ['TS2322']);
+  checkDifferential('lazy-umd-value-err', {
+    ...umdBase,
+    'src/main.ts': 'export const v = UsedUmd.make();\n',
+  }, 2, ['TS2686']);
+  checkDifferential('lazy-umd-allow-global', {
+    ...umdBase,
+    'src/main.ts': 'export const v: number = UsedUmd.make().label;\n',
+  }, 2, ['TS2322'], ['--allowUmdGlobalAccess']);
+
+  // 5. Qualified `import * as ns` narrowing (pruned path) and bare/re-export escalation (NeedAll path), plus clean const Var.
+  const starBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/big-lib/package.json': JSON.stringify({ name: 'big-lib', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/big-lib/index.d.ts': [
+      'export declare const USED_TAG = "ready";',
+      'export interface UsedItem { tag: typeof USED_TAG; count: number; }',
+      'export interface UnusedItem { broken: MissingType; }',
+      'export declare const UNUSED_CONST = 123;',
+    ].join('\n') + '\n',
+    'node_modules/wrapper-lib/package.json': JSON.stringify({ name: 'wrapper-lib', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/wrapper-lib/index.d.ts': [
+      'import * as lib from "big-lib";',
+      'export namespace Api {',
+      '  export type Wrapped = { item: lib.UsedItem; tag: typeof lib.USED_TAG };',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/bare-lib/package.json': JSON.stringify({ name: 'bare-lib', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/bare-lib/index.d.ts': [
+      'import * as lib from "big-lib";',
+      'export type Whole = typeof lib;',
+      'export { lib };',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('star-import-narrow-only', {
+    ...starBase,
+    'src/main.ts': [
+      'import type { Api } from "wrapper-lib";',
+      'export const good: Api.Wrapped = { item: { tag: "ready", count: 1 }, tag: "ready" };',
+      'export const bad: Api.Wrapped = { item: { tag: "wrong", count: 1 }, tag: "ready" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('star-import-bare-fallback', {
+    ...starBase,
+    'src/main.ts': [
+      'import type { Api } from "wrapper-lib";',
+      'import { lib } from "bare-lib";',
+      'export const good: Api.Wrapped = { item: { tag: "ready", count: 1 }, tag: "ready" };',
+      'export const bad: Api.Wrapped = { item: { tag: "wrong", count: 1 }, tag: "ready" };',
+      'export const cOk: "ready" = lib.USED_TAG;',
+      'export const cBad: "nope" = lib.USED_TAG;',
+      'export const uOk: 123 = lib.UNUSED_CONST;',
+      'export const uBad: 456 = lib.UNUSED_CONST;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // 6. Multi-level namespace re-export narrowing (`import { z } from "zod-like"` -> `z.core.Leaf`)
+  // and bare escalation (`typeof z.core`), matching TS7.
+  const nestedNsBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/ns-pkg/package.json': JSON.stringify({ name: 'ns-pkg', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/ns-pkg/index.d.ts': [
+      'import * as z from "./external.js";',
+      'export * from "./external.js";',
+      'export { z, z as default };',
+    ].join('\n') + '\n',
+    'node_modules/ns-pkg/external.d.ts': [
+      'export * as core from "./core.js";',
+      'export interface Top { ok: boolean; }',
+      'export interface UnusedTop { broken: MissingTop; }',
+    ].join('\n') + '\n',
+    'node_modules/ns-pkg/core.d.ts': [
+      'export interface Leaf { value: number; }',
+      'export interface ExtraCore { tag: "extra"; }',
+      'export interface BrokenCore { bad: MissingCore; }',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('nested-ns-narrow', {
+    ...nestedNsBase,
+    'src/main.ts': [
+      'import { z } from "ns-pkg";',
+      'export const a: z.core.Leaf = { value: 42 };',
+      'export const b: z.core.Leaf = { value: "bad" };',
+      'export const c: z.Top = { ok: true };',
+      'export const d: z.Top = { ok: 1 };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('nested-ns-default-and-bare', {
+    ...nestedNsBase,
+    'src/main.ts': [
+      'import z from "ns-pkg";',
+      'export type CoreShape = typeof z.core;',
+      'export const ok: z.core.ExtraCore = { tag: "extra" };',
+      'export const bad: z.core.ExtraCore = { tag: "wrong" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // 7. Mixed `declare module` + nested `global { ... }` pruning with guarded inline `typeof import(...)`
+  // methods: uncalled method still preserves `keyof`, calling it (dot or bracket) triggers lazy ambient,
+  // and importing the alias module escalates both blocks.
+  const mixedGlobalBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        types: ['mixedenv'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/mixedenv/index.d.ts': [
+      '/// <reference path="./host.d.ts" />',
+      '/// <reference path="./lazy-mod.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/mixedenv/lazy-mod.d.ts': [
+      'declare module "env:lazy" {',
+      '  export function compute(x: number): string;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/mixedenv/host.d.ts': [
+      'declare module "host" {',
+      '  interface Builtins {',
+      '    "env:lazy": typeof import("env:lazy");',
+      '  }',
+      '  interface Info { id: number; }',
+      '  export namespace Sub {',
+      '    export interface Extra { code: number; }',
+      '  }',
+      '  export class Helper { label: string; }',
+      '  export interface UnusedHeavy { bad: MissingHelper; }',
+      '  import { Helper as _Helper } from "host";',
+      '  global {',
+      '    interface MixedHost {',
+      '      info(): Info;',
+      '      helper: typeof _Helper;',
+      '      loadBuiltin<K extends keyof Builtins>(id: K): Builtins[K];',
+      '    }',
+      '    var mixedHost: MixedHost;',
+      '  }',
+      '}',
+      'declare module "node:host" {',
+      '  export * from "host";',
+      '}',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('mixed-global-pruned', {
+    ...mixedGlobalBase,
+    'src/main.ts': [
+      'export const okId: number = mixedHost.info().id;',
+      'export const badId: string = mixedHost.info().id;',
+      'export const okLabel: string = new mixedHost.helper().label;',
+      'export const badLabel: number = new mixedHost.helper().label;',
+      'export type HostKeys = keyof MixedHost;',
+      'export const kOk: HostKeys = "info";',
+      'export const kBad: HostKeys = "nope";',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('mixed-global-guarded-dot', {
+    ...mixedGlobalBase,
+    'src/main.ts': [
+      'const mod = mixedHost.loadBuiltin("env:lazy");',
+      'export const ok: string = mod.compute(1);',
+      'export const bad: number = mod.compute(1);',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('mixed-global-guarded-bracket', {
+    ...mixedGlobalBase,
+    'src/main.ts': [
+      'const fn = mixedHost["loadBuiltin"];',
+      'export const ok: string = fn("env:lazy").compute(2);',
+      'export const bad: number = fn("env:lazy").compute(2);',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('mixed-global-import-escalate', {
+    ...mixedGlobalBase,
+    'src/main.ts': [
+      'import { Helper, Sub } from "node:host";',
+      'export const ok: string = new Helper().label;',
+      'export const bad: number = new Helper().label;',
+      'export const exOk: Sub.Extra = { code: 1 };',
+      'export const exBad: Sub.Extra = { code: "one" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // Symbol-level pruning inside pure ambient and mixed `declare module` blocks,
+  // including `export * from`, narrowed namespace imports, class+namespace merging,
+  // and `export =` fallback escalation.
+  const ambientSymBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        target: 'ES2022',
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        strict: true,
+        types: ['ambsym'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/ambsym/index.d.ts': [
+      '/// <reference path="./core.d.ts" />',
+      '/// <reference path="./dep.d.ts" />',
+      '/// <reference path="./legacy.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/ambsym/dep.d.ts': [
+      'declare module "dep" {',
+      '  export interface Keep { tag: string; }',
+      '  export interface Heavy { missing: DoesNotExist; }',
+      '}',
+      'declare module "node:dep" {',
+      '  export * from "dep";',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/ambsym/core.d.ts': [
+      'declare module "core" {',
+      '  import * as dep from "node:dep";',
+      '  export interface Picked { item: dep.Keep; }',
+      '  export interface Unused { broken: dep.Heavy; }',
+      '  export class Widget { id: number; }',
+      '  export namespace Widget {',
+      '    export interface Options { flag: boolean; }',
+      '  }',
+      '  global {',
+      '    interface AmbientGlobal { ok: number; }',
+      '    var ambientGlobal: AmbientGlobal;',
+      '  }',
+      '}',
+      'declare module "node:core" {',
+      '  export * from "core";',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/ambsym/legacy.d.ts': [
+      'declare module "legacy" {',
+      '  class Legacy { run(): number; }',
+      '  namespace Legacy {',
+      '    interface Config { retries: number; }',
+      '  }',
+      '  export = Legacy;',
+      '}',
+      'declare module "node:legacy" {',
+      '  import Legacy = require("legacy");',
+      '  export = Legacy;',
+      '}',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('ambient-symbol-pruned-forward', {
+    ...ambientSymBase,
+    'src/main.ts': [
+      'import { Picked, Widget } from "node:core";',
+      'export const gOk: number = ambientGlobal.ok;',
+      'export const pOk: Picked = { item: { tag: "ok" } };',
+      'export const pBad: Picked = { item: { tag: 123 } };',
+      'export const wOk: Widget.Options = { flag: true };',
+      'export const wBad: Widget.Options = { flag: "nope" };',
+      'export const idOk: number = new Widget().id;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('ambient-symbol-export-equals-fallback', {
+    ...ambientSymBase,
+    'src/main.ts': [
+      'import Legacy = require("node:legacy");',
+      'export const ok: number = new Legacy().run();',
+      'export const bad: string = new Legacy().run();',
+      'export const cfgOk: Legacy.Config = { retries: 3 };',
+      'export const cfgBad: Legacy.Config = { retries: "three" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // 9. AST guard tracking + inline import("...") inside pruned external .d.ts files.
+  const prunedGuardBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        types: ['guarded-env'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/guarded-env/index.d.ts': [
+      '/// <reference path="./host.d.ts" />',
+      '/// <reference path="./secret.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/guarded-env/secret.d.ts': [
+      'declare module "env:secret" {',
+      '  export interface SecretPayload { token: string; level: number; }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/guarded-env/host.d.ts': [
+      'declare module "env:host" {',
+      '  interface GuardedHelper { secret: typeof import("env:secret"); }',
+      '  global {',
+      '    interface HostGlobal {',
+      '      plain: number;',
+      '      getSecret: GuardedHelper;',
+      '    }',
+      '    var hostGlobal: HostGlobal;',
+      '  }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/pruned-pkg/package.json': JSON.stringify({ name: 'pruned-pkg', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/pruned-pkg/inline-dep.d.ts': [
+      'export interface InlineBox { code: number; }',
+    ].join('\n') + '\n',
+    'node_modules/pruned-pkg/index.d.ts': [
+      'export interface UsesIndexedGuard { s: HostGlobal["getSecret"]["secret"]["SecretPayload"]; }',
+      'export interface UsesQueryGuard { q: typeof hostGlobal.getSecret; }',
+      'export interface UsesInlineImport { box: import("./inline-dep.js").InlineBox; }',
+      'export interface UnusedMentionsGuard { s: HostGlobal["getSecret"]; broken: MissingNeverChecked; }',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('pruned-ast-guard-indexed-and-inline-import', {
+    ...prunedGuardBase,
+    'src/main.ts': [
+      'import type { UsesIndexedGuard, UsesInlineImport } from "pruned-pkg";',
+      'export const ok1: UsesIndexedGuard = { s: { token: "abc", level: 1 } };',
+      'export const bad1: UsesIndexedGuard = { s: { token: 123, level: 1 } };',
+      'export const ok2: UsesInlineImport = { box: { code: 42 } };',
+      'export const bad2: UsesInlineImport = { box: { code: "nope" } };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('pruned-ast-guard-query', {
+    ...prunedGuardBase,
+    'src/main.ts': [
+      'import type { UsesQueryGuard } from "pruned-pkg";',
+      'declare const x: UsesQueryGuard;',
+      'export const ok: number = x.q.secret.SecretPayload ? 1 : 0;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2339']);
+
+  // 10. Local-namespace symbol pruning in regular .d.ts modules (dcql-style):
+  //     only demanded namespaces and their transitive local/imported dependencies
+  //     are kept, including merged type+namespace exports and `import * as v`.
+  const localNsPruneBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/schema-dep/package.json': JSON.stringify({ name: 'schema-dep', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/schema-dep/index.d.ts': [
+      'export interface UsedAtom { kind: "atom"; value: number; }',
+      'export interface UnusedAtom { bad: MissingSymbol; }',
+    ].join('\n') + '\n',
+    'node_modules/ns-bundle/package.json': JSON.stringify({ name: 'ns-bundle', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/ns-bundle/index.d.ts': [
+      'import * as v from "schema-dep";',
+      'export declare namespace HelperNs {',
+      '  export type Leaf = v.UsedAtom;',
+      '}',
+      'export type Query = { leaf: HelperNs.Leaf; id: string };',
+      'export declare namespace Query {',
+      '  export type Input = { raw: HelperNs.Leaf };',
+      '  export function validate(input: Input): Query;',
+      '}',
+      'export declare namespace UnusedHeavyNs {',
+      '  export type Broken = v.UnusedAtom;',
+      '}',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('local-namespace-prune', {
+    ...localNsPruneBase,
+    'src/main.ts': [
+      'import { Query } from "ns-bundle";',
+      'const inp: Query.Input = { raw: { kind: "atom", value: 7 } };',
+      'export const qOk: Query = Query.validate(inp);',
+      'export const qBad: Query = { leaf: { kind: "atom", value: "nope" }, id: "x" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('local-namespace-no-skiplib', {
+    ...localNsPruneBase,
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        skipLibCheck: false,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'src/main.ts': [
+      'import type { Query } from "ns-bundle";',
+      'export const qOk: Query = { leaf: { kind: "atom", value: 7 }, id: "x" };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2304']);
+
+  // 11. CJS `export =` narrowing: `import * as dep` narrowed when `export = tool`,
+  //     and conservatively kept when `export = dep` or `export = dep.Sub`.
+  checkDifferential('export-equals-narrow', {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        types: ['cjs-env'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/cjs-env/index.d.ts': [
+      'declare module "amb-dep" {',
+      '  export interface Used { size: number; label: string; }',
+      '  export interface UnusedBroken { bad: DoesNotExistInDep; }',
+      '}',
+      'declare module "amb-reexp" {',
+      '  export interface Direct { ok: boolean; }',
+      '  export interface Extra { code: number; }',
+      '}',
+      'declare module "amb-dot" {',
+      '  export namespace Sub {',
+      '    export interface Item { id: string; }',
+      '  }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/cjs-tool/package.json': JSON.stringify({ name: 'cjs-tool', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-tool/index.d.ts': [
+      '/// <reference types="cjs-env" />',
+      'import * as dep from "amb-dep";',
+      'declare function tool(x: dep.Used): tool.Result;',
+      'declare namespace tool {',
+      '  interface Result { used: dep.Used; }',
+      '}',
+      'export = tool;',
+    ].join('\n') + '\n',
+    'node_modules/cjs-reexp/package.json': JSON.stringify({ name: 'cjs-reexp', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-reexp/index.d.ts': [
+      '/// <reference types="cjs-env" />',
+      'import * as dep from "amb-reexp";',
+      'export = dep;',
+    ].join('\n') + '\n',
+    'node_modules/cjs-dot/package.json': JSON.stringify({ name: 'cjs-dot', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-dot/index.d.ts': [
+      '/// <reference types="cjs-env" />',
+      'import * as dep from "amb-dot";',
+      'export = dep.Sub;',
+    ].join('\n') + '\n',
+    'src/main.ts': [
+      'import tool = require("cjs-tool");',
+      'import reexp = require("cjs-reexp");',
+      'import dot = require("cjs-dot");',
+      'export const rOk = tool({ size: 10, label: "ok" });',
+      'export const rBad = tool({ size: "bad", label: "no" });',
+      'export const eOk: reexp.Extra = { code: 42 };',
+      'export const eBad: reexp.Extra = { code: "nope" };',
+      'export const dOk: dot.Item = { id: "abc" };',
+      'export const dBad: dot.Item = { id: 123 };',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // Wave 4I: `export default Ident` with clean namespace member pruning, plus
+  // `export =` forwarding wrappers and `export = Target` merged namespace member pruning.
+  const wave4iBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'es2022',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        types: ['w4i-env'],
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/w4i-env/index.d.ts': [
+      '/// <reference path="./pipe.d.ts" />',
+      '/// <reference path="./pipe-web.d.ts" />',
+      '/// <reference path="./pipe-promises.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/w4i-env/pipe-web.d.ts': [
+      'declare module "pipe/web" {',
+      '  export interface WebReadable { locked: boolean; }',
+      '  export interface WebUnused { bad: MissingWeb; }',
+      '}',
+      'declare module "node:pipe/web" {',
+      '  export * from "pipe/web";',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/w4i-env/pipe-promises.d.ts': [
+      'declare module "pipe/promises" {',
+      '  export function finish(x: number): Promise<void>;',
+      '}',
+      'declare module "node:pipe/promises" {',
+      '  export * from "pipe/promises";',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/w4i-env/pipe.d.ts': [
+      'declare module "pipe" {',
+      '  import * as pipePromises from "node:pipe/promises";',
+      '  import * as pipeWeb from "node:pipe/web";',
+      '  class Pipe { readonly tag: string; }',
+      '  namespace Pipe {',
+      '    export { Pipe, pipePromises as promises };',
+      '  }',
+      '  namespace Pipe {',
+      '    interface Opts { size?: number; }',
+      '    class Reader extends Pipe {',
+      '      read(opts?: Opts): pipeWeb.WebReadable;',
+      '    }',
+      '    class Writer extends Pipe {',
+      '      write(chunk: string): boolean;',
+      '    }',
+      '    namespace pipeline {',
+      '      function run(n: number): number;',
+      '    }',
+      '  }',
+      '  export = Pipe;',
+      '}',
+      'declare module "node:pipe" {',
+      '  import pipe = require("pipe");',
+      '  export = pipe;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/def-pkg/package.json': JSON.stringify({ name: 'def-pkg', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/def-pkg/index.d.ts': [
+      'import { Reader } from "node:pipe";',
+      'import Errs from "./errs.js";',
+      'export default Client;',
+      'declare class Client {',
+      '  source(): Reader;',
+      '  fail(e: Errs.BaseErr): void;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/def-pkg/errs.d.ts': [
+      'import Extra from "./extra.js";',
+      'export default Errs;',
+      'declare namespace Errs {',
+      '  export class BaseErr { code: number; }',
+      '  export class SubErr extends BaseErr { detail: string; }',
+      '  export class ExtraErr extends BaseErr { extra: Extra.Info; }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/def-pkg/extra.d.ts': [
+      'export default Extra;',
+      'declare namespace Extra {',
+      '  export interface Info { flag: boolean; }',
+      '}',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('wave4i-default-and-export-assign-pruned', {
+    ...wave4iBase,
+    'src/main.ts': [
+      'import Client from "def-pkg";',
+      'import { Reader } from "node:pipe";',
+      'declare const c: Client;',
+      'const r: Reader = c.source();',
+      'export const okLocked: boolean = r.read({ size: 8 }).locked;',
+      'export const badLocked: number = r.read({ size: "bad" }).locked;',
+      'c.fail({ code: 404 });',
+      'c.fail({ code: "404" });',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+  checkDifferential('wave4i-export-assign-reexport-and-bare-ns', {
+    ...wave4iBase,
+    'src/main.ts': [
+      'import { promises, pipeline } from "node:pipe";',
+      'import Errs from "def-pkg/errs.js";',
+      'export const pOk: Promise<void> = promises.finish(1);',
+      'export const pBad: Promise<void> = promises.finish("x");',
+      'export const nOk: number = pipeline.run(2);',
+      'export const nBad: string = pipeline.run(2);',
+      'const ee = new Errs.ExtraErr();',
+      'export const fOk: boolean = ee.extra.flag;',
+      'export const fBad: number = ee.extra.flag;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2345', 'TS2322']);
+
+  // 13. CJS `import x = require(...)` narrowing: qualified-only member accesses
+  //     prune `export =` ambient blocks and named modules without escalating to
+  //     unrelated cyclic siblings, while bare usage and re-exports escalate safely.
+  const cjsRequireBase = {
+    ...wave4iBase,
+    'node_modules/cjs-consumer/package.json': JSON.stringify({ name: 'cjs-consumer', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-consumer/index.d.ts': [
+      'import pipe = require("pipe");',
+      'declare function serve(req: pipe.Reader): serve.Result;',
+      'declare namespace serve {',
+      '  interface Result extends pipe.Pipe {',
+      '    status: number;',
+      '  }',
+      '}',
+      'export = serve;',
+    ].join('\n') + '\n',
+    'node_modules/cjs-bare/package.json': JSON.stringify({ name: 'cjs-bare', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-bare/index.d.ts': [
+      'import pipe = require("pipe");',
+      'export declare const rawPipe: pipe;',
+      'export declare const prom: typeof pipe.promises;',
+    ].join('\n') + '\n',
+    'node_modules/cjs-named/package.json': JSON.stringify({ name: 'cjs-named', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-named/index.d.ts': [
+      'export interface Keep { count: number; }',
+      'export interface Unused { bad: NeverDefinedType; }',
+    ].join('\n') + '\n',
+    'node_modules/cjs-named-user/package.json': JSON.stringify({ name: 'cjs-named-user', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/cjs-named-user/index.d.ts': [
+      'import named = require("cjs-named");',
+      'export declare function take(x: named.Keep): number;',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('cjs-import-require-qualified-pruned', {
+    ...cjsRequireBase,
+    'src/main.ts': [
+      'import serve from "cjs-consumer";',
+      'import { Reader } from "node:pipe";',
+      'declare const r: Reader;',
+      'const res = serve(r);',
+      'export const okTag: string = res.tag;',
+      'export const okStatus: number = res.status;',
+      'export const badStatus: string = res.status;',
+      'export const badArg = serve({ notReader: true });',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322', 'TS2353']);
+  checkDifferential('cjs-import-require-bare-escalates', {
+    ...cjsRequireBase,
+    'src/main.ts': [
+      'import { rawPipe, prom } from "cjs-bare";',
+      'export const okTag: string = rawPipe.tag;',
+      'export const okProm: Promise<void> = prom.finish(1);',
+      'export const badProm: Promise<void> = prom.finish("nope");',
+    ].join('\n') + '\n',
+  }, 2, ['TS2345']);
+  checkDifferential('cjs-import-require-named-module-pruned', {
+    ...cjsRequireBase,
+    'src/main.ts': [
+      'import { take } from "cjs-named-user";',
+      'export const ok: number = take({ count: 7 });',
+      'export const bad: number = take({ count: "seven" });',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
   console.log('Demand skipLibCheck and parallel ambient DAG tests passed');
 } finally {
   rmSync(root, { recursive: true, force: true });

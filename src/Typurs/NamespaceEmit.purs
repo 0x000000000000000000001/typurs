@@ -124,7 +124,7 @@ shadows name (Namespace n) = statements n.body || any child n.children
 -- erases its entire body, subsuming the parser edits for its members.
 edits :: Table -> S.Stream -> Array Stmt -> History -> List Span
 edits external s body h
-  | List.null h.enums && not (any (\(Namespace n) -> not n.ambient) h.namespaces) = h.edits
+  | List.null h.cold.enums && not (any (\(Namespace n) -> not n.ambient) h.namespaces) = h.edits
   | otherwise =
       let spaces = h.namespaces
           names = foldl (collect "") Map.empty spaces
@@ -244,7 +244,7 @@ edits external s body h
                 Cons (span first n.open opening) (Cons (span n.last n.last closing)
                   (List.concatMap publish n.members <> variables
                    <> references <> scope visible key alias available n.body n.children))
-          generated = enumBindings s spaces h.enums <> scope true "" "" Map.empty body spaces
+          generated = enumBindings s spaces h.cold.enums <> scope true "" "" Map.empty body spaces
           order a b = compare a.lo b.lo <> compare a.hi b.hi
           retain state e
             | e.lo < state.high = state

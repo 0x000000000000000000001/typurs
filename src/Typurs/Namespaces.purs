@@ -14,12 +14,12 @@ import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Scope (Correlations, Globals)
-import Typurs.Checker (Binding, Pass(..), signatureNames, scopedModule, namespaceBody, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes)
+import Typurs.Checker (Binding, Pass(..), scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes)
 import Typurs.Check.Library as Library
-import Typurs.Check.Types (diagnostic, Definition(..), Definitions, isNamed, isClassKey, queryKey, unknownName)
-import Typurs.Modules (NamespaceTypes, bindingIndex, exposeNested, exposeScope, lookupBindings, namespaces, namespaceMarker)
+import Typurs.Check.Types (diagnostic, Definition(..), Definitions, inferred, isNamed, isClassKey, queryKey, unknownName)
+import Typurs.Modules (NamespaceTypes, bindingIndex, exposeNested, exposeNestedValues, exposeScope, lookupBindings, namespaces, namespaceMarker)
 import Typurs.Parser.Cursor (ExportClause, Namespace(..))
-import Typurs.Syntax (LiteralOrigin(..), Diagnostic, FieldKind(..), Stmt(..), Type(..))
+import Typurs.Syntax (LiteralOrigin(..), Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
 
 type Checked =
   { bindings :: Array Binding, members :: NamespaceTypes, diagnostics :: Array Diagnostic
@@ -60,13 +60,34 @@ checkWithGlobals source interfacesByName signatures globals members pass shared 
 -- Check for repeated namespace names at each level. Two individually
 -- independent blocks can merge declarations whose constraints refer to
 -- a sibling, so a reopening also needs the preliminary binding pass.
+independentAmbientBody :: Array Stmt -> Boolean
+independentAmbientBody body =
+  A.all isIndep body && distinctTypes
+  where
+  isIndep = case _ of
+    Block [] -> true
+    Alias _ _ _ _ _ -> true
+    Var _ _ _ _ (Missing _) -> true
+    Class cls -> inferred cls.parent && case cls.baseExpression of
+      Nothing -> true
+      Just _ -> false
+    Function _ _ _ _ _ _ [] -> true
+    _ -> false
+  typeName = case _ of
+    Alias _ name _ _ _ -> Just name
+    Class cls -> Just cls.name
+    _ -> Nothing
+  distinctTypes =
+    let names = A.mapMaybe typeName body
+    in Set.size (Set.fromFoldable names) == A.length names
+
 independentSpaces :: List Namespace -> Boolean
 independentSpaces = go Set.empty
   where
   go _ Nil = true
   go seen (Cons (Namespace n) rest)
     | n.ambient && List.null n.clauses && not (Set.member n.name seen)
-    , Just _ <- signatureNames n.body =
+    , independentAmbientBody n.body =
         independentSpaces n.children && go (Set.insert n.name seen) rest
     | otherwise = false
 
@@ -84,7 +105,40 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
           Check -> inherited
           Declarations | shallow -> inherited
           _ -> preparePrefix inherited imports
-        forward = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
+        forward =
+          if skipForward then { diagnostics: [], bindings: [], members: Map.empty, correlations: Map.empty, bases: Map.empty }
+          else bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
+        nsHasQuery (Namespace child) = A.any stmtHasQuery child.body || any nsHasQuery child.children
+        stmtHasQuery = case _ of
+          Alias _ _ ps ann _ -> typeHasQuery ann.ty || A.any tpHasQuery ps
+          Var _ _ _ ty _ -> typeHasQuery ty
+          Function _ _ ps params ret _ _ -> A.any tpHasQuery ps || A.any (typeHasQuery <<< _.ty) params || typeHasQuery ret
+          Class cls -> A.any tpHasQuery cls.params || typeHasQuery cls.parent || A.any (\m -> typeHasQuery m.ty || typeHasQuery m.computed || typeHasQuery m.indexKey) cls.members
+          _ -> false
+        tpHasQuery tp = typeHasQuery tp.constraint || typeHasQuery tp.defaultType
+        typeHasQuery = case _ of
+          TQuery _ _ _ -> true
+          TNamed _ _ args -> A.any (typeHasQuery <<< _.ty) args
+          TArray t -> typeHasQuery t
+          TReadonlyArray t -> typeHasQuery t
+          TTuple _ ts -> A.any typeHasQuery ts
+          TSlot _ _ _ _ t -> typeHasQuery t
+          TUnion ts -> A.any typeHasQuery ts
+          TIntersection ts -> A.any typeHasQuery ts
+          TObject fs -> A.any (\f -> typeHasQuery f.ty) fs
+          TFunction ps params ret -> A.any tpHasQuery ps || A.any (typeHasQuery <<< _.ty) params || typeHasQuery ret
+          TKeyOf t -> typeHasQuery t
+          TIndexed _ a b -> typeHasQuery a || typeHasQuery b
+          TConditional _ a b c d -> typeHasQuery a || typeHasQuery b || typeHasQuery c || typeHasQuery d
+          TMapped m -> typeHasQuery m.keys || typeHasQuery m.rename || typeHasQuery m.value
+          TPredicate _ _ _ _ t -> typeHasQuery t
+          TTemplate _ ps -> A.any (typeHasQuery <<< _.ty) ps
+          TInstantiation t args -> typeHasQuery t || A.any (typeHasQuery <<< _.ty) args
+          _ -> false
+        skipForward = case pass of
+          Declarations -> shallow && not runtime && (Set.isEmpty queries || not (any nsHasQuery declarations))
+          ForwardValues -> true
+          _ -> false
         add acc (Namespace n) =
           let append older =
                 let prev = older.item
@@ -149,7 +203,17 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                   Map.insert name def table
               ownInterface table _ = table
               combinedTypes = if publicPath && Map.member path members then foldl ownInterface Map.empty n.body else Map.empty
-              joined = checkIn seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested (if preliminary && not needsValues then Forward else pass) shared queries strict (visiblePeers <> n.recovered) n.body n.children
+              multiPart = A.length group.parts > 1
+              partPublicChildren part =
+                if part.ambient && List.null part.clauses then part.children
+                else List.filter (\(Namespace ch) -> ch.exported) part.children
+              sharedChildren = if multiPart then foldl (\acc part -> partPublicChildren part <> acc) Nil group.parts else n.children
+              prelimValuesOnly = preliminary && singleAmbientValuesOnly
+              childPass =
+                if prelimValuesOnly then ForwardValues
+                else if preliminary && not needsValues then Forward
+                else pass
+              joined = checkIn seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -173,7 +237,7 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
               publicPeer b = case A.head (split (Pattern ".") b.name) of
                 Just first -> Set.member first selected || CU.take 1 first == "#"
                 _ -> false
-              children = A.fromFoldable n.children
+              children = A.fromFoldable sharedChildren
               childName (Namespace child) = child.name
               childNames = Set.fromFoldable (map childName children)
               siblingNames = A.filter (\b -> publicPeer b || Set.member b.name childNames) joined.bindings
@@ -183,13 +247,33 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                   Map.insert b.name { active: true, fields: fs } table
                 _ -> table
               childValues = foldl childValue Map.empty joined.bindings
+              mergedInterfaces =
+                let add table b
+                      | b.isInterface && b.typeOnly && Set.member b.name selected =
+                          Map.insert b.name (AliasBody b.params b.ty 0 0 true) table
+                      | otherwise = table
+                in Map.union combinedTypes (foldl add Map.empty joined.bindings)
               checkPart part =
                 let own = Members.kinds part.body
                     -- A class or function declared in this block supplies
                     -- its own call/construct signature during augmentation.
                     local table member = Map.update (\space -> Just (space { fields = A.filter isNamed space.fields })) member table
                     childScope = foldl local childValues (Map.keys own)
-                    inner = namespaceBody siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
+                    partExports = Members.exports part
+                    partInterfaces = Map.filterWithKey (\name _ -> Set.member name partExports) mergedInterfaces
+                    partPrivChildren = List.filter (\(Namespace ch) -> not ch.exported) part.children
+                    partExpNames = Set.fromFoldable (map childName (A.filter (\(Namespace ch) -> ch.exported) (A.fromFoldable part.children)))
+                    sameBlockMixed = A.concatMap (\(Namespace ch) ->
+                      if Set.member ch.name partExpNames then
+                        let expPart = A.filter (\(Namespace e) -> e.exported && e.name == ch.name) (A.fromFoldable part.children)
+                            msg pos = diagnostic pos 2395 ("Individual declarations in merged declaration '" <> ch.name <> "' must be all exported or all local.")
+                        in A.cons (msg ch.at) (map (\(Namespace e) -> msg e.at) expPart)
+                      else []) (A.fromFoldable partPrivChildren)
+                    inner = if List.null partPrivChildren then
+                        bodyWithGlobals { kinds: Map.empty, correlations: Map.empty } partInterfaces Map.empty siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
+                      else
+                        let res = checkIn seed source members (path <> ".") siblingValues partInterfaces Map.empty { kinds: Map.empty, correlations: Map.empty } siblingKinds pass shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body partPrivChildren
+                        in { diagnostics: sameBlockMixed <> res.diagnostics, bindings: res.bindings, members: res.members, correlations: res.correlations, bases: res.snapshots }
                 in { part, inner }
               fragments = if isolate then map checkPart group.parts else []
               publicBody part =
@@ -232,7 +316,7 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                 _ -> table
               inherited = if A.null specs then Map.empty else foldl collect Map.empty outer
               spaces = Map.union checked.members inherited
-              exposed = exposeNested Set.empty outer queries key names specs peers checked.bindings [] spaces
+              exposed = (if prelimValuesOnly then exposeNestedValues else exposeNested) Set.empty outer queries key names specs peers checked.bindings [] spaces
               -- Keep an edge to an exported namespace. Expanding one more
               -- level here would still lose longer or cyclic alias paths.
               redirect b = case b.ty of
@@ -261,7 +345,12 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
               active = not (A.null fields) || A.any Members.instantiated group.parts
               conflicts = if preliminary || not runtimeScope then [] else group.issues <> Members.mergeErrors body group.parts
               localChunk = A.cons (namespaceMarker n.name n.name (if active then TObject fields else TInfer)) (qualified <> exposed.surface.definitions)
-              diagChunk = conflicts <> checked.diagnostics <> A.concatMap validate specs
+              dedup2300 xs =
+                let step acc d
+                      | d.code == 2300 && A.any (\e -> e.code == 2300 && e.at == d.at && e.message == d.message) acc = acc
+                      | otherwise = A.snoc acc d
+                in foldl step [] xs
+              diagChunk = dedup2300 (conflicts <> checked.diagnostics) <> A.concatMap validate specs
           in { locals: Cons localChunk acc.locals
              , diagnostics: if A.null diagChunk then acc.diagnostics else Cons diagChunk acc.diagnostics
              , members: Map.insert n.name types acc.members
@@ -278,9 +367,37 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
         runtime = any (\(Namespace n) -> not n.ambient) declarations
         shallow = case pass of
           Forward -> true
+          ForwardValues -> true
           Declarations -> independentSpaces declarations
           Check -> false
-        visible = if shallow || not runtime && all (A.null <<< _.body <<< _.item) entries then imports <> forward.bindings else
+        hasDottedParent nm =
+          let pfx = nm <> "."
+              len = CU.length pfx
+              inStmt = case _ of
+                Class cls -> case cls.baseExpression of
+                  Just _ -> true
+                  Nothing -> case cls.parent of
+                    TNamed _ pn _ -> CU.take len pn == pfx
+                    _ -> false
+                _ -> false
+              inNs (Namespace child) = A.any inStmt child.body || any inNs child.children
+          in A.any inStmt body || any (\(Namespace d) -> inNs (Namespace d)) declarations
+        singleAmbientValuesOnly = case pass, entries of
+          Declarations, Cons single Nil | not runtime && not needsValues && not (hasDottedParent single.item.name) -> true
+          _, _ -> false
+        noSingleParentInteraction = case pass, entries of
+          Declarations, Cons single Nil
+            | singleAmbientValuesOnly && A.null previous ->
+                let nm = single.item.name
+                    touches = case _ of
+                      Class cls -> cls.name == nm || not (inferred cls.parent) || case cls.baseExpression of
+                        Just _ -> true
+                        Nothing -> false
+                      ImportAlias _ -> true
+                      stmt -> A.any (\d -> d.name == nm) (Members.declared stmt)
+                in not (A.any touches body)
+          _, _ -> false
+        visible = if shallow || noSingleParentInteraction || not runtime && all (\e -> A.null e.item.body && List.null e.item.children) entries then imports <> forward.bindings else
           let first = foldl (visit true (imports <> forward.bindings)) empty entries
               firstLocals = flattenChunks first.locals
               parent = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body

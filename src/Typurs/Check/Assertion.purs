@@ -1,4 +1,4 @@
-module Typurs.Check.Assertion (constant, writable, deletable) where
+module Typurs.Check.Assertion (constant, constantWith, writable, deletable) where
 
 import Prelude
 import Data.Array as A
@@ -21,9 +21,14 @@ import Typurs.Syntax (Expr(..), FieldKind(..), Type(..))
 
 -- Const context descends through the syntax of a literal. It never makes
 -- an existing value referenced from that literal deeply immutable.
+-- A mutable array or tuple contextual type still permits a mutable array
+-- literal inside a const assertion without relaxing readonly properties.
 constant :: Context -> (Context -> Expr -> Typed) -> Int -> Expr -> Typed
-constant env evaluate at expr =
-  let result = visit expr
+constant env = constantWith env TInfer
+
+constantWith :: Context -> Type -> (Context -> Expr -> Typed) -> Int -> Expr -> Typed
+constantWith env contextualTarget evaluate at expr =
+  let result = visit contextualTarget expr
       valid = case expr of
         Literal _ _ TString -> true
         Literal _ _ TNumber -> true
@@ -44,8 +49,39 @@ constant env evaluate at expr =
   in if valid then result else result { errors = A.cons error result.errors }
   where
   infer = evaluate env
-  visit :: Expr -> Typed
-  visit = case _ of
+  nonNullishArms ty = case resolve env.defs ty of
+    TUnion arms -> A.filter (\a -> case resolve env.defs a of
+      TNull -> false
+      TUndefined -> false
+      _ -> true) arms
+    other -> [other]
+  propTarget target name
+    | inferred target = TInfer
+    | otherwise =
+        let lookup arm = case fieldsOf env.defs arm of
+              Just fs -> map _.ty (fieldNamed name fs)
+              Nothing -> Nothing
+        in case A.mapMaybe lookup (nonNullishArms target) of
+          [] -> TInfer
+          ts -> union ts
+  arrayTarget target =
+    let checkArm arm = case resolve env.defs arm of
+          TArray elem -> Just { mutable: true, elem: const elem }
+          TReadonlyArray elem -> Just { mutable: false, elem: const elem }
+          TTuple { readonly: ro } slots ->
+            let atIdx i = case A.index slots i of
+                  Just s -> slotType s
+                  Nothing -> TInfer
+            in Just { mutable: not ro, elem: atIdx }
+          _ -> Nothing
+        arms = if inferred target then [] else A.mapMaybe checkArm (nonNullishArms target)
+    in { mutable: A.any _.mutable arms
+       , elem: \i -> case map (\a -> a.elem i) arms of
+           [] -> TInfer
+           ts -> union ts
+       }
+  visit :: Type -> Expr -> Typed
+  visit target = case _ of
     Template _ template -> Interpolation.evaluate env infer true template
     ObjectLit _ raw ->
       let keys = ObjectKeys.prepare env evaluate raw
@@ -55,14 +91,14 @@ constant env evaluate at expr =
           property p =
             let value = case p.value of
                   Arrow _ _ _ _ spec _ | spec.dynamicThis -> evaluate members.scope (ObjectMembers.localValue p.value)
-                  _ -> visit p.value
+                  _ -> visit (propTarget target p.name) p.value
                 kind = ObjectKeys.kind p
                 name = case kind of
                   IndexKey _ _ -> ""
                   _ -> p.name
             in { field: { at: p.at, numeric: p.numeric, kind, name, optional: false, ty: value.ty }
                , errors: value.errors }
-          result = objectLiteral env visit property props
+          result = objectLiteral env (visit TInfer) property props
           readonly f = case f.kind of
             AccessorKey _ -> f
             _ -> copyReadonly true f
@@ -72,18 +108,19 @@ constant env evaluate at expr =
           cycles = AccessorCycles.object env env.initializing TInfer members.pairs props
       in { ty, errors: keys.errors <> members.errors <> cycles <> result.errors }
     ArrayLit start xs ->
-      let part = case _ of
+      let arrCtx = arrayTarget target
+          part i = case _ of
             Spread _ value ->
-              let result = visit value
+              let result = visit TInfer value
               in case apparent env.defs result.ty of
                 TTuple _ elements -> { types: map slotType elements, fixed: not (A.any restSlot elements), errors: result.errors }
                 _ ->
                   let element = iterable env (first value) result.ty
                   in { types: [element.ty], fixed: false, errors: result.errors <> element.errors }
             x ->
-              let result = visit x
+              let result = visit (arrCtx.elem i) x
               in { types: [result.ty], fixed: true, errors: result.errors }
-          parts = map part xs
+          parts = A.mapWithIndex part xs
           size n chunk
             | n < 0 = n
             | chunk.spread && tupleOverflow n chunk.length = -1
@@ -92,7 +129,10 @@ constant env evaluate at expr =
           errors = A.concatMap _.errors parts
       in if foldl size 0 counts < 0 then { ty: TAny, errors: A.snoc errors (expressionOverflow start) }
          else let ts = A.concatMap _.types parts
-              in { ty: if A.all _.fixed parts then TTuple { at: start, starts: [], readonly: true } ts else TReadonlyArray (union ts), errors }
+                  ro = not arrCtx.mutable
+              in { ty: if A.all _.fixed parts then TTuple { at: start, starts: [], readonly: ro } ts
+                       else if ro then TReadonlyArray (union ts) else TArray (union ts)
+                 , errors }
     Unary _ "-" (Literal _ raw TBigInt) -> ok (TLiteral (if raw == "0n" then raw else "-" <> raw) TBigInt)
     Unary _ "-" (Literal _ raw TNumber) -> ok (TLiteral ("-" <> raw) TNumber)
     Unary _ "+" (Literal _ raw TNumber) -> ok (TLiteral raw TNumber)
@@ -153,7 +193,7 @@ checkProperty assigning env member obj start at owner key result =
           Qualified.namespaceImport defs name
         _ -> false
       initializing field = case obj, field.kind of
-        Identifier _ "this", ClassProperty cls _ _ -> env.constructorFn == env.fn && env.className == cls
+        Identifier _ "this", ClassProperty cls _ _ -> env.cold.constructorFn == env.fn && env.cold.className == cls
         _, _ -> false
       denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
       readonlyIndex = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
@@ -205,6 +245,7 @@ checkProperty assigning env member obj start at owner key result =
             t, TLiteral raw TString | unquote raw == "length" && arrayLike t -> named "length" (isReadonlyArray t)
             TTuple info ts, _ | Just i <- tuplePosition k, isJust (A.index ts i) -> named (show i) info.readonly
             t, _ | isReadonlyArray t && indexAccepts TNumber k -> indexed true
+            TString, _ | indexAccepts TNumber k -> indexed true
             _, _ -> case fieldsOf defs ty of
               Just fs -> case k of
                 TLiteral raw _ | Just f <- fieldNamed (unquote raw) fs ->

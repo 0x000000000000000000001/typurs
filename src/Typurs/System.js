@@ -5,11 +5,27 @@ export const argv = () => process.argv.slice(2);
 export const stdout = text => () => console.log(text);
 export const stderr = text => () => console.error(text);
 export const exitStatus = status => () => { process.exitCode = status; };
+export const cleanExit = () => false;
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export const readText = file => () => {
   try { return { text: decoder.decode(fs.readFileSync(file)), error: '' }; }
   catch (error) { return { text: '', error: error.message }; }
+};
+export const readDir = dir => () => {
+  try {
+    const items = fs.readdirSync(dir, { withFileTypes: true });
+    const names = [];
+    const kinds = [];
+    for (const item of items) {
+      names.push(item.name);
+      kinds.push(item.isSymbolicLink() ? 3 : item.isFile() ? 1 : item.isDirectory() ? 2 : 3);
+    }
+    return { status: 0, names, kinds };
+  } catch (error) {
+    const code = error && error.code;
+    return { status: code === 'ENOENT' || code === 'ENOTDIR' ? 1 : 2, names: [], kinds: [] };
+  }
 };
 export const writeText = file => text => () => {
   try {

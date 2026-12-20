@@ -50,6 +50,21 @@ try {
       `const doesNot: Inside<Nested<${a}>, ${b}> = 1;`,
     ];
     for (let i = 0; i < 16; ++i) lines.push(`const sample${i}: Which<Left> = ${a};`);
+    // Recursive tuple-depth conditional over mutually recursive interfaces must
+    // preserve identical expansion depth across cached and uncached runs.
+    lines.push(
+      'type Boxed<T extends object = object> = { value: T };',
+      'interface NodeA { next: Boxed<NodeB>; id: string }',
+      'interface NodeB { next: Boxed<NodeA>; id: string }',
+      'interface Root { a: Boxed<NodeA>; b: Boxed<NodeB> }',
+      'type Join<K, P> = K extends string ? P extends string ? `${K}${"" extends P ? "" : "."}${P}` : never : never;',
+      'type DeepKeys<T, N extends number, D extends number[] = []> = N extends D["length"] ? never : T extends Boxed ? DeepKeys<T["value"], N, D> : T extends object ? { [K in keyof T]: T[K] extends object ? K extends string ? `${K}` | Join<`${K}`, DeepKeys<T[K], N, [1, ...D]>> : never : never }[keyof T] : never;',
+      'type AllDeep<T, N extends number = 4> = DeepKeys<T, N> extends infer R ? R : never;',
+      'type UseDeep<T extends object, K extends AllDeep<T, 4> = never> = [T, K];',
+      'declare let deep0: UseDeep<Root>;',
+      'declare let deep4: UseDeep<Root, "a.next.next.next">;',
+      'declare let deepBad: UseDeep<Root, "a.next.next.next.next">;'
+    );
     writeFileSync(join(cwd, file + '.ts'), lines.join('\n') + '\n');
   }
   const uncached = run(cli, false, true);
@@ -60,7 +75,7 @@ try {
   assert.equal(uncached.trace, '');
   assert.equal(ordinary.trace, '');
   assert.match(checked.trace, /^typurs: verified [1-9]\d* cached comparisons$/);
-  assert.equal(ordinary.errors.length, 8, ordinary.output);
+  assert.equal(ordinary.errors.length, 10, ordinary.output);
   if (reference) assert.deepEqual(ordinary.errors, run(reference, false, false).errors);
   console.log('Conditional comparisons checked across scopes, subjects, nested arguments and cache modes');
 } finally {

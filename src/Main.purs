@@ -4,6 +4,7 @@ import Prelude
 import Data.Array as A
 import Data.Set as Set
 import Data.Foldable (for_, any, foldM)
+import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Data.Traversable (traverse)
 import Effect (Effect)
@@ -11,7 +12,8 @@ import Typurs.Options (Options, options, help, moduleErrors)
 import Typurs.Project (loadProject, locate, resolvePath)
 import Typurs.SourceMap as SourceMap
 import Typurs.Directives (declarationText)
-import Typurs.Compiler (compile)
+import Typurs.Compiler (compileWith)
+import Typurs.Parallel (parTraverse)
 import Typurs.ModuleResolution (isDeclaration)
 import Typurs.System as IO
 
@@ -53,6 +55,7 @@ project opts path = do
     , target = if opts.target == "" then cfg.target else opts.target
     , experimentalDecorators = if opts.decoratorsSpecified then opts.experimentalDecorators else cfg.experimentalDecorators
     , allowUmdGlobalAccess = if opts.umdSpecified then opts.allowUmdGlobalAccess else cfg.allowUmdGlobalAccess
+    , allowImportingTsExtensions = if opts.importingTsSpecified then opts.allowImportingTsExtensions else cfg.allowImportingTsExtensions
     , noUncheckedIndexedAccess = if opts.checkedIndexSpecified then opts.noUncheckedIndexedAccess else cfg.noUncheckedIndexedAccess
     , sourceMap = if opts.sourceMapSpecified then opts.sourceMap else cfg.sourceMap
     , declaration = opts.declaration || cfg.declaration
@@ -74,19 +77,21 @@ run configIssues opts = do
   else if opts.emitDeclarationOnly && not opts.declaration then do
     IO.stderr "error TS5069: Option 'emitDeclarationOnly' cannot be specified without specifying option 'declaration' or option 'composite'."
     IO.exitStatus 2
+  else if opts.allowImportingTsExtensions && not opts.noEmit && not opts.emitDeclarationOnly then do
+    IO.stderr "error TS5096: Option 'allowImportingTsExtensions' can only be used when one of 'noEmit', 'emitDeclarationOnly', or 'rewriteRelativeImportExtensions' is set."
+    IO.exitStatus 2
   else compileAndEmit configIssues opts
 
 compileAndEmit :: Array { file :: String, errors :: Array String } -> Options -> Effect Unit
-compileAndEmit configIssues opts = do
-  results <- compile opts
+compileAndEmit configIssues opts = compileWith opts \results -> do
   if A.null configIssues then for_ results \r -> for_ r.output.errors IO.stderr
   else do
     let report r = { file: r.output.file, errors: r.output.errors }
         diagnostics = A.sortBy (\a b -> compare a.file b.file) (configIssues <> map report results)
     for_ diagnostics \d -> for_ d.errors IO.stderr
   let errors = not (A.null configIssues) || any (\r -> not (A.null r.output.errors)) results
-  if opts.noEmit then when errors (IO.exitStatus 2)
-  else if opts.noEmitOnError && errors then IO.exitStatus 1
+  if opts.noEmit then pure (if errors then 2 else 0)
+  else if opts.noEmitOnError && errors then pure 1
   else do
     let declaration = isDeclaration
         emitted = A.filter (\r -> r.output.canEmit && not (declaration r.output.file)) results
@@ -100,17 +105,38 @@ compileAndEmit configIssues opts = do
     -- Compare canonical paths before writing any file, including symlinks.
     let inputs = Set.fromFoldable (map _.key declarations)
     targets <- if A.null declarations then pure [] else traverse IO.canonical paths
-    if any (flip Set.member inputs) targets then
-      failUsage "TS5055: Cannot write a file because it would overwrite an input file."
-    else if A.elem "" paths then failUsage ("TS6059: Source file is not under 'rootDir' '" <> root <> "'.")
-    else if A.length (A.nub paths) /= A.length paths then
-      failUsage "TS5056: Cannot write file because it would be overwritten by multiple input files."
+    if any (flip Set.member inputs) targets then do
+      IO.stderr "error TS5055: Cannot write a file because it would overwrite an input file."
+      pure 1
+    else if A.elem "" paths then do
+      IO.stderr ("error TS6059: Source file is not under 'rootDir' '" <> root <> "'.")
+      pure 1
+    else if Set.size (Set.fromFoldable paths) /= A.length paths then do
+      IO.stderr "error TS5056: Cannot write file because it would be overwritten by multiple input files."
+      pure 1
     else do
-      writeFailed <- foldM writeResult false outputs
+      writeFailed <-
+        if A.length outputs < 12 then foldM writeResult false outputs
+        else do
+          -- Cap concurrent file creation to avoid per-directory filesystem
+          -- lock contention when many emitted files share one output directory.
+          let n = A.length outputs
+              chunks = 3
+              step = (n + chunks - 1) / chunks
+              groups = A.mapMaybe (\i ->
+                let slice = A.slice (i * step) ((i + 1) * step) outputs
+                in if A.null slice then Nothing else Just slice) (A.range 0 (chunks - 1))
+              writeGroup grp = foldM (\errs o -> do
+                err <- IO.writeText o.path o.text
+                pure (if err == "" then errs else A.snoc errs { path: o.path, err })) [] grp
+          grouped <- parTraverse writeGroup groups
+          let allErrs = A.concat grouped
+          for_ allErrs \e -> IO.stderr ("error TS5033: Could not write file '" <> e.path <> "': " <> e.err)
+          pure (not (A.null allErrs))
       -- A failed declaration emit skips that output even when the
       -- JavaScript file has already been written.
       let skipped = opts.declaration && any (\r -> r.output.declarationError /= "") emitted
-      when (errors || writeFailed) (IO.exitStatus (if skipped then 1 else 2))
+      pure (if errors || writeFailed then (if skipped then 1 else 2) else 0)
   where
   plan cwd root file result =
     let mts = CU.takeRight 4 file == ".mts"

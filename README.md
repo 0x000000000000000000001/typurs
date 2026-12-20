@@ -23,12 +23,10 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 
 ## Performance (young WIP)
 
-Built from PureScript with [purust](https://github.com/0x000000000000000000001/purust), typurs consistently beat TypeScript 7 when checking and emitting `@stablelib/int` with minimal libraries.
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=25394ac5">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=b21803ac">
-  <img alt="With minimal libraries, typurs finished sooner in every recorded series on @stablelib/int. Results varied on 500 synthetic modules." src="docs/assets/bench-gains-light.svg?v=b21803ac">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=52eb8be0">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=a6b073b1">
+  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=a6b073b1">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
@@ -37,9 +35,9 @@ Built from PureScript with [purust](https://github.com/0x000000000000000000001/p
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=c6522bba">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=d404eede">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=d404eede">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=e8351fa7">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=49ce7f7c">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=49ce7f7c">
 </picture>
 
 </details>

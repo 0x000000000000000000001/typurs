@@ -105,51 +105,55 @@ receiver env invoke obj value = case obj of
   Chain _ _ _ -> requiredValue env invoke obj value
   _ -> value
 
-chain :: Eval -> Context -> Expr -> Typed
-chain check env expr =
-  let end = chainStep check env expr
+chain :: Eval -> Context -> Type -> Expr -> Typed
+chain check env context expr =
+  let strip TUndefined = TNever
+      strip (TUnion ts) = union (map strip ts)
+      strip t = t
+      expected = if inferred context then TInfer else strip (resolve env.defs context)
+      end = chainStep check env expected expr
       skip = case expr of
         Unary _ "nonNull" _ -> false
         _ -> end.skipped
   in end.result { ty = optional skip end.result.ty }
 
-chainStep :: Eval -> Context -> Expr -> Step
-chainStep check env = visit
+chainStep :: Eval -> Context -> Type -> Expr -> Step
+chainStep check env expected = visit expected
   where
-  visit :: Expr -> Step
-  visit = case _ of
+  visit :: Type -> Expr -> Step
+  visit outer = case _ of
     Optional owner ->
-      let state = visit owner
+      let state = visit TInfer owner
           parts = split env.defs state.result.ty
           result = case apparent env.defs parts.ty of
             TUnknown -> state.result { ty = TObject [] }
             _ -> state.result { ty = parts.ty }
       in { env: narrow state.env (Binary 0 0 "!=" owner (Literal 0 "null" TNull)) true, result, receiver: state.receiver, skipped: state.skipped || parts.nullable || parts.undef }
     Member at obj name ->
-      let state = visit obj
+      let state = visit TInfer obj
           value = requiredValue state.env false obj state.result
           result = case value.ty of
             TNever -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
-            _ -> guarded state.env (Member at obj name) (Ops.member state.env env.noUncheckedIndexedAccess at obj value.ty name)
+            _ -> guarded state.env (Member at obj name) (Ops.member state.env env.cold.noUncheckedIndexedAccess at obj value.ty name)
       in state { receiver = value.ty, result = result { errors = value.errors <> result.errors } }
     Index at obj key ->
-      let state = visit obj
+      let state = visit TInfer obj
           value = requiredValue state.env false obj state.result
-          index = check state.env Assignment 0 TInfer key
+          index = check state.env Assignment (-1) TInfer key
           result = case value.ty of
             TNever -> ok TNever
-            _ -> guarded state.env (Index at obj key) (Ops.index state.env env.noUncheckedIndexedAccess at obj key value.ty index.ty)
+            _ -> guarded state.env (Index at obj key) (Ops.index state.env env.cold.noUncheckedIndexedAccess at obj key value.ty index.ty)
       in state { receiver = value.ty, result = result { errors = value.errors <> index.errors <> result.errors } }
     Call at callee types args ->
-      let state = visit callee
+      let state = visit TInfer callee
           fn = requiredValue state.env true callee state.result
           arg target e = check state.env Argument (first e) target e
-          result = invoke TInfer env arg at callee state.receiver fn types args
+          result = invoke outer env arg at callee state.receiver fn types args
       in state { receiver = TVoid, result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
     Unary _ "nonNull" inner ->
-      let state = visit inner
+      let state = visit outer inner
       in state { result = state.result { ty = Ops.unary env.defs "nonNull" state.result.ty } }
-    root -> { env, receiver: TVoid, result: check env Assignment 0 TInfer root, skipped: false }
+    root -> { env, receiver: TVoid, result: check env Assignment (-1) TInfer root, skipped: false }
 
 -- Delete checks the property on the branch that executes, not the
 -- undefined result of skipping an optional chain. An index signature
@@ -164,7 +168,7 @@ remove check env keyword operand =
         _ -> first target
       issue code = diagnostic at code
       access obj member keyExpr index =
-        let state = chainStep check env obj
+        let state = chainStep check env TInfer obj
             owner = requiredValue state.env false obj state.result
             keyAt = first keyExpr
             key = apparent defs index.ty
@@ -201,13 +205,13 @@ remove check env keyword operand =
         _ -> false
       errors = case target of
         Member pos obj name -> access obj (Just name) (Literal pos (show name) TString) (ok (TLiteral (show name) TString))
-        Index _ obj key -> access obj Nothing key (check env Assignment 0 TInfer key)
+        Index _ obj key -> access obj Nothing key (check env Assignment (-1) TInfer key)
         _ ->
           let strict = if invalidName && at == keyword + 1 then
                 [issue 1102 "'delete' cannot be called on an identifier in strict mode."] else []
               read = case target of
                 Identifier _ "this" -> []
-                _ -> (check env Assignment 0 TInfer operand).errors
+                _ -> (check env Assignment (-1) TInfer operand).errors
           in strict <> read <>
             [issue 2703 "The operand of a 'delete' operator must be a property reference."]
   in { ty: TBoolean, errors }

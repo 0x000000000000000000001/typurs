@@ -2,21 +2,21 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
   },
   "eligible": 578,
   "tested": 578,
   "counts": {
     "bothRejected": 352,
     "referenceRejected": 0,
-    "typursRejected": 1,
+    "typursRejected": 0,
     "invalidReference": 0,
     "invalidDeclaration": 0,
     "markerOnly": 103,
     "identical": 27,
     "normalized": 80,
     "emptyExport": 0,
-    "different": 15,
+    "different": 16,
     "failedRun": 0
   },
   "issues": [
@@ -78,10 +78,7 @@
     },
     {
       "name": "compiler/genericCallInferenceUsingThisTypeNoInvalidCacheReuseAfterMappedTypeApplication1.ts",
-      "category": "typursRejected",
-      "diagnostics": [
-        "case.ts(1,1) TS90004"
-      ]
+      "category": "different"
     },
     {
       "name": "compiler/noCircularitySelfReferentialGetter2.ts",
@@ -156,6 +153,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
+          "case.ts(16,38) TS2344",
           "case.ts(16,64) TS2635"
         ]
       }
@@ -649,7 +647,7 @@
           "case.ts(166,23) TS7006",
           "case.ts(167,3) TS7053",
           "case.ts(17,5) TS2739",
-          "case.ts(18,5) TS2739",
+          "case.ts(18,5) TS2322",
           "case.ts(21,5) TS2322",
           "case.ts(22,5) TS2322",
           "case.ts(29,7) TS2339",
@@ -847,8 +845,6 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(103,5) TS7006",
-          "case.ts(145,25) TS7006",
           "case.ts(88,11) TS7006",
           "case.ts(88,5) TS2353"
         ]
@@ -1198,7 +1194,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(40,59) TS18046"
+          "case.ts(42,3) TS2322"
         ]
       }
     },
@@ -1407,19 +1403,13 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(11,16) TS2322",
           "case.ts(11,22) TS2314",
           "case.ts(13,48) TS2314",
-          "case.ts(14,17) TS2322",
           "case.ts(14,31) TS2314",
           "case.ts(15,46) TS2314",
           "case.ts(19,53) TS2314",
           "case.ts(20,22) TS2339",
-          "case.ts(22,36) TS2339",
-          "case.ts(22,67) TS2339",
-          "case.ts(24,35) TS2339",
-          "case.ts(4,66) TS2314",
-          "case.ts(4,66) TS2355"
+          "case.ts(4,66) TS2314"
         ]
       }
     },
@@ -1626,9 +1616,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(11,39) TS2304",
-          "case.ts(5,34) TS2304",
-          "case.ts(9,44) TS2304"
+          "case.ts(3,18) TS2506",
+          "case.ts(5,18) TS2506"
         ]
       }
     },
@@ -1865,7 +1854,9 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(13,10) TS2339"
+          "case.ts(10,1) TS2352",
+          "case.ts(13,10) TS2339",
+          "case.ts(4,1) TS2352"
         ]
       }
     },
@@ -2202,11 +2193,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(12,5) TS2322",
-          "case.ts(4,129) TS2503",
-          "case.ts(5,119) TS2503",
-          "case.ts(6,119) TS2503",
-          "case.ts(7,109) TS2503"
+          "case.ts(12,5) TS2322"
         ]
       }
     },
@@ -2249,7 +2236,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(8,19) TS1005"
+          "case.ts(10,2) TS1005",
+          "case.ts(5,15) TS1003"
         ]
       }
     },
@@ -2358,7 +2346,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(13,8) TS2503",
+          "case.ts(13,8) TS2833",
           "case.ts(3,18) TS2300",
           "case.ts(3,26) TS2564",
           "case.ts(3,37) TS2564",
@@ -2397,10 +2385,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(19,5) TS2403",
           "case.ts(23,9) TS2564",
           "case.ts(31,17) TS2564",
-          "case.ts(39,5) TS2403",
           "case.ts(4,9) TS2564",
           "case.ts(5,9) TS2564"
         ]
@@ -2496,7 +2482,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(2,16) TS2664"
+          "case.ts(2,16) TS2664",
+          "case.ts(3,14) TS2304"
         ]
       }
     },
@@ -2629,7 +2616,7 @@
         "status": 1,
         "diagnostics": [
           "case.ts(14,18) TS2420",
-          "case.ts(22,34) TS2741",
+          "case.ts(22,34) TS2322",
           "case.ts(26,20) TS2352"
         ]
       }
@@ -2676,8 +2663,6 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(27,23) TS2345",
-          "case.ts(28,23) TS2345",
           "case.ts(29,23) TS2345",
           "case.ts(30,23) TS2345"
         ]
@@ -2819,13 +2804,13 @@
         "status": 1,
         "diagnostics": [
           "case.ts(103,70) TS2322",
-          "case.ts(108,19) TS2345",
           "case.ts(119,7) TS2322",
           "case.ts(121,9) TS2322",
           "case.ts(35,9) TS2322",
           "case.ts(53,17) TS2322",
           "case.ts(57,38) TS2322",
           "case.ts(67,5) TS2454",
+          "case.ts(68,42) TS2339",
           "case.ts(93,84) TS2322"
         ]
       }
@@ -3051,7 +3036,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(64,20) TS2739"
+          "case.ts(64,20) TS2345"
         ]
       }
     },
@@ -3223,7 +3208,8 @@
         "status": 1,
         "diagnostics": [
           "case.ts(31,11) TS2564",
-          "case.ts(32,21) TS2564"
+          "case.ts(32,21) TS2564",
+          "case.ts(36,20) TS2353"
         ]
       }
     },
@@ -3245,9 +3231,14 @@
       "actual": {
         "status": 1,
         "diagnostics": [
+          "case.ts(10,12) TS2729",
+          "case.ts(14,12) TS2729",
+          "case.ts(15,20) TS2729",
           "case.ts(3,27) TS2729",
           "case.ts(3,38) TS2729",
-          "case.ts(3,59) TS2729"
+          "case.ts(3,47) TS2729",
+          "case.ts(3,59) TS2729",
+          "case.ts(9,32) TS2729"
         ]
       }
     },
@@ -3326,7 +3317,10 @@
           "case.ts(138,5) TS2353",
           "case.ts(31,5) TS2353",
           "case.ts(42,5) TS2353",
-          "case.ts(58,5) TS2353"
+          "case.ts(51,5) TS2353",
+          "case.ts(58,5) TS2353",
+          "case.ts(84,5) TS2353",
+          "case.ts(94,5) TS2353"
         ]
       }
     },
@@ -3360,7 +3354,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(6,20) TS2348"
+          "case.ts(6,14) TS2348"
         ]
       }
     },
@@ -3418,11 +3412,8 @@
         "status": 1,
         "diagnostics": [
           "case.ts(11,16) TS2300",
-          "case.ts(11,16) TS2300",
           "case.ts(14,21) TS2300",
           "case.ts(15,21) TS2300",
-          "case.ts(15,21) TS2300",
-          "case.ts(4,16) TS2300",
           "case.ts(4,16) TS2300",
           "case.ts(7,12) TS2300"
         ]
@@ -3521,23 +3512,16 @@
         "diagnostics": [
           "case.ts(11,14) TS2454",
           "case.ts(12,14) TS2454",
-          "case.ts(12,16) TS2339",
           "case.ts(25,14) TS2454",
-          "case.ts(25,16) TS2339",
           "case.ts(26,14) TS2454",
           "case.ts(27,14) TS2454",
           "case.ts(38,18) TS2454",
           "case.ts(39,18) TS2454",
-          "case.ts(39,20) TS2339",
           "case.ts(51,18) TS2454",
-          "case.ts(51,20) TS2339",
           "case.ts(52,18) TS2454",
           "case.ts(53,18) TS2454",
-          "case.ts(53,20) TS2339",
           "case.ts(64,18) TS2454",
-          "case.ts(64,20) TS2339",
           "case.ts(65,18) TS2454",
-          "case.ts(65,20) TS2339",
           "case.ts(66,18) TS2454"
         ]
       }
@@ -3696,7 +3680,7 @@
           "case.ts(19,1) TS2322",
           "case.ts(22,1) TS2322",
           "case.ts(25,5) TS2322",
-          "case.ts(27,1) TS2322",
+          "case.ts(27,5) TS2322",
           "case.ts(3,1) TS2322",
           "case.ts(4,1) TS2322",
           "case.ts(5,1) TS2322",
@@ -3746,6 +3730,10 @@
         "status": 1,
         "diagnostics": [
           "case.ts(106,11) TS1155",
+          "case.ts(116,9) TS2454",
+          "case.ts(117,21) TS2454",
+          "case.ts(142,9) TS2454",
+          "case.ts(144,9) TS2454",
           "case.ts(18,21) TS2454",
           "case.ts(19,21) TS2454",
           "case.ts(25,21) TS2454",
@@ -4098,7 +4086,12 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(2,11) TS1005"
+          "case.ts(2,11) TS1005",
+          "case.ts(2,15) TS1005",
+          "case.ts(3,11) TS1005",
+          "case.ts(3,15) TS1005",
+          "case.ts(4,10) TS1005",
+          "case.ts(4,6) TS1005"
         ]
       }
     },
@@ -5022,7 +5015,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(12,8) TS2503",
+          "case.ts(12,8) TS2833",
           "case.ts(8,8) TS2709"
         ]
       }
@@ -5062,15 +5055,11 @@
         "diagnostics": [
           "case.ts(11,14) TS2454",
           "case.ts(12,14) TS2454",
-          "case.ts(12,16) TS2339",
           "case.ts(21,14) TS2454",
-          "case.ts(21,16) TS2339",
           "case.ts(22,14) TS2454",
           "case.ts(33,18) TS2454",
           "case.ts(34,18) TS2454",
-          "case.ts(34,20) TS2339",
           "case.ts(45,18) TS2454",
-          "case.ts(45,20) TS2339",
           "case.ts(46,18) TS2454"
         ]
       }
@@ -5240,6 +5229,7 @@
           "case.ts(11,13) TS2314",
           "case.ts(12,14) TS2314",
           "case.ts(12,18) TS2314",
+          "case.ts(13,11) TS1268",
           "case.ts(13,14) TS2314",
           "case.ts(13,18) TS2314",
           "case.ts(15,13) TS2314",
@@ -5259,9 +5249,7 @@
           "case.ts(34,22) TS2314",
           "case.ts(35,22) TS2314",
           "case.ts(37,10) TS2314",
-          "case.ts(37,9) TS2352",
           "case.ts(38,10) TS2314",
-          "case.ts(38,9) TS2352",
           "case.ts(6,5) TS2564",
           "case.ts(9,8) TS2314"
         ]
@@ -5350,8 +5338,7 @@
           "case.ts(28,38) TS2552",
           "case.ts(28,55) TS2345",
           "case.ts(28,61) TS2552",
-          "case.ts(9,5) TS2391",
-          "case.ts(9,58) TS2344"
+          "case.ts(9,5) TS2391"
         ]
       }
     },
@@ -5392,7 +5379,7 @@
           "case.ts(25,5) TS2353",
           "case.ts(43,10) TS2345",
           "case.ts(44,10) TS2345",
-          "case.ts(47,10) TS2345",
+          "case.ts(47,26) TS2353",
           "case.ts(48,10) TS2345"
         ]
       }
@@ -5408,7 +5395,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(85,20) TS2739"
+          "case.ts(85,20) TS2345"
         ]
       }
     },
@@ -5475,9 +5462,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(20,15) TS2395",
-          "case.ts(26,22) TS2395",
-          "case.ts(32,15) TS2395"
+          "case.ts(38,7) TS2339",
+          "case.ts(40,7) TS2339"
         ]
       }
     },
@@ -5779,6 +5765,7 @@
           "case.ts(136,1) TS2322",
           "case.ts(149,5) TS2322",
           "case.ts(15,1) TS2322",
+          "case.ts(157,5) TS2322",
           "case.ts(16,1) TS2322",
           "case.ts(17,1) TS2322",
           "case.ts(23,1) TS2322",
@@ -6140,6 +6127,7 @@
           "case.ts(11,13) TS2314",
           "case.ts(12,14) TS2314",
           "case.ts(12,18) TS2314",
+          "case.ts(13,11) TS1268",
           "case.ts(13,14) TS2314",
           "case.ts(13,18) TS2314",
           "case.ts(15,13) TS2314",
@@ -6159,7 +6147,6 @@
           "case.ts(35,22) TS2314",
           "case.ts(37,10) TS2304",
           "case.ts(38,10) TS2314",
-          "case.ts(38,9) TS2352",
           "case.ts(9,8) TS2314"
         ]
       }
@@ -6379,9 +6366,12 @@
           "case.ts(37,20) TS2331",
           "case.ts(37,20) TS2683",
           "case.ts(4,9) TS2526",
-          "case.ts(43,13) TS2322",
-          "case.ts(48,13) TS2322",
-          "case.ts(52,17) TS2322",
+          "case.ts(42,14) TS2526",
+          "case.ts(42,21) TS2526",
+          "case.ts(47,23) TS2526",
+          "case.ts(47,30) TS2526",
+          "case.ts(51,18) TS2526",
+          "case.ts(51,25) TS2526",
           "case.ts(6,16) TS2526",
           "case.ts(6,23) TS2526",
           "case.ts(7,12) TS2526",
@@ -6414,7 +6404,7 @@
           "case.ts(15,1) TS2322",
           "case.ts(18,1) TS2322",
           "case.ts(21,5) TS2322",
-          "case.ts(23,1) TS2322",
+          "case.ts(23,5) TS2322",
           "case.ts(3,1) TS2322",
           "case.ts(4,1) TS2322",
           "case.ts(5,1) TS2322",
@@ -6490,7 +6480,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(3,16) TS2664"
+          "case.ts(3,16) TS2664",
+          "case.ts(7,30) TS2694"
         ]
       }
     },
@@ -6539,8 +6530,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(40,36) TS18046",
-          "case.ts(41,59) TS18046"
+          "case.ts(43,3) TS2322"
         ]
       }
     },
@@ -6674,7 +6664,9 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(19,21) TS1011"
+          "case.ts(19,21) TS1011",
+          "case.ts(23,2) TS1011",
+          "case.ts(57,24) TS1011"
         ]
       }
     },
@@ -6705,16 +6697,8 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(16,15) TS2395",
-          "case.ts(17,18) TS2300",
           "case.ts(18,9) TS2564",
-          "case.ts(2,13) TS2395",
-          "case.ts(24,19) TS2395",
-          "case.ts(25,26) TS2300",
-          "case.ts(26,17) TS2564",
-          "case.ts(34,5) TS2403",
-          "case.ts(7,15) TS2395",
-          "case.ts(8,20) TS2403"
+          "case.ts(26,17) TS2564"
         ]
       }
     },
@@ -7189,34 +7173,10 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(12,1) TS2554",
-          "case.ts(13,4) TS7006",
-          "case.ts(14,17) TS2554",
-          "case.ts(14,17) TS7006",
-          "case.ts(14,4) TS7006",
-          "case.ts(15,17) TS2554",
-          "case.ts(15,17) TS7006",
-          "case.ts(15,30) TS7006",
-          "case.ts(15,4) TS7006",
+          "case.ts(12,1) TS2345",
           "case.ts(17,7) TS2322",
-          "case.ts(18,20) TS7006",
-          "case.ts(19,20) TS7006",
-          "case.ts(19,33) TS7006",
-          "case.ts(20,20) TS7006",
-          "case.ts(20,33) TS7006",
-          "case.ts(20,46) TS7006",
-          "case.ts(37,5) TS2345",
-          "case.ts(37,5) TS7006",
-          "case.ts(38,5) TS2554",
-          "case.ts(38,5) TS7006",
-          "case.ts(47,5) TS7006",
-          "case.ts(48,5) TS2554",
-          "case.ts(48,5) TS7006",
-          "case.ts(49,5) TS7006",
-          "case.ts(56,14) TS2554",
-          "case.ts(56,14) TS7006",
-          "case.ts(56,22) TS7006",
-          "case.ts(56,6) TS7006"
+          "case.ts(47,12) TS2339",
+          "case.ts(48,12) TS2339"
         ]
       }
     },
@@ -7231,7 +7191,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(3,5) TS1233"
+          "case.ts(4,1) TS1005"
         ]
       }
     },
@@ -7290,13 +7250,9 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(140,35) TS2554",
-          "case.ts(141,55) TS2554",
           "case.ts(159,16) TS18048",
           "case.ts(170,9) TS18048",
           "case.ts(171,9) TS18048",
-          "case.ts(24,11) TS2339",
-          "case.ts(25,9) TS2322",
           "case.ts(52,15) TS2345",
           "case.ts(58,15) TS2345",
           "case.ts(84,11) TS2339",
@@ -7782,11 +7738,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(15,10) TS2454",
-          "case.ts(4,129) TS2503",
-          "case.ts(5,119) TS2503",
-          "case.ts(6,119) TS2503",
-          "case.ts(7,109) TS2503"
+          "case.ts(15,10) TS2454"
         ]
       }
     },
@@ -7823,8 +7775,10 @@
         "status": 1,
         "diagnostics": [
           "case.ts(4,25) TS2450",
+          "case.ts(4,30) TS2729",
           "case.ts(5,31) TS2448",
-          "case.ts(5,31) TS2454"
+          "case.ts(5,42) TS2729",
+          "case.ts(6,40) TS2729"
         ]
       }
     },
@@ -9476,6 +9430,18 @@
         "case.d.ts"
       ],
       "diagnostics": []
+    },
+    {
+      "name": "compiler/genericCallInferenceUsingThisTypeNoInvalidCacheReuseAfterMappedTypeApplication1.ts",
+      "outcome": "inconclusive",
+      "stage": "reference",
+      "files": [
+        "case.d.ts"
+      ],
+      "diagnostics": [
+        "case.d.ts right-to-left TS2322",
+        "case.d.ts left-to-right TS2322"
+      ]
     },
     {
       "name": "compiler/unwitnessedTypeParameterVariance.ts",

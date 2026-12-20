@@ -80,13 +80,42 @@ dependency lookup cycle = go
     Template _ t -> some t.values
     Member _ obj _ -> go obj
     Index _ obj key -> some [obj, key]
-    Cast _ x _ -> go x
-    Satisfies _ x _ -> go x
+    Cast _ x ty -> case go x of
+      Just found -> Just found
+      Nothing -> typeDep ty
+    Satisfies _ x ty -> case go x of
+      Just found -> Just found
+      Nothing -> typeDep ty
     Chain _ _ x -> go x
     Optional x -> go x
     Spread _ x -> go x
     _ -> Nothing
   some values = A.findMap go values
+  typeDep ty = case ty of
+    TQuery _ name _ | self lookup cycle name -> Just cycle.diagnostic
+    TNamed _ _ args -> A.findMap (typeDep <<< _.ty) args
+    TInstantiation t args -> case typeDep t of
+      Just found -> Just found
+      Nothing -> A.findMap (typeDep <<< _.ty) args
+    TArray t -> typeDep t
+    TReadonlyArray t -> typeDep t
+    TTuple _ ts -> A.findMap typeDep ts
+    TSlot _ _ _ _ t -> typeDep t
+    TUnion ts -> A.findMap typeDep ts
+    TIntersection ts -> A.findMap typeDep ts
+    TObject fs -> A.findMap (typeDep <<< _.ty) fs
+    TFunction _ ps r -> case A.findMap (typeDep <<< _.ty) ps of
+      Just found -> Just found
+      Nothing -> typeDep r
+    TIndexed _ o k -> case typeDep o of
+      Just found -> Just found
+      Nothing -> typeDep k
+    TKeyOf t -> typeDep t
+    TConditional _ a b c d -> A.findMap typeDep [a, b, c, d]
+    TMapped m -> A.findMap typeDep [m.keys, m.rename, m.value]
+    TInference _ _ c -> typeDep c
+    TPredicate _ _ _ _ t -> typeDep t
+    _ -> Nothing
 
 initializer :: Lookup -> Int -> String -> Expr -> Cycle -> Cycle
 initializer lookup at name (Identifier _ source) cycle | self lookup cycle source =
@@ -120,25 +149,93 @@ returns lookup current value ty =
 -- the variable being initialized has a type. Contexts that ignore the
 -- result, explicit returns and shadowed names have no such dependency.
 callback :: (String -> Maybe Type) -> Int -> String -> Expr -> Array Diagnostic
-callback lookup at name (Call _ (Identifier _ fn) _ args) =
-  case if A.any returned args then lookup fn else Nothing of
+callback lookup at name (Call _ callee _ args) =
+  let calleeType = case callee of
+        Identifier _ fn -> lookup fn
+        Call _ (Identifier _ fn) _ _ -> case lookup fn of
+          Just (TFunction _ _ ret) -> Just ret
+          _ -> Nothing
+        _ -> Nothing
+  in case calleeType of
     Just (TFunction names params _) | not (A.null names) ->
-      let dependent param arg = case param.ty, arg of
-            TFunction _ _ TVoid, _ -> Nothing
-            TFunction _ _ TAny, _ -> Nothing
-            TFunction _ _ TUnknown, _ -> Nothing
-            TFunction _ _ _, Arrow start _ _ _ _ _ | returned arg -> Just start
+      let tpNames = map _.name names
+          mentionsTp = case _ of
+            TNamed _ n ts -> A.elem n tpNames || A.any (mentionsTp <<< _.ty) ts
+            TArray t -> mentionsTp t
+            TReadonlyArray t -> mentionsTp t
+            TTuple _ ts -> A.any mentionsTp ts
+            TSlot _ _ _ _ t -> mentionsTp t
+            TUnion ts -> A.any mentionsTp ts
+            TIntersection ts -> A.any mentionsTp ts
+            TObject fs -> A.any (mentionsTp <<< _.ty) fs
+            TFunction _ ps r -> mentionsTp r || A.any (mentionsTp <<< _.ty) ps
+            TConditional _ a b c d -> mentionsTp a || mentionsTp b || mentionsTp c || mentionsTp d
+            TIndexed _ a b -> mentionsTp a || mentionsTp b
+            _ -> false
+          callableNeedsReturn = case _ of
+            TFunction _ _ TVoid -> false
+            TFunction _ _ TAny -> false
+            TFunction _ _ TUnknown -> false
+            TFunction _ _ _ -> true
+            TUnion arms -> A.any callableNeedsReturn arms
+            _ -> false
+          callableInferredReturn = case _ of
+            TFunction _ _ r -> mentionsTp r
+            TUnion arms -> A.any callableInferredReturn arms
+            _ -> false
+          dependent param arg = case param.ty, arg of
+            ty, Arrow start _ _ _ _ _ | callableNeedsReturn ty && returnedDirect arg ->
+              Just { at: start, label: Nothing }
+            TObject fields, ObjectLit _ props ->
+              let checkProp prop = case prop.value of
+                    Arrow _ _ _ _ _ _ | returnedNested prop.value ->
+                      case A.find (\f -> f.name == prop.name) fields of
+                        Just f | callableNeedsReturn f.ty && callableInferredReturn f.ty ->
+                          Just { at: prop.at, label: Just prop.name }
+                        _ -> Nothing
+                    _ -> Nothing
+              in A.findMap checkProp props
             _, _ -> Nothing
       in case A.findMap identity (A.zipWith dependent (runtimeParameters params) args) of
-        Just start ->
-          [ diagnostic at 7022 ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")
-          , diagnostic start 7024 "Function implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions." ]
+        Just hit ->
+          let msg = case hit.label of
+                Nothing -> diagnostic hit.at 7024 "Function implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions."
+                Just lbl -> diagnostic hit.at 7023 ("'" <> lbl <> "' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.")
+          in [ diagnostic at 7022 ("'" <> name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")
+             , msg ]
         _ -> []
     _ -> []
   where
-  returned (Arrow _ _ params TInfer spec [Return _ (Identifier _ referenced)]) =
-    referenced == name && not (A.any (\param -> param.name == name) params) && case spec.self of
+  unshadowed params spec =
+    not (A.any (\param -> param.name == name) params) && case spec.self of
       Just own -> own.name /= name
       Nothing -> true
-  returned _ = false
+  returnedDirect (Arrow _ _ params TInfer spec [Return _ (Identifier _ referenced)]) =
+    referenced == name && unshadowed params spec
+  returnedDirect _ = false
+  mentionsName = case _ of
+    Identifier _ referenced -> referenced == name
+    Call _ fn _ args' -> mentionsName fn || A.any mentionsName args'
+    New _ fn _ args' -> mentionsName fn || A.any mentionsName args'
+    ObjectLit _ ps -> A.any (mentionsName <<< _.value) ps
+    ArrayLit _ xs -> A.any mentionsName xs
+    Unary _ "void" _ -> false
+    Unary _ _ x -> mentionsName x
+    Binary _ _ _ l r -> mentionsName l || mentionsName r
+    Conditional _ c t f -> mentionsName c || mentionsName t || mentionsName f
+    Member _ o _ -> mentionsName o
+    Index _ o k -> mentionsName o || mentionsName k
+    Chain _ _ x -> mentionsName x
+    Optional x -> mentionsName x
+    Spread _ x -> mentionsName x
+    Template _ t -> A.any mentionsName t.values
+    _ -> false
+  bodyReturnsName stmts = A.any (case _ of
+    Return _ expr -> mentionsName expr
+    If _ t f -> bodyReturnsName t || bodyReturnsName f
+    Block xs -> bodyReturnsName xs
+    _ -> false) stmts
+  returnedNested (Arrow _ _ params TInfer spec body) =
+    unshadowed params spec && bodyReturnsName body
+  returnedNested _ = false
 callback _ _ _ _ = []

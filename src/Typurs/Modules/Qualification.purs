@@ -5,8 +5,9 @@ import Data.Array as A
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String.CodeUnits as CU
-import Typurs.Check.Types (inferences, mapBound)
+import Typurs.Check.Types (hasInference, inferences)
 import Typurs.Checker (Binding)
+import Typurs.Memo (memoTypeInScope)
 import Typurs.NameIndex as Names
 import Typurs.Syntax (Field, FieldKind(..), Param, TemplatePart, Type(..), TypeArg, TypeParam)
 
@@ -23,33 +24,125 @@ type Scope =
   }
 
 binding :: Scope -> Binding -> Binding
-binding scope b =
-  let local = qualify scope (map _.name b.params)
-  in b { ty = local b.ty, params = map (mapBound local) b.params }
+binding scope b
+  | CU.charAt 0 b.name == Just '@' && CU.take 11 b.name == "@namespace#"
+  , TNamed at label [arg] <- b.ty = case rewrite scope [] arg.ty of
+      Nothing -> b
+      Just ty' -> b { ty = TNamed at label [arg { ty = ty' }] }
+  | A.null b.params = case rewrite scope [] b.ty of
+      Nothing -> b
+      Just ty' -> b { ty = ty' }
+  | otherwise =
+      let bound = map _.name b.params
+          ty' = rewrite scope bound b.ty
+          ps' = rewriteTps scope bound b.params
+      in case ty', ps' of
+        Nothing, Nothing -> b
+        _, _ -> b { ty = fromMaybe b.ty ty', params = fromMaybe b.params ps' }
 
--- Reuse an unchanged list of fields, parameters or arguments. Once
--- a replacement is found the prefix can be copied without visiting
--- its types again, even when the changed element is itself a tree.
-rewriteWith :: forall s b a. (s -> b -> a -> Maybe a) -> s -> b -> Array a -> Maybe (Array a)
-rewriteWith change s b values = first 0
+-- Monomorphic structural-sharing array rewriters avoid polymorphic Value
+-- boxing and higher-order callback dispatch on every qualified type tree.
+rewriteTypes :: Scope -> Array String -> Array Type -> Maybe (Array Type)
+rewriteTypes scope bound values = first 0
   where
   first i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case change s b value of
+    Just value -> case rewrite scope bound value of
       Nothing -> first (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (change s b original)
+              | otherwise = fromMaybe original (rewrite scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteFields :: Scope -> Array String -> Array Field -> Maybe (Array Field)
+rewriteFields scope bound values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case rewriteMember scope bound value of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (rewriteMember scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteArgs :: Scope -> Array String -> Array TypeArg -> Maybe (Array TypeArg)
+rewriteArgs scope bound values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case rewriteArg scope bound value of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (rewriteArg scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteParams :: Scope -> Array String -> Array Param -> Maybe (Array Param)
+rewriteParams scope bound values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case rewriteParam scope bound value of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (rewriteParam scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteTps :: Scope -> Array String -> Array TypeParam -> Maybe (Array TypeParam)
+rewriteTps scope bound values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case rewriteTp scope bound value of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (rewriteTp scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteParts :: Scope -> Array String -> Array TemplatePart -> Maybe (Array TemplatePart)
+rewriteParts scope bound values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case rewritePart scope bound value of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (rewritePart scope bound original)
+        in Just (A.mapWithIndex replace values)
+
+rewriteStrings :: Scope -> Array String -> Maybe (Array String)
+rewriteStrings scope values = first 0
+  where
+  first i = case A.index values i of
+    Nothing -> Nothing
+    Just value -> case Names.lookup value scope.localNames of
+      Nothing -> first (i + 1)
+      Just result ->
+        let replace j original
+              | j < i = original
+              | j == i = result
+              | otherwise = fromMaybe original (Names.lookup original scope.localNames)
         in Just (A.mapWithIndex replace values)
 
 -- A missing replacement means the original subtree is already
 -- valid outside the module. Inspect a name once, carrying changes
 -- up through its parents instead of scanning nested types twice.
-qualify :: Scope -> Array String -> Type -> Type
-qualify scope bound t = fromMaybe t (rewrite scope bound t)
-
 rewriteArg :: Scope -> Array String -> TypeArg -> Maybe TypeArg
 rewriteArg scope bound arg = map (\ty -> arg { ty = ty }) (rewrite scope bound arg.ty)
 
@@ -67,13 +160,10 @@ rewriteTp scope innerBound tp =
 rewritePart :: Scope -> Array String -> TemplatePart -> Maybe TemplatePart
 rewritePart scope bound p = map (\ty -> p { ty = ty }) (rewrite scope bound p.ty)
 
-rewriteProtected :: Scope -> Unit -> String -> Maybe String
-rewriteProtected scope _ n = Names.lookup n scope.localNames
-
 rewriteAccess :: forall r. Scope -> { owner :: String, protectedOwners :: Array String | r } -> Maybe { owner :: String, protectedOwners :: Array String | r }
 rewriteAccess scope info =
   let o = Names.lookup info.owner scope.localNames
-      ps = if A.null info.protectedOwners then Nothing else rewriteWith rewriteProtected scope unit info.protectedOwners
+      ps = if A.null info.protectedOwners then Nothing else rewriteStrings scope info.protectedOwners
   in case o, ps of
     Nothing, Nothing -> Nothing
     _, _ -> Just (info { owner = fromMaybe info.owner o, protectedOwners = fromMaybe info.protectedOwners ps })
@@ -117,19 +207,39 @@ rewriteMember scope bound f = case f.kind of
       k', w', t' -> Just (f { ty = fromMaybe f.ty t', kind = AccessorKey (a { key = fromMaybe a.key k', write = fromMaybe a.write w' }) })
   _ -> map (\ty -> f { ty = ty }) (rewrite scope bound f.ty)
 
+rewriteCompound :: Scope -> Type -> Maybe Type
+rewriteCompound scope = rewriteCore scope []
+
 rewrite :: Scope -> Array String -> Type -> Maybe Type
-rewrite scope bound t = case t of
+rewrite scope bound t
+  | A.null bound = case t of
+      TObject fields
+        | A.null fields -> Nothing
+        | A.length fields >= 2 -> memoTypeInScope scope t rewriteCompound
+        | otherwise -> rewriteCore scope bound t
+      TFunction _ _ _ -> memoTypeInScope scope t rewriteCompound
+      TIntersection members
+        | A.null members -> Nothing
+        | otherwise -> memoTypeInScope scope t rewriteCompound
+      TUnion members
+        | A.null members -> Nothing
+        | otherwise -> memoTypeInScope scope t rewriteCompound
+      _ -> rewriteCore scope bound t
+  | otherwise = rewriteCore scope bound t
+
+rewriteCore :: Scope -> Array String -> Type -> Maybe Type
+rewriteCore scope bound t = case t of
   TNamed at n args ->
-    let changed = if A.null args then Nothing else rewriteWith rewriteArg scope bound args
-        updated = fromMaybe args changed
+    let hasArgs = not (A.null args)
+        changed = if hasArgs then rewriteArgs scope bound args else Nothing
     in if not scope.hasPrivate && CU.charAt 0 n == Just '#' then map (TNamed at n) changed
+       else if at == -2 && n == "NoInfer" then map (TNamed at n) changed
+       else if not (A.null bound) && A.elem n bound then map (TNamed at n) changed
        else case Names.lookup n scope.localNames of
-         -- A library intrinsic keeps its origin across imports.
-         _ | n == "NoInfer" && at == -2 -> map (TNamed at n) changed
-         Just target | A.null bound || not (A.elem n bound) ->
-           let name = if Set.member n scope.globalInterfaces then "#global#" <> n else target
-           in Just (TNamed at name updated)
-         Nothing | n == "NoInfer" && not (A.null args) && not (A.elem n bound) -> Just (TNamed (-2) n updated)
+         Just target ->
+           let name = if not (Set.isEmpty scope.globalInterfaces) && Set.member n scope.globalInterfaces then "#global#" <> n else target
+           in Just (TNamed at name (fromMaybe args changed))
+         Nothing | hasArgs && n == "NoInfer" -> Just (TNamed (-2) n (fromMaybe args changed))
          _ -> map (TNamed at n) changed
   TQuery at n path | at /= -2 && Set.member n scope.queryNames -> Just (TQuery at (scope.prefix <> n) path)
   TEnumMember owner key raw base
@@ -139,34 +249,34 @@ rewrite scope bound t = case t of
   TArray el -> map TArray (rewrite scope bound el)
   TReadonlyArray el -> map TReadonlyArray (rewrite scope bound el)
   TSlot at n o r ty -> map (TSlot at n o r) (rewrite scope bound ty)
-  TTuple ro ts -> if A.null ts then Nothing else map (TTuple ro) (rewriteWith rewrite scope bound ts)
-  TUnion members -> if A.null members then Nothing else map TUnion (rewriteWith rewrite scope bound members)
-  TIntersection members -> if A.null members then Nothing else map TIntersection (rewriteWith rewrite scope bound members)
+  TTuple ro ts -> if A.null ts then Nothing else map (TTuple ro) (rewriteTypes scope bound ts)
+  TUnion members -> if A.null members then Nothing else map TUnion (rewriteTypes scope bound members)
+  TIntersection members -> if A.null members then Nothing else map TIntersection (rewriteTypes scope bound members)
   TKeyOf base -> map TKeyOf (rewrite scope bound base)
   TPredicate at n i assertion target -> map (TPredicate at n i assertion) (rewrite scope bound target)
   TIndexed at base key -> case rewrite scope bound base, rewrite scope bound key of
     Nothing, Nothing -> Nothing
     left, right -> Just (TIndexed at (fromMaybe base left) (fromMaybe key right))
-  TObject fields -> if A.null fields then Nothing else map TObject (rewriteWith rewriteMember scope bound fields)
+  TObject fields -> if A.null fields then Nothing else map TObject (rewriteFields scope bound fields)
   TFunction names ps ret | A.null names ->
-    let params = if A.null ps then Nothing else rewriteWith rewriteParam scope bound ps
+    let params = if A.null ps then Nothing else rewriteParams scope bound ps
     in case params, rewrite scope bound ret of
       Nothing, Nothing -> Nothing
       _, result -> Just (TFunction names (fromMaybe ps params) (fromMaybe ret result))
   TFunction names ps ret ->
     let innerBound = map _.name names <> bound
-        tparams = rewriteWith rewriteTp scope innerBound names
-        params = if A.null ps then Nothing else rewriteWith rewriteParam scope innerBound ps
+        tparams = rewriteTps scope innerBound names
+        params = if A.null ps then Nothing else rewriteParams scope innerBound ps
         result = rewrite scope innerBound ret
     in case tparams, params, result of
       Nothing, Nothing, Nothing -> Nothing
       _, _, _ -> Just (TFunction (fromMaybe names tparams) (fromMaybe ps params) (fromMaybe ret result))
   TConditional n check constraint yes no ->
     let outer = if n == "" then bound else A.cons n bound
-        names = map _.name (inferences constraint)
+        yesBound = if hasInference constraint then map _.name (inferences constraint) <> outer else outer
         c1 = rewrite scope bound check
         c2 = rewrite scope outer constraint
-        c3 = rewrite scope (names <> outer) yes
+        c3 = rewrite scope yesBound yes
         c4 = rewrite scope outer no
     in case c1, c2, c3, c4 of
       Nothing, Nothing, Nothing, Nothing -> Nothing
@@ -182,9 +292,9 @@ rewrite scope bound t = case t of
       _, _, _ -> Just (TMapped (m { keys = fromMaybe m.keys k1, rename = fromMaybe m.rename r1, value = fromMaybe m.value v1 }))
   TInstantiation v args ->
     let v1 = rewrite scope bound v
-        a1 = if A.null args then Nothing else rewriteWith rewriteArg scope bound args
+        a1 = if A.null args then Nothing else rewriteArgs scope bound args
     in case v1, a1 of
       Nothing, Nothing -> Nothing
       _, _ -> Just (TInstantiation (fromMaybe v v1) (fromMaybe args a1))
-  TTemplate h ps -> if A.null ps then Nothing else map (TTemplate h) (rewriteWith rewritePart scope bound ps)
+  TTemplate h ps -> if A.null ps then Nothing else map (TTemplate h) (rewriteParts scope bound ps)
   _ -> Nothing

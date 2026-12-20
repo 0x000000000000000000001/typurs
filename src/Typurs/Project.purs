@@ -21,7 +21,7 @@ type Project =
   , typePackages :: Array String, typeRoots :: Array String, configFile :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -37,7 +37,7 @@ failure error =
   , rootDirs: [], mappings: [], issues: [], typePackages: [], typeRoots: [], configFile: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
   }
 
@@ -166,5 +166,6 @@ discover file base cfg = do
       , target: cfg.target
       , experimentalDecorators: cfg.experimentalDecorators
       , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess
+      , allowImportingTsExtensions: cfg.allowImportingTsExtensions
       , sourceMap: cfg.sourceMap, error: ""
       }

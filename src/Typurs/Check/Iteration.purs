@@ -35,12 +35,15 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
         _ -> -1
       value = infer (scope.env { initializing = start }) collection
       loop = if ofValues then "for...of" else "for...in"
+      forInKey defs ty = case resolve defs ty of
+        TMapped _ -> resolve defs (TNamed (-1) "Extract" [{ at: -1, ty: TKeyOf ty }, { at: -1, ty: TString }])
+        _ -> TString
       element = if ofValues then consume env async collectionAt collection value.ty
-                else { ty: TString, errors: forInErrors env.defs collectionAt value.ty }
+                else { ty: forInKey env.defs value.ty, errors: forInErrors env.defs collectionAt value.ty }
       info = case _ of
-        Var pos _ _ ann init -> { pos, ann, init }
-        Destructure _ lhs ann init -> { pos: first lhs, ann, init }
-        _ -> { pos: at, ann: TInfer, init: Missing at }
+        Var pos _ _ ann init -> { pos, ann, init, lhs: Missing pos }
+        Destructure _ lhs ann init -> { pos: first lhs, ann, init, lhs }
+        _ -> { pos: at, ann: TInfer, init: Missing at, lhs: Missing at }
       entries = map info declarations
       annotated = case A.head entries of
         Just item -> not (inferred item.ann)
@@ -55,11 +58,15 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
           _ -> [diagnostic at (if ofValues then 1190 else 1189)
             ("The variable declaration of a '" <> loop <> "' statement cannot have an initializer.")]
         _, _ -> []
-      validate item =
+      validate i item =
         let initializer = case item.init of
               Missing _ -> []
               _ -> (check scope.env Assignment item.pos (if ofValues then element.ty else TInfer) item.init).errors
-        in typeErrors env.defs item.ann <> initializer
+            excessPat = if i == 0 then [] else case item.lhs of
+              ObjectLit _ _ -> (unpack check (\ctx _ _ -> { env: ctx, errors: [] }) { env: scope.env, errors: [] } item.lhs TInfer element.ty (Missing item.pos) false).errors
+              ArrayLit _ _ -> (unpack check (\ctx _ _ -> { env: ctx, errors: [] }) { env: scope.env, errors: [] } item.lhs TInfer element.ty (Missing item.pos) false).errors
+              _ -> []
+        in typeErrors env.defs item.ann <> initializer <> excessPat
       cycle d = case target of
         Identifier _ name | d.at == at && d.code == 7022 && annotated ->
           diagnostic at 2502 ("'" <> name <> "' is referenced directly or indirectly in its own type annotation.")
@@ -70,7 +77,7 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
         _ -> false
       prohibited = not ofValues && pattern
       invalidPattern = if prohibited then [diagnostic at 2491 "The left-hand side of a 'for...in' statement cannot be a destructuring pattern."] else []
-      errors = scope.errors <> grammar <> A.concatMap validate entries <> invalidPattern <>
+      errors = scope.errors <> grammar <> A.concat (A.mapWithIndex validate entries) <> invalidPattern <>
         (if storage /= "" && A.null declarations && ofValues then [] else map cycle value.errors <> element.errors)
       bind ctx lhs ty = case lhs of
         Identifier pos name | storage /= "" ->
@@ -100,7 +107,7 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
           _ -> false
         dest = if valid then writable ctx lhs else infer ctx lhs
         accepts = if ofValues then mismatch ctx.defs Assignment pos ty dest.ty
-                  else if assignable ctx.defs TString dest.ty then []
+                  else if assignable ctx.defs TString dest.ty || assignable ctx.defs ty dest.ty then []
                   else [diagnostic pos 2405 "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'."]
         kind = if ofValues then "for...of" else "for...in"
         invalidTarget = case reference lhs of

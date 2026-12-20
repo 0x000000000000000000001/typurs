@@ -1,107 +1,86 @@
-module Typurs.Lookup (Cache, Table, IdTable, Location, create, freeze, fork, mergeInto, memo, request, canonical, moduleId, packageInfo, locate) where
+module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState, create, freeze, freezeWithIds, fork, mergeInto, memo, request, canonical, fileExists, dirHasPackage, formatModuleId, moduleId, packageInfo, locate) where
 
 import Prelude
+import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
+import Data.Set as Set
+import Data.String (Pattern(..), contains, toLower)
 import Data.String.CodeUnits as CU
 import Effect (Effect)
 import Effect.Ref as Ref
-import Typurs.Package (Mode(..), Package, readPackage)
+import Typurs.NameIndex as Names
+import Typurs.Package (Mode(..), Package, RawPackage(..), parsePackage, resolvePackage)
 import Typurs.Project as Project
+import Typurs.SharedMap (SharedMap, beginShared, finishShared, freezeShared, lookupShared, memoShared, newSharedMap)
 import Typurs.System as IO
 
--- Each compilation owns one filesystem snapshot. Tables pair an immutable
--- read-only base map (consulted without locking by parallel workers) with
--- a mutable Ref for incremental misses.
-type Table a = { base :: Map.Map String a, local :: Ref.Ref (Map.Map String a) }
-type IdTable = { base :: Map.Map String String, local :: Ref.Ref { next :: Int, table :: Map.Map String String } }
+-- Each compilation owns one filesystem snapshot. Tables use a concurrent
+-- hash map shared across discovery workers so filesystem queries execute
+-- once per path, then freeze into lock-free read-only maps for checking.
+type Table a = SharedMap a
+type IdTable = { seed :: Names.Index String, table :: Table String, next :: Ref.Ref Int }
 type Location = { path :: String, base :: String, directory :: Boolean }
+type DirListing = { exact :: Map.Map String Int, lower :: Set.Set String, names :: Array String }
+data DirState = DirOk DirListing | DirMissing | DirOther
 type Cache =
   { files :: Table (Maybe String)
   , mappings :: Table (Maybe { path :: String, configured :: Boolean })
   , scopes :: Table (Maybe String)
+  , rawPackages :: Table RawPackage
   , packages :: Table Package
   , paths :: Table String
+  , exists :: Table Boolean
   , locations :: Table Location
+  , dirs :: Table DirState
   , ids :: IdTable
   }
 
-newTable :: forall a. Map.Map String a -> Effect (Table a)
-newTable base = do
-  local <- Ref.new Map.empty
-  pure { base, local }
-
 create :: Effect Cache
 create = do
-  files <- newTable Map.empty
-  mappings <- newTable Map.empty
-  scopes <- newTable Map.empty
-  packages <- newTable Map.empty
-  paths <- newTable Map.empty
-  locations <- newTable Map.empty
-  idsLocal <- Ref.new { next: 0, table: Map.empty }
-  pure { files, mappings, scopes, packages, paths, locations, ids: { base: Map.empty, local: idsLocal } }
+  files <- newSharedMap
+  mappings <- newSharedMap
+  scopes <- newSharedMap
+  rawPackages <- newSharedMap
+  packages <- newSharedMap
+  paths <- newSharedMap
+  exists <- newSharedMap
+  locations <- newSharedMap
+  dirs <- newSharedMap
+  idTable <- newSharedMap
+  idNext <- Ref.new 0
+  pure { files, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs, ids: { seed: Names.fromPairs [], table: idTable, next: idNext } }
 
-freezeTable :: forall a. Table a -> Effect (Table a)
-freezeTable tbl = do
-  delta <- Ref.read tbl.local
-  let merged = if Map.isEmpty delta then tbl.base else Map.union delta tbl.base
-  newTable merged
-
--- Fold accumulated misses into immutable base maps so subsequent parallel
--- phases hit all cached paths, resolutions, and module IDs lock-free.
+-- Snapshot shared concurrent tables into lock-free read-only maps so
+-- subsequent parallel checking phases hit cached resolutions without locks.
 freeze :: Cache -> Effect Cache
-freeze cache = do
-  files <- freezeTable cache.files
-  mappings <- freezeTable cache.mappings
-  scopes <- freezeTable cache.scopes
-  packages <- freezeTable cache.packages
-  paths <- freezeTable cache.paths
-  locations <- freezeTable cache.locations
-  st <- Ref.read cache.ids.local
-  pure { files, mappings, scopes, packages, paths, locations
-       , ids: { base: st.table, local: cache.ids.local } }
+freeze cache = freezeWithIds cache cache.ids.seed (-1)
 
--- Create a worker-private cache sharing the immutable base maps of a frozen
--- snapshot while isolating misses in uncontended worker-local Refs.
+freezeWithIds :: Cache -> Names.Index String -> Int -> Effect Cache
+freezeWithIds cache seedIds nextId = do
+  when (nextId >= 0) (Ref.write nextId cache.ids.next)
+  files <- freezeShared cache.files
+  mappings <- freezeShared cache.mappings
+  scopes <- freezeShared cache.scopes
+  rawPackages <- freezeShared cache.rawPackages
+  packages <- freezeShared cache.packages
+  paths <- freezeShared cache.paths
+  exists <- freezeShared cache.exists
+  locations <- freezeShared cache.locations
+  dirs <- freezeShared cache.dirs
+  idTable <- freezeShared cache.ids.table
+  pure { files, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs
+       , ids: { seed: seedIds, table: idTable, next: cache.ids.next } }
+
+-- Workers share the concurrent filesystem tables directly during discovery.
 fork :: Cache -> Effect Cache
-fork snap = do
-  files <- newTable snap.files.base
-  mappings <- newTable snap.mappings.base
-  scopes <- newTable snap.scopes.base
-  packages <- newTable snap.packages.base
-  paths <- newTable snap.paths.base
-  locations <- newTable snap.locations.base
-  pure { files, mappings, scopes, packages, paths, locations, ids: snap.ids }
-
-mergeTable :: forall a. Table a -> Table a -> Effect Unit
-mergeTable target src = do
-  delta <- Ref.read src.local
-  if Map.isEmpty delta then pure unit
-  else Ref.modify_ (Map.union delta) target.local
+fork = pure
 
 mergeInto :: Cache -> Cache -> Effect Unit
-mergeInto target src = do
-  mergeTable target.files src.files
-  mergeTable target.mappings src.mappings
-  mergeTable target.scopes src.scopes
-  mergeTable target.packages src.packages
-  mergeTable target.paths src.paths
-  mergeTable target.locations src.locations
+mergeInto _ _ = pure unit
 
 memo :: forall a. Table a -> String -> Effect a -> Effect a
-memo tbl key fetch = case Map.lookup key tbl.base of
-  Just value -> pure value
-  Nothing -> do
-    table <- Ref.read tbl.local
-    case Map.lookup key table of
-      Just value -> pure value
-      Nothing -> do
-        value <- fetch
-        -- A lookup may itself visit several parent scopes. Preserve those
-        -- entries instead of writing back the table from before the search.
-        Ref.modify_ (Map.insert key value) tbl.local
-        pure value
+memo = memoShared
 
 -- Keep the lexical parent directory for relative paths through symlinks.
 -- No directory name may contain a zero byte, even when a specifier does.
@@ -113,29 +92,199 @@ request mode dir spec =
         NodeRequire -> "r"
   in prefix <> dir <> "\x00" <> spec
 
+joinChild :: String -> String -> String
+joinChild dir leaf = if dir == "/" then "/" <> leaf else dir <> "/" <> leaf
+
+splitNormalized :: String -> Maybe { dir :: String, leaf :: String }
+splitNormalized path
+  | CU.take 1 path /= "/" || CU.length path <= 1 || CU.takeRight 1 path == "/" = Nothing
+  | contains (Pattern "\\") path || contains (Pattern "//") path
+      || contains (Pattern "/./") path || contains (Pattern "/../") path = Nothing
+  | otherwise = case CU.lastIndexOf (Pattern "/") path of
+      Nothing -> Nothing
+      Just idx ->
+        let dir = if idx == 0 then "/" else CU.take idx path
+            leaf = CU.drop (idx + 1) path
+        in if leaf == "" || leaf == "." || leaf == ".." then Nothing
+           else Just { dir, leaf }
+
+-- Avoid listing broad container directories (root, node_modules, or ancestor
+-- probes for package.json/tsconfig.json) where a single stat is faster.
+directProbeOnly :: String -> String -> Boolean
+directProbeOnly dir leaf =
+  dir == "/"
+    || leaf == "package.json"
+    || leaf == "tsconfig.json"
+    || leaf == "node_modules"
+    || leaf == "@types"
+    || CU.takeRight 13 dir == "/node_modules"
+
+dirEntries :: Cache -> String -> Effect DirState
+dirEntries cache dir = do
+  hit <- beginShared cache.dirs dir
+  if hit.found then pure hit.value
+  else do
+    res <- IO.readDir dir
+    val <- if res.status == 1 then pure DirMissing
+      else if res.status /= 0 then pure DirOther
+      else
+        let len = A.length res.names
+            go i exact lower
+              | i >= len = { exact, lower, names: res.names }
+              | otherwise = case A.index res.names i, A.index res.kinds i of
+                  Just nm, Just k -> go (i + 1) (Map.insert nm k exact) (Set.insert (toLower nm) lower)
+                  _, _ -> go (i + 1) exact lower
+        in pure (DirOk (go 0 Map.empty Set.empty))
+    finishShared cache.dirs dir val
+
+canonicalDir :: Cache -> String -> Effect String
+canonicalDir cache dir = do
+  hit <- beginShared cache.paths dir
+  if hit.found then pure hit.value
+  else do
+    val <- if dir == "/" then pure "/"
+      else case splitNormalized dir of
+        Just { dir: parent, leaf } | not (directProbeOnly parent leaf) -> do
+          cached <- lookupShared cache.dirs parent
+          if cached.found then case cached.value of
+            DirOk listing | Map.lookup leaf listing.exact == Just 2 -> do
+              canonParent <- canonicalDir cache parent
+              pure (joinChild canonParent leaf)
+            _ -> IO.canonical dir
+          else IO.canonical dir
+        _ -> IO.canonical dir
+    finishShared cache.paths dir val
+
 canonical :: Cache -> String -> Effect String
-canonical cache file = memo cache.paths file (IO.canonical file)
+canonical cache file = do
+  hit <- beginShared cache.paths file
+  if hit.found then pure hit.value
+  else do
+    val <- if file == "/" then pure "/"
+      else case splitNormalized file of
+        Nothing -> IO.canonical file
+        Just { dir, leaf }
+          | directProbeOnly dir leaf -> IO.canonical file
+          | otherwise -> do
+              ds <- dirEntries cache dir
+              case ds of
+                DirOk listing -> case Map.lookup leaf listing.exact of
+                  Just 1 -> do
+                    canonDir <- canonicalDir cache dir
+                    pure (joinChild canonDir leaf)
+                  Just 2 -> do
+                    canonDir <- canonicalDir cache dir
+                    pure (joinChild canonDir leaf)
+                  _ -> IO.canonical file
+                _ -> IO.canonical file
+    finishShared cache.paths file val
+
+hasCaseInsensitive :: String -> DirListing -> Boolean
+hasCaseInsensitive leaf listing = Set.member (toLower leaf) listing.lower
+
+memoExists :: Cache -> String -> Effect Boolean
+memoExists cache file = do
+  hit <- beginShared cache.exists file
+  if hit.found then pure hit.value
+  else do
+    val <- IO.fileExists file
+    finishShared cache.exists file val
+
+checkDirState :: Cache -> String -> String -> DirState -> Effect Boolean
+checkDirState cache file leaf = case _ of
+  DirOk listing -> case Map.lookup leaf listing.exact of
+    Just 1 -> pure true
+    Just 2 -> pure false
+    Just _ -> memoExists cache file
+    Nothing ->
+      if hasCaseInsensitive leaf listing then memoExists cache file
+      else pure false
+  DirMissing -> pure false
+  DirOther -> memoExists cache file
+
+fileExists :: Cache -> String -> Effect Boolean
+fileExists cache file = case splitNormalized file of
+  Nothing -> memoExists cache file
+  Just { dir, leaf }
+    | directProbeOnly dir leaf -> do
+        cached <- lookupShared cache.dirs dir
+        if cached.found then checkDirState cache file leaf cached.value
+        else memoExists cache file
+    | otherwise -> do
+        ds <- dirEntries cache dir
+        checkDirState cache file leaf ds
+
+-- Check whether a package entry (directory, symlink, or single-file module)
+-- can exist inside a container such as node_modules or node_modules/@types.
+-- Listing the container once across all workers avoids repeated failing
+-- stat/readdir probes for ambient and built-in module specifiers.
+dirHasPackage :: Cache -> String -> String -> Boolean -> Effect Boolean
+dirHasPackage cache dir entry dirOnly = do
+  ds <- dirEntries cache dir
+  case ds of
+    DirMissing -> pure false
+    DirOther -> pure true
+    DirOk listing ->
+      let low = toLower entry
+          lower = listing.lower
+      in pure (Set.member low lower || (not dirOnly &&
+           (Set.member (low <> ".d.ts") lower
+             || Set.member (low <> ".ts") lower
+             || Set.member (low <> ".js") lower
+             || Set.member (low <> ".d.mts") lower
+             || Set.member (low <> ".mts") lower
+             || Set.member (low <> ".mjs") lower
+             || Set.member (low <> ".d.cts") lower
+             || Set.member (low <> ".cts") lower
+             || Set.member (low <> ".cjs") lower)))
 
 -- Compact per-compilation module identity for internal qualified keys.
 -- Preserves declaration classification (leading 'd') and TS suffix ("ts")
 -- while keeping qualified names short enough for inline string storage.
+formatModuleId :: Int -> String -> String
+formatModuleId n path =
+  let decl = CU.takeRight 5 path == ".d.ts" || CU.takeRight 6 path == ".d.mts" || CU.takeRight 6 path == ".d.cts"
+      ts = CU.takeRight 2 path == "ts"
+  in (if decl then "d" else "m") <> show n <> (if ts then "ts" else "")
+
 moduleId :: Cache -> String -> Effect String
-moduleId cache path = case Map.lookup path cache.ids.base of
-  Just id -> pure id
+moduleId cache path = case Names.lookup path cache.ids.seed of
+  Just k -> pure k
   Nothing -> do
-    st <- Ref.read cache.ids.local
-    case Map.lookup path st.table of
-      Just id -> pure id
-      Nothing -> do
-        let decl = CU.takeRight 5 path == ".d.ts" || CU.takeRight 6 path == ".d.mts" || CU.takeRight 6 path == ".d.cts"
-            ts = CU.takeRight 2 path == "ts"
-            id = (if decl then "d" else "m") <> show st.next <> (if ts then "ts" else "")
-        Ref.write { next: st.next + 1, table: Map.insert path id st.table } cache.ids.local
-        pure id
+    hit <- beginShared cache.ids.table path
+    if hit.found then pure hit.value
+    else do
+      n <- Ref.modify (_ + 1) cache.ids.next
+      finishShared cache.ids.table path (formatModuleId (n - 1) path)
 
 packageInfo :: Cache -> Mode -> String -> String -> Effect Package
-packageInfo cache mode dir path =
-  memo cache.packages (request mode dir path) (readPackage mode dir path)
+packageInfo cache mode dir path = do
+  let req = request mode dir path
+  hit <- beginShared cache.packages req
+  if hit.found then pure hit.value
+  else do
+    rawHit <- beginShared cache.rawPackages dir
+    raw <- if rawHit.found then pure rawHit.value
+      else do
+        exists <- fileExists cache (dir <> "/package.json")
+        v <- if not exists then pure MissingPackage
+             else parsePackage dir
+        finishShared cache.rawPackages dir v
+    finishShared cache.packages req (resolvePackage false mode raw path)
 
 locate :: Cache -> String -> Effect Location
-locate cache file = memo cache.locations file (Project.locate file)
+locate cache file = do
+  hit <- beginShared cache.locations file
+  if hit.found then pure hit.value
+  else do
+    val <- case splitNormalized file of
+      Just { dir, leaf } -> do
+        cached <- lookupShared cache.dirs dir
+        if cached.found then case cached.value of
+          DirMissing -> pure { path: file, base: dir, directory: false }
+          DirOk listing | not (Map.member leaf listing.exact) && not (hasCaseInsensitive leaf listing) ->
+            pure { path: file, base: dir, directory: false }
+          _ -> Project.locate file
+        else Project.locate file
+      Nothing -> Project.locate file
+    finishShared cache.locations file val

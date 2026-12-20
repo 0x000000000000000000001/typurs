@@ -246,7 +246,7 @@ suspend check env context discarded at op operand =
         ObjectLit _ _ -> true
         ArrayLit _ values -> A.any contextual values
         _ -> false
-  in case env.generator of
+  in case env.cold.generator of
     Nothing ->
       let raw = evaluate TInfer
       in answer TAny TInfer false TAny
@@ -277,7 +277,7 @@ suspend check env context discarded at op operand =
                       in { at: pos, ty }
                 in check env Assignment whereAt TInfer (Call pos fn (map infer names) [])
             _ -> evaluate hint
-          source = iterate env.defs env.async whereAt raw.ty
+          source = iterate env.defs env.cold.async whereAt raw.ty
           types = source.types
           output = if g.explicit then mismatch env.defs Assignment whereAt types.yielded g.types.yielded else []
           sent = g.types.input
@@ -286,9 +286,9 @@ suspend check env context discarded at op operand =
               describeType types.input <> "', but the containing generator will always send '" <> describeType sent <> "'.")]
       in answer types.yielded types.input false types.returned (raw.errors <> source.errors <> output <> input)
     Just g ->
-      let hint = if (g.explicit && not env.async) || contextual operand then g.types.yielded else TInfer
+      let hint = if (g.explicit && not env.cold.async) || contextual operand then g.types.yielded else TInfer
           raw = evaluate hint
-          adopted = if env.async then Async.unwrap (resolve env.defs) union whereAt 1320 raw.ty else ok raw.ty
+          adopted = if env.cold.async then Async.unwrap (resolve env.defs) union whereAt 1320 raw.ty else ok raw.ty
           output = if g.explicit && inferred hint then mismatch env.defs Assignment whereAt adopted.ty g.types.yielded else []
           exact = case operand of
             Cast _ _ _ -> true
@@ -336,7 +336,7 @@ collect check env stmt =
     Expression e -> walk e
     Var _ _ _ annotation e -> visit annotation e
     Destructure _ _ annotation e -> visit annotation e
-    Return _ e -> visit env.result e
+    Return _ e -> visit env.cold.result e
     Throw e -> walk e
     If cond _ _ -> walk cond.expr
     ForEach _ _ _ _ _ e _ -> walk e

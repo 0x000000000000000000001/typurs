@@ -41,9 +41,9 @@ help = joinWith "\n"
 type Options =
   { files :: Array String, outDir :: String, rootDir :: String, project :: String
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
-  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, decoratorsSpecified :: Boolean
+  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, importingTsSpecified :: Boolean, decoratorsSpecified :: Boolean
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
   , rootDirs :: Array String, clearRootDirs :: Boolean
@@ -57,12 +57,12 @@ options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false, skipLibSpecified: false
   , rootDirs: [], clearRootDirs: false
   , mappings: [], clearPaths: false, clearBaseUrl: false
   , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
-  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, decoratorsSpecified: false, action: "", error: "", ignoreConfig: false }
+  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, importingTsSpecified: false, decoratorsSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
     | i >= A.length args =
@@ -90,6 +90,10 @@ options args = loop 0
           "--allowumdglobalaccess" ->
             let enabled = opts { allowUmdGlobalAccess = value /= "false", umdSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
+          "--allowimportingtsextensions" ->
+            let enabled = opts { allowImportingTsExtensions = value /= "false", importingTsSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          "--incremental" -> if value == "false" then consume opts else invalid
           "--nouncheckedindexedaccess" ->
             let enabled = opts { noUncheckedIndexedAccess = value /= "false", checkedIndexSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled

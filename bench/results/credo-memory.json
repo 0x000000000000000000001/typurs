@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06"
+    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
   },
   "sources": {
     "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
@@ -12,8 +12,8 @@
   },
   "dependencyFiles": 117,
   "dependencySha256": "bd6b02aff018422de5f15189e627c46fd048bd67287211c9d901cc0beafc5b36",
-  "previous": "b440474b083bb1acd4976e4c221f5f2f13cdc13041f350a44a98167e354f2b10",
-  "previousOutputHash": "fddd1c7334e6148a61161d65f49ca79a1e81ad1b334574658848a1da2d73c853",
+  "previous": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+  "previousOutputHash": "5e938097994a74279067bc5058826a108d4221dc2626785fb437cce8891c1a9a",
   "flags": [
     "--ignoreConfig",
     "--pretty",
@@ -55,28 +55,28 @@
   "tool": "/usr/bin/time -l",
   "peakResidentBytes": {
     "typurs": [
-      106135552,
-      106135552,
-      106135552,
-      106135552,
-      106135552,
-      106135552
+      100581376,
+      100761600,
+      100810752,
+      100384768,
+      100237312,
+      100679680
     ],
     "tsc": [
-      82984960,
-      83935232,
-      82624512,
-      83525632,
-      83230720,
-      83148800
+      82952192,
+      82935808,
+      83329024,
+      83247104,
+      84738048,
+      84312064
     ],
     "previous": [
-      87851008,
-      87851008,
-      87834624,
-      87851008,
-      87851008,
-      87851008
+      106135552,
+      106135552,
+      106151936,
+      106184704,
+      106151936,
+      106135552
     ]
   }
 }

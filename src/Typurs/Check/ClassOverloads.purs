@@ -6,7 +6,7 @@ import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
 import Typurs.Check.ClassShape (isConstructor, sameMethod, signatureOnly)
 import Typurs.Check.Relation (assignable, assignableMember)
-import Typurs.Check.Types (Definitions, diagnostic, inferred)
+import Typurs.Check.Types (Definitions, diagnostic, inferred, resolve)
 import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, FieldKind(..), Type(..))
 
 -- An implementation can ignore arguments and accept either a narrower
@@ -50,8 +50,15 @@ validate defs cls = if cls.ambient then [] else
           _ | Just { head, tail } <- A.uncons pending ->
             A.concatMap (modifiers head) tail <> missing prev next
           _ -> []
+      invalidComputed m = case m.computed of
+        TQuery _ _ _ -> case resolve defs m.computed of
+          TLiteral _ _ -> false
+          TUnique _ _ -> false
+          TEnumMember _ _ _ _ -> false
+          _ -> true
+        _ -> false
       missing prev next = case next of
-          _ | prev.abstract || prev.optional -> []
+          _ | prev.abstract || prev.optional || invalidComputed prev -> []
           _ | isConstructor prev -> [diagnostic prev.start 2390 "Constructor implementation is missing."]
           Just impl | impl.method && impl.name == prev.name && impl.isStatic /= prev.isStatic ->
             if prev.isStatic then [diagnostic impl.at 2387 "Function overload must be static."]

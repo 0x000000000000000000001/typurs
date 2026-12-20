@@ -1,8 +1,8 @@
 module Typurs.Check.Types
-  ( module Model, minimumArguments, resolve, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, includesSymbol, propertyField, isKeyOf ) where
+  ( module Model, minimumArguments, resolve, resolveMember, resolveOwnMember, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf ) where
 
 import Prelude
-import Typurs.Memo (ComparisonInput(..), reuseComparison, reuseExpansion, reuseResolution)
+import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseExpansion, reuseMemberResolution, reuseResolution, reuseStep, reuseTypeFlag, sameTypeRef)
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
@@ -18,7 +18,7 @@ import Typurs.Check.Template as Template
 import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel as Model
 import Typurs.Check.TypeModel
-import Typurs.Syntax (Type(..), Field, FieldKind(..), Param)
+import Typurs.Syntax (Type(..), Field, FieldKind(..), Param, TypeParam)
 
 minimumArguments :: Definitions -> Array Param -> Int
 minimumArguments = minimumArgumentsWith resolve
@@ -31,6 +31,12 @@ propertyField defs name fields = case fieldNamed name fields of
 isKeyOf :: Definitions -> Type -> Type -> Boolean
 isKeyOf defs owner key = case apparent defs key of
   TKeyOf t -> render t == render (resolve defs owner)
+  TConditional binder check _ yes TNever
+    | sameType yes check || (binder /= "" && sameType yes (TNamed (-1) binder [])) ->
+      isKeyOf defs owner check
+  TConditional binder check _ TNever no
+    | sameType no check || (binder /= "" && sameType no (TNamed (-1) binder [])) ->
+      isKeyOf defs owner check
   _ -> false
 
 -- Keep the syntactic method/property distinction for declaration checks.
@@ -51,10 +57,12 @@ resolveField expand f = case f.kind of
                               TNumber -> true
                               _ -> false }
     in case expand q of
-      TEnumMember _ _ { literal: Just raw } base -> prop raw base
+      key@(TEnumMember _ _ { literal: Just raw } base) ->
+        (prop raw base) { kind = ComputedKey ro key }
       TLiteral raw TString -> prop raw TString
       TLiteral raw TNumber -> prop raw TNumber
       key@(TUnique _ _) -> f { kind = ComputedKey ro key }
+      TSymbol -> f { kind = ComputedKey ro TSymbol }
       _ -> f { kind = ComputedKey ro q }
 
 -- A type-level projection from T & Record can promise only what is
@@ -128,6 +136,40 @@ objectProduct defs parts =
             _ -> Nothing
     in step 0 [[]]
 
+hasComputedFields :: Type -> Boolean
+hasComputedFields = case _ of
+  TObject fs -> A.any isComputedField fs
+  _ -> false
+
+-- Already-normalized types that `step` with an empty substitution always
+-- returns unchanged, avoiding memo-table lookups and recursive setup.
+isResolvedLeaf :: Type -> Boolean
+isResolvedLeaf ty = case ty of
+  TString -> true
+  TNumber -> true
+  TBigInt -> true
+  TBoolean -> true
+  TLiteral _ _ -> true
+  TNull -> true
+  TUndefined -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TVoid -> true
+  TSymbol -> true
+  TNonPrimitive -> true
+  TInfer -> true
+  TFunction _ _ _ -> true
+  TArray _ -> true
+  TReadonlyArray _ -> true
+  TUnique _ _ -> true
+  TEnumMember _ _ _ _ -> true
+  TPredicate _ _ _ _ _ -> true
+  TInference _ _ _ -> true
+  TObject fs -> A.null fs || not (reuseTypeFlag ty hasComputedFields)
+  TTuple _ xs -> not (A.any restSlot xs)
+  _ -> false
+
 -- Only expand the outermost alias. Deferring member types preserves legal
 -- recursive declarations such as type Node = { next?: Node }.
 -- A root resolution has no active alias path or pending substitutions.
@@ -141,12 +183,45 @@ resolve defs ty = case ty of
   TIntersection _ -> reuseResolution defs ty resolveRoot
   TQuery _ _ _ -> reuseResolution defs ty resolveRoot
   TInstantiation _ _ -> reuseResolution defs ty resolveRoot
+  TNonNullUnknown -> TObject []
+  TTupleOverflow -> TAny
+  _ | isResolvedLeaf ty -> ty
   _ -> resolveRoot defs ty
 
 resolveRoot :: Definitions -> Type -> Type
 resolveRoot defs ty = case resolveAt false 0 [] defs ty of
   TTupleOverflow -> TAny
   t -> t
+
+resolveMemberRoot :: Definitions -> String -> Type -> Type
+resolveMemberRoot defs name ty = case resolveUsing (SelectMember name) false 0 [] defs ty of
+  TTupleOverflow -> TAny
+  t -> t
+
+resolveOwnMemberRoot :: Definitions -> String -> Type -> Type
+resolveOwnMemberRoot defs name ty = case resolveUsing (SelectOwnMember name) false 0 [] defs ty of
+  TTupleOverflow -> TAny
+  t -> t
+
+-- Resolve only the members relevant to reading a single property name,
+-- preserving intersection discriminants for impossible-branch detection.
+resolveMember :: Definitions -> String -> Type -> Type
+resolveMember defs name ty = case ty of
+  TNamed _ _ _ -> reuseMemberResolution defs name ty resolveMemberRoot
+  TMapped _ -> reuseMemberResolution defs name ty resolveMemberRoot
+  TIntersection _ -> reuseMemberResolution defs name ty resolveMemberRoot
+  TIndexed _ _ _ -> reuseMemberResolution defs name ty resolveMemberRoot
+  _ -> resolve defs ty
+
+-- Resolve strictly the matching member and index signatures, dropping
+-- unrelated intersection discriminants after viability is already checked.
+resolveOwnMember :: Definitions -> String -> Type -> Type
+resolveOwnMember defs name ty = case ty of
+  TNamed _ _ _ -> reuseMemberResolution defs name ty resolveOwnMemberRoot
+  TMapped _ -> reuseMemberResolution defs name ty resolveOwnMemberRoot
+  TIntersection _ -> reuseMemberResolution defs name ty resolveOwnMemberRoot
+  TIndexed _ _ _ -> reuseMemberResolution defs name ty resolveOwnMemberRoot
+  _ -> resolve defs ty
 
 -- Preserve a failed spread when inspecting its immediate parent. The
 -- rest-element grammar should not interpret a failed tuple as any[].
@@ -170,7 +245,7 @@ resolveAt matching initial active defs input = resolveUsing Expand matching init
 -- Evaluate the test and gather evidence exactly as for a type check,
 -- including defaults on indexed generic arguments. Otherwise an infer
 -- binder can escape its scope into a diagnostic.
-data Selection = Expand | SelectMember String | PreserveReference
+data Selection = Expand | SelectMember String | SelectOwnMember String | PreserveReference
 
 diagnosticType :: Definitions -> Type -> Type
 diagnosticType defs ty = case ty of
@@ -192,15 +267,15 @@ diagnosticType defs ty = case ty of
 -- and primitive discriminants and possible type parameters. Computed keys
 -- and the object contributing the member need the ordinary substitution,
 -- including the original scope of polymorphic 'this'.
-memberShape :: String -> Type -> Type
-memberShape name = case _ of
-  TIntersection ts -> TIntersection (map narrow ts)
-  t -> narrow t
+memberShape :: Boolean -> String -> Type -> Type
+memberShape keepDiscriminants name = go keepDiscriminants
   where
-  full f = f.name == name || case f.kind of
-    AccessorKey a -> not (inferred a.key)
-    ComputedKey _ _ -> true
-    ComputedMethod _ -> true
+  go keepDisc = case _ of
+    TIntersection ts -> TIntersection (map (go keepDisc) ts)
+    t@(TObject fs) -> narrow keepDisc t fs
+    t -> t
+  isIndexKey f = case f.kind of
+    IndexKey _ _ -> true
     _ -> false
   candidate f = case f.ty of
     TNever -> f.optional
@@ -218,39 +293,62 @@ memberShape name = case _ of
     TBoolean -> true
     TSymbol -> true
     _ -> false
-  narrow t@(TObject fs)
-    | not (A.any full fs) =
-        let fields = A.filter candidate fs
+  nonEmptySentinel =
+    TObject [{ at: -1, name: "@nonempty", ty: TUnknown, optional: true, numeric: false, kind: NamedKey }]
+  narrow keepDisc t fs
+    | A.null fs || reuseTypeFlag t hasComputedFields = t
+    | not keepDisc =
+        let fields = A.filter (\f -> f.name == name || isIndexKey f) fs
+        in if A.null fields then nonEmptySentinel else TObject fields
+    | otherwise =
+        let fields = A.filter (\f -> f.name == name || isIndexKey f || candidate f) fs
         -- Preserve the distinction between an empty object and a base
         -- with no matching names. Only {} strips null and undefined.
-        in TObject (if A.null fields then A.take 1 fs else fields)
-    | otherwise = t
-  narrow t = t
+        in if A.null fields then nonEmptySentinel else TObject fields
 
--- Compare the original syntax, including declaration locations, before
--- expanding a fresh application of the same conditional pattern. Keep
--- symbols, queries, complex arguments and deeply nested types distinct.
+-- Compare type structure semantically (ignoring syntactic token positions
+-- except nominal unique symbols and inference sites) before expanding a
+-- fresh application of the same generic or conditional pattern.
 sameComparison :: ComparisonInput -> ComparisonInput -> Boolean
 sameComparison (ComparisonInput m d path a) (ComparisonInput n e other b) =
   d == e && m == n && path == other && exact 0 a b
   where
+  sameKind depth k1 k2 = case k1, k2 of
+    NamedKey, NamedKey -> true
+    ReadonlyKey, ReadonlyKey -> true
+    MethodKey, MethodKey -> true
+    CallKey, CallKey -> true
+    ConstructKey, ConstructKey -> true
+    ClassKey, ClassKey -> true
+    ConstructorTypeKey x, ConstructorTypeKey y -> x == y
+    IndexKey r1 t1, IndexKey r2 t2 -> r1 == r2 && exact (depth + 1) t1 t2
+    ComputedKey r1 t1, ComputedKey r2 t2 -> r1 == r2 && exact (depth + 1) t1 t2
+    ComputedMethod t1, ComputedMethod t2 -> exact (depth + 1) t1 t2
+    _, _ -> false
   exact depth _ _ | depth >= 16 = false
-  exact depth left right = case left, right of
-    TNamed i x xs, TNamed j y ys -> i == j && x == y && A.length xs == A.length ys &&
-      A.all identity (A.zipWith (\p q -> p.at == q.at && exact (depth + 1) p.ty q.ty) xs ys)
+  exact depth left right
+    | sameTypeRef left right = true
+    | otherwise = case left, right of
+    TNamed a1 x xs, TNamed a2 y ys -> (a1 == -2) == (a2 == -2) && x == y && A.length xs == A.length ys &&
+      allZip (\p q -> exact (depth + 1) p.ty q.ty) xs ys
     TLiteral x p, TLiteral y q -> x == y && exact (depth + 1) p q
     TArray p, TArray q -> exact (depth + 1) p q
     TReadonlyArray p, TReadonlyArray q -> exact (depth + 1) p q
     TTuple p xs, TTuple q ys -> p.readonly == q.readonly && A.length xs == A.length ys &&
-      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
+      allZip (exact (depth + 1)) xs ys
     TSlot _ a1 o1 r1 p, TSlot _ a2 o2 r2 q ->
       a1 == a2 && o1 == o2 && r1 == r2 && exact (depth + 1) p q
-    TUnion xs, TUnion ys -> A.length xs == A.length ys &&
-      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
-    TIntersection xs, TIntersection ys -> A.length xs == A.length ys &&
-      A.all identity (A.zipWith (exact (depth + 1)) xs ys)
+    TUnion xs, TUnion ys -> A.length xs == A.length ys && allZip (exact (depth + 1)) xs ys
+    TIntersection xs, TIntersection ys -> A.length xs == A.length ys && allZip (exact (depth + 1)) xs ys
+    TObject fs, TObject gs -> A.length fs == A.length gs && A.length fs <= 16 &&
+      allZip (\f g -> f.name == g.name && f.optional == g.optional && f.numeric == g.numeric &&
+        sameKind depth f.kind g.kind && exact (depth + 1) f.ty g.ty) fs gs
     TKeyOf p, TKeyOf q -> exact (depth + 1) p q
     TIndexed _ a1 b1, TIndexed _ a2 b2 -> exact (depth + 1) a1 a2 && exact (depth + 1) b1 b2
+    TInference i x p, TInference j y q -> i == j && x == y && exact (depth + 1) p q
+    TUnique i x, TUnique j y -> i == j && x == y
+    TEnumMember a1 k1 _ _, TEnumMember a2 k2 _ _ -> a1 == a2 && k1 == k2
+    TInfer, TInfer -> true
     TString, TString -> true
     TNumber, TNumber -> true
     TBigInt, TBigInt -> true
@@ -265,30 +363,124 @@ sameComparison (ComparisonInput m d path a) (ComparisonInput n e other b) =
     TNonPrimitive, TNonPrimitive -> true
     _, _ -> false
 
+isComputedField :: Field -> Boolean
+isComputedField f = case f.kind of
+  AccessorKey a -> not (inferred a.key)
+  ComputedKey _ _ -> true
+  ComputedMethod _ -> true
+  _ -> false
+
+isContextFreeBody :: Definitions -> Array TypeParam -> Type -> Boolean
+isContextFreeBody defs ps ty = case ty of
+  TObject fs -> A.null fs || not (reuseTypeFlag ty hasComputedFields)
+  TUnion _ -> true
+  TIntersection parts -> not (A.any mayYieldEmptyObj parts)
+  TFunction _ _ _ -> true
+  TArray _ -> true
+  TReadonlyArray _ -> true
+  TLiteral _ _ -> true
+  TString -> true
+  TNumber -> true
+  TBigInt -> true
+  TBoolean -> true
+  TNull -> true
+  TUndefined -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TVoid -> true
+  TSymbol -> true
+  TNonPrimitive -> true
+  _ -> false
+  where
+  mayYieldEmptyObj = case _ of
+    TObject [] -> true
+    TIntersection _ -> true
+    TNamed _ n [] ->
+      A.any (\p -> p.name == n) ps || case Map.lookup n defs of
+        Just (AliasBody [] (TIntersection _) _ _ _) -> true
+        _ -> false
+    _ -> false
+
+expandNamed :: Boolean -> Int -> Array String -> Definitions -> Type -> Type
+expandNamed matching depth path defs t = case t of
+  TNamed _ name args ->
+    if Async.recognized name && (Library.isLibrary t || (A.length args == 1 && not (Map.member name defs))) then t
+    else if not (Library.isLibrary t) && not (markAliasCheck name (A.elem name path)) then
+      case lookupType defs name of
+        Just (AliasBody ps body _ _ _) | isContextFreeBody defs ps body ->
+          case body of
+            TObject _ | A.null ps && A.null args -> body
+            TFunction _ _ _ | A.null ps && A.null args -> body
+            _ -> reuseExpansion defs name (ComparisonInput false 0 [] t) sameComparison expandApplication
+        _ -> reuseExpansion defs name (ComparisonInput matching depth path t) sameComparison expandApplication
+    else reuseExpansion defs name (ComparisonInput matching depth path t) sameComparison expandApplication
+  TNonNullUnknown -> TObject []
+  _ | isResolvedLeaf t -> t
+  _ -> resolveAt matching depth path defs t
+
 expandApplication :: Definitions -> ComparisonInput -> Type
 expandApplication defs (ComparisonInput matching depth path target) =
   resolveAt matching depth path defs target
+
+selectConditional :: Int -> Array String -> String -> Definitions -> Type -> Type
+selectConditional depth path key = resolveUsing (SelectMember key) false depth path
+
+evalConditionalRelation :: Definitions -> Int -> Array String -> Type -> Type -> Boolean
+evalConditionalRelation defs flags condPath src dst =
+  let condDepth = flags / 2048
+      rem0 = flags - condDepth * 2048
+      mode
+        | rem0 >= 768 = Structural.StrictParam
+        | rem0 >= 512 = Structural.Callback
+        | rem0 >= 256 = Structural.Method
+        | otherwise = Structural.Strict
+      depth
+        | rem0 >= 768 = rem0 - 768
+        | rem0 >= 512 = rem0 - 512
+        | rem0 >= 256 = rem0 - 256
+        | otherwise = rem0
+  in Structural.evalConditionalCore condDepth condPath (selectConditional condDepth condPath) evalConditionalRelation (expandNamed false condDepth condPath) defs depth mode src dst
+
+evalStepStatic :: Definitions -> Int -> Array String -> Type -> Type
+evalStepStatic defs flags path ty =
+  let matching = flags >= 1024
+      depth = if matching then flags - 1024 else flags
+  in resolveUsing Expand matching depth path defs ty
+
+evalConditionalStatic :: Definitions -> Int -> Array String -> Type -> Type
+evalConditionalStatic defs flags path ty =
+  let matching = flags >= 1024
+      depth = if matching then flags - 1024 else flags
+      resolveInner = expandNamed false (depth + 1) path
+      project = selectConditional (depth + 1) path
+      compatible subject target = case target of
+        TNamed _ _ _ ->
+          reuseComparison defs subject (ComparisonInput false (depth + 1) path target) sameComparison compareTarget
+        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject target
+      objects subject target expanded = case target of
+        TNamed _ _ _ ->
+          reuseComparison defs subject (ComparisonInput matching (depth + 1) path target) sameComparison compareApplication
+        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject expanded
+      expand t = expandNamed matching (depth + 1) path defs t
+      match t = expandNamed true (depth + 1) path defs t
+      prepare = Structural.distributedSubject project resolveInner defs
+  in Conditional.reduce defs { expand, match, finish: expand, compatible, objects, prepare } Nothing ty
 
 -- A cache miss recomputes the target from its key. Neither the expanded
 -- object nor a closure over the current substitution escapes the check.
 compareApplication :: Definitions -> Type -> ComparisonInput -> Boolean
 compareApplication defs subject (ComparisonInput matching depth path target) =
-  let resolveInner d t = case t of
-        TNamed _ name _ -> reuseExpansion d name (ComparisonInput false depth path t) sameComparison expandApplication
-        _ -> resolveAt false depth path d t
-      project key = resolveUsing (SelectMember key) false depth path
-      expanded = case target of
-        TNamed _ name _ -> reuseExpansion defs name (ComparisonInput matching depth path target) sameComparison expandApplication
-        _ -> resolveAt matching depth path defs target
-  in Structural.assignableUsing (Just project) resolveInner defs subject expanded
+  let resolveInner = expandNamed false depth path
+      project = selectConditional depth path
+      expanded = expandNamed matching depth path defs target
+  in Structural.assignableConditional depth path project evalConditionalRelation resolveInner defs subject expanded
 
 compareTarget :: Definitions -> Type -> ComparisonInput -> Boolean
 compareTarget defs subject (ComparisonInput _ depth path target) =
-  let resolveInner d t = case t of
-        TNamed _ name _ -> reuseExpansion d name (ComparisonInput false depth path t) sameComparison expandApplication
-        _ -> resolveAt false depth path d t
-      project key = resolveUsing (SelectMember key) false depth path
-  in Structural.assignableUsing (Just project) resolveInner defs subject target
+  let resolveInner = expandNamed false depth path
+      project = selectConditional depth path
+  in Structural.assignableConditional depth path project evalConditionalRelation resolveInner defs subject target
 
 -- Propagate the selection through transparent aliases and non-null
 -- intersections after the cycle check. Nested operations on arguments,
@@ -299,24 +491,18 @@ resolveUsing select matching initial active defs input = step select initial Map
   -- Keep the recursive call fully applied so purust can compile the
   -- mutually recursive workers without a cycle retaining the symbol table.
   conditional selection depth path original ty =
-    let resolveInner d t = case t of
-          TNamed _ name _ -> reuseExpansion d name (ComparisonInput false (depth + 1) path t) sameComparison expandApplication
-          _ -> resolveAt false (depth + 1) path d t
-        project key = resolveUsing (SelectMember key) false (depth + 1) path
+    let resolveInner = expandNamed false (depth + 1) path
+        project = selectConditional (depth + 1) path
         compatible subject target = case target of
           TNamed _ _ _ ->
             reuseComparison defs subject (ComparisonInput false (depth + 1) path target) sameComparison compareTarget
-          _ -> Structural.assignableUsing (Just project) resolveInner defs subject target
+          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject target
         objects subject target expanded = case target of
           TNamed _ _ _ ->
             reuseComparison defs subject (ComparisonInput matching (depth + 1) path target) sameComparison compareApplication
-          _ -> Structural.assignableUsing (Just project) resolveInner defs subject expanded
-        expand t = case t of
-          TNamed _ name _ -> reuseExpansion defs name (ComparisonInput matching (depth + 1) path t) sameComparison expandApplication
-          _ -> go (depth + 1) Map.empty path t
-        match t = case t of
-          TNamed _ name _ -> reuseExpansion defs name (ComparisonInput true (depth + 1) path t) sameComparison expandApplication
-          _ -> resolveAt true (depth + 1) path defs t
+          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject expanded
+        expand t = expandNamed matching (depth + 1) path defs t
+        match t = expandNamed true (depth + 1) path defs t
         prepare = Structural.distributedSubject project resolveInner defs
         finish = case selection of
           PreserveReference -> identity
@@ -379,11 +565,27 @@ resolveUsing select matching initial active defs input = step select initial Map
       k@(TNamed _ _ _) -> Mapped.parameterRead defs (go (depth + 1) Map.empty path) obj k
       k ->
         let access = go (depth + 1) Map.empty path
+            hasDeferredMapped = case obj of
+              TIntersection parts ->
+                let unresolvedMapped = case _ of
+                      p@(TMapped _) -> case project access p k of
+                        Nothing -> true
+                        Just _ -> false
+                      _ -> false
+                    hasNamedField = case _ of
+                      TObject fs -> case k of
+                        TLiteral raw _ -> case readField (unquote raw) fs of
+                          Just _ -> true
+                          Nothing -> false
+                        _ -> false
+                      _ -> false
+                in A.any unresolvedMapped parts && not (A.any hasNamedField parts)
+              _ -> false
             source = case obj of
               TIntersection parts | A.any (deferred defs) parts ->
                 projectionOwner (resolveAt false (depth + 1) path) defs obj
               _ -> obj
-        in case project access source k of
+        in if hasDeferredMapped then Nothing else case project access source k of
           Just result | usesReceiver result -> Just (receiverType (materialize env owner) result)
           Just result -> Just result
           -- A key such as `prefix-${K}` still depends on the caller.
@@ -414,10 +616,26 @@ resolveUsing select matching initial active defs input = step select initial Map
       let operand = stringOperand (depth + 1) Map.empty path
       in intersectTypes [operand x, operand y]
     value -> value
-  go depth env path ty = step Expand depth env path ty
-  selectBody (SelectMember key) = memberShape key
+  isExpand Expand = true
+  isExpand _ = false
+  isCacheableArg = case _ of
+    TConditional _ _ _ _ _ -> true
+    TIndexed _ _ _ -> true
+    TMapped _ -> true
+    _ -> false
+  go depth env path ty =
+    if Map.isEmpty env then case ty of
+      TNamed _ _ _ -> expandNamed matching depth path defs ty
+      _ | isCacheableArg ty -> reuseStep defs ((if matching then 1024 else 0) + depth) path ty evalStepStatic
+      _ | isResolvedLeaf ty -> ty
+      _ -> step Expand depth env path ty
+    else step Expand depth env path ty
+  selectBody (SelectMember key) = memberShape true key
+  selectBody (SelectOwnMember key) = memberShape false key
   selectBody _ = identity
-  step shape depth env path ty = case ty of
+  step shape depth env path ty
+    | depth >= 32 && not (markNearLimit true) = ty
+    | otherwise = case ty of
     TNonNullUnknown -> TObject []
     TNamed _ name args
       | Just (AliasArgument t parent outer) <- Map.lookup name env -> go depth parent outer t
@@ -440,11 +658,15 @@ resolveUsing select matching initial active defs input = step select initial Map
               -- Ambient.install preserves the built-in object as the first
               -- part of each augmented global interface, even under local shadowing.
               | A.null args
-              , Just (AliasBody [] combined@(TIntersection _) _ _ true) <- Map.lookup ("#global#" <> name) defs
+              , Just (AliasBody [] combined _ _ true) <- Map.lookup ("#global#" <> name) defs
               , TObject _ <- Library.definition name ->
                   go (depth + 1) env path combined
+              | A.null args
+              , Just (AliasBody [] ext _ level true) <- Map.lookup name defs, level < 0
+              , TObject _ <- Library.definition name ->
+                  go (depth + 1) env path (TIntersection [Library.definition name, ext])
               | otherwise -> Library.definition name
-      | A.elem name path ->
+      | markAliasCheck name (A.elem name path) ->
           case Map.lookup name defs of
             Just (AliasBody names body@(TConditional _ test _ _ _) _ _ _)
               | depth < 64, A.length args == A.length names, closedFormula names body ->
@@ -584,9 +806,13 @@ resolveUsing select matching initial active defs input = step select initial Map
             generic = case raw.keys of
               TKeyOf (TNamed _ name []) -> Map.member name env
               _ -> false
+            reduceOne o g = case shape of
+              SelectMember key -> fromMaybe (Mapped.reduce o expand g raw m) (Mapped.reduceMember key o expand g raw m)
+              SelectOwnMember key -> fromMaybe (Mapped.reduce o expand g raw m) (Mapped.reduceMember key o expand g raw m)
+              _ -> Mapped.reduce o expand g raw m
         in case owner of
-          TUnion parts | generic -> union (map (\part -> Mapped.reduce (expand part) expand true raw m) parts)
-          _ -> Mapped.reduce owner expand generic raw m
+          TUnion parts | generic -> union (map (\part -> reduceOne (expand part) true) parts)
+          _ -> reduceOne owner generic
       other -> other
     TConditional _ _ _ _ _ | depth >= 64 -> TAny
     TConditional _ probe _ _ _
@@ -596,12 +822,19 @@ resolveUsing select matching initial active defs input = step select initial Map
           -- the argument's original alias path, not the outer body.
           let found = evidence (depth + 1) env path raw probe
           in conditional shape depth path (Just found.original) (TConditional binder found.tested pat yes no)
+      | isExpand shape && not (Map.isEmpty env) ->
+          let mat = materialize env ty
+          in reuseStep defs ((if matching then 1024 else 0) + depth) path mat evalConditionalStatic
       | otherwise -> conditional shape depth path Nothing (materialize env ty)
     TInstantiation _ _ | depth >= 64 -> TAny
     TInstantiation target args ->
-      let value = go (depth + 1) env path target
+      let expand = go (depth + 1) Map.empty path
+          value = go (depth + 1) env path target
           types = map (\a -> a { ty = materialize env a.ty }) args
-      in (specialize value types).ty
+          result = specialize expand value types
+      in case value of
+        TFunction _ _ _ | A.null result.candidates && not (isAny value) -> TObject []
+        _ -> result.ty
     -- Keep the intrinsic query for declarations. Resolve members against
     -- the global library, even when an importer shadows the value.
     TQuery (-2) "globalThis" [] -> go (depth + 1) env path (Library.reference "Window")
@@ -610,7 +843,7 @@ resolveUsing select matching initial active defs input = step select initial Map
       -- projection is a cycle, e.g. typeof node.next can yield typeof node.
       let key = queryKey name <> if A.null parts then "" else show parts
           expand = go (depth + 1) Map.empty (A.cons key path)
-      in if depth >= 64 || A.elem key path then TAny
+      in if depth >= 64 || markAliasCheck key (A.elem key path) then TAny
          else expand (queryTarget defs expand at name parts).ty
     -- A projection may re-enter the same property after leaving the
     -- owner's alias path. Bound expansion independently of that path.
@@ -661,3 +894,9 @@ includesSymbol defs = go []
 -- that same parameter still requires the exact type selected by the caller.
 apparent :: Definitions -> Type -> Type
 apparent = Structural.apparentWith resolve
+
+apparentMember :: Definitions -> String -> Type -> Type
+apparentMember defs name = Structural.apparentWith (\d t -> resolveMember d name t) defs
+
+apparentOwnMember :: Definitions -> String -> Type -> Type
+apparentOwnMember defs name = Structural.apparentWith (\d t -> resolveOwnMember d name t) defs
