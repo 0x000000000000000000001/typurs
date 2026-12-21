@@ -56,6 +56,17 @@ Suppose AI could rewrite the entire compiler in a new language overnight. **Coul
 
 With typurs, we can **change targets without rewriting the compiler**. The people who understand the codebase today can keep fixing it tomorrow in PureScript.
 
+### Why AI (and humans) move faster in PureScript than in hand-written Rust
+
+An unexpected lesson from building typurs is **iteration speed**. When refactoring a compiler, whether by hand or with AI agents, PureScript removes an entire class of mechanical friction:
+
+- **Zero borrow-checker tax on architectural refactors:** PureScript is pure, immutable, and strongly typed (`~54k` lines, `0` `unsafeCoerce`). Restructuring a whole pass (demand analysis, parallel DAG scheduling, cross-phase overlap) takes minutes, with no lifetime plumbing, aliasing bugs, or data races to debug.
+- **A 10-second verification loop with 100% native parity:** every algorithmic change is compiled and tested on Node in seconds before paying a single Rust/LTO build, with byte-for-byte identical output once compiled by `purust`.
+- **A much smaller context surface:** keeping the compiler clean and declarative means far less boilerplate for both human reviewers and LLMs to hold in working memory than a massive imperative port.
+- **Separation of concerns:** low-level memory and codegen optimizations live once in `purust`, accelerating every module of typurs without cluttering the compiler logic.
+
+**Try it yourself:** point your own AI at this repository's `git log` and `bench/results/` and ask how fast the high-performance core took shape (even accounting for the narrower WIP scope, strict ESNext without JSX or LSP yet, and `purust` evolving alongside it). The timeline speaks for itself.
+
 ## Which language will be fastest in ten years?
 
 **We can afford to find out in ten years.**
