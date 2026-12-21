@@ -73,6 +73,8 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 - **A much smaller context surface:** keeping the compiler clean and declarative means far less boilerplate for both human reviewers and LLMs to hold in working memory than a massive imperative port.
 - **Separation of concerns:** low-level memory and codegen optimizations live once in `purust`, accelerating every module of typurs without cluttering the compiler logic.
 
+**Try it yourself:** point your own AI at this repository's `git log` and `bench/results/` and ask how fast the high-performance core took shape (even accounting for the narrower WIP scope, strict ESNext without JSX or LSP yet, and `purust` evolving alongside it). The timeline speaks for itself.
+
 #### Codebase size compared with other native TypeScript rewrites
 
 Non-test source lines of code (LOC), separating the core compiler from language server (LSP), linter, and Effect-plugin code:
@@ -85,8 +87,6 @@ Non-test source lines of code (LOC), separating the core compiler from language 
 | [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~8.8×** *(~9.7× vs `.purs`)* | 740,557 |
 
 *Scope note: `tsgo`, `tsrs`, and `ts-rust` are full drop-in ports that also cover JSX/TSX, `--build`/watch mode, and legacy ES3/ES5 emit targets, while `typurs` is currently a strict ESNext WIP (98.5% standalone corpus agreement, no JSX or LSP yet). Even accounting for that remaining scope, keeping the compiler in pure PureScript yields a drastically smaller and cleaner core. On Node, typurs runs the exact same 56.2k PureScript core with only 310 lines of JS FFI.*
-
-**Try it yourself:** point your own AI at this repository's `git log` and `bench/results/` and ask how fast the high-performance core took shape (even accounting for the narrower WIP scope, strict ESNext without JSX or LSP yet, and `purust` evolving alongside it). The timeline speaks for itself.
 
 ## Which language will be fastest in ten years?
 
