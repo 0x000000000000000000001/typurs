@@ -77,6 +77,15 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 #### Codebase size compared with other native TypeScript rewrites
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/loc-comparison-dark.svg?v=79a905a1">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/loc-comparison-light.svg?v=c94e0e84">
+  <img alt="Core compiler non-test LOC comparison: typurs (62,296 LOC, 1.0x), TypeScript 7 tsgo (244,211 LOC, 3.9x), tsrs (459,748 LOC, 7.4x), and ts-rust (545,538 LOC, 8.8x)." src="docs/assets/loc-comparison-light.svg?v=c94e0e84">
+</picture>
+
+<details>
+<summary>Compare LOC numbers side by side</summary>
+
 Non-test source lines of code (LOC), separating the core compiler from language server (LSP), linter, and Effect-plugin code:
 
 | Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC |
@@ -86,7 +95,7 @@ Non-test source lines of code (LOC), separating the core compiler from language 
 | [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~7.4×** *(~8.2× vs `.purs`)* | 567,417 |
 | [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~8.8×** *(~9.7× vs `.purs`)* | 740,557 |
 
-*Scope note: `tsgo`, `tsrs`, and `ts-rust` are full drop-in ports that also cover JSX/TSX, `--build`/watch mode, and legacy ES3/ES5 emit targets, while `typurs` is currently a strict ESNext WIP (98.5% standalone corpus agreement, no JSX or LSP yet). Even accounting for that remaining scope, keeping the compiler in pure PureScript yields a drastically smaller and cleaner core. On Node, typurs runs the exact same 56.2k PureScript core with only 310 lines of JS FFI.*
+</details>
 
 ## Which language will be fastest in ten years?
 
