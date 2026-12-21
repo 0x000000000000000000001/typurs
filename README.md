@@ -148,3 +148,13 @@ Add a new AST node and PureScript flags every pass that needs updating. Because 
 The [build guide](BUILDING.md) walks you through compiling a [two-module TypeScript project](examples/invoice) and running the resulting JavaScript. The expected output is `42 EUR`.
 
 See the [latest compatibility checks](bench/PROGRESS.md#compatibility) and [full benchmarks](bench/RESULTS.md).
+
+## Act 2: fixing the foundations
+
+Bartosz Milewski opened *Category Theory for Programmers* with this warning:
+
+> *"Just like the builders of Europe's great gothic cathedrals we've been honing our craft to the limits of material and structure. There is an unfinished gothic cathedral in Beauvais, France, that stands witness to this deeply human struggle with limitations. It was intended to beat all previous records of height and lightness, but it suffered a series of collapses. Ad hoc measures like iron rods and wooden supports keep it from disintegrating, but obviously a lot of things went wrong. [...] I hope future generations will be as admiring of the programming skills we've been displaying in building complex operating systems, web servers, and the internet infrastructure. And, frankly, they should, because we've done all this based on very flimsy theoretical foundations. We have to fix those foundations if we want to move forward."*
+
+In 1989, Richard Gabriel framed this exact tension as a duel between **"The Right Thing"** (building on sound, consistent, principled foundations) and **"Worse is Better"** (shipping whatever is quick, pragmatic, and good enough to spread fast, then patching the cracks forever). For decades, the industry treated "Worse is Better" as an inevitable law of nature, an overriding imperative to reach critical mass just to be viable, even though Gabriel himself later came back to write *Worse Is Better Is Worse*.
+
+`typurs` is a bet that those days are ending. PureScript is no longer confined to JavaScript: compiled natively, it can implement TypeScript itself in a fraction of the code (~4× smaller than Microsoft's Go compiler core, and ~7× to 9× smaller than the Rust ports) while competing in the same performance tier. By placing the `TypeScript -> PureScript` bridge right in front of TypeScript, we want to open Act 2 for PureScript, and give The Right Thing its chance to shine and win hearts.
