@@ -22,7 +22,7 @@ import Typurs.Syntax (Diagnostic, Stmt(..), Type(..))
 -- Only look up its resolved meanings when the same local name occurs.
 prepare :: Cursor -> List Dependency -> List Namespace -> Array Stmt -> Array Binding ->
   { bindings :: Array Binding, errors :: Array Diagnostic, localTypes :: Definitions }
-prepare (Cursor s _ _ _ h) deps spaces body imports =
+prepare (Cursor s _ _ _ _ h) deps spaces body imports =
   let collect table dep = if dep.forward then table else foldl add table dep.names
       add table spec =
         let renamed = S.lexeme s (spec.at + 1) == "as"

@@ -60,7 +60,7 @@ type Prepared = { body :: Array Stmt, cursor :: Cursor }
 -- Collect only enum objects whose original declaration was const. The
 -- caller may have imported a renamed default, a named alias or a namespace.
 prepare :: Array Edge -> Prepared -> { body :: Array Stmt, cursor :: Cursor, issues :: Array Diagnostic }
-prepare edges { body, cursor: cursor@(Cursor s i d keep h) } =
+prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
   let collect table name fields =
         let add acc field = case field.ty of
               -- A rejected initializer still declares a member. Preserve
@@ -176,4 +176,4 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep h) } =
         edits = List.sortBy (\a b -> compare b.lo a.lo) (result.edits <> changes)
         issues = A.fromFoldable result.issues
     in if not keep || List.null result.edits && List.null replacements then unchanged { issues = issues } else
-         { body, issues, cursor: Cursor s i d keep (h { edits = edits, imports = map mark h.imports, clauses = clauses }) }
+         { body, issues, cursor: Cursor s i d keep f (h { edits = edits, imports = map mark h.imports, clauses = clauses }) }

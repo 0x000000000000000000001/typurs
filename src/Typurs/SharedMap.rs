@@ -1,6 +1,7 @@
 use purust_core::{PursString, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 #[derive(Default)]
@@ -61,7 +62,8 @@ fn shard_index(key: &PursString) -> usize {
 enum SharedMapInner {
     Live(Box<[LiveShard; SHARDS]>),
     Frozen {
-        base: FastMap,
+        shards: Box<[FastMap; SHARDS]>,
+        has_overflow: AtomicBool,
         overflow: RwLock<FastMap>,
     },
 }
@@ -77,9 +79,12 @@ impl SharedMapInner {
     #[inline]
     fn get(&self, key: &PursString) -> Option<Value> {
         match self {
-            Self::Frozen { base, overflow } => {
-                if let Some(v) = base.get(key) {
+            Self::Frozen { shards, has_overflow, overflow } => {
+                if let Some(v) = shards[shard_index(key)].get(key) {
                     return Some(v.clone());
+                }
+                if !has_overflow.load(Ordering::Acquire) {
+                    return None;
                 }
                 overflow.read().unwrap().get(key).cloned()
             }
@@ -131,9 +136,11 @@ impl SharedMapInner {
 
     fn insert_if_absent(&self, key: PursString, val: Value) -> Value {
         match self {
-            Self::Frozen { overflow, .. } => {
+            Self::Frozen { has_overflow, overflow, .. } => {
                 let mut g = overflow.write().unwrap();
-                g.entry(key).or_insert(val).clone()
+                let res = g.entry(key).or_insert(val).clone();
+                has_overflow.store(true, Ordering::Release);
+                res
             }
             Self::Live(shards) => {
                 let s = &shards[shard_index(&key)];
@@ -145,9 +152,11 @@ impl SharedMapInner {
 
     fn finish(&self, key: PursString, val: Value) -> Value {
         match self {
-            Self::Frozen { overflow, .. } => {
+            Self::Frozen { has_overflow, overflow, .. } => {
                 let mut g = overflow.write().unwrap();
-                g.entry(key).or_insert(val).clone()
+                let res = g.entry(key).or_insert(val).clone();
+                has_overflow.store(true, Ordering::Release);
+                res
             }
             Self::Live(shards) => {
                 let s = &shards[shard_index(&key)];
@@ -169,34 +178,26 @@ impl SharedMapInner {
     fn snapshot(&self) -> Self {
         match self {
             Self::Live(shards) => {
-                let mut total = 0usize;
-                let guards: Vec<_> = shards.iter().map(|s| s.map.read().unwrap()).collect();
-                for g in &guards {
-                    total += g.len();
-                }
-                let mut base = FastMap::with_capacity_and_hasher(total, Default::default());
-                for g in &guards {
-                    for (k, v) in g.iter() {
-                        base.insert(k.clone(), v.clone());
-                    }
-                }
+                let frozen_shards: Box<[FastMap; SHARDS]> = Box::new(std::array::from_fn(|i| {
+                    shards[i].map.read().unwrap().clone()
+                }));
                 Self::Frozen {
-                    base,
+                    shards: frozen_shards,
+                    has_overflow: AtomicBool::new(false),
                     overflow: RwLock::new(FastMap::default()),
                 }
             }
-            Self::Frozen { base, overflow } => {
-                let ov = overflow.read().unwrap();
-                let mut merged =
-                    FastMap::with_capacity_and_hasher(base.len() + ov.len(), Default::default());
-                for (k, v) in base.iter() {
-                    merged.insert(k.clone(), v.clone());
-                }
-                for (k, v) in ov.iter() {
-                    merged.insert(k.clone(), v.clone());
+            Self::Frozen { shards, has_overflow, overflow } => {
+                let mut merged = shards.clone();
+                if has_overflow.load(Ordering::Acquire) {
+                    let ov = overflow.read().unwrap();
+                    for (k, v) in ov.iter() {
+                        merged[shard_index(k)].insert(k.clone(), v.clone());
+                    }
                 }
                 Self::Frozen {
-                    base: merged,
+                    shards: merged,
+                    has_overflow: AtomicBool::new(false),
                     overflow: RwLock::new(FastMap::default()),
                 }
             }

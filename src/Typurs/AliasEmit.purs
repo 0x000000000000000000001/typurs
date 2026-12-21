@@ -18,7 +18,7 @@ import Typurs.Syntax (Expr(..), Stmt(..), Type(..))
 -- namespace lowerer run. They see only the surviving value references.
 prepare :: Boolean -> Array Binding -> Map.Map Int (Array Binding) -> Array Stmt -> Cursor ->
   { body :: Array Stmt, cursor :: Cursor }
-prepare script bindings snapshots body cursor@(Cursor s i d keep h)
+prepare script bindings snapshots body cursor@(Cursor s i d keep f h)
   | not h.hasAliases = { body, cursor }
   | otherwise =
       let visit outer visible statements children =
@@ -62,4 +62,4 @@ prepare script bindings snapshots body cursor@(Cursor s i d keep h)
                , edits: List.fromFoldable (map edit aliases) <> childEdits }
           result = visit true bindings body h.namespaces
           edits = List.sortBy (\a b -> compare b.lo a.lo) (result.edits <> h.edits)
-      in { body: result.body, cursor: Cursor s i d keep (h { edits = edits, namespaces = result.children }) }
+      in { body: result.body, cursor: Cursor s i d keep f (h { edits = edits, namespaces = result.children }) }

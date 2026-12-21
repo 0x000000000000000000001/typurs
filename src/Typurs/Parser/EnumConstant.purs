@@ -278,12 +278,12 @@ operators scope limit start lhs =
   arithmeticError = " of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
 
 redundantShift :: Cursor -> Cursor -> String -> Number -> Cursor -> Cursor
-redundantShift start opAt op b (Cursor s i d keep h) =
+redundantShift start opAt op b (Cursor s i d keep f h) =
   let left = S.slice s (S.start s (index start)) (S.end s (index opAt - 1))
       message = "This operation can be simplified. This shift is identical to " <> "\x60" <>
         left <> " " <> op <> " " <> decimal (Number.remainder b 32.0) <> "\x60."
-  in case issue 6807 message (Cursor s (index start) d keep h) of
-    Cursor _ _ _ _ changed -> Cursor s i d keep changed
+  in case issue 6807 message (Cursor s (index start) d keep f h) of
+    Cursor _ _ _ _ f' changed -> Cursor s i d keep f' changed
 
 prefix :: Scope -> Cursor -> Parsed EnumValue
 prefix scope c = case token c of

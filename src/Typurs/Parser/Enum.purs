@@ -68,7 +68,7 @@ enumDecl parse params previous scope runtime start id =
       first = expect "{" (ownerName (Names.typeName 2431 "Enum" id))
       h = history start
       constant = case start of
-        Cursor s _ _ _ _ -> S.lexeme s (at - 2) == "const"
+        Cursor s _ _ _ _ _ -> S.lexeme s (at - 2) == "const"
       published = (exported || h.declarationFile) && h.namespaceDepth > 0
       -- Visibility is checked within one lexical block. Only public enum
       -- members are also visible across reopenings of the same namespace.
@@ -91,11 +91,11 @@ enumDecl parse params previous scope runtime start id =
         | otherwise = conflict at checked
       incompatible pos = issueAt pos 2567 "Enum declarations can only merge with namespace or other enum declarations."
       compatible = case start, local.local <> local.exported of
-        Cursor s _ _ _ _, Cons old rest | (S.lexeme s (old - 2) == "const") /= constant ->
+        Cursor s _ _ _ _ _, Cons old rest | (S.lexeme s (old - 2) == "const") /= constant ->
           incompatible at (if List.null rest then incompatible old visible else visible)
         _, _ -> visible
       parsed = members parse (localValue params previous owner) scope constant (not (runtime || constant)) owner compatible (Just 0.0) prior.values Nil
-      remember (Cursor s i d keep info) =
+      remember (Cursor s i d keep f info) =
         let group = local
               { values = if published then local.values else parsed.node.values
               , implicit = local.implicit || implicit
@@ -103,7 +103,7 @@ enumDecl parse params previous scope runtime start id =
               , local = if exported then local.local else Cons at local.local }
             locals = Map.insert localKey group info.cold.enumGroups
             groups = if published then Map.insert publicKey (prior { values = parsed.node.values, implicit = prior.implicit || implicit }) locals else locals
-        in Cursor s i d keep (info { cold = info.cold { enumGroups = groups }, hasConstEnums = info.hasConstEnums || constant })
+        in Cursor s i d keep f (info { cold = info.cold { enumGroups = groups }, hasConstEnums = info.hasConstEnums || constant })
       after = remember parsed.rest
       memberType key v =
         let known = case v of
@@ -133,13 +133,13 @@ enumDecl parse params previous scope runtime start id =
       scoped = if List.null sites then checks else
         [Block (A.mapMaybe bindMember (Set.toUnfoldable (Set.fromFoldable (map _.name sites))) <> checks)]
       edited = case after of
-        Cursor s i d true info | runtime && not (failed after) ->
+        Cursor s i d true false info | runtime ->
           let site = { scope, name: owner, first: index start, last: i - 1 }
               qualify ref =
                 let prefix = if ref.shorthand then ref.name <> ": " else ""
                 in { lo: S.start s ref.at, hi: S.end s ref.at, text: prefix <> owner <> "." <> ref.name }
               spans = emitEnum s site.first site.last published owner namedItems
-          in Cursor s i d true (info { cold = info.cold { enums = Cons site info.cold.enums }, edits = spans <> map qualify sites <> info.edits })
+          in Cursor s i d true false (info { cold = info.cold { enums = Cons site info.cold.enums }, edits = spans <> map qualify sites <> info.edits })
         _ -> after
   in if failed parsed.rest then recoverReference start owner parsed.rest
      else done ([alias, value] <> scoped) (if exported then addExport owner edited else edited)
@@ -148,9 +148,9 @@ enumDecl parse params previous scope runtime start id =
 -- Keep its location in the original lexical scope for the checker, then
 -- resume after this enum so later declarations can also bind the name.
 recoverReference :: Cursor -> String -> Cursor -> Parsed (Array Stmt)
-recoverReference (Cursor s _ depth keep h) owner failure =
+recoverReference (Cursor s _ depth keep f h) owner failure =
   let issue = (history failure).problem
-      start = Cursor s issue.at depth keep h
+      start = Cursor s issue.at depth keep f h
       key = token start
       close nested c
         | eof c = done [] failure
@@ -232,9 +232,9 @@ members parse binding scope constant ambient owner c auto names acc
               -- A provisional property read may fold after imported enum
               -- bindings are linked. The first pass still parses the file.
               let resumed = case expr.rest of
-                    Cursor s i d keep h | scope == 0 && code == 90001
+                    Cursor s i d keep f h | scope == 0 && code == 90001
                       , A.elem (S.lexeme s ((history folded.rest).problem.at + 1)) [".", "["] ->
-                        Cursor s i d keep (h { cold = h.cold { retryEnums = true } })
+                        Cursor s i d keep f (h { cold = h.cold { retryEnums = true } })
                     other -> other
               in done (Dynamic "") resumed
             Nothing | code == 1061 -> done (Dynamic "void 0") (issueAt (index c) 1061 "Enum member must have initializer." (next c))

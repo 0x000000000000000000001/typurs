@@ -1,5 +1,5 @@
 module Typurs.Scanner
-  ( Stream, scan, scanProgram, scanSource, shareStream, templateErrors, count, lexeme, isToken, escapedIdentifier, hasEscaped, kind, tokenTag, start, end, position, lineStart, slice, hasLineBreak, containsAny
+  ( Stream, scan, scanProgram, scanSource, shareStream, templateErrors, count, lexeme, tokenText, isToken, escapedIdentifier, hasEscaped, kind, tokenTag, start, end, position, lineStart, slice, hasLineBreak, containsAny
   , issue, issueAt, issueCode, positionAt, javascriptWhitespace
   , declarationRange, white, regexAt, unitAt, codePoint, identifierCode, digit, hexValue, hexEscape
   ) where

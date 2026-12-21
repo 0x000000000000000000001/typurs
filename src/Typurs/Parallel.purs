@@ -1,9 +1,10 @@
 module Typurs.Parallel
-  ( Output, Batch, Task, tryParallel, parTraverse, parExplore, parDag, parallelism, traceWorkers, tracePhase, traceSpan
+  ( Output, Batch, Task, tryParallel, parTraverse, parBoth, parExplore, parDag, parallelism, traceWorkers, tracePhase, traceSpan
   , module Typurs.Memo
   ) where
 
 import Prelude (Unit)
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Typurs.Directives (Reference)
 import Typurs.Memo (ComparisonInput(..), reuseResolution, reuseComparison, clearResolutions, reportVerified)
@@ -30,6 +31,14 @@ foreign import tryParallel :: (Task -> Effect Batch) -> Array Task -> Effect (Ar
 -- Run independent Effect computations in parallel when compiled with threaded
 -- ownership, preserving exact input order. Other backends traverse serially.
 foreign import parTraverse :: forall a b. (a -> Effect b) -> Array a -> Effect (Array b)
+
+-- Run two independent Effect computations concurrently when compiled with
+-- threaded ownership, using disjoint worker pools to avoid head-of-line
+-- blocking between nested parallel work. Other backends run serially.
+foreign import parBothImpl :: forall a b c. (a -> b -> c) -> Effect a -> Effect b -> Effect c
+
+parBoth :: forall a b. Effect a -> Effect b -> Effect (Tuple a b)
+parBoth = parBothImpl Tuple
 
 -- Explore a graph concurrently using per-worker state. Seeds and follow-up
 -- items are deduplicated by key; completed worker states are merged on the

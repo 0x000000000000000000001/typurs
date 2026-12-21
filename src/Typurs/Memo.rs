@@ -41,6 +41,24 @@ impl std::hash::Hasher for FxHasher {
 type FastMap<K, V> =
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 
+trait FieldBool {
+    fn as_bool(&self) -> bool;
+}
+
+impl FieldBool for bool {
+    #[inline(always)]
+    fn as_bool(&self) -> bool {
+        *self
+    }
+}
+
+impl FieldBool for Option<Value> {
+    #[inline(always)]
+    fn as_bool(&self) -> bool {
+        self.as_ref().unwrap().unwrap_bool()
+    }
+}
+
 fn hash_comparison_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
     use Purs_Typurs_Syntax::Type as T;
     match ty {
@@ -68,8 +86,12 @@ fn hash_comparison_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHash
             if depth < 3 && len > 0 {
                 if let Some(slice) = args.boxed_array_slice_now() {
                     for arg in slice.iter().take(4) {
-                        let tv = arg.get_ty();
-                        hash_comparison_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        if let Some(r) = purust_core::Record_at_ty::borrow_from_value(arg) {
+                            hash_comparison_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                        } else {
+                            let tv = arg.get_ty();
+                            hash_comparison_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        }
                     }
                 }
             }
@@ -178,10 +200,16 @@ fn hash_comparison_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHash
             if len > 0 && len <= 16 && depth < 3 {
                 if let Some(slice) = fields.boxed_array_slice_now() {
                     for f in slice.iter().take(4) {
-                        f.get_name().unwrap_string_ref().hash(h);
-                        f.get_optional().unwrap_bool().hash(h);
-                        let tv = f.get_ty();
-                        hash_comparison_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        if let Some(r) = purust_core::Record_at_kind_name_numeric_optional_ty::borrow_from_value(f) {
+                            r.name.as_ref().unwrap().unwrap_string_ref().hash(h);
+                            r.optional.as_bool().hash(h);
+                            hash_comparison_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                        } else {
+                            f.get_name().unwrap_string_ref().hash(h);
+                            f.get_optional().unwrap_bool().hash(h);
+                            let tv = f.get_ty();
+                            hash_comparison_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        }
                     }
                 }
             } else if len > 16 {
@@ -347,8 +375,12 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
             if depth < 3 && len > 0 {
                 if let Some(slice) = args.boxed_array_slice_now() {
                     for arg in slice.iter().take(4) {
-                        let tv = arg.get_ty();
-                        hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        if let Some(r) = purust_core::Record_at_ty::borrow_from_value(arg) {
+                            hash_step_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                        } else {
+                            let tv = arg.get_ty();
+                            hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        }
                     }
                 }
             }
@@ -374,7 +406,11 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
         }
         T::TTuple(info, elems) => {
             20u8.hash(h);
-            info.get_readonly().unwrap_bool().hash(h);
+            if let Some(r) = purust_core::Record_at_readonly_starts::borrow_from_value(info) {
+                r.readonly.as_bool().hash(h);
+            } else {
+                info.get_readonly().unwrap_bool().hash(h);
+            }
             let len = elems.array_len();
             len.hash(h);
             if depth < 3 && len > 0 {
@@ -458,16 +494,27 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
         }
         T::TMapped(m) => {
             29u8.hash(h);
-            m.get_name().unwrap_string_ref().hash(h);
-            m.get_optional().unwrap_string_ref().hash(h);
-            m.get_readonly().unwrap_string_ref().hash(h);
-            if depth < 3 {
-                let ks = m.get_keys();
-                let rn = m.get_rename();
-                let vl = m.get_value();
-                hash_step_type(ks.unwrap_class::<T>(), depth + 1, h);
-                hash_step_type(rn.unwrap_class::<T>(), depth + 1, h);
-                hash_step_type(vl.unwrap_class::<T>(), depth + 1, h);
+            if let Some(r) = purust_core::Record_at_keys_name_optional_readonly_rename_renameAt_value::borrow_from_value(m) {
+                r.name.as_ref().unwrap().unwrap_string_ref().hash(h);
+                r.optional.as_ref().unwrap().unwrap_string_ref().hash(h);
+                r.readonly.as_ref().unwrap().unwrap_string_ref().hash(h);
+                if depth < 3 {
+                    hash_step_type(r.keys.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                    hash_step_type(r.rename.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                    hash_step_type(r.value.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                }
+            } else {
+                m.get_name().unwrap_string_ref().hash(h);
+                m.get_optional().unwrap_string_ref().hash(h);
+                m.get_readonly().unwrap_string_ref().hash(h);
+                if depth < 3 {
+                    let ks = m.get_keys();
+                    let rn = m.get_rename();
+                    let vl = m.get_value();
+                    hash_step_type(ks.unwrap_class::<T>(), depth + 1, h);
+                    hash_step_type(rn.unwrap_class::<T>(), depth + 1, h);
+                    hash_step_type(vl.unwrap_class::<T>(), depth + 1, h);
+                }
             }
         }
         T::TInstantiation(target, args) => {
@@ -478,8 +525,12 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
                 hash_step_type(target.as_ref(), depth + 1, h);
                 if let Some(slice) = args.boxed_array_slice_now() {
                     for arg in slice.iter().take(4) {
-                        let tv = arg.get_ty();
-                        hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        if let Some(r) = purust_core::Record_at_ty::borrow_from_value(arg) {
+                            hash_step_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                        } else {
+                            let tv = arg.get_ty();
+                            hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                        }
                     }
                 }
             }
@@ -493,10 +544,16 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
                     if len <= 16 {
                         if depth < 3 {
                             for f in slice.iter().take(4) {
-                                f.get_name().unwrap_string_ref().hash(h);
-                                f.get_optional().unwrap_bool().hash(h);
-                                let tv = f.get_ty();
-                                hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                                if let Some(r) = purust_core::Record_at_kind_name_numeric_optional_ty::borrow_from_value(f) {
+                                    r.name.as_ref().unwrap().unwrap_string_ref().hash(h);
+                                    r.optional.as_bool().hash(h);
+                                    hash_step_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                                } else {
+                                    f.get_name().unwrap_string_ref().hash(h);
+                                    f.get_optional().unwrap_bool().hash(h);
+                                    let tv = f.get_ty();
+                                    hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                                }
                             }
                         }
                     } else {
@@ -514,10 +571,16 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
                 if depth < 3 {
                     if let Some(slice) = params.boxed_array_slice_now() {
                         for p in slice.iter().take(4) {
-                            p.get_optional().unwrap_bool().hash(h);
-                            p.get_rest().unwrap_bool().hash(h);
-                            let tv = p.get_ty();
-                            hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                            if let Some(r) = purust_core::Record_name_optional_pattern_rest_ty::borrow_from_value(p) {
+                                r.optional.as_bool().hash(h);
+                                r.rest.as_bool().hash(h);
+                                hash_step_type(r.ty.as_ref().unwrap().unwrap_class::<T>(), depth + 1, h);
+                            } else {
+                                p.get_optional().unwrap_bool().hash(h);
+                                p.get_rest().unwrap_bool().hash(h);
+                                let tv = p.get_ty();
+                                hash_step_type(tv.unwrap_class::<T>(), depth + 1, h);
+                            }
                         }
                     }
                     hash_step_type(ret.as_ref(), depth + 1, h);
@@ -559,11 +622,22 @@ fn eq_type_args(a: &Value, b: &Value, depth: u8) -> bool {
                 return true;
             }
             sa.iter().zip(sb.iter()).all(|(p, q)| {
-                eq_step_type(
-                    p.get_ty().unwrap_class::<T>(),
-                    q.get_ty().unwrap_class::<T>(),
-                    depth,
-                )
+                if let (Some(rp), Some(rq)) = (
+                    purust_core::Record_at_ty::borrow_from_value(p),
+                    purust_core::Record_at_ty::borrow_from_value(q),
+                ) {
+                    eq_step_type(
+                        rp.ty.as_ref().unwrap().unwrap_class::<T>(),
+                        rq.ty.as_ref().unwrap().unwrap_class::<T>(),
+                        depth,
+                    )
+                } else {
+                    eq_step_type(
+                        p.get_ty().unwrap_class::<T>(),
+                        q.get_ty().unwrap_class::<T>(),
+                        depth,
+                    )
+                }
             })
         }
         _ => false,
@@ -650,10 +724,19 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
             eq_step_type(t1.as_ref(), t2.as_ref(), depth + 1)
         }
         (T::TTuple(i1, xs), T::TTuple(i2, ys)) => {
-            i1.get_readonly().unwrap_bool() == i2.get_readonly().unwrap_bool()
-                && i1.get_starts().array_len() == 0
-                && i2.get_starts().array_len() == 0
-                && eq_type_arr(xs, ys, depth + 1)
+            let ok = if let (Some(r1), Some(r2)) = (
+                purust_core::Record_at_readonly_starts::borrow_from_value(i1),
+                purust_core::Record_at_readonly_starts::borrow_from_value(i2),
+            ) {
+                r1.readonly.as_bool() == r2.readonly.as_bool()
+                    && r1.starts.as_ref().unwrap().array_len() == 0
+                    && r2.starts.as_ref().unwrap().array_len() == 0
+            } else {
+                i1.get_readonly().unwrap_bool() == i2.get_readonly().unwrap_bool()
+                    && i1.get_starts().array_len() == 0
+                    && i2.get_starts().array_len() == 0
+            };
+            ok && eq_type_arr(xs, ys, depth + 1)
         }
         (T::TSlot(_, l1, o1, r1, t1), T::TSlot(_, l2, o2, r2, t2)) => {
             l1 == l2
@@ -681,24 +764,48 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
                 && eq_step_type(n1.as_ref(), n2.as_ref(), depth + 1)
         }
         (T::TMapped(m1), T::TMapped(m2)) => {
-            m1.get_name().unwrap_string_ref() == m2.get_name().unwrap_string_ref()
-                && m1.get_optional().unwrap_string_ref() == m2.get_optional().unwrap_string_ref()
-                && m1.get_readonly().unwrap_string_ref() == m2.get_readonly().unwrap_string_ref()
-                && eq_step_type(
-                    m1.get_keys().unwrap_class::<T>(),
-                    m2.get_keys().unwrap_class::<T>(),
-                    depth + 1,
-                )
-                && eq_step_type(
-                    m1.get_rename().unwrap_class::<T>(),
-                    m2.get_rename().unwrap_class::<T>(),
-                    depth + 1,
-                )
-                && eq_step_type(
-                    m1.get_value().unwrap_class::<T>(),
-                    m2.get_value().unwrap_class::<T>(),
-                    depth + 1,
-                )
+            if let (Some(r1), Some(r2)) = (
+                purust_core::Record_at_keys_name_optional_readonly_rename_renameAt_value::borrow_from_value(m1),
+                purust_core::Record_at_keys_name_optional_readonly_rename_renameAt_value::borrow_from_value(m2),
+            ) {
+                r1.name.as_ref().unwrap().unwrap_string_ref() == r2.name.as_ref().unwrap().unwrap_string_ref()
+                    && r1.optional.as_ref().unwrap().unwrap_string_ref() == r2.optional.as_ref().unwrap().unwrap_string_ref()
+                    && r1.readonly.as_ref().unwrap().unwrap_string_ref() == r2.readonly.as_ref().unwrap().unwrap_string_ref()
+                    && eq_step_type(
+                        r1.keys.as_ref().unwrap().unwrap_class::<T>(),
+                        r2.keys.as_ref().unwrap().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+                    && eq_step_type(
+                        r1.rename.as_ref().unwrap().unwrap_class::<T>(),
+                        r2.rename.as_ref().unwrap().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+                    && eq_step_type(
+                        r1.value.as_ref().unwrap().unwrap_class::<T>(),
+                        r2.value.as_ref().unwrap().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+            } else {
+                m1.get_name().unwrap_string_ref() == m2.get_name().unwrap_string_ref()
+                    && m1.get_optional().unwrap_string_ref() == m2.get_optional().unwrap_string_ref()
+                    && m1.get_readonly().unwrap_string_ref() == m2.get_readonly().unwrap_string_ref()
+                    && eq_step_type(
+                        m1.get_keys().unwrap_class::<T>(),
+                        m2.get_keys().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+                    && eq_step_type(
+                        m1.get_rename().unwrap_class::<T>(),
+                        m2.get_rename().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+                    && eq_step_type(
+                        m1.get_value().unwrap_class::<T>(),
+                        m2.get_value().unwrap_class::<T>(),
+                        depth + 1,
+                    )
+            }
         }
         (T::TInstantiation(t1, xs), T::TInstantiation(t2, ys)) => {
             eq_step_type(t1.as_ref(), t2.as_ref(), depth + 1) && eq_type_args(xs, ys, depth + 1)
@@ -720,19 +827,38 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
                         return false;
                     }
                     s1.iter().zip(s2.iter()).all(|(p, q)| {
-                        p.get_optional().unwrap_bool() == q.get_optional().unwrap_bool()
-                            && p.get_numeric().unwrap_bool() == q.get_numeric().unwrap_bool()
-                            && p.get_name().unwrap_string_ref() == q.get_name().unwrap_string_ref()
-                            && eq_field_kind(
-                                p.get_kind().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
-                                q.get_kind().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
-                                depth + 1,
-                            )
-                            && eq_step_type(
-                                p.get_ty().unwrap_class::<T>(),
-                                q.get_ty().unwrap_class::<T>(),
-                                depth + 1,
-                            )
+                        if let (Some(rp), Some(rq)) = (
+                            purust_core::Record_at_kind_name_numeric_optional_ty::borrow_from_value(p),
+                            purust_core::Record_at_kind_name_numeric_optional_ty::borrow_from_value(q),
+                        ) {
+                            rp.optional.as_bool() == rq.optional.as_bool()
+                                && rp.numeric.as_bool() == rq.numeric.as_bool()
+                                && rp.name.as_ref().unwrap().unwrap_string_ref() == rq.name.as_ref().unwrap().unwrap_string_ref()
+                                && eq_field_kind(
+                                    rp.kind.as_ref().unwrap().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
+                                    rq.kind.as_ref().unwrap().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
+                                    depth + 1,
+                                )
+                                && eq_step_type(
+                                    rp.ty.as_ref().unwrap().unwrap_class::<T>(),
+                                    rq.ty.as_ref().unwrap().unwrap_class::<T>(),
+                                    depth + 1,
+                                )
+                        } else {
+                            p.get_optional().unwrap_bool() == q.get_optional().unwrap_bool()
+                                && p.get_numeric().unwrap_bool() == q.get_numeric().unwrap_bool()
+                                && p.get_name().unwrap_string_ref() == q.get_name().unwrap_string_ref()
+                                && eq_field_kind(
+                                    p.get_kind().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
+                                    q.get_kind().unwrap_class::<Purs_Typurs_Syntax::FieldKind>(),
+                                    depth + 1,
+                                )
+                                && eq_step_type(
+                                    p.get_ty().unwrap_class::<T>(),
+                                    q.get_ty().unwrap_class::<T>(),
+                                    depth + 1,
+                                )
+                        }
                     })
                 }
                 _ => false,
@@ -758,22 +884,44 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
                         return true;
                     }
                     s1.iter().zip(s2.iter()).all(|(p, q)| {
-                        p.get_optional().unwrap_bool() == q.get_optional().unwrap_bool()
-                            && p.get_rest().unwrap_bool() == q.get_rest().unwrap_bool()
-                            && p.get_name().unwrap_string_ref() == q.get_name().unwrap_string_ref()
-                            && matches!(
-                                p.get_pattern().unwrap_class::<Purs_Data_Maybe::Maybe>(),
-                                Purs_Data_Maybe::Maybe::Nothing
-                            )
-                            && matches!(
-                                q.get_pattern().unwrap_class::<Purs_Data_Maybe::Maybe>(),
-                                Purs_Data_Maybe::Maybe::Nothing
-                            )
-                            && eq_step_type(
-                                p.get_ty().unwrap_class::<T>(),
-                                q.get_ty().unwrap_class::<T>(),
-                                depth + 1,
-                            )
+                        if let (Some(rp), Some(rq)) = (
+                            purust_core::Record_name_optional_pattern_rest_ty::borrow_from_value(p),
+                            purust_core::Record_name_optional_pattern_rest_ty::borrow_from_value(q),
+                        ) {
+                            rp.optional.as_bool() == rq.optional.as_bool()
+                                && rp.rest.as_bool() == rq.rest.as_bool()
+                                && rp.name.as_ref().unwrap().unwrap_string_ref() == rq.name.as_ref().unwrap().unwrap_string_ref()
+                                && matches!(
+                                    rp.pattern.as_ref().unwrap().unwrap_class::<Purs_Data_Maybe::Maybe>(),
+                                    Purs_Data_Maybe::Maybe::Nothing
+                                )
+                                && matches!(
+                                    rq.pattern.as_ref().unwrap().unwrap_class::<Purs_Data_Maybe::Maybe>(),
+                                    Purs_Data_Maybe::Maybe::Nothing
+                                )
+                                && eq_step_type(
+                                    rp.ty.as_ref().unwrap().unwrap_class::<T>(),
+                                    rq.ty.as_ref().unwrap().unwrap_class::<T>(),
+                                    depth + 1,
+                                )
+                        } else {
+                            p.get_optional().unwrap_bool() == q.get_optional().unwrap_bool()
+                                && p.get_rest().unwrap_bool() == q.get_rest().unwrap_bool()
+                                && p.get_name().unwrap_string_ref() == q.get_name().unwrap_string_ref()
+                                && matches!(
+                                    p.get_pattern().unwrap_class::<Purs_Data_Maybe::Maybe>(),
+                                    Purs_Data_Maybe::Maybe::Nothing
+                                )
+                                && matches!(
+                                    q.get_pattern().unwrap_class::<Purs_Data_Maybe::Maybe>(),
+                                    Purs_Data_Maybe::Maybe::Nothing
+                                )
+                                && eq_step_type(
+                                    p.get_ty().unwrap_class::<T>(),
+                                    q.get_ty().unwrap_class::<T>(),
+                                    depth + 1,
+                                )
+                        }
                     })
                 }
                 _ => false,
@@ -2262,7 +2410,7 @@ mod relations {
         let key = (defs_ptr, f_u, src_ptr, dst_ptr, res_ptr);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, res_ptr);
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let named_hash = if depth <= 16 { named_pair_hash(&*src, &*dst) } else { None };
+        let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
             let cache = cell.borrow();
@@ -2277,6 +2425,7 @@ mod relations {
                     }
                     return Some((entry.value, depth != entry.depth));
                 }
+                named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
                         for entry in bucket.iter().rev() {
@@ -2331,7 +2480,7 @@ mod relations {
                 cache.epoch = cur_epoch;
             }
             if can_ctx {
-                if let Some(nh) = named_hash {
+                if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src_keep, &*dst_keep)) {
                     let nkey = (defs_ptr, mode_bits, nh, res_ptr);
                     if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
                         cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
@@ -2412,7 +2561,7 @@ mod relations {
         let key = (defs_ptr, f_u, src_ptr, dst_ptr, res_ptr);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, res_ptr);
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let named_hash = if depth <= 16 { named_pair_hash(&*src, &*dst) } else { None };
+        let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
             let cache = cell.borrow();
@@ -2427,6 +2576,7 @@ mod relations {
                     }
                     return Some((entry.value, depth != entry.depth));
                 }
+                named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
                         for entry in bucket.iter().rev() {
@@ -2481,7 +2631,7 @@ mod relations {
                         cache.named_ctx.clear();
                         cache.epoch = cur_epoch;
                     }
-                    if let Some(nh) = named_hash {
+                    if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src, &*dst)) {
                         let nkey = (defs_ptr, mode_bits, nh, res_ptr);
                         if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
                             cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
@@ -2878,7 +3028,7 @@ mod scoped_relations {
         let key = (defs_ptr, f_u, path_hash, src_ptr, dst_ptr, run_fn as usize);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, run_fn as usize);
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let named_hash = if cond_depth <= 16 && depth <= 16 { named_pair_hash(&*src, &*dst) } else { None };
+        let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
             let cache = cell.borrow();
@@ -2895,6 +3045,7 @@ mod scoped_relations {
                         return Some((entry.value, true));
                     }
                 }
+                named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
                         for entry in bucket.iter().rev() {
@@ -2955,7 +3106,7 @@ mod scoped_relations {
                 cache.epoch = cur_epoch;
             }
             if can_ctx {
-                if let Some(nh) = named_hash {
+                if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src_keep, &*dst_keep)) {
                     let nkey = (defs_ptr, mode_bits, nh, run_fn as usize);
                     if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
                         cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
@@ -3050,7 +3201,7 @@ mod scoped_relations {
         let key = (defs_ptr, f_u, path_hash, src_ptr, dst_ptr, run_fn as usize);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, run_fn as usize);
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let named_hash = if cond_depth <= 16 && depth <= 16 { named_pair_hash(&*src, &*dst) } else { None };
+        let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
             let cache = cell.borrow();
@@ -3067,6 +3218,7 @@ mod scoped_relations {
                         return Some((entry.value, true));
                     }
                 }
+                named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
                         for entry in bucket.iter().rev() {
@@ -3127,7 +3279,7 @@ mod scoped_relations {
                         cache.named_ctx.clear();
                         cache.epoch = cur_epoch;
                     }
-                    if let Some(nh) = named_hash {
+                    if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src, &*dst)) {
                         let nkey = (defs_ptr, mode_bits, nh, run_fn as usize);
                         if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
                             cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);

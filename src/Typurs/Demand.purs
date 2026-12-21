@@ -5,6 +5,7 @@ module Typurs.Demand
   , Precomputed
   , emptyPrecomputed
   , precompute
+  , precomputeLazyDecl
   , NodeInfo
   , ModulePlan
   , AmbientBlockPlan
@@ -43,13 +44,15 @@ import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Typurs.NameIndex as Names
-import Typurs.Parser.Cursor (History, Namespace(..), Specifier)
+import Typurs.Parser.Cursor (History, Namespace(..), Specifier, history)
+import Typurs.Parser.DeclIndex (DeclIndex)
+import Typurs.Scanner as S
 import Typurs.Syntax (ClassMember, Expr(..), Field, FieldKind(..), Stmt(..), Type(..), TypeParam)
 import Typurs.Syntax as Syntax
 
@@ -60,6 +63,7 @@ data Demand = NeedAll | NeedMap (Map.Map String MemberDemand)
 type EdgeInfo =
   { depAt :: Int
   , target :: Maybe String
+  , targetIdx :: Int
   , spec :: String
   , bare :: Boolean
   , forward :: Boolean
@@ -97,6 +101,8 @@ type PreImportBinding =
 
 type PreRef =
   { localRootIds :: Array Int
+  , impBareIds :: Array Int
+  , impQualIds :: Array (Tuple Int MemberDemand)
   , roots :: Array String
   , bare :: Array String
   , qualified :: Array (Tuple String MemberDemand)
@@ -120,6 +126,8 @@ type PrePrune =
   , cleanNsDecls :: Map.Map String (Map.Map String (List.List Stmt))
   , declRefsArr :: Array (Maybe PreRef)
   , nsRefsArr :: Array (Maybe PreRef)
+  , lazyStream :: Maybe S.Stream
+  , declSpansArr :: Array (Array { lo :: Int, hi :: Int })
   , directExports :: Set.Set String
   , directExportsIdx :: Names.Index Unit
   , localReexports :: Map.Map String (Array String)
@@ -128,7 +136,9 @@ type PrePrune =
   , knownExports :: Maybe (Set.Set String)
   , knownExportsIdx :: Maybe (Names.Index Unit)
   , importByLocal :: Map.Map String (Array PreImportBinding)
-  , importByLocalIdx :: Names.Index (Array PreImportBinding)
+  , importIdIdx :: Names.Index Int
+  , importIdNames :: Array String
+  , importBindingsArr :: Array (Array PreImportBinding)
   , forwardEdgeIndices :: Array Int
   }
 
@@ -216,7 +226,7 @@ newtype Precomputed = Precomputed
   }
 
 emptyPreRef :: PreRef
-emptyPreRef = { localRootIds: [], roots: [], bare: [], qualified: [], guardHits: [], free: [] }
+emptyPreRef = { localRootIds: [], impBareIds: [], impQualIds: [], roots: [], bare: [], qualified: [], guardHits: [], free: [] }
 
 emptyPrePrune :: PrePrune
 emptyPrePrune =
@@ -225,10 +235,11 @@ emptyPrePrune =
   , localDecls: Map.empty, localNs: Map.empty
   , localIdIdx: Names.fromPairs [], localIdNames: [], localIsNs: []
   , cleanNsDecls: Map.empty, declRefsArr: [], nsRefsArr: []
+  , lazyStream: Nothing, declSpansArr: []
   , directExports: Set.empty, directExportsIdx: Names.fromPairs []
   , localReexports: Map.empty, localReexportsIdx: Names.fromPairs []
   , clauseByFrom: Map.empty, knownExports: Nothing, knownExportsIdx: Nothing
-  , importByLocal: Map.empty, importByLocalIdx: Names.fromPairs []
+  , importByLocal: Map.empty, importIdIdx: Names.fromPairs [], importIdNames: [], importBindingsArr: []
   , forwardEdgeIndices: [] }
 
 emptyPrecomputed :: Precomputed
@@ -352,6 +363,8 @@ unionRefs a b
 toPreRef :: RefAcc -> PreRef
 toPreRef r =
   { localRootIds: []
+  , impBareIds: []
+  , impQualIds: []
   , roots: Set.toUnfoldable r.roots
   , bare: Set.toUnfoldable r.bare
   , qualified: Map.toUnfoldable r.qualified
@@ -359,24 +372,40 @@ toPreRef r =
   , free: Set.toUnfoldable r.free
   }
 
-toSplitPreRef :: Names.Index Int -> Names.Index (Array PreImportBinding) -> RefAcc -> PreRef
-toSplitPreRef localIdIdx importByLocalIdx r =
-  let hasImp = not (Names.isEmpty importByLocalIdx)
+toSplitPreRef :: Names.Index Int -> Names.Index Int -> RefAcc -> PreRef
+toSplitPreRef localIdIdx importIdIdx r =
+  let hasImp = not (Names.isEmpty importIdIdx)
       rootsArr = Set.toUnfoldable r.roots :: Array String
       localRootIds = A.mapMaybe (\nm -> Names.lookup nm localIdIdx) rootsArr
-      impRoots = if hasImp then A.filter (\nm -> Names.member nm importByLocalIdx) rootsArr else []
-      impBare = if hasImp then A.filter (\nm -> Names.member nm importByLocalIdx) (Set.toUnfoldable r.bare :: Array String) else []
-      impQual = if hasImp then A.filter (\(Tuple k _) -> Names.member k importByLocalIdx) (Map.toUnfoldable r.qualified :: Array (Tuple String MemberDemand)) else []
+      impBareIds =
+        if not hasImp then []
+        else A.mapMaybe (\nm -> case Names.lookup nm importIdIdx of
+          Nothing -> Nothing
+          Just iid ->
+            if Set.member nm r.bare then Just iid
+            else case Map.lookup nm r.qualified of
+              Nothing -> Just iid
+              Just AllMembers -> Just iid
+              Just (SubMembers _) -> Nothing) rootsArr
+      impQualIds =
+        if not hasImp || Map.isEmpty r.qualified then []
+        else A.mapMaybe (\(Tuple nm md) ->
+          if Set.member nm r.bare then Nothing
+          else case md of
+            AllMembers -> Nothing
+            SubMembers _ -> map (\iid -> Tuple iid md) (Names.lookup nm importIdIdx)) (Map.toUnfoldable r.qualified :: Array (Tuple String MemberDemand))
   in { localRootIds
-     , roots: impRoots
-     , bare: impBare
-     , qualified: impQual
+     , impBareIds
+     , impQualIds
+     , roots: []
+     , bare: []
+     , qualified: []
      , guardHits: Set.toUnfoldable r.guardHits
      , free: Set.toUnfoldable r.free
      }
 
 isEmptyPreRef :: PreRef -> Boolean
-isEmptyPreRef r = A.null r.localRootIds && A.null r.roots && A.null r.guardHits && A.null r.free
+isEmptyPreRef r = A.null r.localRootIds && A.null r.impBareIds && A.null r.impQualIds && A.null r.roots && A.null r.guardHits && A.null r.free
 
 emptyPreRefIdx :: Names.Index PreRef
 emptyPreRefIdx = Names.fromPairs []
@@ -388,14 +417,14 @@ buildPreRefMap f m =
       let pr = toPreRef (f v)
       in if isEmptyPreRef pr then acc else Cons (Tuple k pr) acc) Nil m
 
-buildSplitPreRefArr :: forall a. Int -> Names.Index Int -> Names.Index (Array PreImportBinding) -> (a -> RefAcc) -> Map.Map String a -> Array (Maybe PreRef)
-buildSplitPreRefArr nLocals localIdIdx importByLocalIdx f m = ST.run do
+buildSplitPreRefArr :: forall a. Int -> Names.Index Int -> Names.Index Int -> (a -> RefAcc) -> Map.Map String a -> Array (Maybe PreRef)
+buildSplitPreRefArr nLocals localIdIdx importIdIdx f m = ST.run do
   arr <- STA.unsafeThaw (A.replicate nLocals (Nothing :: Maybe PreRef))
   stForList (Map.toUnfoldable m :: List.List (Tuple String a)) \(Tuple k v) ->
     case Names.lookup k localIdIdx of
       Nothing -> pure unit
       Just lid -> do
-        let pr = toSplitPreRef localIdIdx importByLocalIdx (f v)
+        let pr = toSplitPreRef localIdIdx importIdIdx (f v)
         when (not (isEmptyPreRef pr)) (void (STA.poke lid (Just pr) arr))
   STA.unsafeFreeze arr
 
@@ -426,16 +455,32 @@ mergePreRefWith hasUmd umdCombinedIdx pre acc
                     Just _ -> Set.insert nm s) acc.free pre.free
       in { roots: rRes.roots, bare: bare', qualified: qual', guardHits: guards', free: free', fresh: rRes.fresh }
 
-mergeSplitPreRefWithIds :: Boolean -> Names.Index Int -> Array String -> PreRef -> RefAcc -> RefAcc
-mergeSplitPreRefWithIds hasUmd umdCombinedIdx localIdNames pre acc
-  | A.null pre.roots && A.null pre.guardHits && (not hasUmd || (A.null pre.free && A.null pre.localRootIds)) = acc
+mergeSplitPreRefWithIds :: Boolean -> Names.Index Int -> Array String -> Array String -> PreRef -> RefAcc -> RefAcc
+mergeSplitPreRefWithIds hasUmd umdCombinedIdx localIdNames importIdNames pre acc
+  | A.null pre.impBareIds && A.null pre.impQualIds && A.null pre.roots && A.null pre.guardHits && (not hasUmd || (A.null pre.free && A.null pre.localRootIds)) = acc
   | otherwise =
-      let roots' = if A.null pre.roots then acc.roots
+      let roots0 = if A.null pre.roots then acc.roots
                    else foldl (flip Set.insert) acc.roots pre.roots
-          bare' = if A.null pre.bare then acc.bare
+          roots1 = if A.null pre.impBareIds then roots0
+                   else foldl (\s iid -> case A.index importIdNames iid of
+                     Just nm -> Set.insert nm s
+                     Nothing -> s) roots0 pre.impBareIds
+          roots' = if A.null pre.impQualIds then roots1
+                   else foldl (\s (Tuple iid _) -> case A.index importIdNames iid of
+                     Just nm -> Set.insert nm s
+                     Nothing -> s) roots1 pre.impQualIds
+          bare0 = if A.null pre.bare then acc.bare
                   else foldl (flip Set.insert) acc.bare pre.bare
-          qual' = if A.null pre.qualified then acc.qualified
+          bare' = if A.null pre.impBareIds then bare0
+                  else foldl (\s iid -> case A.index importIdNames iid of
+                    Just nm -> Set.insert nm s
+                    Nothing -> s) bare0 pre.impBareIds
+          qual0 = if A.null pre.qualified then acc.qualified
                   else foldl (\m (Tuple k v) -> Map.insertWith mergeMember k v m) acc.qualified pre.qualified
+          qual' = if A.null pre.impQualIds then qual0
+                  else foldl (\m (Tuple iid v) -> case A.index importIdNames iid of
+                    Just nm -> Map.insertWith mergeMember nm v m
+                    Nothing -> m) qual0 pre.impQualIds
           guards' = if A.null pre.guardHits then acc.guardHits
                     else foldl (flip Set.insert) acc.guardHits pre.guardHits
           free0 = if not hasUmd || A.null pre.free then acc.free
@@ -1082,7 +1127,6 @@ precomputePrune declaration external isScript contributor pureUmd hasAugments cl
              nLocals = A.length localIdNames
              localIdIdx = Names.fromPairs (A.mapWithIndex (\i nm -> Tuple nm i) localIdNames)
              localIsNs = if Map.isEmpty localNs then [] else map (\nm -> Map.member nm localNs) localIdNames
-             localNamesList = List.fromFoldable localIdNames
              cleanNsDecls = foldlWithIndex (\nm acc nsList ->
                if Map.member nm localDecls then acc
                else if all (\(Namespace n) -> List.null n.children && List.null n.clauses && A.all isCleanDeclStmt n.body) nsList then
@@ -1111,22 +1155,26 @@ precomputePrune declaration external isScript contributor pureUmd hasAugments cl
                      let binding = { depAt: e.depAt, specAt: s.at, edgeIdx: ei, spec: e.spec, source: s.source, local: s.local }
                      in Map.insertWith (<>) s.local [binding] acc) m e.names
              importByLocal = foldlWithIndex addEdge Map.empty edges
-             importByLocalIdx = Names.fromPairs (Map.toUnfoldable importByLocal :: Array (Tuple String (Array PreImportBinding)))
+             impPairs = Map.toUnfoldable importByLocal :: Array (Tuple String (Array PreImportBinding))
+             importIdNames = map (\(Tuple nm _) -> nm) impPairs
+             importBindingsArr = map (\(Tuple _ bs) -> bs) impPairs
+             importIdIdx = Names.fromPairs (A.mapWithIndex (\i nm -> Tuple nm i) importIdNames)
              directExportsIdx = indexFromNames (Set.toUnfoldable directExports :: Array String)
              localReexportsIdx = Names.fromPairs (Map.toUnfoldable clauses.localReexports :: Array (Tuple String (Array String)))
+             needTrackCfg = hasGlobalBlock || (not hasOpaqueStmt && tokenCount <= 40000)
              trackCfgForPre =
-               let ks = foldl (\a e -> if e.bare then a else foldl (\a2 s -> Cons s.local a2) a e.names) localNamesList edges
-               in trackedFreeCfg (A.fromFoldable ks)
+               if not needTrackCfg then trackedFreeCfg []
+               else trackedFreeCfg (localIdNames <> importIdNames)
              globalBaseRefs =
                if not hasGlobalBlock then emptyPreRef
-               else toSplitPreRef localIdIdx importByLocalIdx (refsInNamespacesWith trackCfgForPre globalSpaces emptyRefs)
+               else toSplitPreRef localIdIdx importIdIdx (refsInNamespacesWith trackCfgForPre globalSpaces emptyRefs)
              preRefs =
                if hasOpaqueStmt || tokenCount > 40000 then
                  { hasPreRefs: false, declRefsArr: [], nsRefsArr: [] }
                else
                  let cfg = trackCfgForPre
-                     declRefsArr = buildSplitPreRefArr nLocals localIdIdx importByLocalIdx (\stmts -> refsInStmtListWith cfg stmts emptyRefs) localDecls
-                     nsRefsArr = if Map.isEmpty localNs then [] else buildSplitPreRefArr nLocals localIdIdx importByLocalIdx (\nsList -> refsInNamespacesWith cfg nsList emptyRefs) localNs
+                     declRefsArr = buildSplitPreRefArr nLocals localIdIdx importIdIdx (\stmts -> refsInStmtListWith cfg stmts emptyRefs) localDecls
+                     nsRefsArr = if Map.isEmpty localNs then [] else buildSplitPreRefArr nLocals localIdIdx importIdIdx (\nsList -> refsInNamespacesWith cfg nsList emptyRefs) localNs
                  in { hasPreRefs: true, declRefsArr, nsRefsArr }
              hasStarExport = A.any (\e -> e.forward && e.star) edges
              hasExplicitDefault = Names.member "default" directExportsIdx
@@ -1157,6 +1205,8 @@ precomputePrune declaration external isScript contributor pureUmd hasAugments cl
             , cleanNsDecls
             , declRefsArr: preRefs.declRefsArr
             , nsRefsArr: preRefs.nsRefsArr
+            , lazyStream: Nothing
+            , declSpansArr: []
             , directExports
             , directExportsIdx
             , localReexports: clauses.localReexports
@@ -1165,7 +1215,9 @@ precomputePrune declaration external isScript contributor pureUmd hasAugments cl
             , knownExports
             , knownExportsIdx
             , importByLocal
-            , importByLocalIdx
+            , importIdIdx
+            , importIdNames
+            , importBindingsArr
             , forwardEdgeIndices
             }
 
@@ -1787,6 +1839,106 @@ precomputeGlobalPrune isScript ambientNames edges statements mbHistory lazyGloba
                  , importByLocal
                  }
 
+precomputeLazyDecl :: Array EdgeInfo -> DeclIndex -> Precomputed
+precomputeLazyDecl edges declIdx =
+  let h = history declIdx.headerCursor
+      addSpan m d = Map.alter (Just <<< case _ of
+        Nothing -> Cons { lo: d.lo, hi: d.hi } Nil
+        Just xs -> Cons { lo: d.lo, hi: d.hi } xs) d.name m
+      spansByName = foldl addSpan Map.empty declIdx.decls
+      nsNamesSet = foldl (\s d -> if d.isNamespace then Set.insert d.name s else s) Set.empty declIdx.decls
+      localPairs = Map.toUnfoldable spansByName :: Array (Tuple String (List.List { lo :: Int, hi :: Int }))
+      localIdNames = map (\(Tuple nm _) -> nm) localPairs
+      localIdIdx = Names.fromPairs (A.mapWithIndex (\i nm -> Tuple nm i) localIdNames)
+      declSpansArr = map (\(Tuple _ xs) -> A.fromFoldable (List.reverse xs)) localPairs
+      localIsNs = if Set.isEmpty nsNamesSet then [] else map (\nm -> Set.member nm nsNamesSet) localIdNames
+      headerExports = Set.fromFoldable (map _.name h.exports)
+      directExports = foldl (\s d ->
+        if d.isDefault then Set.insert "default" s
+        else if d.exported then Set.insert d.name s
+        else s) headerExports declIdx.decls
+      addClause acc c
+        | c.from == -1 =
+            let addSpec m s = Map.insertWith (<>) s.local [s.source] m
+            in acc { localReexports = foldl addSpec acc.localReexports c.names }
+        | c.from == -2 =
+            case A.head c.names of
+              Just s | s.source /= "" && s.source /= "default" ->
+                acc { localReexports = Map.insertWith (<>) "default" [s.source] acc.localReexports }
+              _ -> acc { hasOpaqueDefault = true }
+        | c.from >= 0 =
+            acc { clauseByFrom = Map.insertWith (<>) c.from c.names acc.clauseByFrom }
+        | otherwise = acc
+      clauses0 = foldl addClause { localReexports: Map.empty, hasOpaqueDefault: false, clauseByFrom: Map.empty } h.clauses
+      localReexports = foldl (\m d ->
+        if d.isDefault then Map.insertWith (<>) "default" [d.name] m else m) clauses0.localReexports declIdx.decls
+      addEdge ei m e
+        | e.bare = m
+        | e.forward && Map.member e.depAt clauses0.clauseByFrom = m
+        | otherwise =
+            foldl (\acc s ->
+              let binding = { depAt: e.depAt, specAt: s.at, edgeIdx: ei, spec: e.spec, source: s.source, local: s.local }
+              in Map.insertWith (<>) s.local [binding] acc) m e.names
+      importByLocal = foldlWithIndex addEdge Map.empty edges
+      impPairs = Map.toUnfoldable importByLocal :: Array (Tuple String (Array PreImportBinding))
+      importIdNames = map (\(Tuple nm _) -> nm) impPairs
+      importBindingsArr = map (\(Tuple _ bs) -> bs) impPairs
+      importIdIdx = Names.fromPairs (A.mapWithIndex (\i nm -> Tuple nm i) importIdNames)
+      directExportsIdx = indexFromNames (Set.toUnfoldable directExports :: Array String)
+      localReexportsIdx = Names.fromPairs (Map.toUnfoldable localReexports :: Array (Tuple String (Array String)))
+      hasStarExport = A.any (\e -> e.forward && e.star) edges
+      hasExplicitDefault = Names.member "default" directExportsIdx
+        || Names.member "default" localReexportsIdx
+        || any (A.any (\s -> s.local == "default")) clauses0.clauseByFrom
+      knownExports =
+        if hasStarExport then Nothing
+        else
+          let s0 = if clauses0.hasOpaqueDefault then Set.insert "default" directExports else directExports
+              s1 = foldlWithIndex (\k s _ -> Set.insert k s) s0 localReexports
+              s2 = foldl (\s specs -> foldl (\acc sp -> Set.insert sp.local acc) s specs) s1 clauses0.clauseByFrom
+          in Just s2
+      knownExportsIdx = map (\s -> indexFromNames (Set.toUnfoldable s :: Array String)) knownExports
+      forwardEdgeIndices =
+        A.fromFoldable (List.reverse (foldlWithIndex (\ei acc e -> if e.forward then Cons ei acc else acc) Nil edges))
+      prune =
+        { prunable: true
+        , hasGlobalBlock: false
+        , globalBaseRefs: emptyPreRef
+        , hasOpaqueStmt: false
+        , hasOpaqueDefault: clauses0.hasOpaqueDefault
+        , hasExplicitDefault
+        , hasPreRefs: true
+        , localDecls: Map.empty
+        , localNs: Map.empty
+        , localIdIdx
+        , localIdNames
+        , localIsNs
+        , cleanNsDecls: Map.empty
+        , declRefsArr: []
+        , nsRefsArr: []
+        , lazyStream: Just declIdx.stream
+        , declSpansArr
+        , directExports
+        , directExportsIdx
+        , localReexports
+        , localReexportsIdx
+        , clauseByFrom: clauses0.clauseByFrom
+        , knownExports
+        , knownExportsIdx
+        , importByLocal
+        , importIdIdx
+        , importIdNames
+        , importBindingsArr
+        , forwardEdgeIndices
+        }
+  in Precomputed
+       { prune
+       , narrow: PreNarrowPending
+       , ambient: Nothing
+       , lazyGlobals: Nothing
+       , globalPrune: Nothing
+       }
+
 precompute
   :: { external :: Boolean
      , declaration :: Boolean
@@ -1903,23 +2055,47 @@ closeLocalsFrom cfg localDecls localNs initLocals initNss prevRefs seeds = go se
             nextQ = pushFresh visited' after2.fresh tail
         in go nextQ visited' nss' after2
 
+type ClosePreEnv =
+  { localIdIdx :: Names.Index Int
+  , localIdNames :: Array String
+  , localIsNs :: Array Boolean
+  , importIdIdx :: Names.Index Int
+  , importIdNames :: Array String
+  , declRefsArr :: Array (Maybe PreRef)
+  , nsRefsArr :: Array (Maybe PreRef)
+  , lazyStream :: Maybe S.Stream
+  , declSpansArr :: Array (Array { lo :: Int, hi :: Int })
+  , hasGuards :: Boolean
+  , guardIdx :: Names.Index Unit
+  }
+
 closeLocalsFromPreST
   :: forall h
    . Boolean
   -> Names.Index Int
-  -> Names.Index Int
-  -> Array String
-  -> Array Boolean
-  -> Array (Maybe PreRef)
-  -> Array (Maybe PreRef)
+  -> ClosePreEnv
   -> STA.STArray h Boolean
+  -> Maybe (STA.STArray h Int)
   -> Set.Set String
   -> RefAcc
   -> List.List String
-  -> ST h { nss :: Set.Set String, refs :: RefAcc, newRefs :: RefAcc }
-closeLocalsFromPreST hasUmd umdCombinedIdx localIdIdx localIdNames localIsNs declRefsArr nsRefsArr vis initNss prevRefs seeds = do
-  let hasNs = not (A.null localIsNs)
+  -> ST h { nss :: Set.Set String, refs :: RefAcc, newRefs :: RefAcc, newImpBare :: Array Int, newImpQual :: Array (Tuple Int MemberDemand) }
+closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs seeds = do
+  let localIdIdx = env.localIdIdx
+      localIdNames = env.localIdNames
+      localIsNs = env.localIsNs
+      importIdIdx = env.importIdIdx
+      importIdNames = env.importIdNames
+      declRefsArr = env.declRefsArr
+      nsRefsArr = env.nsRefsArr
+      lazyStream = env.lazyStream
+      declSpansArr = env.declSpansArr
+      hasGuards = env.hasGuards
+      guardIdx = env.guardIdx
+      hasNs = not (A.null localIsNs)
   q <- STA.new
+  newImpBareArr <- STA.new
+  newImpQualArr <- STA.new
   stForList seeds \seed -> case Names.lookup seed localIdIdx of
     Nothing -> pure unit
     Just sid -> do
@@ -1935,27 +2111,154 @@ closeLocalsFromPreST hasUmd umdCombinedIdx localIdIdx localIdNames localIsNs dec
             when (not seen) do
               _ <- STA.poke rid true vis
               void (STA.push rid q)
+      addUmdName isBare nm s = case Names.lookup nm umdCombinedIdx of
+        Nothing -> s
+        Just 2 -> if isBare then Set.insert ("@ns#" <> nm) s else s
+        Just 3 -> if isBare then Set.insert ("@ns#" <> nm) (Set.insert nm s) else Set.insert nm s
+        Just _ -> Set.insert nm s
+      processPre pre acc = do
+        when (not (A.null pre.localRootIds)) (pushRootIds pre.localRootIds)
+        freeRef <- STRef.new acc.free
+        case mbImpVis of
+          Nothing -> pure unit
+          Just impVis -> do
+            when (not (A.null pre.impBareIds)) do
+              ST.for 0 (A.length pre.impBareIds) \i -> case A.index pre.impBareIds i of
+                Nothing -> pure unit
+                Just iid -> do
+                  st0 <- peekInt impVis iid
+                  when (st0 < 2) do
+                    _ <- STA.poke iid 2 impVis
+                    _ <- STA.push iid newImpBareArr
+                    when (hasUmd && st0 == 0) do
+                      case A.index importIdNames iid of
+                        Just nm -> void (STRef.modify (addUmdName true nm) freeRef)
+                        Nothing -> pure unit
+            when (not (A.null pre.impQualIds)) do
+              ST.for 0 (A.length pre.impQualIds) \i -> case A.index pre.impQualIds i of
+                Nothing -> pure unit
+                Just entry@(Tuple iid _) -> do
+                  st0 <- peekInt impVis iid
+                  when (st0 < 2) do
+                    when (st0 == 0) do
+                      _ <- STA.poke iid 1 impVis
+                      when hasUmd do
+                        case A.index importIdNames iid of
+                          Just nm -> void (STRef.modify (addUmdName false nm) freeRef)
+                          Nothing -> pure unit
+                    void (STA.push entry newImpQualArr)
+        free0 <- STRef.read freeRef
+        let guards' = if A.null pre.guardHits then acc.guardHits
+                      else foldl (flip Set.insert) acc.guardHits pre.guardHits
+            free1 = if not hasUmd || A.null pre.free then free0
+                    else foldl (\s nm -> case Names.lookup nm umdCombinedIdx of
+                      Nothing -> s
+                      Just 2 -> Set.insert ("@ns#" <> nm) s
+                      Just 3 -> Set.insert ("@ns#" <> nm) (Set.insert nm s)
+                      Just _ -> Set.insert nm s) free0 pre.free
+            free' = if not hasUmd || A.null pre.localRootIds then free1
+                    else foldl (\s rid -> case A.index localIdNames rid of
+                      Nothing -> s
+                      Just nm -> case Names.lookup nm umdCombinedIdx of
+                        Nothing -> s
+                        Just 2 -> Set.insert ("@ns#" <> nm) s
+                        Just 3 -> Set.insert ("@ns#" <> nm) (Set.insert nm s)
+                        Just _ -> Set.insert nm s) free1 pre.localRootIds
+        pure (acc { guardHits = guards', free = free' })
+      scanLazySpans s spans acc = do
+        freeRef <- STRef.new acc.free
+        guardsRef <- STRef.new acc.guardHits
+        let markImpBare iid = case mbImpVis of
+              Nothing -> pure unit
+              Just impVis -> do
+                st0 <- peekInt impVis iid
+                when (st0 < 2) do
+                  _ <- STA.poke iid 2 impVis
+                  _ <- STA.push iid newImpBareArr
+                  when (hasUmd && st0 == 0) do
+                    case A.index importIdNames iid of
+                      Just nm -> void (STRef.modify (addUmdName true nm) freeRef)
+                      Nothing -> pure unit
+            markImpQual iid prop = case mbImpVis of
+              Nothing -> pure unit
+              Just impVis -> do
+                st0 <- peekInt impVis iid
+                when (st0 < 2) do
+                  when (st0 == 0) do
+                    _ <- STA.poke iid 1 impVis
+                    when hasUmd do
+                      case A.index importIdNames iid of
+                        Just nm -> void (STRef.modify (addUmdName false nm) freeRef)
+                        Nothing -> pure unit
+                  void (STA.push (Tuple iid (SubMembers (Map.singleton prop AllMembers))) newImpQualArr)
+            scanOne sp = do
+              let lo = sp.lo
+                  hi = sp.hi
+              ST.for lo hi \t -> do
+                let tag = S.tokenTag s t
+                when (tag == 1 || tag == 10) do
+                  let afterDot = t > lo && S.tokenTag s (t - 1) == 6 && S.unitAt s (S.start s (t - 1)) == '.'
+                  when (not afterDot) do
+                    let nm = S.tokenText s t
+                    if nm == "import" && t + 3 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '('
+                      && S.tokenTag s (t + 2) == 3 && S.tokenTag s (t + 3) == 6 && S.unitAt s (S.start s (t + 3)) == ')' then do
+                      let root = "import(" <> S.tokenText s (t + 2) <> ")"
+                          dotted = t + 5 < hi && S.tokenTag s (t + 4) == 6 && S.unitAt s (S.start s (t + 4)) == '.'
+                            && (S.tokenTag s (t + 5) == 1 || S.tokenTag s (t + 5) == 10)
+                          impKey = if dotted then root <> "." <> S.tokenText s (t + 5) else root
+                      case Names.lookup impKey importIdIdx of
+                        Just iid -> markImpBare iid
+                        Nothing -> pure unit
+                    else do
+                      case Names.lookup nm localIdIdx of
+                        Just rid -> do
+                          seen <- peekBool vis rid
+                          when (not seen) do
+                            _ <- STA.poke rid true vis
+                            void (STA.push rid q)
+                          when hasUmd do
+                            void (STRef.modify (addUmdName true nm) freeRef)
+                        Nothing -> pure unit
+                      case Names.lookup nm importIdIdx of
+                        Just iid -> do
+                          let dotted = t + 2 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '.'
+                                && (S.tokenTag s (t + 2) == 1 || S.tokenTag s (t + 2) == 10)
+                          if dotted then markImpQual iid (S.tokenText s (t + 2))
+                          else markImpBare iid
+                        Nothing -> when hasUmd do
+                          void (STRef.modify (addUmdName true nm) freeRef)
+                      when hasGuards do
+                        when (Names.member nm guardIdx) do
+                          void (STRef.modify (Set.insert nm) guardsRef)
+        ST.for 0 (A.length spans) \si -> case A.index spans si of
+          Just sp -> scanOne sp
+          Nothing -> pure unit
+        free' <- STRef.read freeRef
+        guards' <- STRef.read guardsRef
+        pure (acc { free = free', guardHits = guards' })
       go nss newRefs = do
         popped <- STA.pop q
         case popped of
           Nothing -> do
+            newImpBare <- STA.unsafeFreeze newImpBareArr
+            newImpQual <- STA.unsafeFreeze newImpQualArr
             let roots' = if Set.isEmpty prevRefs.roots then newRefs.roots
                          else if Set.isEmpty newRefs.roots then prevRefs.roots
                          else Set.union prevRefs.roots newRefs.roots
-            pure { nss, refs: prevRefs { roots = roots' }, newRefs }
+            pure { nss, refs: prevRefs { roots = roots' }, newRefs, newImpBare, newImpQual }
           Just lid -> do
-            refs1 <- case A.index declRefsArr lid of
-              Just (Just pre) -> do
-                when (not (A.null pre.localRootIds)) (pushRootIds pre.localRootIds)
-                pure (mergeSplitPreRefWithIds hasUmd umdCombinedIdx localIdNames pre newRefs)
-              _ -> pure newRefs
-            refs2 <-
-              if not hasNs then pure refs1
-              else case A.index nsRefsArr lid of
-                Just (Just pre) -> do
-                  when (not (A.null pre.localRootIds)) (pushRootIds pre.localRootIds)
-                  pure (mergeSplitPreRefWithIds hasUmd umdCombinedIdx localIdNames pre refs1)
-                _ -> pure refs1
+            refs2 <- case lazyStream of
+              Just s -> case A.index declSpansArr lid of
+                Just spans -> scanLazySpans s spans newRefs
+                Nothing -> pure newRefs
+              Nothing -> do
+                refs1 <- case A.index declRefsArr lid of
+                  Just (Just pre) -> processPre pre newRefs
+                  _ -> pure newRefs
+                if not hasNs then pure refs1
+                else case A.index nsRefsArr lid of
+                  Just (Just pre) -> processPre pre refs1
+                  _ -> pure refs1
             let nss' =
                   if hasNs && A.index localIsNs lid == Just true then
                     case A.index localIdNames lid of
@@ -2063,11 +2366,11 @@ scanNode (AmbientPrep p) hasGuard hasUmd node = PreScanEntry
       if not hasGuard && not hasUmd then Nothing
       else case node.pre of
         Precomputed { prune: idx }
-          | idx.prunable && idx.hasPreRefs ->
-              let ks0 = mapKeysList (mapKeysList (mapKeysList Nil idx.localDecls) idx.localNs) idx.importByLocal
-                  ks = if hasUmd then foldl (flip Cons) ks0 p.ambientInfo.umdKeyArr else ks0
+          | idx.prunable && idx.hasPreRefs && isNothing idx.lazyStream ->
+              let ks = if hasUmd then idx.localIdNames <> idx.importIdNames <> p.ambientInfo.umdKeyArr
+                       else idx.localIdNames <> idx.importIdNames
                   localCfg =
-                    { track: TrackIndex (indexFromNames (A.fromFoldable ks))
+                    { track: TrackIndex (indexFromNames ks)
                     , collectFree: true
                     , hasGuards: hasGuard
                     , minGuardLen: p.ambientInfo.minGuardLen
@@ -2076,17 +2379,16 @@ scanNode (AmbientPrep p) hasGuard hasUmd node = PreScanEntry
                     , guardArr: p.ambientInfo.guardKeyArr
                     }
                   nLocals = A.length idx.localIdNames
-                  declRefsArr = buildSplitPreRefArr nLocals idx.localIdIdx idx.importByLocalIdx (\stmts -> refsInStmtListWith localCfg stmts emptyRefs) idx.localDecls
-                  nsRefsArr = if Map.isEmpty idx.localNs then [] else buildSplitPreRefArr nLocals idx.localIdIdx idx.importByLocalIdx (\nsList -> refsInNamespacesWith localCfg nsList emptyRefs) idx.localNs
+                  declRefsArr = buildSplitPreRefArr nLocals idx.localIdIdx idx.importIdIdx (\stmts -> refsInStmtListWith localCfg stmts emptyRefs) idx.localDecls
+                  nsRefsArr = if Map.isEmpty idx.localNs then [] else buildSplitPreRefArr nLocals idx.localIdIdx idx.importIdIdx (\nsList -> refsInNamespacesWith localCfg nsList emptyRefs) idx.localNs
               in Just { declRefsArr, nsRefsArr }
         _ -> Nothing
   , mentions: Nothing
   }
 
-prepare :: forall r. Map.Map String (NodeInfo r) -> AmbientPrep
-prepare nodes =
-  let nodeList = map (\(Tuple _ v) -> v) (Map.toUnfoldable nodes :: Array (Tuple String (NodeInfo r)))
-      ambientFiles = foldl (\m n -> case buildAmbientFileInfo n of
+prepare :: forall r. Array (NodeInfo r) -> AmbientPrep
+prepare nodeList =
+  let ambientFiles = foldl (\m n -> case buildAmbientFileInfo n of
         Just info -> Map.insert n.key info m
         Nothing -> m) Map.empty nodeList
       collectAmbientEntry acc n
@@ -2210,7 +2512,9 @@ analyze
   -> Array String
   -> DemandResult
 analyze findMentions mayContainAny parsedOf nodes rootKeys =
-  analyzePrepared findMentions mayContainAny parsedOf (\_ _ -> Nothing) Nothing nodes rootKeys (prepare nodes)
+  let nodeArr = map (\(Tuple _ v) -> v) (Map.toUnfoldable nodes :: Array (Tuple String (NodeInfo r)))
+      nodeIdxMap = Names.fromPairs (A.mapWithIndex (\i n -> Tuple n.key i) nodeArr)
+  in analyzePrepared findMentions mayContainAny parsedOf (\_ _ -> Nothing) Nothing nodeArr nodeIdxMap rootKeys (prepare nodeArr)
 
 newtype CoreDemand r = CoreDemand
   { nodeArr :: Array (NodeInfo r)
@@ -2219,6 +2523,7 @@ newtype CoreDemand r = CoreDemand
   , planTasks :: Array (Tuple Int (Map.Map String MemberDemand))
   , closedArr :: Array (Maybe ClosedEntry)
   , visitedIdsArr :: Array (Maybe (Array Boolean))
+  , visitedImpArr :: Array (Maybe (Array Int))
   , globalClosedArr :: Array (Maybe GlobalClosedEntry)
   , ambientFiles :: Map.Map String AmbientFileInfo
   , ambOuterCache :: Map.Map String OuterClosedEntry
@@ -2235,12 +2540,13 @@ buildPlanOne
   :: forall r
    . Maybe ClosedEntry
   -> Maybe (Array Boolean)
+  -> Maybe (Array Int)
   -> Maybe GlobalClosedEntry
   -> Set.Set String
   -> NodeInfo r
   -> Map.Map String MemberDemand
   -> Maybe ModulePlan
-buildPlanOne closedEnt visitedEnt globalClosedEnt activeSet node wantedMap =
+buildPlanOne closedEnt visitedEnt visitedImpEnt globalClosedEnt activeSet node wantedMap =
   let Precomputed p = node.pre
       idx = p.prune
   in case p.globalPrune, globalClosedEnt of
@@ -2275,7 +2581,7 @@ buildPlanOne closedEnt visitedEnt globalClosedEnt activeSet node wantedMap =
                    let hasLocal0 = stW.hasLocal || Names.member w idx.directExportsIdx
                        addTgt cur r =
                          { hasLocal: cur.hasLocal || Names.member r idx.localIdIdx
-                         , reexpImports: if Names.member r idx.importByLocalIdx then Set.insert r cur.reexpImports else cur.reexpImports }
+                         , reexpImports: if Names.member r idx.importIdIdx then Set.insert r cur.reexpImports else cur.reexpImports }
                    in case Names.lookup w idx.localReexportsIdx of
                         Nothing -> stW { hasLocal = hasLocal0 }
                         Just tgts -> foldl addTgt (stW { hasLocal = hasLocal0 }) tgts
@@ -2307,11 +2613,23 @@ buildPlanOne closedEnt visitedEnt globalClosedEnt activeSet node wantedMap =
                       addImportBinding st b =
                         { deps: Set.insert b.depAt st.deps
                         , specs: Map.insertWith Set.union b.depAt (Set.singleton b.specAt) st.specs }
+                      s1a = case visitedImpEnt of
+                        Nothing -> { deps: Set.empty, specs: Map.empty }
+                        Just visImp ->
+                          let nI = A.length visImp
+                              goI i st
+                                | i >= nI = st
+                                | otherwise = case A.index visImp i of
+                                    Just v | v > 0 -> case A.index idx.importBindingsArr i of
+                                      Just bs -> goI (i + 1) (foldl addImportBinding st bs)
+                                      Nothing -> goI (i + 1) st
+                                    _ -> goI (i + 1) st
+                          in goI 0 { deps: Set.empty, specs: Map.empty }
                       s1 =
-                        if Set.isEmpty neededImportLocals || Names.isEmpty idx.importByLocalIdx then { deps: Set.empty, specs: Map.empty }
-                        else foldl (\st nm -> case Names.lookup nm idx.importByLocalIdx of
+                        if Set.isEmpty neededImportLocals || Names.isEmpty idx.importIdIdx then s1a
+                        else foldl (\st nm -> case Names.lookup nm idx.importIdIdx >>= A.index idx.importBindingsArr of
                           Nothing -> st
-                          Just bs -> foldl addImportBinding st bs) { deps: Set.empty, specs: Map.empty } neededImportLocals
+                          Just bs -> foldl addImportBinding st bs) s1a neededImportLocals
                       addForward st ei = case A.index node.edges ei of
                         Nothing -> st
                         Just e
@@ -2354,10 +2672,13 @@ buildPlanRange (CoreDemand c) startIdx endIdx = go startIdx Nil
                 visitedEnt = case A.index c.visitedIdsArr nodeIdx of
                   Just x -> x
                   Nothing -> Nothing
+                visitedImpEnt = case A.index c.visitedImpArr nodeIdx of
+                  Just x -> x
+                  Nothing -> Nothing
                 globalClosedEnt = case A.index c.globalClosedArr nodeIdx of
                   Just x -> x
                   Nothing -> Nothing
-            in case buildPlanOne closedEnt visitedEnt globalClosedEnt c.active node wantedMap of
+            in case buildPlanOne closedEnt visitedEnt visitedImpEnt globalClosedEnt c.active node wantedMap of
                  Just pl -> go (i + 1) (Cons (Tuple node.key pl) acc)
                  Nothing -> go (i + 1) acc
           Nothing -> go (i + 1) acc
@@ -2397,12 +2718,13 @@ analyzePrepared
   -> (String -> { statements :: Array Stmt, history :: Maybe History })
   -> (String -> Array EdgeInfo -> Maybe { bare :: Set.Set String, qualified :: Map.Map String MemberDemand })
   -> Maybe (Map.Map String PreScanEntry)
-  -> Map.Map String (NodeInfo r)
+  -> Array (NodeInfo r)
+  -> Names.Index Int
   -> Array String
   -> AmbientPrep
   -> DemandResult
-analyzePrepared findMentions mayContainAny parsedOf narrowSource preScans nodes rootKeys prep =
-  let core = analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans nodes rootKeys prep
+analyzePrepared findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys prep =
+  let core = analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys prep
   in finishPlans core [buildPlanRange core 0 (corePlanCount core)]
 
 type DemandST h =
@@ -2411,6 +2733,7 @@ type DemandST h =
   , pendingArr :: STA.STArray h (Maybe PendingDemand)
   , closedArr :: STA.STArray h (Maybe ClosedEntry)
   , visitedIdsArr :: STA.STArray h (Maybe (STA.STArray h Boolean))
+  , visitedImpArr :: STA.STArray h (Maybe (STA.STArray h Int))
   , globalClosedArr :: STA.STArray h (Maybe GlobalClosedEntry)
   , scannedUmdArr :: STA.STArray h Boolean
   , scannedGuardsArr :: STA.STArray h Boolean
@@ -2463,6 +2786,67 @@ peekBool arr idx = do
   m <- STA.peek idx arr
   pure (fromMaybe false m)
 
+peekInt :: forall h. STA.STArray h Int -> Int -> ST h Int
+peekInt arr idx = do
+  m <- STA.peek idx arr
+  pure (fromMaybe 0 m)
+
+memberSubsumed :: Maybe MemberDemand -> MemberDemand -> Boolean
+memberSubsumed (Just AllMembers) _ = true
+memberSubsumed (Just (SubMembers old)) (SubMembers req) = Map.isEmpty (diffDemandMap old req)
+memberSubsumed _ _ = false
+
+enqueueDepIdxTop :: forall h. DemandST h -> Int -> Demand -> Boolean -> ST h Unit
+enqueueDepIdxTop st depIdx demand fromStar = do
+  case demand of
+    NeedMap m | Map.isEmpty m ->
+      when (not fromStar) (void (STA.poke depIdx true st.activeArr))
+    _ -> do
+      dem <- peekSlot st.demandedArr depIdx
+      case dem of
+        Just NeedAll ->
+          when (not fromStar) do
+            act <- peekBool st.activeArr depIdx
+            when (not act) (void (STA.poke depIdx true st.activeArr))
+        _ -> pushFileIdxTop st depIdx demand fromStar
+
+enqueueMemberIdxTop :: forall h. DemandST h -> Int -> String -> MemberDemand -> ST h Unit
+enqueueMemberIdxTop st depIdx source md = do
+  dem <- peekSlot st.demandedArr depIdx
+  case dem of
+    Just NeedAll -> do
+      act <- peekBool st.activeArr depIdx
+      when (not act) (void (STA.poke depIdx true st.activeArr))
+    Just (NeedMap old) | memberSubsumed (Map.lookup source old) md -> do
+      act <- peekBool st.activeArr depIdx
+      when (not act) (void (STA.poke depIdx true st.activeArr))
+    _ -> pushFileIdxTop st depIdx (NeedMap (Map.singleton source md)) false
+
+enqueueEdgeIdxTop :: forall h. Names.Index Int -> DemandST h -> Int -> Maybe String -> String -> Demand -> Boolean -> ST h Unit
+enqueueEdgeIdxTop nodeIdxMap st targetIdx target spec demand fromStar =
+  if targetIdx >= 0 then enqueueDepIdxTop st targetIdx demand fromStar
+  else enqueueEdgeTop nodeIdxMap st target spec demand fromStar
+
+enqueueBindingIdxTop :: forall h. Names.Index Int -> Array EdgeInfo -> DemandST h -> MemberDemand -> PreImportBinding -> ST h Unit
+enqueueBindingIdxTop nodeIdxMap edges st combinedMd b =
+  case A.index edges b.edgeIdx of
+    Just e | e.targetIdx >= 0 ->
+      if b.source == "=" || b.source == "*" then
+        case combinedMd of
+          AllMembers -> enqueueDepIdxTop st e.targetIdx NeedAll false
+          SubMembers m -> enqueueDepIdxTop st e.targetIdx (NeedMap m) false
+      else enqueueMemberIdxTop st e.targetIdx b.source combinedMd
+    mbE ->
+      let dem = if b.source == "=" || b.source == "*" then
+                  case combinedMd of
+                    AllMembers -> NeedAll
+                    SubMembers m -> NeedMap m
+                else NeedMap (Map.singleton b.source combinedMd)
+          target = case mbE of
+            Just e -> e.target
+            Nothing -> Nothing
+      in enqueueEdgeTop nodeIdxMap st target b.spec dem false
+
 blockKeyTop :: String -> Int -> String
 blockKeyTop key blockAt = key <> "#" <> show blockAt
 
@@ -2510,20 +2894,15 @@ enqueueEdgeTop nodeIdxMap st target spec demand fromStar = do
   case target of
     Just depKey -> case Names.lookup depKey nodeIdxMap of
       Nothing -> pure unit
-      Just depIdx -> do
-        dem <- peekSlot st.demandedArr depIdx
-        case dem of
-          Just NeedAll -> do
-            if fromStar then pure unit
-            else do
-              act <- peekBool st.activeArr depIdx
-              if act then pure unit else pushFileIdxTop st depIdx demand fromStar
-          _ -> pushFileIdxTop st depIdx demand fromStar
+      Just depIdx -> enqueueDepIdxTop st depIdx demand fromStar
     Nothing -> do
-      aux <- STRef.read st.auxRef
-      case Map.lookup spec aux.specDemanded of
-        Just NeedAll -> pure unit
-        _ -> pushSpecTop st spec demand fromStar
+      case demand of
+        NeedMap m | Map.isEmpty m -> pure unit
+        _ -> do
+          aux <- STRef.read st.auxRef
+          case Map.lookup spec aux.specDemanded of
+            Just NeedAll -> pure unit
+            _ -> pushSpecTop st spec demand fromStar
 
 flushEnqueuesTop :: forall h. Names.Index Int -> DemandST h -> List.List { target :: Maybe String, spec :: String, demand :: Demand, fromStar :: Boolean } -> ST h Unit
 flushEnqueuesTop nodeIdxMap st ops = do
@@ -2535,12 +2914,17 @@ flushEnqueuesTop nodeIdxMap st ops = do
     go rest
 
 propagateBareEdgeTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> DemandST h -> EdgeInfo -> ST h Unit
-propagateBareEdgeTop nodeIdxMap nodeArr st e = do
-  case e.target of
+propagateBareEdgeTop nodeIdxMap nodeArr st e =
+  if e.targetIdx >= 0 then
+    case A.index nodeArr e.targetIdx of
+      Just depNode | depNode.contributor || not depNode.external || not (A.null depNode.augTargets) ->
+        enqueueDepIdxTop st e.targetIdx NeedAll false
+      _ -> pure unit
+  else case e.target of
     Just depKey -> case Names.lookup depKey nodeIdxMap of
       Just depIdx -> case A.index nodeArr depIdx of
         Just depNode | depNode.contributor || not depNode.external || not (A.null depNode.augTargets) ->
-          enqueueEdgeTop nodeIdxMap st e.target e.spec NeedAll false
+          enqueueDepIdxTop st depIdx NeedAll false
         _ -> pure unit
       Nothing -> pure unit
     Nothing -> pure unit
@@ -2552,7 +2936,7 @@ propagateRawEdgeTop nodeIdxMap nodeArr st e = do
     let dem = if e.star || A.null e.names || A.any (\s -> s.source == "*" || s.source == "=") e.names
               then NeedAll
               else NeedMap (allMembersFromArray (map _.source e.names))
-    in enqueueEdgeTop nodeIdxMap st e.target e.spec dem false
+    in enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec dem false
 
 propagateRawEdgesTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> DemandST h -> Array EdgeInfo -> ST h Unit
 propagateRawEdgesTop nodeIdxMap nodeArr st edges = do
@@ -2583,8 +2967,8 @@ propagateAllEdgesTop nodeIdxMap nodeArr isExternal mbNarrow st edges = go 0
               , not (Set.member sp.local info.exported)
               , not (Set.member sp.local info.refs.bare) ->
                   case Map.lookup sp.local info.refs.qualified of
-                    Just (SubMembers m) | not (Map.isEmpty m) -> enqueueEdgeTop nodeIdxMap st e.target e.spec (NeedMap m) false
-                    Just AllMembers -> enqueueEdgeTop nodeIdxMap st e.target e.spec NeedAll false
+                    Just (SubMembers m) | not (Map.isEmpty m) -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap m) false
+                    Just AllMembers -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec NeedAll false
                     _ -> if isExternal && sp.source == "*" then pure unit else propagateRawEdgeTop nodeIdxMap nodeArr st e
             Just info, specs
               | not e.star && not e.forward && not (A.null specs) && not (A.any (\s -> s.source == "*" || s.source == "=") specs) ->
@@ -2596,7 +2980,7 @@ propagateAllEdgesTop nodeIdxMap nodeArr isExternal mbNarrow st edges = go 0
                                 Nothing -> AllMembers
                         in Map.insertWith mergeMember sp.source md m
                       demMap = foldl addSpec Map.empty specs
-                  in enqueueEdgeTop nodeIdxMap st e.target e.spec (NeedMap demMap) false
+                  in enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap demMap) false
             _, _ -> propagateRawEdgeTop nodeIdxMap nodeArr st e
           go (i + 1)
 
@@ -2708,11 +3092,12 @@ analyzePreparedCore
   -> (String -> { statements :: Array Stmt, history :: Maybe History })
   -> (String -> Array EdgeInfo -> Maybe { bare :: Set.Set String, qualified :: Map.Map String MemberDemand })
   -> Maybe (Map.Map String PreScanEntry)
-  -> Map.Map String (NodeInfo r)
+  -> Array (NodeInfo r)
+  -> Names.Index Int
   -> Array String
   -> AmbientPrep
   -> CoreDemand r
-analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans nodes rootKeys (AmbientPrep prep) =
+analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys (AmbientPrep prep) =
   let initAux :: AuxWorkState
       initAux =
         { specDemanded: Map.empty
@@ -2731,6 +3116,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
         pendingArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe PendingDemand))
         closedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe ClosedEntry))
         visitedIdsArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray _ Boolean)))
+        visitedImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray _ Int)))
         globalClosedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe GlobalClosedEntry))
         scannedUmdArr <- STA.unsafeThaw (A.replicate nNodes false)
         scannedGuardsArr <- STA.unsafeThaw (A.replicate nNodes false)
@@ -2739,7 +3125,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
         auxRef <- STRef.new initAux
         qHeadRef <- STRef.new 0
         let st :: DemandST _
-            st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef }
+            st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, visitedImpArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef }
         stForArray (Set.toUnfoldable seedSet :: Array Int) \i -> do
           let dem = case A.index nodeArr i of
                 Just { pre: Precomputed { prune } } | prune.hasGlobalBlock && not prune.hasOpaqueStmt ->
@@ -2762,6 +3148,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
         activeIdxArr <- STA.new
         planTaskArr <- STA.new
         frozenVisArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Boolean)))
+        frozenImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Int)))
         ST.for 0 nNodes \i -> do
           act <- peekBool activeArr i
           when act do
@@ -2776,14 +3163,21 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                     fv <- STA.unsafeFreeze vis
                     void (STA.poke i (Just fv) frozenVisArr)
                   Nothing -> pure unit
+                mbImp <- peekSlot visitedImpArr i
+                case mbImp of
+                  Just imp -> do
+                    fi <- STA.unsafeFreeze imp
+                    void (STA.poke i (Just fi) frozenImpArr)
+                  Nothing -> pure unit
               _ -> pure unit
         activeIndicesOut <- STA.unsafeFreeze activeIdxArr
         planTasks <- STA.unsafeFreeze planTaskArr
         frozenClosed <- STA.unsafeFreeze closedArr
         frozenVisited <- STA.unsafeFreeze frozenVisArr
+        frozenImp <- STA.unsafeFreeze frozenImpArr
         frozenGlobalClosed <- STA.unsafeFreeze globalClosedArr
         finalAux <- STRef.read auxRef
-        pure { activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, globalClosedArr: frozenGlobalClosed, finalAux }
+        pure { activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, visitedImpArr: frozenImp, globalClosedArr: frozenGlobalClosed, finalAux }
       activeIndices = stOut.activeIndices
       active = foldl (\s i -> case A.index nodeArr i of
         Just n -> Set.insert n.key s
@@ -2797,6 +3191,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
      , planTasks: stOut.planTasks
      , closedArr: stOut.closedArr
      , visitedIdsArr: stOut.visitedIdsArr
+     , visitedImpArr: stOut.visitedImpArr
      , globalClosedArr: stOut.globalClosedArr
      , ambientFiles
      , ambOuterCache: stOut.finalAux.ambOuterCache
@@ -2806,8 +3201,6 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
      , skippedAmbient
      }
   where
-  nodeArr = map (\(Tuple _ v) -> v) (Map.toUnfoldable nodes :: Array (Tuple String (NodeInfo r)))
-  nodeIdxMap = Names.fromPairs (A.mapWithIndex (\i n -> Tuple n.key i) nodeArr)
   ambientFiles = prep.ambientFiles
   ambientInfo = prep.ambientInfo
   addSeedKey s k = case Names.lookup k nodeIdxMap of
@@ -2838,8 +3231,13 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
   flushEnqueues :: forall h. DemandST h -> List.List { target :: Maybe String, spec :: String, demand :: Demand, fromStar :: Boolean } -> ST h Unit
   flushEnqueues = flushEnqueuesTop nodeIdxMap
 
-  filterStarTargetFast target starMap0 = case target of
-    Just dk -> case Names.lookup dk nodeIdxMap of
+  filterStarTargetFast targetIdx target starMap0 =
+    let lookupDi =
+          if targetIdx >= 0 then Just targetIdx
+          else case target of
+            Just dk -> Names.lookup dk nodeIdxMap
+            Nothing -> Nothing
+    in case lookupDi of
       Just di | not (Set.member di seedSet) -> case A.index nodeArr di of
         Just targetNode -> case targetNode.pre of
           Precomputed { prune: { knownExportsIdx: Just expsIdx } } ->
@@ -2847,7 +3245,6 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
           _ -> starMap0
         Nothing -> starMap0
       _ -> starMap0
-    Nothing -> starMap0
 
   buildStarBarrelIndex :: NodeInfo r -> PrePrune -> StarBarrelIndex
   buildStarBarrelIndex node idx =
@@ -2856,15 +3253,18 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
           Just e
             | not e.star -> acc { nonStar = Cons ei acc.nonStar }
             | otherwise ->
-                let known = case e.target of
-                      Just dk -> case Names.lookup dk nodeIdxMap of
-                        Just di | not (Set.member di seedSet) -> case A.index nodeArr di of
-                          Just targetNode -> case targetNode.pre of
-                            Precomputed { prune: { knownExports: Just exps } } -> Just exps
-                            _ -> Nothing
-                          Nothing -> Nothing
-                        _ -> Nothing
-                      Nothing -> Nothing
+                let lookupDi =
+                      if e.targetIdx >= 0 then Just e.targetIdx
+                      else case e.target of
+                        Just dk -> Names.lookup dk nodeIdxMap
+                        Nothing -> Nothing
+                    known = case lookupDi of
+                      Just di | not (Set.member di seedSet) -> case A.index nodeArr di of
+                        Just targetNode -> case targetNode.pre of
+                          Precomputed { prune: { knownExports: Just exps } } -> Just exps
+                          _ -> Nothing
+                        Nothing -> Nothing
+                      _ -> Nothing
                 in case known of
                      Nothing -> acc { unknown = Cons ei acc.unknown }
                      Just exps ->
@@ -3444,7 +3844,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                   freshDeltaNoDefault = if hasDefault then Map.delete "default" freshDelta else freshDelta
                                   stepForward stateAcc e
                                     | e.star =
-                                        let starMap = filterStarTargetFast e.target freshDeltaNoDefault
+                                        let starMap = filterStarTargetFast e.targetIdx e.target freshDeltaNoDefault
                                         in if Map.isEmpty starMap then stateAcc
                                            else
                                              { deps: Set.insert e.depAt stateAcc.deps
@@ -4010,7 +4410,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                          let stL =
                                                if Names.member r idx.localIdIdx then pushLocalName r cur.seeds cur.nsSeeds
                                                else { seeds: cur.seeds, nsSeeds: cur.nsSeeds }
-                                             m2 = if Names.member r idx.importByLocalIdx then Map.insertWith mergeMember r md cur.impMap else cur.impMap
+                                             m2 = if Names.member r idx.importIdIdx then Map.insertWith mergeMember r md cur.impMap else cur.impMap
                                          in { seeds: stL.seeds, nsSeeds: stL.nsSeeds, impMap: m2 }
                                    in case Names.lookup w idx.localReexportsIdx of
                                         Nothing -> { seeds: step1.seeds, nsSeeds: step1.nsSeeds, impMap: accF.impMap }
@@ -4036,8 +4436,8 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                 let hasUmd = not (A.null ambientInfo.umdEntries)
                                     globalRefs0 =
                                       if not needGlobalSeed then emptyRefs
-                                      else mergeSplitPreRefWithIds hasUmd ambientInfo.umdCombinedIdx idx.localIdNames idx.globalBaseRefs emptyRefs
-                                newRefs <-
+                                      else mergeSplitPreRefWithIds hasUmd ambientInfo.umdCombinedIdx idx.localIdNames idx.importIdNames idx.globalBaseRefs emptyRefs
+                                closedRes <-
                                   if List.null localSeeds0 && List.null nsMemberSeeds then do
                                     when (needGlobalSeed && not (Set.isEmpty globalRefs0.roots)) do
                                       mbE <- takeSlot st.closedArr nodeIdx
@@ -4045,7 +4445,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                             Just e -> e { refs = e.refs { roots = Set.union e.refs.roots globalRefs0.roots } }
                                             Nothing -> { locals: Set.empty, nss: Set.empty, nsMembers: Map.empty, refs: emptyRefs { roots = globalRefs0.roots }, trackIdx: Nothing, cleanPre: Nothing, hasGuardFlag: Nothing }
                                       void (STA.poke nodeIdx (Just entry) st.closedArr)
-                                    pure globalRefs0
+                                    pure { newRefs: globalRefs0, newImpBare: [], newImpQual: [] }
                                   else do
                                     auxCur <- STRef.read st.auxRef
                                     prevEntry <- takeSlot st.closedArr nodeIdx
@@ -4077,10 +4477,9 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                           if List.null nsMemberSeeds then
                                             { nsMembers: prevNsMembers, extraLocals: localSeeds0, refs: globalRefs0 }
                                           else
-                                            let ks0 = mapKeysList (mapKeysList (mapKeysList Nil idx.localDecls) idx.localNs) idx.importByLocal
-                                                ks1 = foldl (\a mMap -> mapKeysList a mMap) ks0 idx.cleanNsDecls
+                                            let ks1 = foldl (\a mMap -> mapKeysList a mMap) Nil idx.cleanNsDecls
                                                 nmCfg =
-                                                  { track: TrackIndex (indexFromNames (A.fromFoldable ks1))
+                                                  { track: TrackIndex (indexFromNames (idx.localIdNames <> idx.importIdNames <> A.fromFoldable ks1))
                                                   , collectFree: true
                                                   , hasGuards: activeGuards
                                                   , minGuardLen: ambientInfo.minGuardLen
@@ -4127,6 +4526,17 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                                     Nothing -> pure unit
                                               _ <- STA.poke nodeIdx (Just vis) st.visitedIdsArr
                                               pure vis
+                                        getImpVisST =
+                                          let nImps = A.length idx.importIdNames
+                                          in if nImps == 0 then pure Nothing
+                                             else do
+                                               mbImp <- peekSlot st.visitedImpArr nodeIdx
+                                               case mbImp of
+                                                 Just imp -> pure (Just imp)
+                                                 Nothing -> do
+                                                   imp <- STA.unsafeThaw (A.replicate nImps 0)
+                                                   _ <- STA.poke nodeIdx (Just imp) st.visitedImpArr
+                                                   pure (Just imp)
                                         takeMatLocalsST = do
                                           mbVis <- takeSlot st.visitedIdsArr nodeIdx
                                           case mbVis of
@@ -4140,10 +4550,26 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                                     Just nm -> void (STRef.modify (Set.insert nm) accRef)
                                                     Nothing -> pure unit
                                               STRef.read accRef
+                                        takeMatImpRootsST baseRefs = do
+                                          mbImp <- takeSlot st.visitedImpArr nodeIdx
+                                          case mbImp of
+                                            Nothing -> pure baseRefs
+                                            Just imp -> do
+                                              accRef <- STRef.new baseRefs.roots
+                                              ST.for 0 (A.length idx.importIdNames) \i -> do
+                                                v <- peekInt imp i
+                                                when (v > 0) do
+                                                  case A.index idx.importIdNames i of
+                                                    Just nm -> void (STRef.modify (Set.insert nm) accRef)
+                                                    Nothing -> pure unit
+                                              rs <- STRef.read accRef
+                                              pure (baseRefs { roots = rs })
                                     closedOut <-
                                       if List.null localSeeds then
                                         pure
                                           { newRefs: nsMemClosed.refs
+                                          , newImpBare: []
+                                          , newImpQual: []
                                           , entry: { locals: prevLocals0, nss: prevNss1, nsMembers: nsMemClosed.nsMembers, refs: prevRefs1, trackIdx: prevTrack, cleanPre: prevClean, hasGuardFlag: prevGuardFlag } }
                                       else if hasPre then
                                         case preScans of
@@ -4151,33 +4577,47 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                             let refsPair = case Map.lookup key sparse of
                                                   Just (PreScanEntry { extra: Just ext }) -> ext
                                                   _ -> { declRefsArr: idx.declRefsArr, nsRefsArr: idx.nsRefsArr }
+                                                lazyGuards = activeGuards && case Map.lookup key sparse of
+                                                  Just (PreScanEntry ps) -> ps.hasGuard
+                                                  Nothing -> false
                                             vis <- getVisST
-                                            res <- closeLocalsFromPreST hasUmd ambientInfo.umdCombinedIdx idx.localIdIdx idx.localIdNames idx.localIsNs refsPair.declRefsArr refsPair.nsRefsArr vis prevNss1 prevRefs1 localSeeds
+                                            mbImpVis <- getImpVisST
+                                            let preEnv = { localIdIdx: idx.localIdIdx, localIdNames: idx.localIdNames, localIsNs: idx.localIsNs, importIdIdx: idx.importIdIdx, importIdNames: idx.importIdNames, declRefsArr: refsPair.declRefsArr, nsRefsArr: refsPair.nsRefsArr, lazyStream: idx.lazyStream, declSpansArr: idx.declSpansArr, hasGuards: lazyGuards, guardIdx: ambientInfo.guardIdx }
+                                            res <- closeLocalsFromPreST hasUmd ambientInfo.umdCombinedIdx preEnv vis mbImpVis prevNss1 prevRefs1 localSeeds
                                             pure
                                               { newRefs: unionRefs nsMemClosed.refs res.newRefs
-                                              , entry: { locals: Set.empty, nss: res.nss, nsMembers: nsMemClosed.nsMembers, refs: res.refs, trackIdx: prevTrack, cleanPre: Just true, hasGuardFlag: Just false } }
+                                              , newImpBare: res.newImpBare
+                                              , newImpQual: res.newImpQual
+                                              , entry: { locals: Set.empty, nss: res.nss, nsMembers: nsMemClosed.nsMembers, refs: res.refs, trackIdx: prevTrack, cleanPre: Just true, hasGuardFlag: Just lazyGuards } }
                                           Nothing ->
-                                            let cleanFlag = case prevClean of
-                                                  Just b -> b
-                                                  Nothing ->
-                                                    if not activeGuards then true
-                                                    else not (mayContainAny ambientInfo.guardKeyArr key)
+                                            let isLazy = isJust idx.lazyStream
+                                                cleanFlag =
+                                                  if isLazy then true
+                                                  else case prevClean of
+                                                    Just b -> b
+                                                    Nothing ->
+                                                      if not activeGuards then true
+                                                      else not (mayContainAny ambientInfo.guardKeyArr key)
                                             in if cleanFlag then do
+                                                 let lazyGuards = isLazy && activeGuards && mayContainAny ambientInfo.guardKeyArr key
                                                  vis <- getVisST
-                                                 res <- closeLocalsFromPreST hasUmd ambientInfo.umdCombinedIdx idx.localIdIdx idx.localIdNames idx.localIsNs idx.declRefsArr idx.nsRefsArr vis prevNss1 prevRefs1 localSeeds
+                                                 mbImpVis <- getImpVisST
+                                                 let preEnv = { localIdIdx: idx.localIdIdx, localIdNames: idx.localIdNames, localIsNs: idx.localIsNs, importIdIdx: idx.importIdIdx, importIdNames: idx.importIdNames, declRefsArr: idx.declRefsArr, nsRefsArr: idx.nsRefsArr, lazyStream: idx.lazyStream, declSpansArr: idx.declSpansArr, hasGuards: lazyGuards, guardIdx: ambientInfo.guardIdx }
+                                                 res <- closeLocalsFromPreST hasUmd ambientInfo.umdCombinedIdx preEnv vis mbImpVis prevNss1 prevRefs1 localSeeds
                                                  pure
                                                    { newRefs: unionRefs nsMemClosed.refs res.newRefs
+                                                   , newImpBare: res.newImpBare
+                                                   , newImpQual: res.newImpQual
                                                    , entry: { locals: Set.empty, nss: res.nss, nsMembers: nsMemClosed.nsMembers, refs: res.refs, trackIdx: prevTrack, cleanPre: Just true, hasGuardFlag: prevGuardFlag } }
                                                else do
                                                  matLocals <- takeMatLocalsST
+                                                 matRefs1 <- takeMatImpRootsST prevRefs1
                                                  let fileHasGuards = case prevGuardFlag of
                                                        Just b -> b && activeGuards
                                                        Nothing -> activeGuards && mayContainAny ambientInfo.guardKeyArr key
                                                      trackIdx = case prevTrack of
                                                        Just ti -> ti
-                                                       Nothing ->
-                                                         let ks0 = mapKeysList (mapKeysList (mapKeysList Nil idx.localDecls) idx.localNs) idx.importByLocal
-                                                         in indexFromNames (A.fromFoldable ks0)
+                                                       Nothing -> indexFromNames (idx.localIdNames <> idx.importIdNames)
                                                      localCfg =
                                                        { track: TrackIndex trackIdx
                                                        , collectFree: true
@@ -4187,12 +4627,15 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                                        , guardIdx: ambientInfo.guardIdx
                                                        , guardArr: ambientInfo.guardKeyArr
                                                        }
-                                                     res = closeLocalsFrom localCfg idx.localDecls idx.localNs matLocals prevNss1 prevRefs1 localSeeds
+                                                     res = closeLocalsFrom localCfg idx.localDecls idx.localNs matLocals prevNss1 matRefs1 localSeeds
                                                  pure
                                                    { newRefs: unionRefs nsMemClosed.refs res.newRefs
+                                                   , newImpBare: []
+                                                   , newImpQual: []
                                                    , entry: { locals: res.locals, nss: res.nss, nsMembers: nsMemClosed.nsMembers, refs: res.refs, trackIdx: Just trackIdx, cleanPre: Just false, hasGuardFlag: Just fileHasGuards } }
                                       else do
                                         matLocals <- takeMatLocalsST
+                                        matRefs1 <- takeMatImpRootsST prevRefs1
                                         let fileHasGuards = case prevGuardFlag of
                                               Just b -> b && activeGuards
                                               Nothing -> case preScans of
@@ -4202,9 +4645,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                                 Nothing -> activeGuards && mayContainAny ambientInfo.guardKeyArr key
                                             trackIdx = case prevTrack of
                                               Just ti -> ti
-                                              Nothing ->
-                                                let ks0 = mapKeysList (mapKeysList (mapKeysList Nil idx.localDecls) idx.localNs) idx.importByLocal
-                                                in indexFromNames (A.fromFoldable ks0)
+                                              Nothing -> indexFromNames (idx.localIdNames <> idx.importIdNames)
                                             localCfg =
                                               { track: TrackIndex trackIdx
                                               , collectFree: true
@@ -4214,20 +4655,33 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                               , guardIdx: ambientInfo.guardIdx
                                               , guardArr: ambientInfo.guardKeyArr
                                               }
-                                            res = closeLocalsFrom localCfg idx.localDecls idx.localNs matLocals prevNss1 prevRefs1 localSeeds
+                                            res = closeLocalsFrom localCfg idx.localDecls idx.localNs matLocals prevNss1 matRefs1 localSeeds
                                         pure
                                           { newRefs: unionRefs nsMemClosed.refs res.newRefs
+                                          , newImpBare: []
+                                          , newImpQual: []
                                           , entry: { locals: res.locals, nss: res.nss, nsMembers: nsMemClosed.nsMembers, refs: res.refs, trackIdx: Just trackIdx, cleanPre: Just false, hasGuardFlag: Just fileHasGuards } }
                                     _ <- STA.poke nodeIdx (Just closedOut.entry) st.closedArr
-                                    pure closedOut.newRefs
+                                    pure { newRefs: closedOut.newRefs, newImpBare: closedOut.newImpBare, newImpQual: closedOut.newImpQual }
+                                let newRefs = closedRes.newRefs
                                 when needGlobalSeed (triggerGuardsOnly st (Just nodeIdx) key)
                                 triggerUmdForPruned st key newRefs
+                                when (not (A.null closedRes.newImpBare)) do
+                                  stForArray closedRes.newImpBare \iid ->
+                                    case A.index idx.importBindingsArr iid of
+                                      Nothing -> pure unit
+                                      Just bs -> stForArray bs (enqueueBindingIdxTop nodeIdxMap node.edges st AllMembers)
+                                when (not (A.null closedRes.newImpQual)) do
+                                  stForArray closedRes.newImpQual \(Tuple iid qd) ->
+                                    case A.index idx.importBindingsArr iid of
+                                      Nothing -> pure unit
+                                      Just bs -> stForArray bs (enqueueBindingIdxTop nodeIdxMap node.edges st qd)
                                 let neededImportLocals =
                                       if Map.isEmpty importReexportMap then newRefs.roots
                                       else foldlWithIndex (\k s _ -> Set.insert k s) newRefs.roots importReexportMap
-                                when (not (Set.isEmpty neededImportLocals) && not (Names.isEmpty idx.importByLocalIdx)) do
+                                when (not (Set.isEmpty neededImportLocals) && not (Names.isEmpty idx.importIdIdx)) do
                                   stForArray (Set.toUnfoldable neededImportLocals :: Array String) \nm ->
-                                    case Names.lookup nm idx.importByLocalIdx of
+                                    case Names.lookup nm idx.importIdIdx >>= A.index idx.importBindingsArr of
                                       Nothing -> pure unit
                                       Just bs -> stForArray bs \b -> do
                                         let reexpDem = Map.lookup b.local importReexportMap
@@ -4240,15 +4694,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                               Just r, false, Nothing -> r
                                               Nothing, false, Just qd -> qd
                                               _, _, _ -> AllMembers
-                                            dem = if b.source == "=" || b.source == "*" then
-                                                    case combinedMd of
-                                                      AllMembers -> NeedAll
-                                                      SubMembers m -> NeedMap m
-                                                  else NeedMap (Map.singleton b.source combinedMd)
-                                            target = case A.index node.edges b.edgeIdx of
-                                              Just e -> e.target
-                                              Nothing -> Nothing
-                                        enqueueEdgeTop nodeIdxMap st target b.spec dem false
+                                        enqueueBindingIdxTop nodeIdxMap node.edges st combinedMd b
                                 let matched0 = not (List.null localSeeds0) || not (List.null nsMemberSeeds) || not (Map.isEmpty importReexportMap)
                                 matched <-
                                   if A.null idx.forwardEdgeIndices then pure matched0
@@ -4305,7 +4751,7 @@ analyzePreparedCore findMentions mayContainAny parsedOf narrowSource preScans no
                                             Nothing -> acc
                                             Just e
                                               | e.star ->
-                                                  let starMap = filterStarTargetFast e.target freshNoDefault
+                                                  let starMap = filterStarTargetFast e.targetIdx e.target freshNoDefault
                                                   in if Map.isEmpty starMap then acc
                                                      else { ops: Cons { target: e.target, spec: e.spec, demand: NeedMap starMap, fromStar: true } acc.ops, matched: true }
                                               | otherwise -> stepNonStar acc ei) { ops: Nil, matched: matched0 } idx.forwardEdgeIndices

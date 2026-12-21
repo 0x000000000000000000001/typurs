@@ -8,6 +8,11 @@ export const tracePhase = label => () => {
 export const traceSpan = _label => eff => eff;
 export const tryParallel = _run => _batches => () => [];
 export const parTraverse = f => xs => () => xs.map(x => f(x)());
+export const parBothImpl = mk => effA => effB => () => {
+  const a = effA();
+  const b = effB();
+  return mk(a)(b);
+};
 export const parExplore = init => keyOf => step => nextOf => mergeStates => seeds => () => {
   if (seeds.length === 0) return [];
   const state = init();

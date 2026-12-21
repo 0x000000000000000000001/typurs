@@ -25,7 +25,7 @@ import Typurs.Syntax (LiteralOrigin(..), Diagnostic, Stmt, Type(..))
 -- Only report declarations that overlap in the value or type space.
 -- A separate "export default x" expression introduces no declaration.
 defaultMerges :: Cursor -> Array Stmt -> List Namespace -> Array Diagnostic -> Array Diagnostic
-defaultMerges (Cursor s _ _ _ h) body spaces issues =
+defaultMerges (Cursor s _ _ _ _ h) body spaces issues =
   let -- Multiple export expressions create private, synthetic '='
       -- variables. The duplicate belongs to the export, not the variable.
       synthetic clause = case clause.names of
@@ -70,7 +70,7 @@ defaultMerges (Cursor s _ _ _ h) body spaces issues =
 -- forward declarations and erases re-exported interfaces at runtime.
 resolve :: Boolean -> Definitions -> Array Binding -> Array Binding -> Array Binding -> Cursor ->
   { cursor :: Cursor, aliases :: Array Specifier, globals :: Array Binding, members :: NamespaceTypes, errors :: Array Diagnostic }
-resolve checking shared outer imports locals c@(Cursor s i d keep h) = case h.clauses of
+resolve checking shared outer imports locals c@(Cursor s i d keep f h) = case h.clauses of
   Nil -> { cursor: c, aliases: [], globals: [], members: Map.empty, errors: [] }
   _ ->
     let count = foldl (\n clause -> n + A.length clause.names) 0 h.clauses
@@ -156,7 +156,7 @@ resolve checking shared outer imports locals c@(Cursor s i d keep h) = case h.cl
         merged = if List.null edits then h.edits
                  else List.sortBy (\a b -> compare b.lo a.lo) (edits <> h.edits)
         array = A.fromFoldable results
-        cursor = Cursor s i d keep (h { clauses = map _.updated results, edits = merged })
+        cursor = Cursor s i d keep f (h { clauses = map _.updated results, edits = merged })
         aliases = A.concatMap _.aliases array
         -- Named default declarations introduce distinct local bindings
         -- but share one exported value. Check implementation signatures

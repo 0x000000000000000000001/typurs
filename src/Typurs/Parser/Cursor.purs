@@ -107,13 +107,14 @@ type History =
   , namespaces :: List Namespace
   }
 
--- Keep the hot fields (input, token, recursion depth and whether to emit)
--- directly in the constructor. An advance shares the unchanged history.
-data Cursor = Cursor S.Stream Int Int Boolean History
+-- Keep the hot fields (input, token, recursion depth, emit flag, and
+-- failure status) directly in the constructor. An advance shares the
+-- unchanged history, and `failed` reads a single inline boolean.
+data Cursor = Cursor S.Stream Int Int Boolean Boolean History
 type Parsed a = { node :: a, rest :: Cursor }
 
 initial :: (Cursor -> Cursor) -> Boolean -> Boolean -> Boolean -> Boolean -> S.Stream -> Cursor
-initial signatureInitializer keep declarationFile reservedAngles allowDefer s = Cursor s 0 0 keep
+initial signatureInitializer keep declarationFile reservedAngles allowDefer s = Cursor s 0 0 keep false
   { cfg: { signatureInitializer, reservedAngles, allowDefer }
   , cold:
       { firstDecorator: -1, emittedDecorator: -1, lastNewTarget: -1
@@ -132,14 +133,14 @@ initial signatureInitializer keep declarationFile reservedAngles allowDefer s = 
 -- A missing decorated declaration or expression is reported at the
 -- previous token's end, before any trivia separating the next token.
 afterDecorator :: Int -> String -> Cursor -> Cursor
-afterDecorator code message (Cursor s i d keep h) =
+afterDecorator code message (Cursor s i d keep f h) =
   let err = { at: S.end s (i - 1), site: -1, code, message }
-  in Cursor s i d keep (h { cold = h.cold { syntaxErrors = Cons err h.cold.syntaxErrors } })
+  in Cursor s i d keep f (h { cold = h.cold { syntaxErrors = Cons err h.cold.syntaxErrors } })
 
 rememberDecorator :: Int -> Boolean -> Cursor -> Cursor
-rememberDecorator first ambientClass (Cursor s i d keep h) =
+rememberDecorator first ambientClass (Cursor s i d keep f h) =
   let cold = h.cold
-  in Cursor s i d keep (h { cold = cold
+  in Cursor s i d keep f (h { cold = cold
     { firstDecorator = if cold.firstDecorator < 0 then first else min first cold.firstDecorator
     , emittedDecorator = if ambientClass then cold.emittedDecorator else if cold.emittedDecorator < 0 then first else min first cold.emittedDecorator } })
 
@@ -148,29 +149,29 @@ rememberDecorator first ambientClass (Cursor s i d keep h) =
 -- Skip recording inside namespaces or after a namespace has been declared, since
 -- requestedMembers always falls back to full bindings when namespaces are present.
 addTypeMember :: String -> String -> Cursor -> Cursor
-addTypeMember root member c@(Cursor s i d keep h)
+addTypeMember root member c@(Cursor s i d keep f h)
   | h.declarationFile && h.namespaceDepth == 0, Nil <- h.namespaces = case Map.lookup root h.typeMembers of
       Just existing | Set.member member existing -> c
-      Just existing -> Cursor s i d keep (h { typeMembers = Map.insert root (Set.insert member existing) h.typeMembers })
-      Nothing -> Cursor s i d keep (h { typeMembers = Map.insert root (Set.singleton member) h.typeMembers })
+      Just existing -> Cursor s i d keep f (h { typeMembers = Map.insert root (Set.insert member existing) h.typeMembers })
+      Nothing -> Cursor s i d keep f (h { typeMembers = Map.insert root (Set.singleton member) h.typeMembers })
   | otherwise = c
 
 addQuery :: String -> Cursor -> Cursor
-addQuery root (Cursor s i d keep h) =
-  Cursor s i d keep (h { cold = h.cold { queries = Set.insert root h.cold.queries } })
+addQuery root (Cursor s i d keep f h) =
+  Cursor s i d keep f (h { cold = h.cold { queries = Set.insert root h.cold.queries } })
 
 -- Ordinary functions and class bodies delimit new.target. Return the
 -- previous marker so only lexical arrows propagate uses outwards.
 endTargetScope :: Cursor -> Cursor -> Cursor
-endTargetScope start end@(Cursor s i d keep h)
+endTargetScope start end@(Cursor s i d keep f h)
   | h.cold.lastNewTarget < index start = end
-  | otherwise = Cursor s i d keep (h { cold = h.cold { lastNewTarget = (history start).cold.lastNewTarget } })
+  | otherwise = Cursor s i d keep f (h { cold = h.cold { lastNewTarget = (history start).cold.lastNewTarget } })
 
 -- Await and yield are scoped independently. Ordinary nested functions,
 -- including arrow bodies, must restore both flags on exit.
 functionBody :: forall a. Boolean -> Boolean -> (Cursor -> Parsed a) -> Cursor -> Parsed a
 functionBody async generator parse c =
-  let set a g (Cursor s i d keep h) = Cursor s i d keep (h { allowAwait = a, allowYield = g })
+  let set a g (Cursor s i d keep f h) = Cursor s i d keep f (h { allowAwait = a, allowYield = g })
       outer = history c
   in if outer.allowAwait == async && outer.allowYield == generator then parse c
      else
@@ -178,16 +179,16 @@ functionBody async generator parse c =
        in done p.node (set outer.allowAwait outer.allowYield p.rest)
 
 stream :: Cursor -> S.Stream
-stream (Cursor s _ _ _ _) = s
+stream (Cursor s _ _ _ _ _) = s
 
 history :: Cursor -> History
-history (Cursor _ _ _ _ h) = h
+history (Cursor _ _ _ _ _ h) = h
 
 index :: Cursor -> Int
-index (Cursor _ i _ _ _) = i
+index (Cursor _ i _ _ _ _) = i
 
 depth :: Cursor -> Int
-depth (Cursor _ _ d _ _) = d
+depth (Cursor _ _ d _ _ _) = d
 
 topLevel :: Cursor -> Boolean
 topLevel c = depth c == (history c).namespaceDepth
@@ -196,23 +197,23 @@ addExport :: String -> Cursor -> Cursor
 addExport = addExportAs Exposed.Both
 
 addExportAs :: Exposed.Meaning -> String -> Cursor -> Cursor
-addExportAs meaning name (Cursor s i d keep h) = Cursor s i d keep (h { exports = Cons {name, meaning} h.exports })
+addExportAs meaning name (Cursor s i d keep f h) = Cursor s i d keep f (h { exports = Cons {name, meaning} h.exports })
 
 -- Keep the source extent of a declaration. Function and class exports
 -- become assignments immediately after the declaration inside the IIFE.
 addMember :: Cursor -> String -> Cursor -> Cursor
-addMember start name (Cursor s i d keep h) =
+addMember start name (Cursor s i d keep f h) =
   let first = index start
       enumAt = if name /= "" && S.isToken s (first + 1) "enum" then first + 2 else -1
       implicitFirst = enumAt >= 0 && not (S.isToken s (enumAt + 2) "}") && not (S.isToken s (enumAt + 3) "=")
       member = { first, last: i - 1, name, enumAt, implicitFirst }
-  in Cursor s i d keep (h { cold = h.cold { members = Cons member h.cold.members } })
+  in Cursor s i d keep f (h { cold = h.cold { members = Cons member h.cold.members } })
 
 addClause :: ExportClause -> Cursor -> Cursor
-addClause clause (Cursor s i d keep h) = Cursor s i d keep (h { clauses = Cons clause h.clauses })
+addClause clause (Cursor s i d keep f h) = Cursor s i d keep f (h { clauses = Cons clause h.clauses })
 
 addImport :: Dependency -> Cursor -> Cursor
-addImport dep (Cursor s i d keep h) = Cursor s i d keep (h { imports = Cons dep h.imports })
+addImport dep (Cursor s i d keep f h) = Cursor s i d keep f (h { imports = Cons dep h.imports })
 
 done :: forall a. a -> Cursor -> Parsed a
 done node rest = { node, rest }
@@ -224,44 +225,44 @@ peek :: Cursor -> String
 peek c = S.lexeme (stream c) (index c + 1)
 
 at :: String -> Cursor -> Boolean
-at expected (Cursor s i _ _ _) = S.isToken s i expected
+at expected (Cursor s i _ _ _ _) = S.isToken s i expected
 
 peekAt :: String -> Cursor -> Boolean
-peekAt expected (Cursor s i _ _ _) = S.isToken s (i + 1) expected
+peekAt expected (Cursor s i _ _ _ _) = S.isToken s (i + 1) expected
 
 kind :: Cursor -> String
 kind c = S.kind (stream c) (index c)
 
 tag :: Cursor -> Int
-tag (Cursor s i _ _ _) = S.tokenTag s i
+tag (Cursor s i _ _ _ _) = S.tokenTag s i
 
 isIdent :: Cursor -> Boolean
-isIdent (Cursor s i _ _ _) = let t = S.tokenTag s i in t == 1 || t == 10
+isIdent (Cursor s i _ _ _ _) = let t = S.tokenTag s i in t == 1 || t == 10
 
 isNumber :: Cursor -> Boolean
-isNumber (Cursor s i _ _ _) = S.tokenTag s i == 2
+isNumber (Cursor s i _ _ _ _) = S.tokenTag s i == 2
 
 isString :: Cursor -> Boolean
-isString (Cursor s i _ _ _) = S.tokenTag s i == 3
+isString (Cursor s i _ _ _ _) = S.tokenTag s i == 3
 
 isPunct :: Cursor -> Boolean
-isPunct (Cursor s i _ _ _) = S.tokenTag s i == 6
+isPunct (Cursor s i _ _ _ _) = S.tokenTag s i == 6
 
 isInvalid :: Cursor -> Boolean
-isInvalid (Cursor s i _ _ _) = S.tokenTag s i == 11
+isInvalid (Cursor s i _ _ _ _) = S.tokenTag s i == 11
 
 next :: Cursor -> Cursor
-next (Cursor s i d keep h) = Cursor s (i + 1) d keep h
+next (Cursor s i d keep f h) = Cursor s (i + 1) d keep f h
 
 -- A tag suppresses invalid-escape diagnostics in its own raw segments.
 -- Preserve absolute offsets separately from token-based grammar errors.
 nextChunk :: Cursor -> Cursor
-nextChunk c@(Cursor s i d keep h) = case S.templateErrors s i of
+nextChunk c@(Cursor s i d keep f h) = case S.templateErrors s i of
   Nil -> next c
-  errors -> Cursor s (i + 1) d keep (h { cold = h.cold { syntaxErrors = errors <> h.cold.syntaxErrors } })
+  errors -> Cursor s (i + 1) d keep f (h { cold = h.cold { syntaxErrors = errors <> h.cold.syntaxErrors } })
 
 failed :: Cursor -> Boolean
-failed c = (history c).problem.code /= 0
+failed (Cursor _ _ _ _ f _) = f
 
 eof :: Cursor -> Boolean
 eof c = index c >= S.count (stream c)
@@ -270,16 +271,16 @@ lineBreak :: Cursor -> Boolean
 lineBreak c = S.hasLineBreak (stream c) (index c)
 
 problem :: Int -> String -> Cursor -> Cursor
-problem code message c@(Cursor s i d keep h)
-  | failed c = c
-  | otherwise = Cursor s i d keep (h { problem = { at: i, site: -1, code, message } })
+problem code message c@(Cursor s i d keep f h)
+  | f = c
+  | otherwise = Cursor s i d keep (code /= 0) (h { problem = { at: i, site: -1, code, message } })
 
 -- A failed production can still detect missing delimiters before the
 -- next synchronization point. These are syntax errors even under noCheck.
 recoverAt :: Int -> Int -> String -> Cursor -> Cursor
-recoverAt at code message c@(Cursor s i d keep h)
-  | not (failed c) = c
-  | otherwise = Cursor s i d keep (h { cold = h.cold { recovery = Array.snoc h.cold.recovery { at, site: -1, code, message } } })
+recoverAt at code message c@(Cursor s i d keep f h)
+  | not f = c
+  | otherwise = Cursor s i d keep f (h { cold = h.cold { recovery = Array.snoc h.cold.recovery { at, site: -1, code, message } } })
 
 -- Non-fatal grammar checks keep parsing so independent errors are retained.
 -- Speculative parses share their input history and can discard their own issues.
@@ -292,21 +293,21 @@ issueAfter :: Int -> Int -> String -> Cursor -> Cursor
 issueAfter at = issueAt (-1 - at)
 
 issueAt :: Int -> Int -> String -> Cursor -> Cursor
-issueAt at code message c@(Cursor s i d keep h)
-  | failed c = c
-  | otherwise = Cursor s i d keep (h { cold = h.cold { issues = Cons { at, site: -1, code, message } h.cold.issues } })
+issueAt at code message c@(Cursor s i d keep f h)
+  | f = c
+  | otherwise = Cursor s i d keep f (h { cold = h.cold { issues = Cons { at, site: -1, code, message } h.cold.issues } })
 
 unsupported :: String -> Cursor -> Cursor
 unsupported feature c = problem 90001 ("Typurs does not support " <> feature <> " yet.") c
 
 enter :: Cursor -> Cursor
-enter c@(Cursor s i d keep h)
+enter c@(Cursor s i d keep f h)
   | d >= 128 = problem 90002 "Nesting limit exceeded." c
-  | otherwise = Cursor s i (d + 1) keep h
+  | otherwise = Cursor s i (d + 1) keep f h
 
 leave :: forall a. Parsed a -> Parsed a
 leave p = case p.rest of
-  Cursor s i d keep h -> done p.node (Cursor s i (d - 1) keep h)
+  Cursor s i d keep f h -> done p.node (Cursor s i (d - 1) keep f h)
 
 -- Recoverable syntax diagnostics use source offsets, like scanner
 -- errors. They remain visible under noCheck and bypass @ts-ignore.
@@ -314,19 +315,19 @@ syntaxError :: Int -> String -> Cursor -> Cursor
 syntaxError code message c = syntaxErrorAt (index c) code message c
 
 syntaxErrorAt :: Int -> Int -> String -> Cursor -> Cursor
-syntaxErrorAt pos code message (Cursor s i d keep h) =
+syntaxErrorAt pos code message (Cursor s i d keep f h) =
   let error = { at: S.start s pos, site: -1, code, message }
-  in Cursor s i d keep (h { cold = h.cold { syntaxErrors = Cons error h.cold.syntaxErrors } })
+  in Cursor s i d keep f (h { cold = h.cold { syntaxErrors = Cons error h.cold.syntaxErrors } })
 
 syntaxErrorAfter :: Int -> Int -> String -> Cursor -> Cursor
-syntaxErrorAfter pos code message (Cursor s i d keep h) =
+syntaxErrorAfter pos code message (Cursor s i d keep f h) =
   let error = { at: S.end s pos, site: -1, code, message }
-  in Cursor s i d keep (h { cold = h.cold { syntaxErrors = Cons error h.cold.syntaxErrors } })
+  in Cursor s i d keep f (h { cold = h.cold { syntaxErrors = Cons error h.cold.syntaxErrors } })
 
 -- A spelling such as typ\u0065 is legal as an IdentifierName. Only
 -- diagnose it when the grammar actually consumes the word as a keyword.
 keywordAt :: Cursor -> Cursor
-keywordAt c@(Cursor s i _ _ _)
+keywordAt c@(Cursor s i _ _ _ _)
   | S.hasEscaped s && S.escapedIdentifier s i = syntaxError 1260 "Keywords cannot contain escape characters." c
   | otherwise = c
 
@@ -357,8 +358,8 @@ erase before after = replaceSpan before after ""
 -- Unlike an inline type annotation, a fully erased declaration takes
 -- its own comments with it. Record the same range for source maps.
 eraseDeclaration :: Cursor -> Cursor -> Cursor
-eraseDeclaration before after@(Cursor s i d true h)
-  | index before < i && not (failed after) =
+eraseDeclaration before (Cursor s i d true false h)
+  | index before < i =
       let range = S.declarationRange s (index before) (i - 1)
           lo = S.start s (index before)
           hi = S.end s (i - 1)
@@ -367,16 +368,16 @@ eraseDeclaration before after@(Cursor s i d true h)
           trim a b edits = if a < b then Cons { lo: a, hi: b, text: "" } edits else edits
           previous = trim range.lo lo (history before).edits
           declaration = Cons { lo, hi, text: "" } previous
-      in Cursor s i d true (h { edits = trim hi range.hi declaration })
+      in Cursor s i d true false (h { edits = trim hi range.hi declaration })
 eraseDeclaration _ after = after
 
 replaceSpan :: Cursor -> Cursor -> String -> Cursor
-replaceSpan before after@(Cursor s i d keep h) text
-  | not keep || index before >= i || failed after = after
+replaceSpan before after@(Cursor s i d keep f h) text
+  | not keep || index before >= i || f = after
   | otherwise =
       let lo = S.start s (index before)
           hi = S.end s (i - 1)
-      in Cursor s i d keep (h { edits = Cons { lo, hi, text } (history before).edits })
+      in Cursor s i d keep f (h { edits = Cons { lo, hi, text } (history before).edits })
 
 -- The caller consumes the opening delimiter. Empty and trailing-comma
 -- lists are permitted here. Productions with stricter rules check them.

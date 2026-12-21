@@ -1127,6 +1127,33 @@ mod par_pool {
             .map(|c| unsafe { (*c.0.get()).take().expect("parDag: graph had a cycle") })
             .collect()
     }
+
+    pub fn both(eff_a: Value, eff_b: Value) -> (Value, Value) {
+        let cur_depth = IN_POOL.with(|c| c.get());
+        if cur_depth > 0 || super::jobs() <= 1 {
+            let a = eff_a.unwrap_func1()(Value::Unit);
+            let b = eff_b.unwrap_func1()(Value::Unit);
+            return (a, b);
+        }
+        std::thread::scope(|scope| {
+            let handle = std::thread::Builder::new()
+                .name("typurs-fork".into())
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    super::pin_pcore_qos();
+                    let _depth_guard = PoolDepthGuard::enter(1);
+                    eff_b.unwrap_func1()(Value::Unit)
+                })
+                .expect("spawn typurs fork worker");
+            let a_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                eff_a.unwrap_func1()(Value::Unit)
+            }));
+            let b_res = handle.join();
+            let a = a_res.unwrap_or_else(|e| std::panic::resume_unwind(e));
+            let b = b_res.unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (a, b)
+        })
+    }
 }
 
 pub fn Typurs_Parallel_parExplore(
@@ -1250,6 +1277,17 @@ pub fn Typurs_Parallel_parTraverse(f: Func1<Value, Value>, items: Value) -> Valu
             return mk_array(out);
         }
         mk_array(par_pool::run(max_workers, f.clone(), arr))
+    })))
+}
+
+pub fn Typurs_Parallel_parBothImpl(
+    mk: Func2<Value, Value, Value>,
+    eff_a: Value,
+    eff_b: Value,
+) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let (a, b) = par_pool::both(eff_a.clone(), eff_b.clone());
+        mk.invoke(a, b)
     })))
 }
 

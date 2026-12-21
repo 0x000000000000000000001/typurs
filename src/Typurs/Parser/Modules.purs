@@ -144,12 +144,12 @@ importDecl start =
            end = semi source.rest
            alias = ImportAlias { first: index start, last: index end - 1, at: index head
                                , name: token head, root: token rhs, target: source.node, exported }
-           mark (Cursor s i d keep h) = Cursor s i d keep (h { hasAliases = true })
+           mark (Cursor s i d keep f h) = Cursor s i d keep f (h { hasAliases = true })
            edit = if (history start).declarationFile then erase start end else mark end
            checked = if only then issueAt (index start) 1392 "An import alias cannot use 'import type'" edit else edit
        in done alias (report (if exported then addExport (token head) checked else checked))
      else if (history start).namespaceDepth > 0 && not (history start).declarationFile then
-       let save (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { invalidImports = Cons dep h.cold.invalidImports } })
+       let save (Cursor s i d keep f h) = Cursor s i d keep f (h { cold = h.cold { invalidImports = Cons dep h.cold.invalidImports } })
            recovered = if bare then rest else save rest
        in done (Block []) (issueAt (index path) 1147 "Import declarations in a namespace cannot reference a module." (erase start recovered))
      else done (Block []) (addImport dep rest)
@@ -190,11 +190,11 @@ namespaceDecl parseBody start id =
       -- Its public enums cannot join a child of another reopening.
       scope = if outer.namespaceDepth > 0 && not ambient && token start /= "export"
               then outer.cold.enumOwner.parent else outer.cold.enumOwner.scope
-      begin (Cursor s i d keep h) = Cursor s i d keep
+      begin (Cursor s i d keep f h) = Cursor s i d keep f
         (h { exports = Nil, clauses = Nil, namespaces = Nil, namespaceDepth = d
            , cold = h.cold { invalidImports = Nil, members = Nil, namespacePath = prefix, enumOwner = { scope, parent: i } } })
       result = if shorthand then done [] (semi (begin open)) else parseBody (begin open)
-      finish (Cursor s i d keep h) =
+      finish (Cursor s i d keep f h) =
         let node c key body children exports clauses members =
               let dotted = index c /= index id
               in Namespace { name: key, at: index c, first: if dotted then index c else index start
@@ -208,7 +208,7 @@ namespaceDecl parseBody start id =
               | otherwise = token names.final
             inner = node names.final label result.node h.namespaces h.exports h.clauses h.cold.members
             item = foldl wrap inner names.keys
-        in Cursor s i d keep (h { namespaces = Cons item outer.namespaces
+        in Cursor s i d keep f (h { namespaces = Cons item outer.namespaces
              , exports = outer.exports, clauses = outer.clauses
              , declarationFile = outer.declarationFile
              , namespaceDepth = outer.namespaceDepth
@@ -222,7 +222,7 @@ namespaceDecl parseBody start id =
 globalExport :: Cursor -> Parsed Stmt
 globalExport start =
   let id = expect "namespace" (next (next start))
-      record (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { globals = Cons (index start) h.cold.globals } })
+      record (Cursor s i d keep f h) = Cursor s i d keep f (h { cold = h.cold { globals = Cons (index start) h.cold.globals } })
       after = semi (name id)
       checked
         | depth start /= 0 = issueAt (index start) 1316 "Global module exports may only appear at top level." after

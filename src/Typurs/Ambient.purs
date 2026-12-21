@@ -567,7 +567,7 @@ bind target pass checking strict file shared cursor (Namespace n) outer imports 
         in go prefix table
       moduleShared = foldl (\d k -> dropPrefix (k <> ".") (Map.delete ("@namespace#" <> k) (Map.delete k d))) shared localSpaces
       checked = Namespaces.check pass moduleShared queries strict (active <> extra.names) n.body extra.local
-      local (Cursor s i depth _ h) = Cursor s i depth false
+      local (Cursor s i depth _ f h) = Cursor s i depth false f
         (h { clauses = n.clauses, exports = n.exports, namespaces = n.children, edits = List.Nil })
       -- An export list in an ambient module can name a global type.
       global spec = case Map.lookup spec.source shared of

@@ -35,7 +35,7 @@ parseClass :: BodyParser -> ExpressionParser -> ExpressionParser -> DecoratorPar
 parseClass block expression base decoratorList asValue ambient start head =
   let -- Class strict mode includes annotations and nested functions.
       inClass = (history head).inClass
-      mark flag c@(Cursor s i d keep h) = if inClass then c else Cursor s i d keep (h { inClass = flag })
+      mark flag c@(Cursor s i d keep f h) = if inClass then c else Cursor s i d keep f (h { inClass = flag })
       abstract = token head == "abstract"
       keyword = if abstract then erase head (next head) else head
       id = mark true (next keyword)
@@ -636,7 +636,7 @@ construct _ _ _ c | peek c == "." =
       after = name key
       checked = if token key == "target" then after else issueAt (index key) 17012
         ("'" <> token key <> "' is not a valid meta-property for keyword 'new'. Did you mean 'target'?") after
-      marked (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { lastNewTarget = index c } })
+      marked (Cursor s i d keep f h) = Cursor s i d keep f (h { cold = h.cold { lastNewTarget = index c } })
   in done (Identifier (index c) "new.target") (marked checked)
 construct expression atom tagged c =
   let initial

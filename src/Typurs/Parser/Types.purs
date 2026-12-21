@@ -168,17 +168,17 @@ typeInContext tuple c
 typeInContextFull :: Boolean -> Cursor -> Parsed Type
 typeInContextFull tuple c =
       let c1 = enter c
-          parsed = if tag c1 == 6 then
-              if at "|" c1 then
+          parsed = if tag c1 == 6 then case S.tokenText (stream c1) (index c1) of
+              "|" ->
                 let u = unionAfterWith true [] (next c1)
                 in postfix u.node u.rest
-              else if at "&" c1 then
+              "&" ->
                 let inter = interAfterWith true [] (next c1)
                 in if not (failed inter.rest) && at "|" inter.rest then
                      let u = unionLoopWith true [inter.node] inter.rest
                      in postfix u.node u.rest
                    else postfix inter.node inter.rest
-              else
+              _ ->
                 let raw = primaryWith true c1
                 in afterPrimary raw.node raw.rest
             else
@@ -193,34 +193,41 @@ typeInContextFull tuple c =
     in done (TConditional "" node constraint.node yes.node no.node) no.rest
   jsdocEnd rest =
     let n = next rest
-    in eof n || (isPunct n && (at "," n || at ")" n || at ";" n || at "=" n || at ">" n || at "}" n))
+    in eof n || (isPunct n && case S.tokenText (stream n) (index n) of
+         "," -> true
+         ")" -> true
+         ";" -> true
+         "=" -> true
+         ">" -> true
+         "}" -> true
+         _ -> false)
   postfix node r
     | failed r = done node r
     | otherwise =
         let t = tag r
-        in if t == 6 then
-             if at "!" r && not (lineBreak r) then jsdocType false c r (done node (next r))
-             else if at "?" r && not tuple && not (lineBreak r) && jsdocEnd r then jsdocType false c r (done node (next r))
-             else done node r
+        in if t == 6 then case S.tokenText (stream r) (index r) of
+             "!" | not (lineBreak r) -> jsdocType false c r (done node (next r))
+             "?" | not tuple && not (lineBreak r) && jsdocEnd r -> jsdocType false c r (done node (next r))
+             _ -> done node r
            else if (t == 1 || t == 10) && at "extends" r && not (lineBreak r) then conditional node r
            else done node r
   afterPrimary node r
     | failed r = done node r
     | otherwise =
         let t = tag r
-        in if t == 6 then
-             if at "|" r then
+        in if t == 6 then case S.tokenText (stream r) (index r) of
+             "|" ->
                let u = unionLoopWith true [node] r
                in postfix u.node u.rest
-             else if at "&" r then
+             "&" ->
                let inter = interLoopWith true [node] r
                in if not (failed inter.rest) && at "|" inter.rest then
                     let u = unionLoopWith true [inter.node] inter.rest
                     in postfix u.node u.rest
                   else postfix inter.node inter.rest
-             else if at "!" r && not (lineBreak r) then jsdocType false c r (done node (next r))
-             else if at "?" r && not tuple && not (lineBreak r) && jsdocEnd r then jsdocType false c r (done node (next r))
-             else done node r
+             "!" | not (lineBreak r) -> jsdocType false c r (done node (next r))
+             "?" | not tuple && not (lineBreak r) && jsdocEnd r -> jsdocType false c r (done node (next r))
+             _ -> done node r
            else if (t == 1 || t == 10) && at "extends" r && not (lineBreak r) then conditional node r
            else done node r
 
@@ -305,15 +312,16 @@ primaryIdentRef :: String -> Cursor -> Parsed Type
 primaryIdentRef tok c =
   let r1 = next (Names.strictWord false false tok c)
   in if failed r1 || tag r1 /= 6 then done (primitive (index c) tok []) r1
-     else if at "<" r1 then
-       let args = typeArguments r1
-       in arrays (primitive (index c) tok args.node) args.rest
-     else if at "." r1 then
-       let ref = qualifiedName tok r1
-           args = typeArguments ref.rest
-       in arrays (primitive (index c) ref.node args.node) args.rest
-     else if at "[" r1 then arrays (primitive (index c) tok []) r1
-     else done (primitive (index c) tok []) r1
+     else case S.tokenText (stream r1) (index r1) of
+       "<" ->
+         let args = typeArguments r1
+         in arrays (primitive (index c) tok args.node) args.rest
+       "." ->
+         let ref = qualifiedName tok r1
+             args = typeArguments ref.rest
+         in arrays (primitive (index c) ref.node args.node) args.rest
+       "[" -> arrays (primitive (index c) tok []) r1
+       _ -> done (primitive (index c) tok []) r1
 
 primaryWith :: Boolean -> Cursor -> Parsed Type
 primaryWith allowCond c
@@ -369,11 +377,11 @@ primaryWith allowCond c
           "void" -> arrays TVoid (nextKeyword c)
           "this" -> arrays (TNamed (index c) "this" []) (nextKeyword c)
           _ -> primaryIdentRef tok c
-        6 ->
-          if at "{" c then
+        6 -> case S.tokenText (stream c) (index c) of
+          "{" ->
             let obj = objectType (next c)
             in arrays obj.node obj.rest
-          else if at "(" c then
+          "(" ->
             let n1 = next c
             in if peekAt "{" c || peekAt "[" c || parameterModifier n1 then
                  -- A parenthesized tuple/object type and a destructured parameter
@@ -393,17 +401,17 @@ primaryWith allowCond c
                else
                  let t = parseType n1
                  in arrays t.node (expect ")" t.rest)
-          else if at "[" c then
+          "[" ->
             let items = tupleItems (index c) (next (enter c))
                 unwrapped = leave (done (TTuple { at: index c, starts: items.node.starts, readonly: false } items.node.parts) items.rest)
             in arrays unwrapped.node unwrapped.rest
-          else if at "<" c then primaryFnType c
-          else if at "!" c then jsdocType true c c (leave (primary (enter (next c))))
-          else if at "?" c then
+          "<" -> primaryFnType c
+          "!" -> jsdocType true c c (leave (primary (enter (next c))))
+          "?" ->
             if peekAt ">" c then done TAny (syntaxError 1110 "Type expected." (next c))
             else jsdocType true c c (leave (primary (enter (next c))))
-          else if at "-" c && isNumber (next c) then arrays (numericLiteral ("-" <> peek c)) (next (next c))
-          else done TInfer (problem 1110 "Type expected." c)
+          "-" | isNumber (next c) -> arrays (numericLiteral ("-" <> peek c)) (next (next c))
+          _ -> done TInfer (problem 1110 "Type expected." c)
         3 -> arrays (TLiteral (token c) TString) (next c)
         2 -> arrays (numericLiteral (token c)) (next c)
         -- TS retains invalid escapes as raw text in a no-substitution literal
@@ -763,7 +771,12 @@ publicKey c
 -- "in" token distinguishes a binder from an index signature.
 objectType :: Cursor -> Parsed Type
 objectType c =
-  let maybeMapped = at "[" c || at "+" c || at "-" c || at "readonly" c
+  let t = tag c
+      maybeMapped =
+        if t == 6 then
+          let s = S.tokenText (stream c) (index c)
+          in s == "[" || s == "+" || s == "-"
+        else (t == 1 || t == 10) && at "readonly" c
   in if not maybeMapped then typeFields false c
      else
        let modifier text p
@@ -877,12 +890,12 @@ typeFields isInterface startC = loop false [] [] startC
         let checked = if pending then foldl missing c acc else c
         in done (TObject acc) (expect "}" checked)
     | otherwise = case tag c of
-          6 ->
-            if at "}" c then
+          6 -> case S.tokenText (stream c) (index c) of
+            "}" ->
               let checked = if pending then foldl missing c acc else c
               in done (TObject acc) (expect "}" checked)
-            else if at ";" c then loop pending paired acc (next c)
-            else if at "[" c then case indexSignature false c of
+            ";" -> loop pending paired acc (next c)
+            "[" -> case indexSignature false c of
               Just sig ->
                 let f = sig.node
                     item = { at: f.at, numeric: false, kind: IndexKey f.readonly f.key, name: f.name, ty: f.ty, optional: false }
@@ -891,7 +904,7 @@ typeFields isInterface startC = loop false [] [] startC
               Nothing ->
                 let r = parseOrdinary acc c
                 in loop pending paired (A.snoc acc r.node) r.rest
-            else
+            _ ->
               let r = parseOrdinary acc c
               in loop pending paired (A.snoc acc r.node) r.rest
           tTag | tTag == 1 || tTag == 10 ->

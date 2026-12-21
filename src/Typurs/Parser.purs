@@ -1,4 +1,4 @@
-module Typurs.Parser (parse, parseWithEnums, parseRange) where
+module Typurs.Parser (parse, parseWithEnums, parseRange, initialDeclCursor, parseRangeInto) where
 
 import Prelude
 import Data.Array as A
@@ -35,7 +35,17 @@ parse = parseWithEnums Map.empty
 parseRange :: Boolean -> Boolean -> Boolean -> Boolean -> Int -> Int -> S.Stream -> Parsed (Array Stmt)
 parseRange keep declarationFile reservedAngles allowDefer lo hi s =
   let start = case initial signatureInitializer keep declarationFile reservedAngles allowDefer s of
-        Cursor input _ d emit h -> Cursor input lo d emit h
+        Cursor input _ d emit f h -> Cursor input lo d emit f h
+  in statementListRange hi false false Nothing [] start
+
+initialDeclCursor :: Boolean -> Boolean -> S.Stream -> Cursor
+initialDeclCursor reservedAngles allowDefer s =
+  initial signatureInitializer false true reservedAngles allowDefer s
+
+parseRangeInto :: Int -> Int -> Cursor -> Parsed (Array Stmt)
+parseRangeInto lo hi cur =
+  let start = case cur of
+        Cursor input _ d emit f h -> Cursor input lo d emit f h
   in statementListRange hi false false Nothing [] start
 
 -- Retry a qualified enum initializer after its imports have
@@ -44,27 +54,27 @@ parseWithEnums :: Map.Map (Tuple Int String) EnumGroup -> Boolean -> Boolean -> 
 parseWithEnums groups keep declarationFile reservedAngles allowDefer s =
   let start = initial signatureInitializer keep declarationFile reservedAngles allowDefer s
       seeded = case start of
-        Cursor input i d emit h | not (Map.isEmpty groups) -> Cursor input i d emit (h { cold = h.cold { enumGroups = groups } })
+        Cursor input i d emit f h | not (Map.isEmpty groups) -> Cursor input i d emit f (h { cold = h.cold { enumGroups = groups } })
         _ -> start
       result = statements false false seeded
   -- A cached tree already contains the folded constants. The lookup
   -- table is needed only while reading subsequent declarations.
   in case result.rest of
-    Cursor stream' i d emit h | not (Map.isEmpty h.cold.enumGroups && List.null h.cold.issues) ->
+    Cursor stream' i d emit _ h | not (Map.isEmpty h.cold.enumGroups && List.null h.cold.issues) ->
       -- Enum name recovery is for binding only. Restore the first fatal
       -- diagnostic before the tree can be cached or sent to the emitter.
       let first acc issue = if issue.code == 90001 then issue else acc
           fatal = foldl first h.problem h.cold.issues
-      in result { rest = Cursor stream' i d emit (h { cold = h.cold { enumGroups = Map.empty }, problem = fatal }) }
+      in result { rest = Cursor stream' i d emit (fatal.code /= 0) (h { cold = h.cold { enumGroups = Map.empty }, problem = fatal }) }
     _ -> result
 
 -- Even under noCheck an initializer in a type member must parse as
 -- an assignment expression. Keep its syntax diagnostics, but discard
 -- imports and edits from this erased part of the declaration.
 signatureInitializer :: Cursor -> Cursor
-signatureInitializer (Cursor s i d keep h) =
-  case (expression (Cursor s i d false h)).rest of
-    Cursor _ end _ _ result -> Cursor s end d keep
+signatureInitializer (Cursor s i d keep f h) =
+  case (expression (Cursor s i d false f h)).rest of
+    Cursor _ end _ _ f' result -> Cursor s end d keep f'
       (h { problem = result.problem, cold = h.cold { recovery = result.cold.recovery, syntaxErrors = result.cold.syntaxErrors } })
 
 -- Binding powers. Assignment and exponentiation associate to the right.
@@ -151,7 +161,7 @@ operators allowIn start limit lhs = case unit of
     , A.elem prefixOp ["+", "-", "!", "~", "typeof", "void", "await", "delete"] ->
         let message = "A unary expression with the '" <> prefixOp <> "' operator is not allowed in the left-hand side of an exponentiation expression. Consider enclosing the expression in parentheses."
         in done lhs.node (case c of
-          Cursor tokens _ depth keep h -> problem 17006 message (Cursor tokens start depth keep h))
+          Cursor tokens _ depth keep f h -> problem 17006 message (Cursor tokens start depth keep f h))
     | op == "?" ->
         let yes = expression (next c)
             no = binaryWith allowIn 1 (expect ":" yes.rest)
@@ -243,7 +253,7 @@ prefix c = case unit of
                      TInfer -> false
                      _ -> true) arrow.node.params then
              let cleared = case arrow.rest of
-                   Cursor s i d keep h -> Cursor s i d keep (h { problem = { at: 0, site: -1, code: 0, message: "" } })
+                   Cursor s i d keep _ h -> Cursor s i d keep false (h { problem = { at: 0, site: -1, code: 0, message: "" } })
                  comma = syntaxError 1005 "',' expected." cleared
                  afterArrow = next comma
                  skipped = if token afterArrow == "{" then (functionBody false false (functionStatements arrow.node.params) (next afterArrow)).rest else afterArrow
@@ -308,8 +318,8 @@ prefix c = case unit of
 -- removal to expression contexts where the operand is already atomic.
 -- Chains, operators and arrow functions can change their meaning.
 assertionGroup :: Cursor -> Expr -> Cursor -> Cursor
-assertionGroup (Cursor s i _ true _) expr end@(Cursor _ j depth true h) =
-  if j > i + 2 && not (failed end) && asserted expr && (bareName || (i > 0 && context)) then
+assertionGroup (Cursor s i _ true _ _) expr end@(Cursor _ j depth true false h) =
+  if j > i + 2 && asserted expr && (bareName || (i > 0 && context)) then
       -- Erasure must leave a token boundary in 'typeof(x as T)'
       -- and 'extends(Base as Constructor)', even without trivia.
       let space = keyword && S.end s (i - 1) == S.start s i
@@ -317,7 +327,7 @@ assertionGroup (Cursor s i _ true _) expr end@(Cursor _ j depth true h) =
           close = { lo: S.start s (j - 1), hi: S.end s (j - 1), text: "" }
           insert acc (Cons e es) | e.lo >= open.hi = insert (Cons e acc) es
           insert acc edits = foldl (flip Cons) (Cons open edits) acc
-      in Cursor s j depth true (h { edits = Cons close (insert Nil h.edits) })
+      in Cursor s j depth true false (h { edits = Cons close (insert Nil h.edits) })
     else end
   where
   previous = if i == 0 then "" else S.lexeme s (i - 1)
@@ -380,9 +390,9 @@ assertionGroup _ _ end = end
 -- Append at the end of the last operand token, before trailing comments.
 -- At this point all inner erasures are already in descending source order.
 closeGroup :: Cursor -> Cursor
-closeGroup c@(Cursor s i d true h) | not (failed c) && i > 0 =
+closeGroup (Cursor s i d true false h) | i > 0 =
   let pos = S.end s (i - 1)
-  in Cursor s i d true (h { edits = Cons { lo: pos, hi: pos, text: ")" } h.edits })
+  in Cursor s i d true false (h { edits = Cons { lo: pos, hi: pos, text: ")" } h.edits })
 closeGroup c = c
 
 singleParam :: Cursor -> Param
@@ -429,8 +439,8 @@ atom original = case unit of
             detail = "'" <> token key <> "' is not a valid meta-property for keyword 'import'. Did you mean 'meta'"
             invalid = done (Identifier (index c) "#invalidImport")
         in case after of
-          Cursor s j depth keep h | token key == "meta" ->
-            done (Identifier (index c) "import.meta") (Cursor s j depth keep (h { cold = h.cold { meta = Cons (index c) h.cold.meta } }))
+          Cursor s j depth keep f h | token key == "meta" ->
+            done (Identifier (index c) "import.meta") (Cursor s j depth keep f (h { cold = h.cold { meta = Cons (index c) h.cold.meta } }))
           _ | token key == "defer" && called -> done (Identifier (index c) "import.defer") after
             | token key == "defer" -> invalid (issueAfter (index key) 1005 "'(' expected." after)
             | called -> invalid (issueAt (index key) 18061 (detail <> " or 'defer'?") after)
@@ -513,12 +523,12 @@ template tagged start = loop [] [] (if tagged then Nothing else Just (chunk star
     let expr
           | kind c == "templateMiddle" || kind c == "templateTail" =
               done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
-          | eof c, Cursor s i d keep h <- c =
+          | eof c, Cursor s i d keep f h <- c =
               -- The expression is missing at the end of the opening
               -- chunk. A distinct EOF after trivia also lacks the brace.
               let at = S.end s (i - 1)
                   err = { at, site: -1, code: 1109, message: "Expression expected." }
-                  missing = Cursor s i d keep (h { cold = h.cold { syntaxErrors = Cons err h.cold.syntaxErrors } })
+                  missing = Cursor s i d keep f (h { cold = h.cold { syntaxErrors = Cons err h.cold.syntaxErrors } })
               in done (Missing i) (if at == S.start s i then missing else syntaxError 1005 "'}' expected." missing)
           | otherwise = expression c
         more = A.snoc acc expr.node
@@ -602,9 +612,9 @@ objectProperties = loop [] []
     | failed c || eof c || token c == "}" =
         let end = if failed c then c else expect "}" c
         in case end of
-          Cursor s i d keep h | Just { head, tail } <- A.uncons missing ->
-            let rest = if failed end then A.snoc tail h.problem <> h.cold.recovery else tail
-            in done acc (Cursor s i d keep (h { problem = head, cold = h.cold { recovery = rest } }))
+          Cursor s i d keep f h | Just { head, tail } <- A.uncons missing ->
+            let rest = if f then A.snoc tail h.problem <> h.cold.recovery else tail
+            in done acc (Cursor s i d keep (head.code /= 0) (h { problem = head, cold = h.cold { recovery = rest } }))
           _ -> done acc end
     -- A stray comma leaves a hole in the property list. A template,
     -- however, can start a tagged expression on the recovered object.
@@ -624,7 +634,7 @@ objectProperties = loop [] []
         in if err.code == 1109 && err.at == index after && index after > index c && Names.keyword (token after) &&
               A.elem (peek after) [",", ";", "}"] then
              case after of
-               Cursor s i d keep h -> loop more (A.snoc missing err) (Cursor s i d keep (h { problem = (history c).problem }))
+               Cursor s i d keep _ h -> loop more (A.snoc missing err) (Cursor s i d keep (failed c) (h { problem = (history c).problem }))
            else if failed after then loop more missing after
            else if token after == "," then loop more missing (next after)
            else if token after == ";" && not (lineBreak after) then
@@ -812,7 +822,7 @@ memberExpression decorator start = continue false
                      [";", ",", ")", "]", "}", ":", "?", "instanceof", "in", "==", "===", "!=", "!==", "&&", "||", "??", "as", "satisfies"]) then
              let erased = erase nextToken ts.rest
                  marked = case erased of
-                   Cursor s i d keep h -> Cursor s i d keep (h { cold = h.cold { instantiation = { start, end: index ts.rest } } })
+                   Cursor s i d keep f h -> Cursor s i d keep f (h { cold = h.cold { instantiation = { start, end: index ts.rest } } })
                  node = if precedence (token ts.rest) == 1 then Unary start "instantiation" p.node else p.node
              in finish node marked
            else result
@@ -1092,14 +1102,14 @@ statementListRange endLimit nested inFunction caseScope params start = loop Nil 
              in if not (failed after) && token after == "," then more nodes storage exported after
                 else { acc: nodes, rest: after }
 
-  finish acc c@(Cursor s i d keep h) =
+  finish acc c@(Cursor s i d keep f h) =
     let body = A.fromFoldable (List.reverse acc)
         implicit issue = issue.code == 7008 && issue.at >= index start
     in if not (any implicit h.cold.issues) then done body c else
         let sites = (foldl collect { seen: Set.empty, repeated: Set.empty } body).repeated
             retain issue = issue.code /= 7008 || not (Set.member issue.at sites)
         in if Set.isEmpty sites then done body c
-           else done body (Cursor s i d keep (h { cold = h.cold { issues = List.filter retain h.cold.issues } }))
+           else done body (Cursor s i d keep f (h { cold = h.cold { issues = List.filter retain h.cold.issues } }))
 
   -- A property symbol gets its implicit-any diagnostic at its first
   -- declaration. Count only direct declarations in this lexical scope.
@@ -1188,7 +1198,7 @@ statementGeneral inFunction startsExport c =
           rest = result.rest
       -- A decimal beginning with a dot is one numeric token, not a
       -- member access. A lone identifier before it is a separate error.
-      in if ((history rest).problem.code == 1005 && (history rest).problem.at == index c + 1 ||
+      in if ((failed rest && (history rest).problem.code == 1005 && (history rest).problem.at == index c + 1) ||
              case (history rest).cold.syntaxErrors of
                Cons err _ -> err.code == 1005 && err.at == S.start (stream c) (index c + 1)
                Nil -> false) &&
@@ -1225,12 +1235,12 @@ decoratorMember allowCall = case _ of
 -- Keep the output syntactically valid when --noCheck suppresses TS1497.
 -- Insert the parentheses around, not inside, any type erasures.
 groupDecorator :: Int -> Cursor -> Cursor
-groupDecorator start c@(Cursor s i d true h) | not (failed c) && i > start =
+groupDecorator start (Cursor s i d true false h) | i > start =
   let pos = S.start s start
       open = { lo: pos, hi: pos, text: "(" }
       insert acc (Cons e es) | e.lo >= pos = insert (Cons e acc) es
       insert acc edits = foldl (flip Cons) (Cons open edits) acc
-  in closeGroup (Cursor s i d true (h { edits = insert Nil h.edits }))
+  in closeGroup (Cursor s i d true false (h { edits = insert Nil h.edits }))
 groupDecorator _ c = c
 
 decoratorList :: Cursor -> Parsed (Array Decorator)
@@ -1284,9 +1294,9 @@ decoratedStatement inFunction c =
         (if trailing then erase tail body else erase c start)
       -- Import-equals diagnostics point at the first decorator. Preserve
       -- the declaration itself so the linker can still check its target.
-      markImport (Cursor s i d keep h) = case h.imports of
-        Cons dep rest | dep.first == index body -> Cursor s i d keep (h { imports = Cons (dep { first = first }) rest })
-        _ -> Cursor s i d keep h
+      markImport (Cursor s i d keep f h) = case h.imports of
+        Cons dep rest | dep.first == index body -> Cursor s i d keep f (h { imports = Cons (dep { first = first }) rest })
+        _ -> Cursor s i d keep f h
   in case unit of
     _ | failed body -> done (Block []) body
       | token head == "class" || token head == "abstract" && peek head == "class" && not (lineBreak (next head)) ->
@@ -1386,9 +1396,9 @@ declaration inFunction start c = case token c of
     ambient start (keywordAt c)
   "module" | kind (next c) == "string" && not (lineBreak (next c)) ->
     let keyword = nextKeyword c
-        scope (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = true })
+        scope (Cursor s i d keep f h) = Cursor s i d keep f (h { declarationFile = true })
         parsed = namespaceDecl (statements true false) start (scope (issue 1035 "Only ambient modules can use quoted names." keyword))
-        restore (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = false })
+        restore (Cursor s i d keep f h) = Cursor s i d keep f (h { declarationFile = false })
     in done parsed.node (restore parsed.rest)
   word | (word == "namespace" || word == "module") && kind (next c) == "identifier" &&
          precedence (peek c) == 0 && not (lineBreak (next c)) ->
@@ -1401,7 +1411,7 @@ declaration inFunction start c = case token c of
   -- In expression position declare is an ordinary identifier.
   "declare" | not (lineBreak (next c)) && A.elem (peek c)
     ["class", "abstract", "function", "var", "let", "const", "type", "interface", "enum", "namespace", "module", "global", "export"] ->
-    let scope flag (Cursor s i d keep h) = Cursor s i d keep (h { declarationFile = flag })
+    let scope flag (Cursor s i d keep f h) = Cursor s i d keep f (h { declarationFile = flag })
         allowed = depth c == (history c).namespaceDepth + 1
         modifier = nextKeyword (if allowed then c else issue 1184 "Modifiers cannot appear here." c)
         keyword = if token modifier /= "export" then modifier else nextKeyword
@@ -1464,10 +1474,10 @@ declaration inFunction start c = case token c of
         invalid = issue 2410 "The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'." checked
         receiver = condition (expect "(" (nextKeyword invalid))
         input = expect ")" receiver.rest
-        clear (Cursor s i d keep h) = Cursor s i d keep (h { cold = h.cold { issues = Nil } })
+        clear (Cursor s i d keep f h) = Cursor s i d keep f (h { cold = h.cold { issues = Nil } })
         body = singleStatement inFunction (clear input)
-        restore (Cursor s i d keep h) =
-          Cursor s i d keep (h { cold = h.cold { issues = List.filter (\err -> err.code == 1101 || err.code >= 90000) h.cold.issues <> (history input).cold.issues } })
+        restore (Cursor s i d keep f h) =
+          Cursor s i d keep f (h { cold = h.cold { issues = List.filter (\err -> err.code == 1101 || err.code >= 90000) h.cold.issues <> (history input).cold.issues } })
     in done (Expression receiver.node.expr) (restore body.rest)
   "while" ->
     let test = condition (expect "(" (nextKeyword c))
@@ -1526,16 +1536,16 @@ declaration inFunction start c = case token c of
 -- expression put the closing parenthesis after the complete statement,
 -- before any trailing comments. Plain user-written groups stay intact.
 expressionStatement :: Cursor -> Expr -> Cursor -> Cursor
-expressionStatement start expr end@(Cursor s j depth true h) =
+expressionStatement start expr end@(Cursor s j depth true false h) =
   if token start == "(" && (peek start == "function" || asyncFunction (next start)) &&
-    not (failed end) && not (direct expr) && begins expr then
+    not (direct expr) && begins expr then
       let close = matching 0 (index start + 1)
           lo = S.start s close
           eraseClose = { lo, hi: S.end s close, text: "" }
           insert acc (Cons e es) | e.lo > lo = insert (Cons e acc) es
           insert acc edits = foldl (flip Cons) (Cons eraseClose edits) acc
       in if close >= j - 1 then end
-         else closeGroup (Cursor s j depth true (h { edits = insert Nil h.edits }))
+         else closeGroup (Cursor s j depth true false (h { edits = insert Nil h.edits }))
   else end
   where
   matching level i
@@ -1646,14 +1656,14 @@ exportNames (Var at storage name TInfer (Missing _)) id c
       -- must be known before importers can inspect the declaration.
       exportNames (Var at storage name TAny (Missing at)) id
         (issueAt at 7005 ("Variable '" <> name <> "' implicitly has an 'any' type.") c)
-exportNames (Var at storage name _ _) _ c@(Cursor s i d keep h)
+exportNames (Var at storage name _ _) _ c@(Cursor s i d keep f h)
   | (storage == "var" || storage == "ambient-var") && h.namespaceDepth == 0 =
       let conflict pos = issueAt pos 2323 ("Cannot redeclare exported variable '" <> name <> "'.")
           checked = case Map.lookup name h.cold.exportedVars of
-            Nothing -> Cursor s i d keep (h { cold = h.cold { exportedVars = Map.insert name at h.cold.exportedVars } })
+            Nothing -> Cursor s i d keep f (h { cold = h.cold { exportedVars = Map.insert name at h.cold.exportedVars } })
             Just previous | previous < 0 -> conflict at c
             Just previous ->
-              let marked = Cursor s i d keep (h { cold = h.cold { exportedVars = Map.insert name (-1) h.cold.exportedVars } })
+              let marked = Cursor s i d keep f (h { cold = h.cold { exportedVars = Map.insert name (-1) h.cold.exportedVars } })
               in conflict at (conflict previous marked)
       in addExportAs Exposed.ValueName name checked
   | otherwise = addExportAs Exposed.ValueName name c

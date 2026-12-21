@@ -32,22 +32,22 @@ property p
 -- Class edits are discovered after parsing their enclosing body. Merge
 -- zero-width insertions into the descending list of token erasures.
 insert :: Int -> String -> Cursor -> Cursor
-insert pos text (Cursor s i d keep h) =
+insert pos text (Cursor s i d keep f h) =
   let parts = List.span (\e -> e.lo >= pos) h.edits
       edit = { lo: pos, hi: pos, text }
-  in Cursor s i d keep (h { edits = parts.init <> Cons edit parts.rest })
+  in Cursor s i d keep f (h { edits = parts.init <> Cons edit parts.rest })
 
 -- Native fields are defined before the other instance fields. Parameter
 -- values are not copied until the constructor body begins executing.
 declareFields :: Int -> Array ClassMember -> Cursor -> Cursor
-declareFields open members c@(Cursor s _ _ keep _)
+declareFields open members c@(Cursor s _ _ keep _ _)
   | not keep = c
   | otherwise = case A.filter (\m -> m.parameter >= 0) members of
       [] -> c
       fields -> insert (S.end s open) (joinWith "" (map (\f -> f.name <> ";") fields)) c
 
 initialize :: Boolean -> Int -> Array ClassMember -> Array Stmt -> Cursor -> Cursor
-initialize derived open properties body c@(Cursor s _ _ keep _) = case unit of
+initialize derived open properties body c@(Cursor s _ _ keep _ _) = case unit of
   _ | not keep || A.null properties -> c
     | derived -> foldl wrap c (namespaceSites (Set.singleton "super") body)
     | otherwise ->
