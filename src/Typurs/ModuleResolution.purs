@@ -187,6 +187,24 @@ packageAt cache mode typed root subpath = do
         Just _ -> pure file
         Nothing -> directory cache typed root info
 
+-- Nearest ancestor directory (at or above `dir`) that contains a readable
+-- or non-missing `node_modules` subdirectory, skipping `/node_modules` itself.
+nextNodeModulesDir :: Lookup.Cache -> String -> Effect (Maybe String)
+nextNodeModulesDir cache dir = do
+  hit <- beginShared cache.nmDirs dir
+  if hit.found then pure hit.value
+  else do
+    let up = resolvePath dir ".."
+        ascendUp = if U.length up < U.length dir then nextNodeModulesDir cache up else pure Nothing
+    val <-
+      if U.takeRight 13 dir == "/node_modules" then ascendUp
+      else do
+        ds <- Lookup.dirEntries cache (resolvePath dir "node_modules")
+        case ds of
+          Lookup.DirMissing -> ascendUp
+          _ -> pure (Just dir)
+    finishShared cache.nmDirs dir val
+
 -- Search all ancestors for types before falling back to untyped JS. At
 -- each level, try the package's own declarations before its @types peer.
 packages :: Lookup.Cache -> Mode -> String -> String -> Effect (Maybe String)
@@ -200,10 +218,19 @@ packagesAt cache mode start specifier = case unit of
     | A.any invalid parts || U.contains (Pattern "\\") specifier || U.take 1 specifier == "#" -> pure Nothing
     | scoped && A.length parts < 2 -> pure Nothing
     | otherwise -> do
-        found <- ascend true start
-        case found of
-          Just _ -> pure found
-          Nothing -> ascend false start
+        nm0 <- nextNodeModulesDir cache start
+        case nm0 of
+          Nothing -> pure Nothing
+          Just nmDir -> do
+            let key = Lookup.request mode nmDir specifier
+            hit <- beginShared cache.pkgFiles key
+            if hit.found then pure hit.value
+            else do
+              found <- ascend true nmDir
+              val <- case found of
+                Just _ -> pure found
+                Nothing -> ascend false nmDir
+              finishShared cache.pkgFiles key val
   where
   invalid part = part == "" || part == "." || part == ".." || part == "node_modules"
   parts = split (Pattern "/") specifier
@@ -216,34 +243,37 @@ packagesAt cache mode start specifier = case unit of
   ascend typed dir = do
     let modules = resolvePath dir "node_modules"
         up = resolvePath dir ".."
-    hit <- if U.takeRight 13 dir == "/node_modules" then pure Nothing
-           else do
-             ds <- Lookup.dirEntries cache modules
-             case ds of
-               Lookup.DirMissing -> pure Nothing
-               Lookup.DirOk listing -> do
-                 let hasPkg = Lookup.listingHasPackage listing firstPart scoped
-                 file <- if not hasPkg then pure Nothing
-                         else packageAt cache mode typed (resolvePath modules name) subpath
-                 case file of
-                   Nothing | typed -> do
-                     if not (Lookup.listingHasPackage listing "@types" true) then pure Nothing
-                     else do
-                       hasTypesPkg <- Lookup.dirHasPackage cache (modules <> "/@types") types false
-                       if hasTypesPkg then packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
-                       else pure Nothing
-                   _ -> pure file
-               Lookup.DirOther -> do
-                 loc <- Lookup.locate cache modules
-                 if not loc.directory then pure Nothing
-                 else do
-                   file <- packageAt cache mode typed (resolvePath modules name) subpath
-                   case file of
-                     Nothing | typed -> packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
-                     _ -> pure file
+    ds <- Lookup.dirEntries cache modules
+    hit <- case ds of
+      Lookup.DirMissing -> pure Nothing
+      Lookup.DirOk listing -> do
+        let hasPkg = Lookup.listingHasPackage listing firstPart scoped
+        file <- if not hasPkg then pure Nothing
+                else packageAt cache mode typed (resolvePath modules name) subpath
+        case file of
+          Nothing | typed -> do
+            if not (Lookup.listingHasPackage listing "@types" true) then pure Nothing
+            else do
+              hasTypesPkg <- Lookup.dirHasPackage cache (modules <> "/@types") types false
+              if hasTypesPkg then packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+              else pure Nothing
+          _ -> pure file
+      Lookup.DirOther -> do
+        loc <- Lookup.locate cache modules
+        if not loc.directory then pure Nothing
+        else do
+          file <- packageAt cache mode typed (resolvePath modules name) subpath
+          case file of
+            Nothing | typed -> packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+            _ -> pure file
     case hit of
-      Nothing | U.length up < U.length dir -> ascend typed up
-      _ -> pure hit
+      Just _ -> pure hit
+      Nothing | U.length up < U.length dir -> do
+        nextNm <- nextNodeModulesDir cache up
+        case nextNm of
+          Nothing -> pure Nothing
+          Just nextDir -> ascend typed nextDir
+      Nothing -> pure Nothing
 
 -- Within the publishing project, an imports/exports target can refer to
 -- output that does not exist until the current build has finished.

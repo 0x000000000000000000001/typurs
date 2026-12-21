@@ -282,11 +282,13 @@ indexStream reservedAngles allowDefer s
                        in IndexedFull { node: A.concat (A.fromFoldable (List.reverse stmts)), rest }
                      else
                        let declArr = A.fromFoldable (List.reverse decls)
-                           -- Standalone unmerged namespaces (e.g. `declare namespace Errors`)
-                           -- benefit from member-level `cleanNsDecls` pruning in `Demand`;
-                           -- fall back to full parsing when one is present.
+                           -- Standalone unmerged namespaces in small/medium files
+                           -- (e.g. `declare namespace Errors`) benefit from member-level
+                           -- `cleanNsDecls` pruning in `Demand`; keep huge or UMD
+                           -- namespace declarations lazy so unused files skip full parsing.
+                           hasUmd = not (List.null (history cur).cold.globals)
                            nonNsNames = foldl (\acc d -> if d.isNamespace then acc else Set.insert d.name acc) Set.empty declArr
-                           hasStandaloneNs = A.any (\d -> d.isNamespace && not (Set.member d.name nonNsNames)) declArr
+                           hasStandaloneNs = not hasUmd && n < 8000 && A.any (\d -> d.isNamespace && not (Set.member d.name nonNsNames)) declArr
                        in if hasStandaloneNs then IndexFallback
                           else IndexedDecl
                             { stream: s
@@ -314,7 +316,6 @@ indexStream reservedAngles allowDefer s
                             isNs = w2 == "namespace" || w2 == "module"
                             isCls = w2 == "class"
                         in if k2 + 1 >= n || S.tokenTag s (k2 + 1) /= 1 then Nothing
-                           else if isNs && k2 + 2 < n && S.tokenTag s (k2 + 2) == 6 && S.unitAt s (S.start s (k2 + 2)) == '.' then Nothing
                            else
                              let nm = S.tokenText s (k2 + 1)
                              in if nm == "extends" || nm == "implements" then Nothing
@@ -344,6 +345,14 @@ indexStream reservedAngles allowDefer s
                         else case S.tokenText s i of
                           "import" ->
                             if i + 1 < n && S.tokenTag s (i + 1) == 6 && S.unitAt s (S.start s (i + 1)) == '(' then IndexFallback
+                            else if i + 6 < n && (S.tokenTag s (i + 1) == 1 || S.tokenTag s (i + 1) == 10)
+                              && S.tokenTag s (i + 2) == 6 && S.isToken s (i + 2) "="
+                              && S.tokenTag s (i + 3) == 1 && S.isToken s (i + 3) "require"
+                              && S.tokenTag s (i + 4) == 6 && S.unitAt s (S.start s (i + 4)) == '('
+                              && S.tokenTag s (i + 5) == 3
+                              && S.tokenTag s (i + 6) == 6 && S.unitAt s (S.start s (i + 6)) == ')' then
+                              let hi = if i + 7 < n && S.tokenTag s (i + 7) == 6 && S.unitAt s (S.start s (i + 7)) == ';' then i + 8 else i + 7
+                              in addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
                             else case scanHeaderStmt s n (i + 1) true of
                               Nothing -> IndexFallback
                               Just hi -> addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
@@ -360,7 +369,12 @@ indexStream reservedAngles allowDefer s
                                       else IndexFallback
                                  else if t1 /= 1 then IndexFallback
                                  else case S.tokenText s (i + 1) of
-                                   "as" -> IndexFallback
+                                   "as" ->
+                                     if i + 3 < n && S.tokenTag s (i + 2) == 1 && S.isToken s (i + 2) "namespace"
+                                       && S.tokenTag s (i + 3) == 1 then
+                                       let hi = if i + 4 < n && S.tokenTag s (i + 4) == 6 && S.unitAt s (S.start s (i + 4)) == ';' then i + 5 else i + 4
+                                       in addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
+                                     else IndexFallback
                                    "type" | i + 2 < n && S.tokenTag s (i + 2) == 6
                                      && (let ch2 = S.unitAt s (S.start s (i + 2)) in ch2 == '{' || ch2 == '*') ->
                                        case scanHeaderStmt s n (i + 2) false of

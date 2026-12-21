@@ -3262,7 +3262,7 @@ check env use at target expr = checkReceiver env use at target target Nothing ex
 checkReceiver :: Context -> Use -> Int -> Type -> Type -> Maybe Type -> Expr -> Typed
 checkReceiver env use at target receiver inherited expr =
   let checkedMismatch ty =
-        let valueCallable = case expr of
+        let valueCallable _ = case expr of
               Arrow _ _ _ _ _ _ -> false
               ObjectLit _ _ -> false
               ArrayLit _ _ -> false
@@ -3270,7 +3270,7 @@ checkReceiver env use at target receiver inherited expr =
               _ -> couldBeCalled env.defs ty target
         in case mismatch env.defs use at ty target of
           [d] | d.code == 2560 -> [d { at = first expr }]
-          [d] | Assignment <- use, A.elem d.code [2322, 2739, 2740, 2741], valueCallable ->
+          [d] | Assignment <- use, A.elem d.code [2322, 2739, 2740, 2741], valueCallable unit ->
             [d { at = first expr }]
           errors -> errors
       finish result =
@@ -4105,11 +4105,10 @@ dynamicImport env args =
       validate i value =
         let item = infer env value
             pos = first value
-            label = describeType item.ty
             options = Library.reference "ImportCallOptions"
         in item.errors <> case i of
           0 | not (assignable env.defs item.ty TString) ->
-            [diagnostic pos 7036 ("Dynamic import's specifier must be of type 'string', but here has type '" <> label <> "'.")]
+            [diagnostic pos 7036 ("Dynamic import's specifier must be of type 'string', but here has type '" <> describeType item.ty <> "'.")]
           1 ->
             let nullable = TUnion [options, TUndefined]
                 target = case resolve env.defs item.ty of

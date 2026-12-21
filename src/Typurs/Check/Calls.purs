@@ -2265,12 +2265,12 @@ enumerationCall defs evaluate variable param result explicit arg =
         Nothing -> fromMaybe TAny inferredType
       table = Map.singleton variable.name element
       expected = substitute table param.ty
-      mismatchArg = diagnostic (first arg) 2345
+      mismatchArg _ = diagnostic (first arg) 2345
         ("Argument of type '" <> describeType value.ty <> "' is not assignable to parameter of type '" <> describeType expected <> "'.")
       issues = case explicit, inferredType of
         _, _ | not (A.null value.errors) -> value.errors
-        _, Nothing -> [mismatchArg]
-        Just _, Just t | inferred context && not (assignable defs t element) -> [mismatchArg]
+        _, Nothing -> [mismatchArg unit]
+        Just _, Just t | inferred context && not (assignable defs t element) -> [mismatchArg unit]
         _, _ -> []
   in { ty: substitute table result, errors: issues }
 

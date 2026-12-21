@@ -6,7 +6,7 @@ import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Traversable (sequence, traverse)
 import Typurs.Check.Library as Library
-import Typurs.Check.Structural (assignableWith)
+import Typurs.Check.Structural (assignableWithCustom)
 import Typurs.Check.Types
   ( Definitions, inferred, instantiate, mapBound, optional, minimumArguments, resolve, sameType, substitute, union )
 import Typurs.Syntax (Type(..), TypeParam, Param)
@@ -52,7 +52,7 @@ matches defs partial source target =
   let expand scope ty = case resolve scope ty of
         TAny -> TUnknown
         other -> other
-      compatible s t = sameType s t || partial && assignableWith expand defs s t
+      compatible s t = sameType s t || partial && assignableWithCustom expand defs s t
       receiver = case source.receiver, target.receiver of
         Just s, Just t -> compatible s.ty t.ty
         _, _ -> true

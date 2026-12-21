@@ -195,7 +195,7 @@ extendsErrors env cls = case cls.parent of
           -- evaluating its value at the declaration site.
           let issues = if cls.ambient then A.filter (\d -> not (A.elem d.code [2448, 2449, 2450, 2454])) binding.errors
                        else binding.errors
-              notConstructor = [ diagnostic at 2507 ("Type '" <> describeType binding.ty <> "' is not a constructor function type.") ]
+              notConstructor _ = [ diagnostic at 2507 ("Type '" <> describeType binding.ty <> "' is not a constructor function type.") ]
               defs = parameters env.defs cls.params
               actual = baseConstructor defs cls binding.ty
               mixin = case resolve defs binding.ty of
@@ -276,7 +276,7 @@ extendsErrors env cls = case cls.parent of
                  else circularDefault <> invalid <> access <> overloads <> arguments
             _ | TNull <- actual -> []
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
-            _ -> notConstructor
+            _ -> notConstructor unit
         Nothing -> case Map.lookup name env.defs of
           Just (AliasBody _ _ _ _ true) -> [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
           Just (AliasBody _ _ _ _ false) -> [ diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.") ]

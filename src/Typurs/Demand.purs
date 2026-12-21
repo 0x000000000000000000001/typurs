@@ -2936,6 +2936,7 @@ analyze findMentions mayContainAny parsedOf nodes rootKeys =
 data CoreDemand r p = CoreDemand
   { nodeArr :: Array (NodeInfo r)
   , active :: Set.Set String
+  , activeBoolArr :: Array Boolean
   , activeIndices :: Array Int
   , planTasks :: Array (Tuple Int (Map.Map String MemberDemand))
   , closedArr :: Array (Maybe ClosedEntry)
@@ -2961,6 +2962,7 @@ coreMaterialized (CoreDemand c _) = c.materialized
 buildPlanOne
   :: forall r
    . Array (Maybe (Names.Index Unit))
+  -> Array Boolean
   -> Maybe ClosedEntry
   -> Maybe (Array Boolean)
   -> Maybe (Array Int)
@@ -2969,7 +2971,7 @@ buildPlanOne
   -> NodeInfo r
   -> Map.Map String MemberDemand
   -> Maybe ModulePlan
-buildPlanOne starExpIdxArr closedEnt visitedEnt visitedImpEnt globalClosedEnt activeSet node wantedMap =
+buildPlanOne starExpIdxArr activeBoolArr closedEnt visitedEnt visitedImpEnt globalClosedEnt activeSet node wantedMap =
   let Precomputed p = node.pre
       idx = p.prune
   in case p.globalPrune, globalClosedEnt of
@@ -3060,7 +3062,10 @@ buildPlanOne starExpIdxArr closedEnt visitedEnt visitedImpEnt globalClosedEnt ac
                               let keep = case e.target of
                                     Nothing -> true
                                     Just tk ->
-                                      if not (Set.member tk activeSet) then false
+                                      let isAct =
+                                            if e.targetIdx >= 0 then A.index activeBoolArr e.targetIdx == Just true
+                                            else Set.member tk activeSet
+                                      in if not isAct then false
                                       else if Set.isEmpty wantedNoDefault then false
                                       else if e.targetIdx < 0 then true
                                       else case A.index starExpIdxArr e.targetIdx of
@@ -3108,7 +3113,7 @@ buildPlanRange (CoreDemand c starExpIdxArr) startIdx endIdx = go startIdx Nil
                 globalClosedEnt = case A.index c.globalClosedArr nodeIdx of
                   Just x -> x
                   Nothing -> Nothing
-            in case buildPlanOne starExpIdxArr closedEnt visitedEnt visitedImpEnt globalClosedEnt c.active node wantedMap of
+            in case buildPlanOne starExpIdxArr c.activeBoolArr closedEnt visitedEnt visitedImpEnt globalClosedEnt c.active node wantedMap of
                  Just pl -> go (i + 1) (Cons (Tuple node.key pl) acc)
                  Nothing -> go (i + 1) acc
           Nothing -> go (i + 1) acc
@@ -3639,6 +3644,7 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                            _ -> pure unit
                   Nothing -> pure unit
               _ -> pure unit
+        activeBoolOut <- STA.unsafeFreeze activeArr
         activeIndicesOut <- STA.unsafeFreeze activeIdxArr
         planTasks <- STA.unsafeFreeze planTaskArr
         frozenClosed <- STA.unsafeFreeze closedArr
@@ -3649,7 +3655,7 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
         finalAux <- STRef.read auxRef
         finalDynAmb <- STRef.read dynAmbRef
         finalDynMat <- STA.unsafeFreeze dynMatArr
-        pure (Tuple { activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, visitedImpArr: frozenImp, globalClosedArr: frozenGlobalClosed, finalAux, finalDynAmb, finalDynMat } frozenStarIdx)
+        pure (Tuple { activeBoolArr: activeBoolOut, activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, visitedImpArr: frozenImp, globalClosedArr: frozenGlobalClosed, finalAux, finalDynAmb, finalDynMat } frozenStarIdx)
       activeIndices = stOut.activeIndices
       active = foldl (\s i -> case A.index nodeArr i of
         Just n -> Set.insert n.key s
@@ -3662,6 +3668,7 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
   in CoreDemand
      { nodeArr
      , active
+     , activeBoolArr: stOut.activeBoolArr
      , activeIndices
      , planTasks: stOut.planTasks
      , closedArr: stOut.closedArr
@@ -3680,6 +3687,16 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
   where
   ambientFiles = prep.ambientFiles
   ambientInfo = prep.ambientInfo
+  preScanArr :: Maybe (Array (Maybe PreScanEntry))
+  preScanArr = case preScans of
+    Nothing -> Nothing
+    Just sparse -> Just (ST.run do
+      arr <- STA.unsafeThaw (A.replicate (A.length nodeArr) (Nothing :: Maybe PreScanEntry))
+      stForArray (Map.toUnfoldable sparse :: Array (Tuple String PreScanEntry)) \(Tuple k v) ->
+        case Names.lookup k nodeIdxMap of
+          Just idx -> void (STA.poke idx (Just v) arr)
+          Nothing -> pure unit
+      STA.unsafeFreeze arr)
   addSeedKey s k = case Names.lookup k nodeIdxMap of
     Just idx -> Set.insert idx s
     Nothing -> s
@@ -3880,11 +3897,26 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
         Nothing -> pure false
     | otherwise = pure false
 
-  preMentionOf :: String -> Maybe { idents :: Array String, guards :: Array String }
-  preMentionOf key = case preScans of
-    Just sparse -> case Map.lookup key sparse of
-      Just (PreScanEntry { mentions: m }) -> m
+  preScanAt :: Int -> Maybe PreScanEntry
+  preScanAt idx = case preScanArr of
+    Just arr -> case A.index arr idx of
+      Just m -> m
       Nothing -> Nothing
+    Nothing -> Nothing
+
+  preMentionOf :: Maybe Int -> String -> Maybe { idents :: Array String, guards :: Array String }
+  preMentionOf mbIdx key = case preScanArr of
+    Just arr ->
+      let mEnt = case mbIdx of
+            Just idx -> case A.index arr idx of
+              Just e -> e
+              Nothing -> Nothing
+            Nothing -> case Names.lookup key nodeIdxMap >>= A.index arr of
+              Just e -> e
+              Nothing -> Nothing
+      in case mEnt of
+           Just (PreScanEntry { mentions: m }) -> m
+           Nothing -> Nothing
     Nothing -> Nothing
 
   triggerUmdAndGuards :: forall h. DemandST h -> Maybe Int -> String -> ST h Unit
@@ -3898,7 +3930,7 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                    Just idx -> map not (peekBool st.scannedGuardsArr idx)
                    Nothing -> pure true
     if not needUmd && not needGuard then pure unit
-    else case preMentionOf key of
+    else case preMentionOf mbIdx key of
       Just found -> do
         let idxOpt = case mbIdx of
               Just i -> Just i
@@ -3975,7 +4007,7 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
         Just idx -> peekBool st.scannedGuardsArr idx
         Nothing -> pure false
       if already then pure unit
-      else case preMentionOf key of
+      else case preMentionOf mbIdx key of
         Just found -> do
           let idxOpt = case mbIdx of
                 Just i -> Just i
@@ -5191,12 +5223,13 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                                           , newImpQual: []
                                           , entry: { locals: prevLocals0, nss: prevNss1, nsMembers: nsMemClosed.nsMembers, refs: prevRefs1, trackIdx: prevTrack, cleanPre: prevClean, hasGuardFlag: prevGuardFlag } }
                                       else if hasPre then
-                                        case preScans of
-                                          Just sparse -> do
-                                            let refsPair = case Map.lookup key sparse of
+                                        case preScanArr of
+                                          Just _ -> do
+                                            let mbEnt = preScanAt nodeIdx
+                                                refsPair = case mbEnt of
                                                   Just (PreScanEntry { extra: Just ext }) -> ext
                                                   _ -> { declRefsArr: idx.declRefsArr, nsRefsArr: idx.nsRefsArr }
-                                                lazyGuards = activeGuards && case Map.lookup key sparse of
+                                                lazyGuards = activeGuards && case mbEnt of
                                                   Just (PreScanEntry ps) -> ps.hasGuard
                                                   Nothing -> false
                                             vis <- getVisST
@@ -5258,8 +5291,8 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                                         matRefs1 <- takeMatImpRootsST prevRefs1
                                         let fileHasGuards = case prevGuardFlag of
                                               Just b -> b && activeGuards
-                                              Nothing -> case preScans of
-                                                Just sparse -> case Map.lookup key sparse of
+                                              Nothing -> case preScanArr of
+                                                Just _ -> case preScanAt nodeIdx of
                                                   Just (PreScanEntry ps) -> activeGuards && ps.hasGuard
                                                   Nothing -> false
                                                 Nothing -> activeGuards && mayContainAny ambientInfo.guardKeyArr key

@@ -540,10 +540,18 @@ mod par_pool {
             .collect()
     }
 
+    const SEEN_SHARDS: usize = 64;
+
+    #[inline]
+    fn seen_shard_idx(s: &PursString) -> usize {
+        let mut h = FastHasher::default();
+        h.write(s.as_str().as_bytes());
+        (h.finish() as usize) & (SEEN_SHARDS - 1)
+    }
+
     struct ExploreInner {
         deques: Vec<VecDeque<Value>>,
         total_queued: usize,
-        seen: FastSet<PursString>,
         in_flight: usize,
         waiters: usize,
         results: Vec<Value>,
@@ -579,10 +587,19 @@ mod par_pool {
         key_of: Func1<Value, PursString>,
         step: Func2<Value, Value, Value>,
         next_of: Func1<Value, Value>,
+        seen: Vec<Mutex<FastSet<PursString>>>,
         inner: Mutex<ExploreInner>,
         cond: Condvar,
         active_helpers: Mutex<usize>,
         helpers_done: Condvar,
+    }
+
+    impl ExploreShared {
+        #[inline]
+        fn insert_seen(&self, k: PursString) -> bool {
+            let idx = seen_shard_idx(&k);
+            self.seen[idx].lock().unwrap().insert(k)
+        }
     }
 
     struct ExploreGuard(Arc<ExploreShared>);
@@ -645,12 +662,14 @@ mod par_pool {
                     let eff = shared.step.invoke(st_clone, item);
                     let value = eff.unwrap_func1()(Value::Unit);
                     let more = shared.next_of.invoke(value.clone()).unwrap_array();
-                    let mut pairs = Vec::with_capacity(more.len());
+                    let mut new_items = Vec::with_capacity(more.len());
                     for m in more.iter() {
                         let k = shared.key_of.invoke(m.clone());
-                        pairs.push((k, m.clone()));
+                        if shared.insert_seen(k) {
+                            new_items.push(m.clone());
+                        }
                     }
-                    (value, pairs)
+                    (value, new_items)
                 }))
             };
             let mut wake_all = false;
@@ -659,15 +678,12 @@ mod par_pool {
                 let mut g = shared.inner.lock().unwrap();
                 g.in_flight -= 1;
                 match res {
-                    Ok((value, pairs)) => {
+                    Ok((value, new_items)) => {
                         local_results.push(value);
-                        let mut pushed = 0usize;
-                        for (k, m) in pairs {
-                            if g.seen.insert(k) {
-                                g.deques[wid].push_back(m);
-                                g.total_queued += 1;
-                                pushed += 1;
-                            }
+                        let pushed = new_items.len();
+                        if pushed > 0 {
+                            g.total_queued += pushed;
+                            g.deques[wid].extend(new_items);
                         }
                         if g.aborted {
                             if used {
@@ -786,15 +802,22 @@ mod par_pool {
         if helpers > 0 {
             pool.ensure_workers(helpers);
         }
+        let mut seen_shards: Vec<FastSet<PursString>> = (0..SEEN_SHARDS)
+            .map(|_| FastSet::default())
+            .collect();
+        for k in seen.into_iter() {
+            let idx = seen_shard_idx(&k);
+            seen_shards[idx].insert(k);
+        }
         let shared = Arc::new(ExploreShared {
             init,
             key_of,
             step,
             next_of,
+            seen: seen_shards.into_iter().map(Mutex::new).collect(),
             inner: Mutex::new(ExploreInner {
                 deques,
                 total_queued,
-                seen,
                 in_flight: 0,
                 waiters: 0,
                 results: Vec::with_capacity(seeds.len() * 4 + 16),

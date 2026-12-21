@@ -2,7 +2,7 @@ module Typurs.Check.Types
   ( module Model, minimumArguments, resolve, resolveMember, resolveOwnMember, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf ) where
 
 import Prelude
-import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseExpansion, reuseMemberResolution, reuseResolution, reuseStep, reuseTypeFlag, sameTypeRef)
+import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseExpansion, reuseMapKeyValue, reuseMemberResolution, reuseResolution, reuseStep, reuseTypeFlag, sameTypeRef)
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
@@ -140,6 +140,18 @@ hasComputedFields :: Type -> Boolean
 hasComputedFields = case _ of
   TObject fs -> A.any isComputedField fs
   _ -> false
+
+hasComputedObj :: Type -> Array Field -> Boolean
+hasComputedObj ty fs =
+  not (A.null fs) && (if A.length fs <= 12 then A.any isComputedField fs else reuseTypeFlag ty hasComputedFields)
+
+checkCircularAlias :: Definitions -> String -> Boolean
+checkCircularAlias defs name = case lookupType defs name of
+  Just (AliasBody names body _ _ _) -> circularUnder defs names name body
+  _ -> false
+
+isCircularAlias :: Definitions -> String -> Boolean
+isCircularAlias defs name = reuseMapKeyValue defs name checkCircularAlias
 
 -- Already-normalized types that `step` with an empty substitution always
 -- returns unchanged, avoiding memo-table lookups and recursive setup.
@@ -548,11 +560,6 @@ resolveUsing select matching initial active defs input = step select initial Map
       TNull -> true
       TUndefined -> true
       _ -> false
-  computed f = case f.kind of
-    AccessorKey a -> not (inferred a.key)
-    ComputedKey _ _ -> true
-    ComputedMethod _ -> true
-    _ -> false
   members env ts = if Map.isEmpty env then ts else map (materialize env) ts
   -- Keep the declaration behind an indexed read available to conditional
   -- inference. A symbolic owner or key must retain the original projection.
@@ -693,8 +700,9 @@ resolveUsing select matching initial active defs input = step select initial Map
           Just StaticParameter -> TAny
           Just (AliasBody names body _ _ _) ->
             case body of
-              TUnion _ | circularUnder defs names name body -> TAny
-              TIntersection _ | circularUnder defs names name body -> TAny
+              TUnion _ | isCircularAlias defs name -> TAny
+              TIntersection _ | isCircularAlias defs name -> TAny
+              _ | A.null names && isResolvedLeaf body -> selectBody shape body
               _ -> step shape depth (bindAliasArguments env path names args) (A.cons name path) (selectBody shape body)
           Nothing -> case name, args of
             "ThisType", [_] -> TObject []
@@ -761,7 +769,7 @@ resolveUsing select matching initial active defs input = step select initial Map
     TTemplate _ _ | matching -> materialize env ty
     TTemplate head ps | depth < 64 ->
       Template.reduce (stringOperand (depth + 1) env path) head ps
-    TObject fs | depth < 64 && A.any computed fs ->
+    TObject fs | depth < 64 && hasComputedObj ty fs ->
       let field f = resolveField (go (depth + 1) Map.empty path) (mapField (materialize env) f)
       in TObject (map field fs)
     TTuple ro xs | depth < 64 && A.any restSlot xs ->

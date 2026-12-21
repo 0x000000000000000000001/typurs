@@ -163,10 +163,10 @@ constraintError defs at actual bound =
         TTuple _ _ -> true
         TNamed _ key [] | Just (Parameter _) <- Map.lookup key defs -> true
         _ -> false
-      generic = diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
-  in if symbolic actual || symbolic bound then generic else
+      generic _ = diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
+  in if symbolic actual || symbolic bound then generic unit else
        let failure = failedRelation defs Assignment at actual bound
-       in if A.elem failure.code [2559, 2560, 2739, 2740, 2741] then failure else generic
+       in if A.elem failure.code [2559, 2560, 2739, 2740, 2741] then failure else generic unit
 
 couldBeCalled :: Definitions -> Type -> Type -> Boolean
 couldBeCalled defs source target =

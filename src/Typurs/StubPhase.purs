@@ -1,5 +1,7 @@
 module Typurs.StubPhase
   ( PotentialGlobals
+  , emptyPotentialGlobals
+  , indexPotentialGlobals
   , collectPotentialGlobals
   , isPhaseAIndependent
   , isLazyPhaseAIndependent
@@ -31,7 +33,24 @@ type PotentialGlobals =
   { values :: Set.Set String
   , types :: Set.Set String
   , namespaces :: Set.Set String
+  , valuesIdx :: Names.Index Unit
+  , typesIdx :: Names.Index Unit
+  , namespacesIdx :: Names.Index Unit
   , umd :: Array String
+  }
+
+emptyPotentialGlobals :: PotentialGlobals
+emptyPotentialGlobals =
+  let emptyIdx = Names.fromKeys []
+  in { values: Set.empty, types: Set.empty, namespaces: Set.empty
+     , valuesIdx: emptyIdx, typesIdx: emptyIdx, namespacesIdx: emptyIdx
+     , umd: [] }
+
+indexPotentialGlobals :: PotentialGlobals -> PotentialGlobals
+indexPotentialGlobals pg = pg
+  { valuesIdx = Names.fromKeys (Set.toUnfoldable pg.values :: Array String)
+  , typesIdx = Names.fromKeys (Set.toUnfoldable pg.types :: Array String)
+  , namespacesIdx = Names.fromKeys (Set.toUnfoldable pg.namespaces :: Array String)
   }
 
 rootIdent :: String -> String
@@ -41,8 +60,7 @@ rootIdent nm = case CU.indexOf (Pattern ".") nm of
 
 collectPotentialGlobals :: Array { isScript :: Boolean, umdNames :: Array String, statements :: Array Stmt, namespaces :: List.List Namespace } -> PotentialGlobals
 collectPotentialGlobals contribs =
-  let emptyPg = { values: Set.empty, types: Set.empty, namespaces: Set.empty, umd: [] }
-      addStmt acc = case _ of
+  let addStmt acc = case _ of
         Alias _ nm _ _ _ -> acc { types = Set.insert nm acc.types }
         Var _ _ nm _ _ -> acc { values = Set.insert nm acc.values }
         Function _ nm _ _ _ _ _ -> acc { values = Set.insert nm acc.values }
@@ -72,7 +90,7 @@ collectPotentialGlobals contribs =
               , umd = A.snoc a.umd u }) acc c.umdNames
             acc1 = if c.isScript then A.foldl addStmt acc0 c.statements else acc0
         in addSpaces c.isScript acc1 c.namespaces
-  in A.foldl addContrib emptyPg contribs
+  in A.foldl addContrib emptyPotentialGlobals contribs
 
 hasQueryKey :: Set.Set String -> ClassMember -> Boolean
 hasQueryKey phaseBImports m = case m.computed of
@@ -86,7 +104,7 @@ hasAnyQueryKey m = case m.computed of
 
 isPhaseAQuery :: PotentialGlobals -> String -> Boolean
 isPhaseAQuery pg q =
-  CU.take 7 q == "import(" || Set.member (rootIdent q) pg.values
+  CU.take 7 q == "import(" || Names.member (rootIdent q) pg.valuesIdx
 
 prunedStatements :: Maybe Demand.ModulePlan -> Array Stmt -> Array Stmt
 prunedStatements mbPlan stmts = case mbPlan of
@@ -187,27 +205,27 @@ isPhaseAIndependent pg needles mbPlan edges s stmts h =
   queryMemberSafe locals m = case m.computed of
     TQuery _ q _ ->
       let r = rootIdent q
-      in CU.take 7 q /= "import(" && (inScope locals r || not (Set.member r pg.values || Set.member r pg.types))
+      in CU.take 7 q /= "import(" && (inScope locals r || not (Names.member r pg.valuesIdx || Names.member r pg.typesIdx))
     _ -> true
   stmtSafe locals = case _ of
     Block [] -> true
     Alias _ _ _ _ _ -> true
-    Function _ nm _ _ _ _ [] -> not (Set.member nm pg.namespaces)
-    Var _ _ nm _ (Missing _) -> not (Set.member nm pg.namespaces)
-    Var _ _ nm _ (Literal _ _ _) -> not (Set.member nm pg.namespaces)
+    Function _ nm _ _ _ _ [] -> not (Names.member nm pg.namespacesIdx)
+    Var _ _ nm _ (Missing _) -> not (Names.member nm pg.namespacesIdx)
+    Var _ _ nm _ (Literal _ _ _) -> not (Names.member nm pg.namespacesIdx)
     Class cls ->
       cls.ambient
         && isNothing cls.baseExpression
-        && not (Set.member cls.name pg.namespaces)
+        && not (Names.member cls.name pg.namespacesIdx)
         && A.all (queryMemberSafe locals) cls.members
         && case cls.parent of
              TInfer -> true
              TNamed _ pName _ ->
                let r = rootIdent pName
-               in inScope locals r || not (Set.member r pg.values || Set.member r pg.types)
+               in inScope locals r || not (Names.member r pg.valuesIdx || Names.member r pg.typesIdx)
              _ -> false
     ImportAlias item ->
-      inScope locals item.root && not (Set.member item.root pg.namespaces || Set.member item.root pg.values || Set.member item.root pg.types)
+      inScope locals item.root && not (Names.member item.root pg.namespacesIdx || Names.member item.root pg.valuesIdx || Names.member item.root pg.typesIdx)
     _ -> false
   spacesSafe = case _ of
     List.Nil -> true
@@ -220,7 +238,7 @@ isPhaseAIndependent pg needles mbPlan edges s stmts h =
             if c.from == -3 || c.from == -4 then
               A.all (\sp -> inScope inner (rootIdent sp.source)) c.names
             else true) ns.clauses
-      in not (Set.member r pg.namespaces || Set.member r pg.values || Set.member r pg.types)
+      in not (Names.member r pg.namespacesIdx || Names.member r pg.valuesIdx || Names.member r pg.typesIdx)
            && nsClausesSafe
            && A.all (stmtSafe inner) ns.body
            && spacesSafe ns.children
@@ -288,7 +306,7 @@ isLazyPhaseAIndependent pg needleIdx mbPlan edges s idx =
                   else if hState == 0 && angles == 0 && w == "extends" then
                     if t + 1 < hi && (S.tokenTag s (t + 1) == 1 || S.tokenTag s (t + 1) == 10) then
                       let base = S.tokenText s (t + 1)
-                      in if inScope base || not (Set.member base pg.values || Set.member base pg.types) then
+                      in if inScope base || not (Names.member base pg.valuesIdx || Names.member base pg.typesIdx) then
                            go (t + 2) hState angles
                          else false
                     else false
@@ -301,8 +319,8 @@ isLazyPhaseAIndependent pg needleIdx mbPlan edges s idx =
                  _ -> go (t + 1) hState angles
              else go (t + 1) hState angles
   spanSafe d =
-    not (Set.member d.name pg.namespaces)
-      && (not d.isNamespace || not (Set.member d.name pg.values || Set.member d.name pg.types))
+    not (Names.member d.name pg.namespacesIdx)
+      && (not d.isNamespace || not (Names.member d.name pg.valuesIdx || Names.member d.name pg.typesIdx))
       && spanTokensSafe d.isClass d.isNamespace d.lo d.hi
 
 -- True if binding this external declaration file under skipLibCheck

@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (SignatureMode(..), apparentWith, readBound, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, comparableWith, assignableMemberWith, intersectWith, intersectFor, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage) where
+module Typurs.Check.Structural (SignatureMode(..), apparentWith, readBound, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, comparableWith, assignableMemberWith, intersectWith, intersectFor, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -290,6 +290,9 @@ inferSignature names ps result qs expected =
 
 assignableWith :: Resolver -> Definitions -> Type -> Type -> Boolean
 assignableWith = assignableUsing Nothing
+
+assignableWithCustom :: Resolver -> Definitions -> Type -> Type -> Boolean
+assignableWithCustom resolve initial = compareAs DirectCustom resolve initial 0 [] Strict
 
 -- The conditional resolver can skip unrelated declarations while
 -- preserving its own alias stack. Other resolvers retain their full rules.
@@ -696,7 +699,7 @@ measureVarianceBudget defs seen depth rem target ty
                    let vv = go kv.rem m.value
                    in { var: combineVariance c1 vv.var, rem: vv.rem }
           _ -> if mayReferTo (_ == target) ty then { var: VUnmeas, rem: 0 } else { var: VIndep, rem: rem1 }
-data RelationMode = Direct | Project Int (Array String) (String -> Resolver) (Maybe ScopedEval) | Comparable
+data RelationMode = Direct | DirectCustom | Project Int (Array String) (String -> Resolver) (Maybe ScopedEval) | Comparable
 
 comparing :: RelationMode -> Boolean
 comparing Comparable = true
@@ -1431,8 +1434,14 @@ structured = case _ of
 
 evalEmptyPathRelation :: Resolver -> Definitions -> Int -> Type -> Type -> Boolean
 evalEmptyPathRelation resolve defs flags src dst =
-  let projection = if flags >= 1024 then Comparable else Direct
-      rem1 = if flags >= 1024 then flags - 1024 else flags
+  let projection
+        | flags >= 2048 = DirectCustom
+        | flags >= 1024 = Comparable
+        | otherwise = Direct
+      rem1
+        | flags >= 2048 = flags - 2048
+        | flags >= 1024 = flags - 1024
+        | otherwise = flags
       mode
         | rem1 >= 768 = StrictParam
         | rem1 >= 512 = Callback
@@ -1459,6 +1468,19 @@ sameRefTrue = case _ of
   TTemplate _ _ -> true
   TUnique _ _ -> true
   TEnumMember _ _ _ _ -> true
+  TString -> true
+  TNumber -> true
+  TBigInt -> true
+  TBoolean -> true
+  TNull -> true
+  TUndefined -> true
+  TVoid -> true
+  TSymbol -> true
+  TNonPrimitive -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TNonNullUnknown -> true
   _ -> false
 
 growingReceiverShape :: Type -> Type -> Boolean
@@ -1523,6 +1545,7 @@ compareAs projection resolve defs depth path mode src dst
              Project _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
              _ ->
                let projBits = case projection of
+                     DirectCustom -> 2048
                      Comparable -> 1024
                      _ -> 0
                in reuseRelation defs (projBits + modeBits + depth) src dst resolve evalEmptyPathRelation
@@ -1536,6 +1559,7 @@ compareAs projection resolve defs depth path mode src dst
              Project _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
              _ ->
                let projBits = case projection of
+                     DirectCustom -> 2048
                      Comparable -> 1024
                      _ -> 0
                in reuseSubRelation defs (projBits + modeBits + depth) src dst resolve
@@ -2239,11 +2263,14 @@ relate projection resolve defs depth path mode src dst =
                         TNamed _ _ _, TNamed _ _ _ -> true
                         TFunction ns _ _, TFunction ms _ _ -> not (A.null ns && A.null ms)
                         _, _ -> false
-                  in if reusable && A.any (proved targetMode source target) prior then Just prior
+                      seenPrior 0 _ = false
+                      seenPrior _ Nil = false
+                      seenPrior rem (Cons p rest) = proved targetMode source target p || seenPrior (rem - 1) rest
+                  in if reusable && seenPrior 16 prior then Just prior
                      else if not (if overloaded then
                        compareAs projection resolve defs depth path targetMode (eraseSignature source) (eraseSignature target)
                        else compareAs projection resolve defs depth path targetMode source target || bivarInstantiatedMethod source target) then Nothing
-                     else if reusable then Just (A.cons (Passed targetMode source target) (A.take 15 prior))
+                     else if reusable then Just (Cons (Passed targetMode source target) prior)
                      else Just prior
                 compatible f =
                   if visibility f && (not f.optional || expected.optional || comparing projection) then
@@ -2690,7 +2717,7 @@ relate projection resolve defs depth path mode src dst =
     TReadonlyArray x, TReadonlyArray y -> check x y
     TArray x, TArray y -> check x y
     TObject xs, TObject ys ->
-      (comparing projection || not (disjointWeak src ys)) && properties Nothing xs ys 0 []
+      (comparing projection || not (disjointWeak src ys)) && properties Nothing xs ys 0 Nil
     TFunction _ _ _, TObject ys | comparing projection -> boxed src ys
     TFunction _ _ _, TObject ys ->
       let erase = if several isCall ys then eraseSignature else identity

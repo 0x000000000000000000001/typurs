@@ -937,57 +937,239 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
 
 // Resolution is a pure function of two immutable roots. Holding strong handles
 // inside a bounded per-thread cache guarantees both allocations keep their
-// addresses and cannot be mutated in place while cached. Bumping the epoch
-// invalidates every worker thread's cache cleanly at compilation boundaries.
-mod resolutions {
-    use super::{eq_step_type, hash_step_type, FastMap, FxHasher};
-    use purust_core::Func2;
+// addresses and cannot be mutated in place while cached. Bumping the single
+// global epoch invalidates every worker thread's caches cleanly at compilation
+// boundaries while avoiding per-cache TLS and atomic lookups on hot paths.
+mod memo_store {
+    use super::{context_obs, ComparisonInput, FastMap};
+    use purust_core::{PursString, Value};
     use std::cell::RefCell;
-    use std::hash::Hasher;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static EPOCH: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct ResEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub obs: context_obs::Obs,
+        pub result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+    }
+
+    pub struct MemResEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub name: PursString,
+        pub input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub obs: context_obs::Obs,
+        pub result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+    }
+
+    pub struct TypeFlagEntry {
+        pub _input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub value: bool,
+    }
+
+    pub struct TypeValEntry {
+        pub _input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub value: Value,
+    }
+
+    pub struct MapKeyValEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub value: Value,
+    }
+
+    pub struct CmpEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub subject: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub input: std::rc::Rc<ComparisonInput>,
+        pub norm_input: std::rc::Rc<ComparisonInput>,
+        pub obs: context_obs::Obs,
+        pub value: bool,
+    }
+
+    pub struct ExpEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub input: std::rc::Rc<ComparisonInput>,
+        pub norm_input: std::rc::Rc<ComparisonInput>,
+        pub obs: context_obs::Obs,
+        pub result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+    }
+
+    pub struct StepEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub depth: usize,
+        pub path: Value,
+        pub obs: context_obs::Obs,
+        pub result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+    }
+
+    pub struct RelEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub _src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub _dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub obs: context_obs::Obs,
+        pub value: bool,
+    }
+
+    pub struct SharedCtxEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub obs: context_obs::Obs,
+        pub cond_depth: usize,
+        pub depth: usize,
+        pub value: bool,
+    }
+
+    pub struct RelCtxEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub obs: context_obs::Obs,
+        pub depth: usize,
+        pub value: bool,
+    }
+
+    pub struct ScopedEntry {
+        pub _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
+        pub src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
+        pub path: Value,
+        pub obs: context_obs::Obs,
+        pub value: bool,
+    }
+
+    #[derive(Default)]
+    pub struct ThreadMemo {
+        pub epoch: usize,
+        pub resolutions: FastMap<(usize, u64, usize), Vec<ResEntry>>,
+        pub member_resolutions: FastMap<(usize, u64, usize), Vec<MemResEntry>>,
+        pub type_flags: FastMap<(usize, usize), TypeFlagEntry>,
+        pub type_values: FastMap<(usize, usize), TypeValEntry>,
+        pub map_key_values: FastMap<(usize, PursString, usize), MapKeyValEntry>,
+        pub comparisons: FastMap<(usize, u64, u64, usize, usize), Vec<CmpEntry>>,
+        pub expansions: FastMap<(usize, u64, usize, usize), Vec<ExpEntry>>,
+        pub steps: FastMap<(usize, bool, u64, usize), Vec<StepEntry>>,
+        // Unified context-free relation cache shared by canonical Direct
+        // (`projBits == 0`) and Project (`scoped_relations`) checks.
+        pub shared_ctx_free: FastMap<(usize, usize, usize, usize), SharedCtxEntry>,
+        pub shared_named_ctx: FastMap<(usize, usize, u64), Vec<SharedCtxEntry>>,
+        // Relation-only caches for Comparable / DirectCustom and Direct-only
+        // entries whose internal alias cycle keeps them out of Project reuse.
+        pub rel_map: FastMap<(usize, usize, usize, usize, usize), RelEntry>,
+        pub rel_ctx_free: FastMap<(usize, usize, usize, usize, usize), RelCtxEntry>,
+        pub rel_named_ctx: FastMap<(usize, usize, u64, usize), Vec<RelCtxEntry>>,
+        // Context-sensitive Project fallback cache (keyed structurally).
+        pub scoped_map: FastMap<(usize, usize, u64, u64, usize), Vec<ScopedEntry>>,
+    }
+
+    impl ThreadMemo {
+        #[inline]
+        pub fn sync_epoch(&mut self, cur_epoch: usize) {
+            if self.epoch != cur_epoch {
+                self.clear_all();
+                self.epoch = cur_epoch;
+            }
+        }
+
+        fn clear_all(&mut self) {
+            self.resolutions.clear();
+            self.member_resolutions.clear();
+            self.type_flags.clear();
+            self.type_values.clear();
+            self.map_key_values.clear();
+            self.comparisons.clear();
+            self.expansions.clear();
+            self.steps.clear();
+            self.shared_ctx_free.clear();
+            self.shared_named_ctx.clear();
+            self.rel_map.clear();
+            self.rel_ctx_free.clear();
+            self.rel_named_ctx.clear();
+            self.scoped_map.clear();
+        }
+
+        fn shrink_all(&mut self) {
+            self.resolutions.shrink_to_fit();
+            self.member_resolutions.shrink_to_fit();
+            self.type_flags.shrink_to_fit();
+            self.type_values.shrink_to_fit();
+            self.map_key_values.shrink_to_fit();
+            self.comparisons.shrink_to_fit();
+            self.expansions.shrink_to_fit();
+            self.steps.shrink_to_fit();
+            self.shared_ctx_free.shrink_to_fit();
+            self.shared_named_ctx.shrink_to_fit();
+            self.rel_map.shrink_to_fit();
+            self.rel_ctx_free.shrink_to_fit();
+            self.rel_named_ctx.shrink_to_fit();
+            self.scoped_map.shrink_to_fit();
+        }
+    }
+
+    thread_local! {
+        pub static MEMO: RefCell<Option<Box<ThreadMemo>>> = const { RefCell::new(None) };
+    }
+
+    #[inline(always)]
+    pub fn cur_epoch() -> usize {
+        EPOCH.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub fn with_read<R>(cur_epoch: usize, f: impl FnOnce(&ThreadMemo) -> Option<R>) -> Option<R> {
+        MEMO.with(|cell| {
+            let borrow = cell.borrow();
+            let m = borrow.as_deref()?;
+            if m.epoch != cur_epoch {
+                return None;
+            }
+            f(m)
+        })
+    }
+
+    #[inline(always)]
+    pub fn with_mut<R>(cur_epoch: usize, f: impl FnOnce(&mut ThreadMemo) -> R) -> R {
+        MEMO.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let m = borrow.get_or_insert_with(|| Box::new(ThreadMemo::default()));
+            m.sync_epoch(cur_epoch);
+            f(m)
+        })
+    }
+
+    pub fn clear() {
+        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        MEMO.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            if let Some(m) = borrow.as_deref_mut() {
+                m.clear_all();
+                m.shrink_all();
+                m.epoch = next;
+            }
+        });
+    }
+}
+
+mod resolutions {
+    use super::{context_obs, eq_step_type, hash_step_type, memo_store, FxHasher};
+    use purust_core::Func2;
+    use std::hash::Hasher;
 
     type Resolve = fn(
         std::rc::Rc<Purs_Data_Map_Internal::Map>,
         std::rc::Rc<Purs_Typurs_Syntax::Type>,
     ) -> std::rc::Rc<Purs_Typurs_Syntax::Type>;
 
-    type Key = (usize, u64, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 6;
 
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
 
     #[inline(always)]
     pub fn enabled() -> bool {
         *ENABLED.get_or_init(|| std::env::var("TYPURS_RESOLUTION_CACHE").as_deref() != Ok("0"))
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
     }
 
     pub fn resolve(
@@ -1008,19 +1190,15 @@ mod resolutions {
         let mut h = FxHasher::default();
         hash_step_type(&*input, 0, &mut h);
         let key = (defs_ptr, h.finish(), resolve as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            let bucket = cache.map.get(&key)?;
+        let found = memo_store::with_read(cur_epoch, |m| {
+            let bucket = m.resolutions.get(&key)?;
             for entry in bucket.iter().rev() {
                 if std::rc::Rc::ptr_eq(&entry.input, &input)
                     || eq_step_type(&*entry.input, &*input, 0)
                 {
+                    context_obs::propagate(&entry.obs);
                     return Some(entry.result.clone());
                 }
             }
@@ -1036,30 +1214,24 @@ mod resolutions {
         // across the call, or publish a partially resolved type.
         let defs_keep = defs.clone();
         let input_keep = input.clone();
+        let frame = context_obs::ResFrame::push();
         let result = resolve(defs, input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                cache.map.retain(|&(d, _, _), _| d == defs_ptr);
-                if cache.map.len() >= 6144 {
-                    cache.map.clear();
+        let obs = frame.finish();
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.resolutions.len() >= MAX_BUCKETS && !m.resolutions.contains_key(&key) {
+                m.resolutions.retain(|&(d, _, _), _| d == defs_ptr);
+                if m.resolutions.len() >= 6144 {
+                    m.resolutions.clear();
                 }
             }
-            let bucket = cache.map.entry(key).or_default();
+            let bucket = m.resolutions.entry(key).or_default();
             if bucket.len() >= MAX_BUCKET_LEN {
                 bucket.remove(0);
             }
-            bucket.push(Entry {
+            bucket.push(memo_store::ResEntry {
                 _defs: defs_keep,
                 input: input_keep,
+                obs,
                 result: result.clone(),
             });
         });
@@ -1075,65 +1247,13 @@ pub fn Typurs_Memo_sameTypeRef(
 }
 
 mod assumed {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static STACK: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
-    }
-
-    pub struct Frame {
-        propagate: bool,
-    }
-
-    impl Frame {
-        #[inline]
-        pub fn push(propagate: bool) -> Self {
-            STACK.with(|cell| cell.borrow_mut().push(false));
-            Self { propagate }
-        }
-
-        #[inline]
-        pub fn finish(self) -> bool {
-            let propagate = self.propagate;
-            std::mem::forget(self);
-            STACK.with(|cell| {
-                let mut stack = cell.borrow_mut();
-                let used = stack.pop().unwrap_or(false);
-                if used && propagate {
-                    if let Some(parent) = stack.last_mut() {
-                        *parent = true;
-                    }
-                }
-                used
-            })
-        }
-    }
-
-    impl Drop for Frame {
-        fn drop(&mut self) {
-            STACK.with(|cell| {
-                let mut stack = cell.borrow_mut();
-                let used = stack.pop().unwrap_or(false);
-                if used && self.propagate {
-                    if let Some(parent) = stack.last_mut() {
-                        *parent = true;
-                    }
-                }
-            });
-        }
-    }
-
     #[inline]
     pub fn mark() {
-        STACK.with(|cell| {
-            if let Some(top) = cell.borrow_mut().last_mut() {
-                *top = true;
-            }
-        });
+        super::context_obs::mark_assumed();
     }
 
     pub fn clear() {
-        STACK.with(|cell| cell.borrow_mut().clear());
+        super::context_obs::clear_assumed();
     }
 }
 
@@ -1169,7 +1289,10 @@ fn hash_str_bytes(s: &str) -> u64 {
 }
 
 fn disjoint_path(path: &Value, obs: &context_obs::Obs) -> bool {
-    if obs.touched.is_empty() {
+    let Some(touched) = obs.touched_slice() else {
+        return true;
+    };
+    if touched.is_empty() {
         return true;
     }
     let bloom = obs.bloom;
@@ -1179,7 +1302,7 @@ fn disjoint_path(path: &Value, obs: &context_obs::Obs) -> bool {
         if (bloom & bit) == 0 {
             return false;
         }
-        obs.touched.iter().any(|(th, t)| *th == h && t.as_str() == s)
+        touched.iter().any(|(th, t)| *th == h && t.as_str() == s)
     };
     if matches!(path, Value::EmptyArray) {
         return true;
@@ -1206,7 +1329,8 @@ fn disjoint_path(path: &Value, obs: &context_obs::Obs) -> bool {
 
 mod context_obs {
     use purust_core::PursString;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     const MAX_TOUCHED: usize = 128;
     pub const MAX_DEPTH_SHIFT: u8 = 24;
@@ -1217,7 +1341,7 @@ mod context_obs {
         pub near_limit: bool,
         pub depth_shift: u8,
         pub bloom: u64,
-        pub touched: Vec<(u64, PursString)>,
+        touched: Option<Rc<Vec<(u64, PursString)>>>,
     }
 
     impl Obs {
@@ -1227,22 +1351,40 @@ mod context_obs {
         }
 
         #[inline]
+        pub fn touched_slice(&self) -> Option<&[(u64, PursString)]> {
+            self.touched.as_deref().map(|v| v.as_slice())
+        }
+
+        #[inline]
+        pub fn touched_is_empty(&self) -> bool {
+            self.touched.as_ref().map_or(true, |v| v.is_empty())
+        }
+
+        #[inline]
+        fn clear_touched(&mut self) {
+            self.bloom = 0;
+            self.touched = None;
+        }
+
+        #[inline]
         fn push_hashed(&mut self, h: u64, name: &PursString) {
             if self.hit_path || self.near_limit {
                 return;
             }
             let bit = 1u64 << (h & 63);
-            if (self.bloom & bit) != 0 && self.touched.iter().any(|(th, t)| *th == h && t.as_str() == name.as_str()) {
-                return;
-            }
-            if self.touched.len() >= MAX_TOUCHED {
-                self.hit_path = true;
-                self.bloom = 0;
-                self.touched.clear();
-                return;
+            if let Some(rc) = &self.touched {
+                if (self.bloom & bit) != 0 && rc.iter().any(|(th, t)| *th == h && t.as_str() == name.as_str()) {
+                    return;
+                }
+                if rc.len() >= MAX_TOUCHED {
+                    self.hit_path = true;
+                    self.clear_touched();
+                    return;
+                }
             }
             self.bloom |= bit;
-            self.touched.push((h, name.clone()));
+            let v = Rc::make_mut(self.touched.get_or_insert_with(|| Rc::new(Vec::with_capacity(8))));
+            v.push((h, name.clone()));
         }
 
         #[inline]
@@ -1272,16 +1414,44 @@ mod context_obs {
                 self.depth_shift = total_shift;
             }
             if self.hit_path || self.near_limit {
-                self.bloom = 0;
-                self.touched.clear();
+                self.clear_touched();
                 return;
             }
-            if self.touched.is_empty() {
-                self.bloom = other.bloom;
-                self.touched.extend_from_slice(&other.touched);
+            let Some(other_rc) = &other.touched else {
+                return;
+            };
+            if other_rc.is_empty() {
                 return;
             }
-            for (h, name) in &other.touched {
+            match &self.touched {
+                None => {
+                    self.bloom = other.bloom;
+                    self.touched = Some(Rc::clone(other_rc));
+                    return;
+                }
+                Some(self_rc) => {
+                    if self_rc.is_empty() {
+                        self.bloom = other.bloom;
+                        self.touched = Some(Rc::clone(other_rc));
+                        return;
+                    }
+                    if Rc::ptr_eq(self_rc, other_rc) {
+                        return;
+                    }
+                    if (self.bloom & other.bloom) == 0 {
+                        if self_rc.len() + other_rc.len() > MAX_TOUCHED {
+                            self.hit_path = true;
+                            self.clear_touched();
+                            return;
+                        }
+                        self.bloom |= other.bloom;
+                        let v = Rc::make_mut(self.touched.as_mut().unwrap());
+                        v.extend_from_slice(other_rc);
+                        return;
+                    }
+                }
+            }
+            for (h, name) in other_rc.iter() {
                 self.push_hashed(*h, name);
                 if self.hit_path {
                     break;
@@ -1290,8 +1460,101 @@ mod context_obs {
         }
     }
 
+    struct Ctx {
+        obs: Vec<Obs>,
+        res_obs: Vec<Obs>,
+        assumed: Vec<bool>,
+    }
+
+    impl Ctx {
+        const fn new() -> Self {
+            Self {
+                obs: Vec::new(),
+                res_obs: Vec::new(),
+                assumed: Vec::new(),
+            }
+        }
+    }
+
     thread_local! {
-        static STACK: RefCell<Vec<Obs>> = const { RefCell::new(Vec::new()) };
+        static CTX: RefCell<Ctx> = const { RefCell::new(Ctx::new()) };
+        static OBS_ACTIVE: Cell<u32> = const { Cell::new(0) };
+    }
+
+    #[inline(always)]
+    fn inc_active() {
+        OBS_ACTIVE.with(|c| c.set(c.get() + 1));
+    }
+
+    #[inline(always)]
+    fn dec_active() {
+        OBS_ACTIVE.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+
+    #[inline(always)]
+    fn has_active() -> bool {
+        OBS_ACTIVE.with(|c| c.get() != 0)
+    }
+
+    // Frame for operations that start with an empty local alias path (`path = []`),
+    // such as `resolutions::resolve`, `member_resolutions::resolve`, and empty-path
+    // `expansions`/`steps`. Internal self-recursion on aliases already pushed inside
+    // this frame does not depend on any outer `condPath`, so `res_obs` records every
+    // checked alias name in `touched` without setting `hit_path = true` on self-cycles,
+    // while pushing a discard barrier on `obs` to isolate inner frames.
+    pub struct ResFrame {
+        active: bool,
+    }
+
+    impl ResFrame {
+        #[inline]
+        pub fn push() -> Self {
+            inc_active();
+            CTX.with(|cell| {
+                let mut ctx = cell.borrow_mut();
+                ctx.obs.push(Obs::default());
+                ctx.res_obs.push(Obs::default());
+            });
+            Self { active: true }
+        }
+
+        #[inline]
+        pub fn finish(mut self) -> Obs {
+            self.active = false;
+            dec_active();
+            CTX.with(|cell| {
+                let mut ctx = cell.borrow_mut();
+                let _ = ctx.obs.pop();
+                let robs = ctx.res_obs.pop().unwrap_or_default();
+                if let Some(parent) = ctx.obs.last_mut() {
+                    parent.merge_from(&robs);
+                }
+                if let Some(rparent) = ctx.res_obs.last_mut() {
+                    rparent.merge_from(&robs);
+                }
+                robs
+            })
+        }
+    }
+
+    impl Drop for ResFrame {
+        fn drop(&mut self) {
+            if self.active {
+                dec_active();
+                CTX.with(|cell| {
+                    let mut ctx = cell.borrow_mut();
+                    let _ = ctx.obs.pop();
+                    if let Some(robs) = ctx.res_obs.pop() {
+                        if let Some(parent) = ctx.obs.last_mut() {
+                            parent.merge_from(&robs);
+                        }
+                        if let Some(rparent) = ctx.res_obs.last_mut() {
+                            rparent.merge_from(&robs);
+                        }
+                    }
+                });
+            }
+        }
     }
 
     pub struct Frame {
@@ -1301,15 +1564,17 @@ mod context_obs {
     impl Frame {
         #[inline]
         pub fn push() -> Self {
-            STACK.with(|cell| cell.borrow_mut().push(Obs::default()));
+            inc_active();
+            CTX.with(|cell| cell.borrow_mut().obs.push(Obs::default()));
             Self { active: true }
         }
 
         #[inline]
         pub fn finish(mut self) -> Obs {
             self.active = false;
-            STACK.with(|cell| {
-                let mut stack = cell.borrow_mut();
+            dec_active();
+            CTX.with(|cell| {
+                let stack = &mut cell.borrow_mut().obs;
                 let obs = stack.pop().unwrap_or_default();
                 if let Some(parent) = stack.last_mut() {
                     parent.merge_from(&obs);
@@ -1322,8 +1587,9 @@ mod context_obs {
     impl Drop for Frame {
         fn drop(&mut self) {
             if self.active {
-                STACK.with(|cell| {
-                    let mut stack = cell.borrow_mut();
+                dec_active();
+                CTX.with(|cell| {
+                    let stack = &mut cell.borrow_mut().obs;
                     if let Some(obs) = stack.pop() {
                         if let Some(parent) = stack.last_mut() {
                             parent.merge_from(&obs);
@@ -1334,26 +1600,122 @@ mod context_obs {
         }
     }
 
+    pub struct BothFrame {
+        active: bool,
+        propagate_assumed: bool,
+    }
+
+    impl BothFrame {
+        #[inline]
+        pub fn push(propagate_assumed: bool) -> Self {
+            inc_active();
+            CTX.with(|cell| {
+                let mut ctx = cell.borrow_mut();
+                ctx.assumed.push(false);
+                ctx.obs.push(Obs::default());
+            });
+            Self {
+                active: true,
+                propagate_assumed,
+            }
+        }
+
+        #[inline]
+        pub fn finish(mut self) -> (Obs, bool) {
+            self.active = false;
+            dec_active();
+            let propagate = self.propagate_assumed;
+            CTX.with(|cell| {
+                let mut ctx = cell.borrow_mut();
+                let obs = ctx.obs.pop().unwrap_or_default();
+                if let Some(parent) = ctx.obs.last_mut() {
+                    parent.merge_from(&obs);
+                }
+                let used = ctx.assumed.pop().unwrap_or(false);
+                if used && propagate {
+                    if let Some(parent) = ctx.assumed.last_mut() {
+                        *parent = true;
+                    }
+                }
+                (obs, used)
+            })
+        }
+    }
+
+    impl Drop for BothFrame {
+        fn drop(&mut self) {
+            if self.active {
+                dec_active();
+                let propagate = self.propagate_assumed;
+                CTX.with(|cell| {
+                    let mut ctx = cell.borrow_mut();
+                    if let Some(obs) = ctx.obs.pop() {
+                        if let Some(parent) = ctx.obs.last_mut() {
+                            parent.merge_from(&obs);
+                        }
+                    }
+                    let used = ctx.assumed.pop().unwrap_or(false);
+                    if used && propagate {
+                        if let Some(parent) = ctx.assumed.last_mut() {
+                            *parent = true;
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    #[inline]
+    pub fn mark_assumed() {
+        if !has_active() {
+            return;
+        }
+        CTX.with(|cell| {
+            if let Some(top) = cell.borrow_mut().assumed.last_mut() {
+                *top = true;
+            }
+        });
+    }
+
+    pub fn clear_assumed() {
+        CTX.with(|cell| cell.borrow_mut().assumed.clear());
+    }
+
     #[inline]
     pub fn record_alias(name: &PursString, hit: bool) {
-        STACK.with(|cell| {
-            if let Some(top) = cell.borrow_mut().last_mut() {
+        if !has_active() {
+            return;
+        }
+        CTX.with(|cell| {
+            let mut ctx = cell.borrow_mut();
+            if let Some(top) = ctx.obs.last_mut() {
                 if hit {
                     top.hit_path = true;
-                    top.touched.clear();
+                    top.clear_touched();
                 } else {
                     top.push_name(name);
                 }
+            }
+            if let Some(rtop) = ctx.res_obs.last_mut() {
+                rtop.push_name(name);
             }
         });
     }
 
     #[inline]
     pub fn record_near_limit() {
-        STACK.with(|cell| {
-            if let Some(top) = cell.borrow_mut().last_mut() {
+        if !has_active() {
+            return;
+        }
+        CTX.with(|cell| {
+            let mut ctx = cell.borrow_mut();
+            if let Some(top) = ctx.obs.last_mut() {
                 top.near_limit = true;
-                top.touched.clear();
+                top.clear_touched();
+            }
+            if let Some(rtop) = ctx.res_obs.last_mut() {
+                rtop.near_limit = true;
+                rtop.clear_touched();
             }
         });
     }
@@ -1372,18 +1734,38 @@ mod context_obs {
     }
 
     #[inline]
+    pub fn can_reuse_direct(obs: &Obs, added_shift: usize) -> Option<u8> {
+        if obs.near_limit || added_shift > MAX_DEPTH_SHIFT as usize {
+            return None;
+        }
+        let add = added_shift as u8;
+        if obs.depth_shift.saturating_add(add) <= MAX_DEPTH_SHIFT {
+            Some(add)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     pub fn propagate_shifted(obs: &Obs, added_shift: u8) {
+        if !has_active() {
+            return;
+        }
         if !obs.hit_path
             && !obs.near_limit
             && obs.depth_shift == 0
             && added_shift == 0
-            && obs.touched.is_empty()
+            && obs.touched_is_empty()
         {
             return;
         }
-        STACK.with(|cell| {
-            if let Some(top) = cell.borrow_mut().last_mut() {
+        CTX.with(|cell| {
+            let mut ctx = cell.borrow_mut();
+            if let Some(top) = ctx.obs.last_mut() {
                 top.merge_from_shifted(obs, added_shift);
+            }
+            if let Some(rtop) = ctx.res_obs.last_mut() {
+                rtop.merge_from_shifted(obs, added_shift);
             }
         });
     }
@@ -1394,7 +1776,13 @@ mod context_obs {
     }
 
     pub fn clear() {
-        STACK.with(|cell| cell.borrow_mut().clear());
+        OBS_ACTIVE.with(|c| c.set(0));
+        CTX.with(|cell| {
+            let mut ctx = cell.borrow_mut();
+            ctx.obs.clear();
+            ctx.res_obs.clear();
+            ctx.assumed.clear();
+        });
     }
 }
 
@@ -1411,41 +1799,10 @@ pub fn Typurs_Memo_markNearLimit(flag: bool) -> bool {
 }
 
 mod type_flags {
-    use super::FastMap;
+    use super::memo_store;
     use purust_core::Func1;
-    use std::cell::RefCell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, usize);
     const MAX_ENTRIES: usize = 16384;
-
-    struct Entry {
-        _input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        value: bool,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Entry>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn check(
         input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
@@ -1456,15 +1813,10 @@ mod type_flags {
         };
         let input_ptr = (&*input) as *const Purs_Typurs_Syntax::Type as usize;
         let key = (input_ptr, pred_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            cache.map.get(&key).map(|entry| entry.value)
+        let found = memo_store::with_read(cur_epoch, |m| {
+            m.type_flags.get(&key).map(|entry| entry.value)
         });
         if let Some(value) = found {
             return value;
@@ -1472,22 +1824,13 @@ mod type_flags {
 
         let input_keep = input.clone();
         let value = pred_fn(input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.type_flags.len() >= MAX_ENTRIES {
+                m.type_flags.clear();
             }
-            if cache.map.len() >= MAX_ENTRIES {
-                cache.map.clear();
-            }
-            cache.map.insert(
+            m.type_flags.insert(
                 key,
-                Entry {
+                memo_store::TypeFlagEntry {
                     _input: input_keep,
                     value,
                 },
@@ -1509,41 +1852,10 @@ pub fn Typurs_Memo_reuseTypeFlag(
 }
 
 mod type_values {
-    use super::FastMap;
+    use super::memo_store;
     use purust_core::{Func1, Value};
-    use std::cell::RefCell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, usize);
     const MAX_ENTRIES: usize = 4096;
-
-    struct Entry {
-        _input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        value: Value,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Entry>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn get(
         input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
@@ -1554,15 +1866,10 @@ mod type_values {
         };
         let input_ptr = (&*input) as *const Purs_Typurs_Syntax::Type as usize;
         let key = (input_ptr, build_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            cache.map.get(&key).map(|entry| entry.value.clone())
+        let found = memo_store::with_read(cur_epoch, |m| {
+            m.type_values.get(&key).map(|entry| entry.value.clone())
         });
         if let Some(value) = found {
             return value;
@@ -1570,22 +1877,13 @@ mod type_values {
 
         let input_keep = input.clone();
         let value = build_fn(input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.type_values.len() >= MAX_ENTRIES {
+                m.type_values.clear();
             }
-            if cache.map.len() >= MAX_ENTRIES {
-                cache.map.clear();
-            }
-            cache.map.insert(
+            m.type_values.insert(
                 key,
-                Entry {
+                memo_store::TypeValEntry {
                     _input: input_keep,
                     value: value.clone(),
                 },
@@ -1698,41 +1996,10 @@ pub fn Typurs_Memo_memoTypeInScope(
 }
 
 mod map_key_values {
-    use super::FastMap;
+    use super::memo_store;
     use purust_core::{Func2, PursString, Value};
-    use std::cell::RefCell;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, PursString, usize);
     const MAX_ENTRIES: usize = 4096;
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        value: Value,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Entry>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn get(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -1744,15 +2011,10 @@ mod map_key_values {
         };
         let defs_ptr = (&*defs) as *const Purs_Data_Map_Internal::Map as usize;
         let key = (defs_ptr, name.clone(), build_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            cache.map.get(&key).map(|entry| entry.value.clone())
+        let found = memo_store::with_read(cur_epoch, |m| {
+            m.map_key_values.get(&key).map(|entry| entry.value.clone())
         });
         if let Some(value) = found {
             return value;
@@ -1760,25 +2022,16 @@ mod map_key_values {
 
         let defs_keep = defs.clone();
         let value = build_fn(defs, name);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_ENTRIES && !cache.map.contains_key(&key) {
-                cache.map.retain(|(d, _, _), _| *d == defs_ptr);
-                if cache.map.len() >= 3072 {
-                    cache.map.clear();
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.map_key_values.len() >= MAX_ENTRIES && !m.map_key_values.contains_key(&key) {
+                m.map_key_values.retain(|(d, _, _), _| *d == defs_ptr);
+                if m.map_key_values.len() >= 3072 {
+                    m.map_key_values.clear();
                 }
             }
-            cache.map.insert(
+            m.map_key_values.insert(
                 key,
-                Entry {
+                memo_store::MapKeyValEntry {
                     _defs: defs_keep,
                     value: value.clone(),
                 },
@@ -1802,16 +2055,8 @@ pub fn Typurs_Memo_reuseMapKeyValue(
 
 pub fn Typurs_Memo_clearResolutions() -> Value {
     Value::Func1(Func1::Static(|_| {
-        resolutions::clear();
-        member_resolutions::clear();
-        steps::clear();
-        expansions::clear();
-        relations::clear();
-        scoped_relations::clear();
-        comparisons::clear();
-        type_flags::clear();
-        type_values::clear();
-        map_key_values::clear();
+        memo_store::clear();
+        comparisons::report();
         assumed::clear();
         context_obs::clear();
         Value::Unit
@@ -1827,11 +2072,9 @@ pub fn Typurs_Memo_reportVerified() -> Value {
 }
 
 mod member_resolutions {
-    use super::{eq_step_type, hash_step_type, resolutions, FastMap, FxHasher};
+    use super::{context_obs, eq_step_type, hash_step_type, memo_store, resolutions, FxHasher};
     use purust_core::{Func3, PursString};
-    use std::cell::RefCell;
     use std::hash::{Hash, Hasher};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type ResolveMember = fn(
         std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -1839,39 +2082,8 @@ mod member_resolutions {
         std::rc::Rc<Purs_Typurs_Syntax::Type>,
     ) -> std::rc::Rc<Purs_Typurs_Syntax::Type>;
 
-    type Key = (usize, u64, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 6;
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        name: PursString,
-        input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn resolve(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -1893,20 +2105,16 @@ mod member_resolutions {
         name.hash(&mut h);
         hash_step_type(&*input, 0, &mut h);
         let key = (defs_ptr, h.finish(), resolve_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            let bucket = cache.map.get(&key)?;
+        let found = memo_store::with_read(cur_epoch, |m| {
+            let bucket = m.member_resolutions.get(&key)?;
             for entry in bucket.iter().rev() {
                 if entry.name == name
                     && (std::rc::Rc::ptr_eq(&entry.input, &input)
                         || eq_step_type(&*entry.input, &*input, 0))
                 {
+                    context_obs::propagate(&entry.obs);
                     return Some(entry.result.clone());
                 }
             }
@@ -1921,31 +2129,25 @@ mod member_resolutions {
         let defs_keep = defs.clone();
         let name_keep = name.clone();
         let input_keep = input.clone();
+        let frame = context_obs::ResFrame::push();
         let result = resolve_fn(defs, name, input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                cache.map.retain(|&(d, _, _), _| d == defs_ptr);
-                if cache.map.len() >= 6144 {
-                    cache.map.clear();
+        let obs = frame.finish();
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.member_resolutions.len() >= MAX_BUCKETS && !m.member_resolutions.contains_key(&key) {
+                m.member_resolutions.retain(|&(d, _, _), _| d == defs_ptr);
+                if m.member_resolutions.len() >= 6144 {
+                    m.member_resolutions.clear();
                 }
             }
-            let bucket = cache.map.entry(key).or_default();
+            let bucket = m.member_resolutions.entry(key).or_default();
             if bucket.len() >= MAX_BUCKET_LEN {
                 bucket.remove(0);
             }
-            bucket.push(Entry {
+            bucket.push(memo_store::MemResEntry {
                 _defs: defs_keep,
                 name: name_keep,
                 input: input_keep,
+                obs,
                 result: result.clone(),
             });
         });
@@ -1980,36 +2182,17 @@ pub fn Typurs_Memo_reuseResolution(
 }
 
 mod comparisons {
-    use super::{context_obs, disjoint_path, eq_step_type, hash_step_type, normalized_ci, ComparisonInput, FastMap, FxHasher};
+    use super::{context_obs, disjoint_path, eq_step_type, hash_step_type, memo_store, normalized_ci, ComparisonInput, FxHasher};
     use purust_core::{Func2, Func3};
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::hash::Hasher;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, u64, u64, usize, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 8;
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        subject: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        input: std::rc::Rc<ComparisonInput>,
-        norm_input: std::rc::Rc<ComparisonInput>,
-        obs: context_obs::Obs,
-        value: bool,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     static VERIFY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
         static VERIFIED: Cell<usize> = const { Cell::new(0) };
         static VERIFYING: Cell<bool> = const { Cell::new(false) };
     }
@@ -2038,19 +2221,6 @@ mod comparisons {
         }
     }
 
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-        report();
-    }
-
     pub fn check(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
         subject: std::rc::Rc<Purs_Typurs_Syntax::Type>,
@@ -2075,15 +2245,10 @@ mod comparisons {
         let subject_hash = sh.finish();
         let ty_hash = super::comparison_type_key(*q_m, &**q_ty);
         let key = (defs_ptr, subject_hash, ty_hash, *run as usize, *equal as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            let bucket = cache.map.get(&key)?;
+        let found = memo_store::with_read(cur_epoch, |m| {
+            let bucket = m.comparisons.get(&key)?;
             for entry in bucket.iter().rev() {
                 let ComparisonInput::ComparisonInput(e_m, e_d, _, _) = &*entry.input;
                 if *e_d == *q_d
@@ -2145,27 +2310,18 @@ mod comparisons {
         let value = run(defs, subject, input.clone());
         let obs = frame.finish();
         let norm_input = normalized_ci(&input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                cache.map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                if cache.map.len() >= 6144 {
-                    cache.map.clear();
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.comparisons.len() >= MAX_BUCKETS && !m.comparisons.contains_key(&key) {
+                m.comparisons.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                if m.comparisons.len() >= 6144 {
+                    m.comparisons.clear();
                 }
             }
-            let bucket = cache.map.entry(key).or_default();
+            let bucket = m.comparisons.entry(key).or_default();
             if bucket.len() >= MAX_BUCKET_LEN {
                 bucket.remove(0);
             }
-            bucket.push(Entry {
+            bucket.push(memo_store::CmpEntry {
                 _defs: defs_keep,
                 subject: subject_keep,
                 input,
@@ -2198,46 +2354,12 @@ pub fn Typurs_Memo_reuseComparison(
 }
 
 mod expansions {
-    use super::{context_obs, disjoint_path, normalized_ci, ComparisonInput, FastMap, FxHasher};
+    use super::{context_obs, disjoint_path, memo_store, normalized_ci, ComparisonInput, FxHasher};
     use purust_core::{Func2, PursString};
-    use std::cell::RefCell;
     use std::hash::{Hash, Hasher};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, u64, usize, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 8;
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        input: std::rc::Rc<ComparisonInput>,
-        norm_input: std::rc::Rc<ComparisonInput>,
-        obs: context_obs::Obs,
-        result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn expand(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -2260,15 +2382,10 @@ mod expansions {
         q_m.hash(&mut h);
         super::hash_comparison_type(&**q_ty, 0, &mut h);
         let key = (defs_ptr, h.finish(), *run as usize, *equal as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            let bucket = cache.map.get(&key)?;
+        let found = memo_store::with_read(cur_epoch, |m| {
+            let bucket = m.expansions.get(&key)?;
             for entry in bucket.iter().rev() {
                 let ComparisonInput::ComparisonInput(e_m, e_d, _, _) = &*entry.input;
                 if *e_d == *q_d && *e_m == *q_m && equal(entry.input.clone(), input.clone()) {
@@ -2306,31 +2423,29 @@ mod expansions {
         super::memo_stats::inc(&super::memo_stats::EXP_MISS);
 
         let defs_keep = defs.clone();
-        let frame = context_obs::Frame::push();
-        let result = run(defs, input.clone());
-        let obs = frame.finish();
+        let empty_path = matches!(q_path, purust_core::Value::EmptyArray) || q_path.array_len() == 0;
+        let (result, obs) = if empty_path {
+            let frame = context_obs::ResFrame::push();
+            let result = run(defs, input.clone());
+            (result, frame.finish())
+        } else {
+            let frame = context_obs::Frame::push();
+            let result = run(defs, input.clone());
+            (result, frame.finish())
+        };
         let norm_input = normalized_ci(&input);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                cache.map.retain(|&(d, _, _, _), _| d == defs_ptr);
-                if cache.map.len() >= 6144 {
-                    cache.map.clear();
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.expansions.len() >= MAX_BUCKETS && !m.expansions.contains_key(&key) {
+                m.expansions.retain(|&(d, _, _, _), _| d == defs_ptr);
+                if m.expansions.len() >= 6144 {
+                    m.expansions.clear();
                 }
             }
-            let bucket = cache.map.entry(key).or_default();
+            let bucket = m.expansions.entry(key).or_default();
             if bucket.len() >= MAX_BUCKET_LEN {
                 bucket.remove(0);
             }
-            bucket.push(Entry {
+            bucket.push(memo_store::ExpEntry {
                 _defs: defs_keep,
                 input,
                 norm_input,
@@ -2361,11 +2476,9 @@ pub fn Typurs_Memo_reuseExpansion(
 }
 
 mod relations {
-    use super::{assumed, comparisons, context_obs, eq_step_type, hash_step_type, FastMap, FxHasher};
+    use super::{comparisons, context_obs, eq_step_type, hash_step_type, memo_store, FxHasher};
     use purust_core::{Func1, Func2, Func5};
-    use std::cell::RefCell;
     use std::hash::{Hash, Hasher};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type Resolver = Func2<
         std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -2373,14 +2486,12 @@ mod relations {
         std::rc::Rc<Purs_Typurs_Syntax::Type>,
     >;
 
-    type Key = (usize, usize, usize, usize, usize);
-    type NamedKey = (usize, usize, u64, usize);
     const MAX_ENTRIES: usize = 16384;
     const MAX_NAMED_BUCKETS: usize = 8192;
     const MAX_NAMED_BUCKET_LEN: usize = 6;
 
     #[inline]
-    fn is_compound(ty: &Purs_Typurs_Syntax::Type) -> bool {
+    pub fn is_compound(ty: &Purs_Typurs_Syntax::Type) -> bool {
         use Purs_Typurs_Syntax::Type as T;
         matches!(
             ty,
@@ -2401,7 +2512,7 @@ mod relations {
     }
 
     #[inline]
-    fn named_pair_hash(
+    pub fn named_pair_hash(
         src: &Purs_Typurs_Syntax::Type,
         dst: &Purs_Typurs_Syntax::Type,
     ) -> Option<u64> {
@@ -2416,50 +2527,16 @@ mod relations {
         }
     }
 
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        _src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        _dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        obs: context_obs::Obs,
-        value: bool,
-    }
-
-    struct CtxEntry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        obs: context_obs::Obs,
-        depth: usize,
-        value: bool,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Entry>,
-        ctx_free: FastMap<Key, CtxEntry>,
-        named_ctx: FastMap<NamedKey, Vec<CtxEntry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.ctx_free.clear();
-                cache.ctx_free.shrink_to_fit();
-                cache.named_ctx.clear();
-                cache.named_ctx.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
+    #[inline]
+    pub fn pair_hash_any(
+        src: &Purs_Typurs_Syntax::Type,
+        dst: &Purs_Typurs_Syntax::Type,
+    ) -> u64 {
+        let mut h = FxHasher::default();
+        hash_step_type(src, 0, &mut h);
+        0x9e37_79b9_7f4a_7c15u64.hash(&mut h);
+        hash_step_type(dst, 0, &mut h);
+        h.finish()
     }
 
     pub fn check(
@@ -2485,57 +2562,96 @@ mod relations {
         let src_ptr = (&*src) as *const Purs_Typurs_Syntax::Type as usize;
         let dst_ptr = (&*dst) as *const Purs_Typurs_Syntax::Type as usize;
         let f_u = flags as usize;
+        let is_canonical_direct = f_u < 1024;
         let depth = f_u & 255;
         let mode_bits = f_u & !255;
         let key = (defs_ptr, f_u, src_ptr, dst_ptr, res_ptr);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, res_ptr);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let shared_key = (defs_ptr, mode_bits, src_ptr, dst_ptr);
+        let cur_epoch = memo_store::cur_epoch();
         let mut named_hash: Option<u64> = None;
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
+        let found = memo_store::with_read(cur_epoch, |m| {
             if depth <= 16 {
-                if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
-                        context_obs::propagate_shifted(&entry.obs, shift);
-                        return Some((entry.value, depth != entry.depth));
+                if is_canonical_direct && !m.shared_ctx_free.is_empty() {
+                    if let Some(entry) = m.shared_ctx_free.get(&shared_key) {
+                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, depth != entry.depth || entry.cond_depth != 0));
+                        }
                     }
                 }
-                named_hash = named_pair_hash(&*src, &*dst);
-                if let Some(nh) = named_hash {
-                    if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
-                        for entry in bucket.iter().rev() {
-                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
-                                continue;
-                            };
-                            if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
-                                && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
-                            {
-                                context_obs::propagate_shifted(&entry.obs, shift);
-                                return Some((entry.value, true));
+                if !m.rel_ctx_free.is_empty() {
+                    if let Some(entry) = m.rel_ctx_free.get(&ctx_key) {
+                        let shift_opt = if is_canonical_direct {
+                            context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth))
+                        } else {
+                            context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth))
+                        };
+                        if let Some(shift) = shift_opt {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, depth != entry.depth));
+                        }
+                    }
+                }
+                let check_shared_named = is_canonical_direct && !m.shared_named_ctx.is_empty();
+                let check_rel_named = !m.rel_named_ctx.is_empty();
+                if check_shared_named || check_rel_named {
+                    named_hash = named_pair_hash(&*src, &*dst);
+                    if let Some(nh) = named_hash {
+                        if check_shared_named {
+                            if let Some(bucket) = m.shared_named_ctx.get(&(defs_ptr, mode_bits, nh)) {
+                                for entry in bucket.iter().rev() {
+                                    let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
+                                        continue;
+                                    };
+                                    if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                                        && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                                    {
+                                        context_obs::propagate_shifted(&entry.obs, shift);
+                                        return Some((entry.value, true));
+                                    }
+                                }
+                            }
+                        }
+                        if check_rel_named {
+                            if let Some(bucket) = m.rel_named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
+                                for entry in bucket.iter().rev() {
+                                    let shift_opt = if is_canonical_direct {
+                                        context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth))
+                                    } else {
+                                        context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth))
+                                    };
+                                    let Some(shift) = shift_opt else {
+                                        continue;
+                                    };
+                                    if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                                        && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                                    {
+                                        context_obs::propagate_shifted(&entry.obs, shift);
+                                        return Some((entry.value, true));
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            if let Some(entry) = cache.map.get(&key) {
-                context_obs::propagate(&entry.obs);
-                return Some((entry.value, false));
+            if !m.rel_map.is_empty() {
+                if let Some(entry) = m.rel_map.get(&key) {
+                    context_obs::propagate(&entry.obs);
+                    return Some((entry.value, false));
+                }
             }
             None
         });
         if let Some((value, from_ctx)) = found {
             super::memo_stats::inc(&super::memo_stats::REL_HIT);
             if from_ctx && comparisons::should_verify() {
-                let vframe = context_obs::Frame::push();
-                let aframe = assumed::Frame::push(false);
+                comparisons::record_verified();
+                let bframe = context_obs::BothFrame::push(false);
                 let actual = comparisons::with_verifying(|| run_fn(resolve, defs, flags, src, dst));
-                let _ = aframe.finish();
-                let _ = vframe.finish();
+                let _ = bframe.finish();
                 assert_eq!(value, actual, "Inconsistent relation depth reuse");
             }
             return value;
@@ -2545,40 +2661,67 @@ mod relations {
         let defs_keep = defs.clone();
         let src_keep = src.clone();
         let dst_keep = dst.clone();
-        let frame = assumed::Frame::push(false);
-        let obs_frame = context_obs::Frame::push();
+        let bframe = context_obs::BothFrame::push(false);
         let value = run_fn(resolve, defs, flags, src, dst);
-        let obs = obs_frame.finish();
-        let _ = frame.finish();
-        let can_ctx = obs.is_context_free() && depth <= 16;
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-                ctx_free: FastMap::default(),
-                named_ctx: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.ctx_free.clear();
-                cache.named_ctx.clear();
-                cache.epoch = cur_epoch;
-            }
-            if can_ctx {
+        let (obs, _) = bframe.finish();
+        let can_shared = is_canonical_direct && obs.is_context_free() && depth <= 16;
+        let can_rel_ctx = depth <= 16 && if is_canonical_direct { !obs.near_limit } else { obs.is_context_free() };
+        memo_store::with_mut(cur_epoch, |m| {
+            if can_shared {
                 if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src_keep, &*dst_keep)) {
-                    let nkey = (defs_ptr, mode_bits, nh, res_ptr);
-                    if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
-                        cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
-                        if cache.named_ctx.len() >= 3072 {
-                            cache.named_ctx.clear();
+                    let nkey = (defs_ptr, mode_bits, nh);
+                    if m.shared_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.shared_named_ctx.contains_key(&nkey) {
+                        m.shared_named_ctx.retain(|&(d, _, _), _| d == defs_ptr);
+                        if m.shared_named_ctx.len() >= 3072 {
+                            m.shared_named_ctx.clear();
                         }
                     }
-                    let bucket = cache.named_ctx.entry(nkey).or_default();
+                    let bucket = m.shared_named_ctx.entry(nkey).or_default();
                     if bucket.len() >= MAX_NAMED_BUCKET_LEN {
                         bucket.remove(0);
                     }
-                    bucket.push(CtxEntry {
+                    bucket.push(memo_store::SharedCtxEntry {
+                        _defs: defs_keep.clone(),
+                        src: src_keep.clone(),
+                        dst: dst_keep.clone(),
+                        obs: obs.clone(),
+                        cond_depth: 0,
+                        depth,
+                        value,
+                    });
+                }
+                if m.shared_ctx_free.len() >= MAX_ENTRIES && !m.shared_ctx_free.contains_key(&shared_key) {
+                    m.shared_ctx_free.retain(|&(d, _, _, _), _| d == defs_ptr);
+                    if m.shared_ctx_free.len() >= 12288 {
+                        m.shared_ctx_free.clear();
+                    }
+                }
+                m.shared_ctx_free.insert(
+                    shared_key,
+                    memo_store::SharedCtxEntry {
+                        _defs: defs_keep,
+                        src: src_keep,
+                        dst: dst_keep,
+                        obs,
+                        cond_depth: 0,
+                        depth,
+                        value,
+                    },
+                );
+            } else if can_rel_ctx {
+                if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src_keep, &*dst_keep)) {
+                    let nkey = (defs_ptr, mode_bits, nh, res_ptr);
+                    if m.rel_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.rel_named_ctx.contains_key(&nkey) {
+                        m.rel_named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
+                        if m.rel_named_ctx.len() >= 3072 {
+                            m.rel_named_ctx.clear();
+                        }
+                    }
+                    let bucket = m.rel_named_ctx.entry(nkey).or_default();
+                    if bucket.len() >= MAX_NAMED_BUCKET_LEN {
+                        bucket.remove(0);
+                    }
+                    bucket.push(memo_store::RelCtxEntry {
                         _defs: defs_keep.clone(),
                         src: src_keep.clone(),
                         dst: dst_keep.clone(),
@@ -2587,15 +2730,15 @@ mod relations {
                         value,
                     });
                 }
-                if cache.ctx_free.len() >= MAX_ENTRIES && !cache.ctx_free.contains_key(&ctx_key) {
-                    cache.ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                    if cache.ctx_free.len() >= 12288 {
-                        cache.ctx_free.clear();
+                if m.rel_ctx_free.len() >= MAX_ENTRIES && !m.rel_ctx_free.contains_key(&ctx_key) {
+                    m.rel_ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                    if m.rel_ctx_free.len() >= 12288 {
+                        m.rel_ctx_free.clear();
                     }
                 }
-                cache.ctx_free.insert(
+                m.rel_ctx_free.insert(
                     ctx_key,
-                    CtxEntry {
+                    memo_store::RelCtxEntry {
                         _defs: defs_keep,
                         src: src_keep,
                         dst: dst_keep,
@@ -2605,15 +2748,15 @@ mod relations {
                     },
                 );
             } else {
-                if cache.map.len() >= MAX_ENTRIES && !cache.map.contains_key(&key) {
-                    cache.map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                    if cache.map.len() >= 12288 {
-                        cache.map.clear();
+                if m.rel_map.len() >= MAX_ENTRIES && !m.rel_map.contains_key(&key) {
+                    m.rel_map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                    if m.rel_map.len() >= 12288 {
+                        m.rel_map.clear();
                     }
                 }
-                cache.map.insert(
+                m.rel_map.insert(
                     key,
-                    Entry {
+                    memo_store::RelEntry {
                         _defs: defs_keep,
                         _src: src_keep,
                         _dst: dst_keep,
@@ -2642,47 +2785,87 @@ mod relations {
         let src_ptr = (&*src) as *const Purs_Typurs_Syntax::Type as usize;
         let dst_ptr = (&*dst) as *const Purs_Typurs_Syntax::Type as usize;
         let f_u = flags as usize;
+        let is_canonical_direct = f_u < 1024;
         let depth = f_u & 255;
         let mode_bits = f_u & !255;
         let key = (defs_ptr, f_u, src_ptr, dst_ptr, res_ptr);
         let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, res_ptr);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let shared_key = (defs_ptr, mode_bits, src_ptr, dst_ptr);
+        let cur_epoch = memo_store::cur_epoch();
         let mut named_hash: Option<u64> = None;
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
+        let found = memo_store::with_read(cur_epoch, |m| {
             if depth <= 16 {
-                if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
-                        context_obs::propagate_shifted(&entry.obs, shift);
-                        return Some((entry.value, depth != entry.depth));
+                if is_canonical_direct && !m.shared_ctx_free.is_empty() {
+                    if let Some(entry) = m.shared_ctx_free.get(&shared_key) {
+                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, depth != entry.depth || entry.cond_depth != 0));
+                        }
                     }
                 }
-                named_hash = named_pair_hash(&*src, &*dst);
-                if let Some(nh) = named_hash {
-                    if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
-                        for entry in bucket.iter().rev() {
-                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
-                                continue;
-                            };
-                            if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
-                                && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
-                            {
-                                context_obs::propagate_shifted(&entry.obs, shift);
-                                return Some((entry.value, true));
+                if !m.rel_ctx_free.is_empty() {
+                    if let Some(entry) = m.rel_ctx_free.get(&ctx_key) {
+                        let shift_opt = if is_canonical_direct {
+                            context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth))
+                        } else {
+                            context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth))
+                        };
+                        if let Some(shift) = shift_opt {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, depth != entry.depth));
+                        }
+                    }
+                }
+                let check_shared_named = is_canonical_direct && !m.shared_named_ctx.is_empty();
+                let check_rel_named = !m.rel_named_ctx.is_empty();
+                if check_shared_named || check_rel_named {
+                    named_hash = named_pair_hash(&*src, &*dst);
+                    if let Some(nh) = named_hash {
+                        if check_shared_named {
+                            if let Some(bucket) = m.shared_named_ctx.get(&(defs_ptr, mode_bits, nh)) {
+                                for entry in bucket.iter().rev() {
+                                    let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
+                                        continue;
+                                    };
+                                    if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                                        && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                                    {
+                                        context_obs::propagate_shifted(&entry.obs, shift);
+                                        return Some((entry.value, true));
+                                    }
+                                }
+                            }
+                        }
+                        if check_rel_named {
+                            if let Some(bucket) = m.rel_named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
+                                for entry in bucket.iter().rev() {
+                                    let shift_opt = if is_canonical_direct {
+                                        context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth))
+                                    } else {
+                                        context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth))
+                                    };
+                                    let Some(shift) = shift_opt else {
+                                        continue;
+                                    };
+                                    if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                                        && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                                    {
+                                        context_obs::propagate_shifted(&entry.obs, shift);
+                                        return Some((entry.value, true));
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-            if let Some(entry) = cache.map.get(&key) {
-                if entry.value {
-                    context_obs::propagate(&entry.obs);
-                    return Some((true, false));
+            if !m.rel_map.is_empty() {
+                if let Some(entry) = m.rel_map.get(&key) {
+                    if entry.value {
+                        context_obs::propagate(&entry.obs);
+                        return Some((true, false));
+                    }
                 }
             }
             None
@@ -2690,52 +2873,80 @@ mod relations {
         if let Some((value, from_ctx)) = found {
             super::memo_stats::inc(&super::memo_stats::REL_HIT);
             if from_ctx && comparisons::should_verify() {
-                let vframe = context_obs::Frame::push();
-                let aframe = assumed::Frame::push(true);
+                comparisons::record_verified();
+                let bframe = context_obs::BothFrame::push(true);
                 let actual = comparisons::with_verifying(|| compute.invoke(()));
-                let _ = aframe.finish();
-                let _ = vframe.finish();
+                let _ = bframe.finish();
                 assert_eq!(value, actual, "Inconsistent sub-relation depth reuse");
             }
             return value;
         }
         super::memo_stats::inc(&super::memo_stats::REL_MISS);
 
-        let frame = assumed::Frame::push(true);
-        let obs_frame = context_obs::Frame::push();
+        let bframe = context_obs::BothFrame::push(true);
         let value = compute.invoke(());
-        let obs = obs_frame.finish();
-        let used_assumption = frame.finish();
+        let (obs, used_assumption) = bframe.finish();
         if !used_assumption {
-            let can_ctx = obs.is_context_free() && depth <= 16;
-            if can_ctx {
-                RECENT.with(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    let cache = slot.get_or_insert_with(|| Cache {
-                        epoch: cur_epoch,
-                        map: FastMap::default(),
-                        ctx_free: FastMap::default(),
-                        named_ctx: FastMap::default(),
-                    });
-                    if cache.epoch != cur_epoch {
-                        cache.map.clear();
-                        cache.ctx_free.clear();
-                        cache.named_ctx.clear();
-                        cache.epoch = cur_epoch;
-                    }
+            let can_shared = is_canonical_direct && obs.is_context_free() && depth <= 16;
+            let can_rel_ctx = depth <= 16 && if is_canonical_direct { !obs.near_limit } else { obs.is_context_free() };
+            if can_shared {
+                memo_store::with_mut(cur_epoch, |m| {
                     if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src, &*dst)) {
-                        let nkey = (defs_ptr, mode_bits, nh, res_ptr);
-                        if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
-                            cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
-                            if cache.named_ctx.len() >= 3072 {
-                                cache.named_ctx.clear();
+                        let nkey = (defs_ptr, mode_bits, nh);
+                        if m.shared_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.shared_named_ctx.contains_key(&nkey) {
+                            m.shared_named_ctx.retain(|&(d, _, _), _| d == defs_ptr);
+                            if m.shared_named_ctx.len() >= 3072 {
+                                m.shared_named_ctx.clear();
                             }
                         }
-                        let bucket = cache.named_ctx.entry(nkey).or_default();
+                        let bucket = m.shared_named_ctx.entry(nkey).or_default();
                         if bucket.len() >= MAX_NAMED_BUCKET_LEN {
                             bucket.remove(0);
                         }
-                        bucket.push(CtxEntry {
+                        bucket.push(memo_store::SharedCtxEntry {
+                            _defs: defs.clone(),
+                            src: src.clone(),
+                            dst: dst.clone(),
+                            obs: obs.clone(),
+                            cond_depth: 0,
+                            depth,
+                            value,
+                        });
+                    }
+                    if m.shared_ctx_free.len() >= MAX_ENTRIES && !m.shared_ctx_free.contains_key(&shared_key) {
+                        m.shared_ctx_free.retain(|&(d, _, _, _), _| d == defs_ptr);
+                        if m.shared_ctx_free.len() >= 12288 {
+                            m.shared_ctx_free.clear();
+                        }
+                    }
+                    m.shared_ctx_free.insert(
+                        shared_key,
+                        memo_store::SharedCtxEntry {
+                            _defs: defs,
+                            src,
+                            dst,
+                            obs,
+                            cond_depth: 0,
+                            depth,
+                            value,
+                        },
+                    );
+                });
+            } else if can_rel_ctx {
+                memo_store::with_mut(cur_epoch, |m| {
+                    if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src, &*dst)) {
+                        let nkey = (defs_ptr, mode_bits, nh, res_ptr);
+                        if m.rel_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.rel_named_ctx.contains_key(&nkey) {
+                            m.rel_named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
+                            if m.rel_named_ctx.len() >= 3072 {
+                                m.rel_named_ctx.clear();
+                            }
+                        }
+                        let bucket = m.rel_named_ctx.entry(nkey).or_default();
+                        if bucket.len() >= MAX_NAMED_BUCKET_LEN {
+                            bucket.remove(0);
+                        }
+                        bucket.push(memo_store::RelCtxEntry {
                             _defs: defs.clone(),
                             src: src.clone(),
                             dst: dst.clone(),
@@ -2744,16 +2955,15 @@ mod relations {
                             value,
                         });
                     }
-                    if cache.ctx_free.len() >= MAX_ENTRIES && !cache.ctx_free.contains_key(&ctx_key)
-                    {
-                        cache.ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                        if cache.ctx_free.len() >= 12288 {
-                            cache.ctx_free.clear();
+                    if m.rel_ctx_free.len() >= MAX_ENTRIES && !m.rel_ctx_free.contains_key(&ctx_key) {
+                        m.rel_ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                        if m.rel_ctx_free.len() >= 12288 {
+                            m.rel_ctx_free.clear();
                         }
                     }
-                    cache.ctx_free.insert(
+                    m.rel_ctx_free.insert(
                         ctx_key,
-                        CtxEntry {
+                        memo_store::RelCtxEntry {
                             _defs: defs,
                             src,
                             dst,
@@ -2764,29 +2974,16 @@ mod relations {
                     );
                 });
             } else if value {
-                RECENT.with(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    let cache = slot.get_or_insert_with(|| Cache {
-                        epoch: cur_epoch,
-                        map: FastMap::default(),
-                        ctx_free: FastMap::default(),
-                        named_ctx: FastMap::default(),
-                    });
-                    if cache.epoch != cur_epoch {
-                        cache.map.clear();
-                        cache.ctx_free.clear();
-                        cache.named_ctx.clear();
-                        cache.epoch = cur_epoch;
-                    }
-                    if cache.map.len() >= MAX_ENTRIES && !cache.map.contains_key(&key) {
-                        cache.map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                        if cache.map.len() >= 12288 {
-                            cache.map.clear();
+                memo_store::with_mut(cur_epoch, |m| {
+                    if m.rel_map.len() >= MAX_ENTRIES && !m.rel_map.contains_key(&key) {
+                        m.rel_map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                        if m.rel_map.len() >= 12288 {
+                            m.rel_map.clear();
                         }
                     }
-                    cache.map.insert(
+                    m.rel_map.insert(
                         key,
-                        Entry {
+                        memo_store::RelEntry {
                             _defs: defs,
                             _src: src,
                             _dst: dst,
@@ -2851,47 +3048,12 @@ pub fn Typurs_Memo_reuseSubRelation(
 }
 
 mod steps {
-    use super::{context_obs, disjoint_path, eq_step_type, eq_str_array, hash_step_type, FastMap, FxHasher};
+    use super::{context_obs, disjoint_path, eq_step_type, eq_str_array, hash_step_type, memo_store, FxHasher};
     use purust_core::{Func4, Value};
-    use std::cell::RefCell;
     use std::hash::Hasher;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, bool, u64, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 6;
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        input: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        depth: usize,
-        path: Value,
-        obs: context_obs::Obs,
-        result: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
 
     pub fn eval(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -2916,15 +3078,10 @@ mod steps {
         let mut h = FxHasher::default();
         hash_step_type(&*input, 0, &mut h);
         let key = (defs_ptr, matching, h.finish(), run_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
+        let cur_epoch = memo_store::cur_epoch();
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
-            let bucket = cache.map.get(&key)?;
+        let found = memo_store::with_read(cur_epoch, |m| {
+            let bucket = m.steps.get(&key)?;
             for entry in bucket.iter().rev() {
                 if entry.depth == depth
                     && eq_step_type(&*entry.input, &*input, 0)
@@ -2959,30 +3116,28 @@ mod steps {
         let defs_keep = defs.clone();
         let input_keep = input.clone();
         let path_keep = path.clone();
-        let frame = context_obs::Frame::push();
-        let result = run_fn(defs, flags, path, input);
-        let obs = frame.finish();
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.epoch = cur_epoch;
-            }
-            if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                cache.map.retain(|&(d, _, _, _), _| d == defs_ptr);
-                if cache.map.len() >= 6144 {
-                    cache.map.clear();
+        let empty_path = matches!(&path, Value::EmptyArray) || path.array_len() == 0;
+        let (result, obs) = if empty_path {
+            let frame = context_obs::ResFrame::push();
+            let result = run_fn(defs, flags, path, input);
+            (result, frame.finish())
+        } else {
+            let frame = context_obs::Frame::push();
+            let result = run_fn(defs, flags, path, input);
+            (result, frame.finish())
+        };
+        memo_store::with_mut(cur_epoch, |m| {
+            if m.steps.len() >= MAX_BUCKETS && !m.steps.contains_key(&key) {
+                m.steps.retain(|&(d, _, _, _), _| d == defs_ptr);
+                if m.steps.len() >= 6144 {
+                    m.steps.clear();
                 }
             }
-            let bucket = cache.map.entry(key).or_default();
+            let bucket = m.steps.entry(key).or_default();
             if bucket.len() >= MAX_BUCKET_LEN {
                 bucket.remove(0);
             }
-            bucket.push(Entry {
+            bucket.push(memo_store::StepEntry {
                 _defs: defs_keep,
                 input: input_keep,
                 depth,
@@ -3016,103 +3171,13 @@ pub fn Typurs_Memo_reuseStep(
 }
 
 mod scoped_relations {
-    use super::{assumed, comparisons, context_obs, disjoint_path, eq_step_type, eq_str_array, hash_step_type, hash_str_array, FastMap, FxHasher};
+    use super::{comparisons, context_obs, disjoint_path, eq_step_type, eq_str_array, hash_str_array, memo_store, relations};
     use purust_core::{Func1, Func5, Value};
-    use std::cell::RefCell;
-    use std::hash::{Hash, Hasher};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    type Key = (usize, usize, u64, usize, usize, usize);
-    type CtxKey = (usize, usize, usize, usize, usize);
-    type NamedKey = (usize, usize, u64, usize);
     const MAX_BUCKETS: usize = 8192;
     const MAX_BUCKET_LEN: usize = 6;
     const MAX_NAMED_BUCKETS: usize = 8192;
-
-    #[inline]
-    fn is_compound(ty: &Purs_Typurs_Syntax::Type) -> bool {
-        use Purs_Typurs_Syntax::Type as T;
-        matches!(
-            ty,
-            T::TNamed(..)
-                | T::TObject(..)
-                | T::TUnion(..)
-                | T::TIntersection(..)
-                | T::TFunction(..)
-                | T::TArray(..)
-                | T::TReadonlyArray(..)
-                | T::TTuple(..)
-                | T::TConditional(..)
-                | T::TMapped(..)
-                | T::TIndexed(..)
-                | T::TKeyOf(..)
-                | T::TInstantiation(..)
-        )
-    }
-
-    #[inline]
-    fn named_pair_hash(
-        src: &Purs_Typurs_Syntax::Type,
-        dst: &Purs_Typurs_Syntax::Type,
-    ) -> Option<u64> {
-        if is_compound(src) || is_compound(dst) {
-            let mut h = FxHasher::default();
-            hash_step_type(src, 0, &mut h);
-            0x9e37_79b9_7f4a_7c15u64.hash(&mut h);
-            hash_step_type(dst, 0, &mut h);
-            Some(h.finish())
-        } else {
-            None
-        }
-    }
-
-    struct Entry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        _src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        _dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        path: Value,
-        obs: context_obs::Obs,
-        value: bool,
-    }
-
-    struct CtxEntry {
-        _defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
-        src: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        dst: std::rc::Rc<Purs_Typurs_Syntax::Type>,
-        obs: context_obs::Obs,
-        cond_depth: usize,
-        depth: usize,
-        value: bool,
-    }
-
-    struct Cache {
-        epoch: usize,
-        map: FastMap<Key, Vec<Entry>>,
-        ctx_free: FastMap<CtxKey, CtxEntry>,
-        named_ctx: FastMap<NamedKey, Vec<CtxEntry>>,
-    }
-
-    static EPOCH: AtomicUsize = AtomicUsize::new(0);
-
-    thread_local! {
-        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
-    }
-
-    pub fn clear() {
-        let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if let Some(cache) = slot.as_mut() {
-                cache.map.clear();
-                cache.map.shrink_to_fit();
-                cache.ctx_free.clear();
-                cache.ctx_free.shrink_to_fit();
-                cache.named_ctx.clear();
-                cache.named_ctx.shrink_to_fit();
-                cache.epoch = next;
-            }
-        });
-    }
+    const MAX_SHARED_ENTRIES: usize = 16384;
 
     pub fn check(
         defs: std::rc::Rc<Purs_Data_Map_Internal::Map>,
@@ -3140,31 +3205,28 @@ mod scoped_relations {
         let rem = f_u % 2048;
         let mode_bits = rem & !255;
         let depth = rem & 255;
-        let path_hash = hash_str_array(&path);
-        let key = (defs_ptr, f_u, path_hash, src_ptr, dst_ptr, run_fn as usize);
-        let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, run_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let mut named_hash: Option<u64> = None;
+        let shared_key = (defs_ptr, mode_bits, src_ptr, dst_ptr);
+        let is_cmp_pair = relations::is_compound(&*src) || relations::is_compound(&*dst);
+        let cur_epoch = memo_store::cur_epoch();
+        let mut pair_hash_opt: Option<u64> = None;
+        let mut path_hash_opt: Option<u64> = None;
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
+        let found = memo_store::with_read(cur_epoch, |m| {
             if cond_depth <= 16 && depth <= 16 {
-                if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    if disjoint_path(&path, &entry.obs) {
-                        let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
-                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
-                            context_obs::propagate_shifted(&entry.obs, shift);
-                            return Some((entry.value, true));
+                if !m.shared_ctx_free.is_empty() {
+                    if let Some(entry) = m.shared_ctx_free.get(&shared_key) {
+                        if disjoint_path(&path, &entry.obs) {
+                            let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                            if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
+                                context_obs::propagate_shifted(&entry.obs, shift);
+                                return Some((entry.value, true));
+                            }
                         }
                     }
                 }
-                named_hash = named_pair_hash(&*src, &*dst);
-                if let Some(nh) = named_hash {
-                    if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
+                if is_cmp_pair && !m.shared_named_ctx.is_empty() {
+                    let nh = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                    if let Some(bucket) = m.shared_named_ctx.get(&(defs_ptr, mode_bits, nh)) {
                         for entry in bucket.iter().rev() {
                             let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
                             let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
@@ -3181,11 +3243,19 @@ mod scoped_relations {
                     }
                 }
             }
-            if let Some(bucket) = cache.map.get(&key) {
-                for entry in bucket.iter().rev() {
-                    if eq_str_array(&entry.path, &path) {
-                        context_obs::propagate(&entry.obs);
-                        return Some((entry.value, false));
+            if !m.scoped_map.is_empty() {
+                let ph = *path_hash_opt.get_or_insert_with(|| hash_str_array(&path));
+                let pair_h = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                let key = (defs_ptr, f_u, ph, pair_h, run_fn as usize);
+                if let Some(bucket) = m.scoped_map.get(&key) {
+                    for entry in bucket.iter().rev() {
+                        if eq_str_array(&entry.path, &path)
+                            && (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                            && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                        {
+                            context_obs::propagate(&entry.obs);
+                            return Some((entry.value, false));
+                        }
                     }
                 }
             }
@@ -3194,11 +3264,10 @@ mod scoped_relations {
         if let Some((value, from_ctx)) = found {
             super::memo_stats::inc(&super::memo_stats::SREL_HIT);
             if from_ctx && comparisons::should_verify() {
-                let vframe = context_obs::Frame::push();
-                let aframe = assumed::Frame::push(false);
+                comparisons::record_verified();
+                let bframe = context_obs::BothFrame::push(false);
                 let actual = comparisons::with_verifying(|| run_fn(defs, flags, path, src, dst));
-                let _ = aframe.finish();
-                let _ = vframe.finish();
+                let _ = bframe.finish();
                 assert_eq!(value, actual, "Inconsistent scoped relation context-free reuse");
             }
             return value;
@@ -3209,40 +3278,26 @@ mod scoped_relations {
         let src_keep = src.clone();
         let dst_keep = dst.clone();
         let path_keep = path.clone();
-        let frame = assumed::Frame::push(false);
-        let obs_frame = context_obs::Frame::push();
+        let bframe = context_obs::BothFrame::push(false);
         let value = run_fn(defs, flags, path, src, dst);
-        let obs = obs_frame.finish();
-        let _ = frame.finish();
+        let (obs, _) = bframe.finish();
         let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
-        RECENT.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let cache = slot.get_or_insert_with(|| Cache {
-                epoch: cur_epoch,
-                map: FastMap::default(),
-                ctx_free: FastMap::default(),
-                named_ctx: FastMap::default(),
-            });
-            if cache.epoch != cur_epoch {
-                cache.map.clear();
-                cache.ctx_free.clear();
-                cache.named_ctx.clear();
-                cache.epoch = cur_epoch;
-            }
+        memo_store::with_mut(cur_epoch, |m| {
             if can_ctx {
-                if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src_keep, &*dst_keep)) {
-                    let nkey = (defs_ptr, mode_bits, nh, run_fn as usize);
-                    if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
-                        cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
-                        if cache.named_ctx.len() >= 3072 {
-                            cache.named_ctx.clear();
+                if is_cmp_pair {
+                    let nh = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src_keep, &*dst_keep));
+                    let nkey = (defs_ptr, mode_bits, nh);
+                    if m.shared_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.shared_named_ctx.contains_key(&nkey) {
+                        m.shared_named_ctx.retain(|&(d, _, _), _| d == defs_ptr);
+                        if m.shared_named_ctx.len() >= 3072 {
+                            m.shared_named_ctx.clear();
                         }
                     }
-                    let bucket = cache.named_ctx.entry(nkey).or_default();
+                    let bucket = m.shared_named_ctx.entry(nkey).or_default();
                     if bucket.len() >= MAX_BUCKET_LEN {
                         bucket.remove(0);
                     }
-                    bucket.push(CtxEntry {
+                    bucket.push(memo_store::SharedCtxEntry {
                         _defs: defs_keep.clone(),
                         src: src_keep.clone(),
                         dst: dst_keep.clone(),
@@ -3252,15 +3307,15 @@ mod scoped_relations {
                         value,
                     });
                 }
-                if cache.ctx_free.len() >= MAX_BUCKETS && !cache.ctx_free.contains_key(&ctx_key) {
-                    cache.ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                    if cache.ctx_free.len() >= 6144 {
-                        cache.ctx_free.clear();
+                if m.shared_ctx_free.len() >= MAX_SHARED_ENTRIES && !m.shared_ctx_free.contains_key(&shared_key) {
+                    m.shared_ctx_free.retain(|&(d, _, _, _), _| d == defs_ptr);
+                    if m.shared_ctx_free.len() >= 12288 {
+                        m.shared_ctx_free.clear();
                     }
                 }
-                cache.ctx_free.insert(
-                    ctx_key,
-                    CtxEntry {
+                m.shared_ctx_free.insert(
+                    shared_key,
+                    memo_store::SharedCtxEntry {
                         _defs: defs_keep,
                         src: src_keep,
                         dst: dst_keep,
@@ -3271,20 +3326,23 @@ mod scoped_relations {
                     },
                 );
             } else {
-                if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                    cache.map.retain(|&(d, _, _, _, _, _), _| d == defs_ptr);
-                    if cache.map.len() >= 6144 {
-                        cache.map.clear();
+                let ph = *path_hash_opt.get_or_insert_with(|| hash_str_array(&path_keep));
+                let pair_h = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src_keep, &*dst_keep));
+                let key = (defs_ptr, f_u, ph, pair_h, run_fn as usize);
+                if m.scoped_map.len() >= MAX_BUCKETS && !m.scoped_map.contains_key(&key) {
+                    m.scoped_map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                    if m.scoped_map.len() >= 6144 {
+                        m.scoped_map.clear();
                     }
                 }
-                let bucket = cache.map.entry(key).or_default();
+                let bucket = m.scoped_map.entry(key).or_default();
                 if bucket.len() >= MAX_BUCKET_LEN {
                     bucket.remove(0);
                 }
-                bucket.push(Entry {
+                bucket.push(memo_store::ScopedEntry {
                     _defs: defs_keep,
-                    _src: src_keep,
-                    _dst: dst_keep,
+                    src: src_keep,
+                    dst: dst_keep,
                     path: path_keep,
                     obs,
                     value,
@@ -3321,31 +3379,28 @@ mod scoped_relations {
         let rem = f_u % 2048;
         let mode_bits = rem & !255;
         let depth = rem & 255;
-        let path_hash = hash_str_array(&path);
-        let key = (defs_ptr, f_u, path_hash, src_ptr, dst_ptr, run_fn as usize);
-        let ctx_key = (defs_ptr, mode_bits, src_ptr, dst_ptr, run_fn as usize);
-        let cur_epoch = EPOCH.load(Ordering::Relaxed);
-        let mut named_hash: Option<u64> = None;
+        let shared_key = (defs_ptr, mode_bits, src_ptr, dst_ptr);
+        let is_cmp_pair = relations::is_compound(&*src) || relations::is_compound(&*dst);
+        let cur_epoch = memo_store::cur_epoch();
+        let mut pair_hash_opt: Option<u64> = None;
+        let mut path_hash_opt: Option<u64> = None;
 
-        let found = RECENT.with(|cell| {
-            let slot = cell.borrow();
-            let cache = slot.as_ref()?;
-            if cache.epoch != cur_epoch {
-                return None;
-            }
+        let found = memo_store::with_read(cur_epoch, |m| {
             if cond_depth <= 16 && depth <= 16 {
-                if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    if disjoint_path(&path, &entry.obs) {
-                        let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
-                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
-                            context_obs::propagate_shifted(&entry.obs, shift);
-                            return Some((entry.value, true));
+                if !m.shared_ctx_free.is_empty() {
+                    if let Some(entry) = m.shared_ctx_free.get(&shared_key) {
+                        if disjoint_path(&path, &entry.obs) {
+                            let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                            if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
+                                context_obs::propagate_shifted(&entry.obs, shift);
+                                return Some((entry.value, true));
+                            }
                         }
                     }
                 }
-                named_hash = named_pair_hash(&*src, &*dst);
-                if let Some(nh) = named_hash {
-                    if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
+                if is_cmp_pair && !m.shared_named_ctx.is_empty() {
+                    let nh = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                    if let Some(bucket) = m.shared_named_ctx.get(&(defs_ptr, mode_bits, nh)) {
                         for entry in bucket.iter().rev() {
                             let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
                             let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
@@ -3362,14 +3417,22 @@ mod scoped_relations {
                     }
                 }
             }
-            if let Some(bucket) = cache.map.get(&key) {
-                for entry in bucket.iter().rev() {
-                    if eq_str_array(&entry.path, &path) {
-                        if entry.value {
-                            context_obs::propagate(&entry.obs);
-                            return Some((true, false));
+            if !m.scoped_map.is_empty() {
+                let ph = *path_hash_opt.get_or_insert_with(|| hash_str_array(&path));
+                let pair_h = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                let key = (defs_ptr, f_u, ph, pair_h, run_fn as usize);
+                if let Some(bucket) = m.scoped_map.get(&key) {
+                    for entry in bucket.iter().rev() {
+                        if eq_str_array(&entry.path, &path)
+                            && (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
+                            && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
+                        {
+                            if entry.value {
+                                context_obs::propagate(&entry.obs);
+                                return Some((true, false));
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
@@ -3378,52 +3441,37 @@ mod scoped_relations {
         if let Some((value, from_ctx)) = found {
             super::memo_stats::inc(&super::memo_stats::SREL_HIT);
             if from_ctx && comparisons::should_verify() {
-                let vframe = context_obs::Frame::push();
-                let aframe = assumed::Frame::push(true);
+                comparisons::record_verified();
+                let bframe = context_obs::BothFrame::push(true);
                 let actual = comparisons::with_verifying(|| compute.invoke(()));
-                let _ = aframe.finish();
-                let _ = vframe.finish();
+                let _ = bframe.finish();
                 assert_eq!(value, actual, "Inconsistent scoped sub-relation context-free reuse");
             }
             return value;
         }
         super::memo_stats::inc(&super::memo_stats::SREL_MISS);
 
-        let frame = assumed::Frame::push(true);
-        let obs_frame = context_obs::Frame::push();
+        let bframe = context_obs::BothFrame::push(true);
         let value = compute.invoke(());
-        let obs = obs_frame.finish();
-        let used_assumption = frame.finish();
+        let (obs, used_assumption) = bframe.finish();
         if !used_assumption {
             let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
             if can_ctx {
-                RECENT.with(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    let cache = slot.get_or_insert_with(|| Cache {
-                        epoch: cur_epoch,
-                        map: FastMap::default(),
-                        ctx_free: FastMap::default(),
-                        named_ctx: FastMap::default(),
-                    });
-                    if cache.epoch != cur_epoch {
-                        cache.map.clear();
-                        cache.ctx_free.clear();
-                        cache.named_ctx.clear();
-                        cache.epoch = cur_epoch;
-                    }
-                    if let Some(nh) = named_hash.or_else(|| named_pair_hash(&*src, &*dst)) {
-                        let nkey = (defs_ptr, mode_bits, nh, run_fn as usize);
-                        if cache.named_ctx.len() >= MAX_NAMED_BUCKETS && !cache.named_ctx.contains_key(&nkey) {
-                            cache.named_ctx.retain(|&(d, _, _, _), _| d == defs_ptr);
-                            if cache.named_ctx.len() >= 3072 {
-                                cache.named_ctx.clear();
+                memo_store::with_mut(cur_epoch, |m| {
+                    if is_cmp_pair {
+                        let nh = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                        let nkey = (defs_ptr, mode_bits, nh);
+                        if m.shared_named_ctx.len() >= MAX_NAMED_BUCKETS && !m.shared_named_ctx.contains_key(&nkey) {
+                            m.shared_named_ctx.retain(|&(d, _, _), _| d == defs_ptr);
+                            if m.shared_named_ctx.len() >= 3072 {
+                                m.shared_named_ctx.clear();
                             }
                         }
-                        let bucket = cache.named_ctx.entry(nkey).or_default();
+                        let bucket = m.shared_named_ctx.entry(nkey).or_default();
                         if bucket.len() >= MAX_BUCKET_LEN {
                             bucket.remove(0);
                         }
-                        bucket.push(CtxEntry {
+                        bucket.push(memo_store::SharedCtxEntry {
                             _defs: defs.clone(),
                             src: src.clone(),
                             dst: dst.clone(),
@@ -3433,16 +3481,15 @@ mod scoped_relations {
                             value,
                         });
                     }
-                    if cache.ctx_free.len() >= MAX_BUCKETS && !cache.ctx_free.contains_key(&ctx_key)
-                    {
-                        cache.ctx_free.retain(|&(d, _, _, _, _), _| d == defs_ptr);
-                        if cache.ctx_free.len() >= 6144 {
-                            cache.ctx_free.clear();
+                    if m.shared_ctx_free.len() >= MAX_SHARED_ENTRIES && !m.shared_ctx_free.contains_key(&shared_key) {
+                        m.shared_ctx_free.retain(|&(d, _, _, _), _| d == defs_ptr);
+                        if m.shared_ctx_free.len() >= 12288 {
+                            m.shared_ctx_free.clear();
                         }
                     }
-                    cache.ctx_free.insert(
-                        ctx_key,
-                        CtxEntry {
+                    m.shared_ctx_free.insert(
+                        shared_key,
+                        memo_store::SharedCtxEntry {
                             _defs: defs,
                             src,
                             dst,
@@ -3454,34 +3501,24 @@ mod scoped_relations {
                     );
                 });
             } else if value {
-                RECENT.with(|cell| {
-                    let mut slot = cell.borrow_mut();
-                    let cache = slot.get_or_insert_with(|| Cache {
-                        epoch: cur_epoch,
-                        map: FastMap::default(),
-                        ctx_free: FastMap::default(),
-                        named_ctx: FastMap::default(),
-                    });
-                    if cache.epoch != cur_epoch {
-                        cache.map.clear();
-                        cache.ctx_free.clear();
-                        cache.named_ctx.clear();
-                        cache.epoch = cur_epoch;
-                    }
-                    if cache.map.len() >= MAX_BUCKETS && !cache.map.contains_key(&key) {
-                        cache.map.retain(|&(d, _, _, _, _, _), _| d == defs_ptr);
-                        if cache.map.len() >= 6144 {
-                            cache.map.clear();
+                memo_store::with_mut(cur_epoch, |m| {
+                    let ph = *path_hash_opt.get_or_insert_with(|| hash_str_array(&path));
+                    let pair_h = *pair_hash_opt.get_or_insert_with(|| relations::pair_hash_any(&*src, &*dst));
+                    let key = (defs_ptr, f_u, ph, pair_h, run_fn as usize);
+                    if m.scoped_map.len() >= MAX_BUCKETS && !m.scoped_map.contains_key(&key) {
+                        m.scoped_map.retain(|&(d, _, _, _, _), _| d == defs_ptr);
+                        if m.scoped_map.len() >= 6144 {
+                            m.scoped_map.clear();
                         }
                     }
-                    let bucket = cache.map.entry(key).or_default();
+                    let bucket = m.scoped_map.entry(key).or_default();
                     if bucket.len() >= MAX_BUCKET_LEN {
                         bucket.remove(0);
                     }
-                    bucket.push(Entry {
+                    bucket.push(memo_store::ScopedEntry {
                         _defs: defs,
-                        _src: src,
-                        _dst: dst,
+                        src,
+                        dst,
                         path,
                         obs,
                         value: true,

@@ -167,6 +167,29 @@ validateDecl s n k inNamespace = vDecl s n 0 k inNamespace
 validateType :: S.Stream -> Int -> Int -> Int
 validateType s n i = vType s n 0 false i
 
+vSpecList :: S.Stream -> Int -> Int -> Boolean -> Boolean -> Int
+vSpecList s n pos allowType allowString = go pos
+  where
+  go p
+    | p >= n = -1
+    | isP s n p "}" = p + 1
+    | otherwise =
+        let p0 = if allowType && isIdentTok s n p "type" && p + 1 < n
+                   && not (isP s n (p + 1) "," || isP s n (p + 1) "}" || isIdentTok s n (p + 1) "as")
+                 then p + 1 else p
+            okName = isId s n p0 || (allowString && S.tokenTag s p0 == 3)
+        in if not okName then -1
+           else
+             let p1 = p0 + 1
+                 p2 = if isIdentTok s n p1 "as" then
+                        let a = p1 + 1
+                        in if isId s n a || (allowString && S.tokenTag s a == 3) then a + 1 else -1
+                      else p1
+             in if p2 < 0 then -1
+                else if isP s n p2 "," then go (p2 + 1)
+                else if isP s n p2 "}" then p2 + 1
+                else -1
+
 -- Validate a single top-level `declare module "spec" { ... }` block starting at
 -- the `"declare"` token `k`. Returns the exact end token index `hi` (past `}`),
 -- or `-1` on any syntax error, `global {`, wildcard, or unsupported construct.
@@ -176,27 +199,6 @@ validateAmbientModule s n k
       || S.tokenTag s (k + 2) /= 3 || not (isP s n (k + 3) "{") = -1
   | otherwise = loop (k + 4)
   where
-  vSpecList pos allowType allowString = go pos
-    where
-    go p
-      | p >= n = -1
-      | isP s n p "}" = p + 1
-      | otherwise =
-          let p0 = if allowType && isIdentTok s n p "type" && p + 1 < n
-                     && not (isP s n (p + 1) "," || isP s n (p + 1) "}" || isIdentTok s n (p + 1) "as")
-                   then p + 1 else p
-              okName = isId s n p0 || (allowString && S.tokenTag s p0 == 3)
-          in if not okName then -1
-             else
-               let p1 = p0 + 1
-                   p2 = if isIdentTok s n p1 "as" then
-                          let a = p1 + 1
-                          in if isId s n a || (allowString && S.tokenTag s a == 3) then a + 1 else -1
-                        else p1
-               in if p2 < 0 then -1
-                  else if isP s n p2 "," then go (p2 + 1)
-                  else if isP s n p2 "}" then p2 + 1
-                  else -1
   vFromSpec pos =
     if pos < n && S.tokenTag s pos == 3 then
       let nxt = pos + 1
@@ -215,7 +217,7 @@ validateAmbientModule s n k
                vFromSpec (p + 4)
              else -1
            else if isP s n p "{" then
-             let afterList = vSpecList (p + 1) true true
+             let afterList = vSpecList s n (p + 1) true true
              in if afterList < 0 || not (isIdentTok s n afterList "from") then -1
                 else vFromSpec (afterList + 1)
            else if isId s n p then
@@ -228,7 +230,7 @@ validateAmbientModule s n k
                          vFromSpec (p2 + 4)
                        else -1
                      else if isP s n p2 "{" then
-                       let afterList = vSpecList (p2 + 1) true true
+                       let afterList = vSpecList s n (p2 + 1) true true
                        in if afterList < 0 || not (isIdentTok s n afterList "from") then -1
                           else vFromSpec (afterList + 1)
                      else -1
@@ -258,7 +260,7 @@ validateAmbientModule s n k
           in if q < 0 then -1 else eatSemi s n q
         else -1
     | isP s n p0 "{" =
-        let afterList = vSpecList (p0 + 1) true true
+        let afterList = vSpecList s n (p0 + 1) true true
         in if afterList < 0 then -1
            else if isIdentTok s n afterList "from" then vFromSpec (afterList + 1)
            else eatSemi s n afterList
@@ -445,8 +447,19 @@ vNamespace s n d i
         let w = S.tokenText s k
         in if w == "import" || w == "global" then -1
            else if w == "export" then
-             if isP s n (k + 1) "{" || (isIdentTok s n (k + 1) "type" && isP s n (k + 2) "{")
-               || isIdentTok s n (k + 1) "default" || isIdentTok s n (k + 1) "as"
+             if isP s n (k + 1) "{" then
+               let afterList = vSpecList s n (k + 2) true false
+               in if afterList < 0 || isIdentTok s n afterList "from" then -1
+                  else
+                    let nextK = eatSemi s n afterList
+                    in if nextK < 0 then -1 else loop nextK
+             else if isIdentTok s n (k + 1) "type" && isP s n (k + 2) "{" then
+               let afterList = vSpecList s n (k + 3) false false
+               in if afterList < 0 || isIdentTok s n afterList "from" then -1
+                  else
+                    let nextK = eatSemi s n afterList
+                    in if nextK < 0 then -1 else loop nextK
+             else if isIdentTok s n (k + 1) "default" || isIdentTok s n (k + 1) "as"
                || isP s n (k + 1) "=" || isP s n (k + 1) "*" then -1
              else
                let nextK = vDecl s n (d + 1) (k + 1) true

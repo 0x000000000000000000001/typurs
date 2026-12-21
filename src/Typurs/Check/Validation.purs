@@ -695,7 +695,7 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
     IndexKey readonly key ->
       let k = resolve defs key
           errors = typeErrors defs key
-          detail = " index type '" <> describeType f.ty <> "'."
+          detail _ = " index type '" <> describeType f.ty <> "'."
           priorMethod prop = case prop.kind of
             MethodKey -> A.any (\e -> e.field.at < prop.at && e.field.name == prop.name && case e.field.kind of
               MethodKey -> true
@@ -710,11 +710,11 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
             IndexKey _ other | prop.at /= f.at && render (resolve defs other) == render k ->
               [diagnostic (f.at - 1) 2374 ("Duplicate index signature for type '" <> describeType k <> "'.")]
             IndexKey _ other | indexAccepts k (resolve defs other) && not (assignable defs prop.ty f.ty) ->
-              [diagnostic pos 2413 ("'" <> describeType other <> "' index type '" <> describeType prop.ty <> "' is not assignable to '" <> describeType k <> "'" <> detail)]
+              [diagnostic pos 2413 ("'" <> describeType other <> "' index type '" <> describeType prop.ty <> "' is not assignable to '" <> describeType k <> "'" <> detail unit)]
             _ | accepts k prop ->
               let actual = optional prop.optional prop.ty
               in if assignable defs actual f.ty then []
-                 else [diagnostic pos 2411 ("Property '" <> fieldLabel prop <> "' of type '" <> describeType actual <> "' is not assignable to '" <> describeType k <> "'" <> detail)]
+                 else [diagnostic pos 2411 ("Property '" <> fieldLabel prop <> "' of type '" <> describeType actual <> "' is not assignable to '" <> describeType k <> "'" <> detail unit)]
             _ -> []
       in if not (A.null owners) then A.concatMap conflict fields
          else if not (A.null errors) then
@@ -1029,7 +1029,7 @@ validateType proof defs ty = case ty of
               [ diagnostic at 2707 ("Generic type '" <> name <> "' requires between " <> show (minimumArity ps)
                   <> " and " <> show (A.length ps) <> " type arguments.") ]
           | otherwise = [ diagnostic at 2314 ("Generic type '" <> name <> renderParams (map _.name ps) <> "' requires " <> show (A.length ps) <> " type argument(s).") ]
-        asNamespace = [fromMaybe (diagnostic at 2709 ("Cannot use namespace '" <> name <> "' as a type."))
+        asNamespace _ = [fromMaybe (diagnostic at 2709 ("Cannot use namespace '" <> name <> "' as a type."))
           (missingImportMember at name)]
         missing _ =
           let parts = split (Pattern ".") name
@@ -1044,7 +1044,7 @@ validateType proof defs ty = case ty of
         errors = case lookupType defs name of
           Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> []
           Just (AliasBody _ (TNamed _ "@namespace" [_]) _ _ _) -> [Qualified.missing defs at name]
-          Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) -> asNamespace
+          Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) -> asNamespace unit
           Just (Parameter _) -> arity []
           Just StaticParameter -> [diagnostic at 2302 "Static members cannot reference class type parameters."]
           Just (AliasBody ps body _ _ _) ->
@@ -1059,8 +1059,8 @@ validateType proof defs ty = case ty of
             | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" ->
                 [diagnostic at 1340 "Module does not refer to a type, but is used as a type here."]
             | Just error <- missingImportMember at name -> [error]
-            | Map.member ("@namespace#" <> name) defs -> asNamespace
-            | Just _ <- Library.namespace name -> asNamespace
+            | Map.member ("@namespace#" <> name) defs -> asNamespace unit
+            | Just _ <- Library.namespace name -> asNamespace unit
             | name == "InstanceType" || name == "ConstructorParameters" -> case args of
                 [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []

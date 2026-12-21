@@ -196,7 +196,7 @@ checkProperty assigning env member obj start at owner key result =
         Identifier _ "this", ClassProperty cls _ _ -> env.cold.constructorFn == env.fn && env.cold.className == cls
         _, _ -> false
       denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
-      readonlyIndex = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
+      readonlyIndex _ = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
       writeType fs k = do
         selected <- case k of
           TLiteral raw _ -> fieldNamed (unquote raw) fs
@@ -262,7 +262,7 @@ checkProperty assigning env member obj start at owner key result =
         _ -> false
       restriction k = case permission 0 k owner of
         { blocked: true, name: Just name } -> Just (denied name)
-        { blocked: true } -> Just readonlyIndex
+        { blocked: true } -> Just (readonlyIndex unit)
         _ -> Nothing
       missing d = A.elem d.code [2339, 2551, 2576, 7053, 2538]
       issues = if A.any missing result.errors then [] else case resolve defs key of

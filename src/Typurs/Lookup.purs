@@ -25,6 +25,8 @@ type DirListing = { exact :: Names.Index Int, lower :: Maybe (Names.Index Unit),
 data DirState = DirOk DirListing | DirMissing | DirOther
 type Cache =
   { files :: Table (Maybe String)
+  , pkgFiles :: Table (Maybe String)
+  , nmDirs :: Table (Maybe String)
   , mappings :: Table (Maybe { path :: String, configured :: Boolean })
   , scopes :: Table (Maybe String)
   , rawPackages :: Table RawPackage
@@ -39,6 +41,8 @@ type Cache =
 create :: Effect Cache
 create = do
   files <- newSharedMap
+  pkgFiles <- newSharedMap
+  nmDirs <- newSharedMap
   mappings <- newSharedMap
   scopes <- newSharedMap
   rawPackages <- newSharedMap
@@ -49,7 +53,7 @@ create = do
   dirs <- newSharedMap
   idTable <- newSharedMap
   idNext <- Ref.new 0
-  pure { files, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs, ids: { seed: Names.fromPairs [], table: idTable, next: idNext } }
+  pure { files, pkgFiles, nmDirs, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs, ids: { seed: Names.fromPairs [], table: idTable, next: idNext } }
 
 -- Snapshot shared concurrent tables into lock-free read-only maps so
 -- subsequent parallel checking phases hit cached resolutions without locks.
@@ -59,6 +63,8 @@ freeze cache = freezeWithIds cache cache.ids.seed (-1)
 freezeTables :: Cache -> Effect Cache
 freezeTables cache = do
   files <- freezeShared cache.files
+  pkgFiles <- freezeShared cache.pkgFiles
+  nmDirs <- freezeShared cache.nmDirs
   mappings <- freezeShared cache.mappings
   scopes <- freezeShared cache.scopes
   rawPackages <- freezeShared cache.rawPackages
@@ -68,7 +74,7 @@ freezeTables cache = do
   locations <- freezeShared cache.locations
   dirs <- freezeShared cache.dirs
   idTable <- freezeShared cache.ids.table
-  pure { files, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs
+  pure { files, pkgFiles, nmDirs, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs
        , ids: { seed: cache.ids.seed, table: idTable, next: cache.ids.next } }
 
 withSeedIds :: Cache -> Names.Index String -> Int -> Effect Cache
@@ -149,16 +155,31 @@ dirEntries cache dir = do
   hit <- beginShared cache.dirs dir
   if hit.found then pure hit.value
   else do
-    res <- IO.readDir dir
-    val <- if res.status == 1 then pure DirMissing
-      else if res.status /= 0 then pure DirOther
-      else
-        let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
-            lower =
-              if A.any hasUpper res.names then
-                Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names))
-              else Nothing
-        in pure (DirOk { exact, lower, names: res.names })
+    skipMissing <- case splitNormalized dir of
+      Just { dir: parent, leaf } -> do
+        pHit <- lookupShared cache.dirs parent
+        if pHit.found then case pHit.value of
+          DirMissing -> pure true
+          DirOk listing -> case Names.lookup leaf listing.exact of
+            Just 1 -> pure true
+            Just _ -> pure false
+            Nothing -> pure (not (hasCaseInsensitive leaf listing))
+          DirOther -> pure false
+        else pure false
+      Nothing -> pure false
+    val <-
+      if skipMissing then pure DirMissing
+      else do
+        res <- IO.readDir dir
+        if res.status == 1 then pure DirMissing
+        else if res.status /= 0 then pure DirOther
+        else
+          let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
+              lower =
+                if A.any hasUpper res.names then
+                  Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names))
+                else Nothing
+          in pure (DirOk { exact, lower, names: res.names })
     finishShared cache.dirs dir val
 
 canonicalDir :: Cache -> String -> Effect String

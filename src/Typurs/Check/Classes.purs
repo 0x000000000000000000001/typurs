@@ -728,7 +728,7 @@ overrideErrors defs cls inherited pending
   | inferred cls.parent = []
   | otherwise = A.mapMaybe check cls.members
   where
-  parent = describeType cls.parent
+  parent _ = describeType cls.parent
   -- Mixin instances are intersections. A shared property retains its
   -- accessor kind only when all declarations expose the same getter
   -- and setter set. A paired accessor and an auto-accessor expose both.
@@ -753,13 +753,13 @@ overrideErrors defs cls inherited pending
     | otherwise = case fieldNamed m.name inherited of
         Just f ->
           let issue code text = Just (diagnostic m.at code text)
-              kind code from to = issue code ("Class '" <> parent <> "' defines instance member " <> from <>
+              kind code from to = issue code ("Class '" <> parent unit <> "' defines instance member " <> from <>
                 " '" <> m.name <> "', but extended class '" <> cls.name <> "' defines it as instance member " <> to <> ".")
               replace code from to = issue code ("'" <> m.name <> "' is defined as " <> from <> " in class '" <>
-                parent <> "', but is overridden here in '" <> cls.name <> "' as an " <> to <> ".")
+                parent unit <> "', but is overridden here in '" <> cls.name <> "' as an " <> to <> ".")
               accessor = m.accessor /= ""
               method = m.method && not accessor
-              unassigned = m.literalName || not (inferred m.computed) || m.definite || m.optional || assignable defs TUndefined m.ty || Set.member m.at pending
+              unassigned _ = m.literalName || not (inferred m.computed) || m.definite || m.optional || assignable defs TUndefined m.ty || Set.member m.at pending
           in case baseKind f of
             ClassProperty _ "private" _ -> Nothing
             ClassProperty _ _ info
@@ -770,8 +770,8 @@ overrideErrors defs cls inherited pending
               | info.accessor && not accessor && not method -> replace 2610 "an accessor" "instance property"
               | not info.method && not info.accessor && accessor -> replace 2611 "a property" "accessor"
               | not info.method && not info.accessor && not m.method && not cls.ambient && not m.abstract && not m.declared &&
-                m.parameter < 0 && unassigned, Missing _ <- m.value ->
-                issue 2612 ("Property '" <> m.name <> "' will overwrite the base property in '" <> parent <>
+                m.parameter < 0 && unassigned unit, Missing _ <- m.value ->
+                issue 2612 ("Property '" <> m.name <> "' will overwrite the base property in '" <> parent unit <>
                   "'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.")
             MethodKey | accessor -> kind 2423 "function" "accessor"
             _ -> Nothing
