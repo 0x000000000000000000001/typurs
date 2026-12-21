@@ -749,7 +749,7 @@ exactSame depth a b = case a, b of
   TUnique i x, TUnique j y -> i == j && x == y
   TEnumMember a1 k1 _ _, TEnumMember a2 k2 _ _ -> a1 == a2 && k1 == k2
   TNamed i x xs, TNamed j y ys ->
-    x == y && (i == j || (i >= 0 && j >= 0)) && sameElements (\p q -> exactSame (depth + 1) p.ty q.ty) xs ys
+    x == y && (i == -2) == (j == -2) && sameElements (\p q -> exactSame (depth + 1) p.ty q.ty) xs ys
   TArray p, TArray q -> exactSame (depth + 1) p q
   TReadonlyArray p, TReadonlyArray q -> exactSame (depth + 1) p q
   TTuple p xs, TTuple q ys -> p.readonly == q.readonly && sameElements (exactSame (depth + 1)) xs ys
@@ -762,7 +762,7 @@ exactSame depth a b = case a, b of
   _, _ -> false
   where
   sameParam p q =
-    p.name == q.name && p.rest == q.rest && p.optional == q.optional && exactSame (depth + 1) p.ty q.ty
+    p.rest == q.rest && p.optional == q.optional && exactSame (depth + 1) p.ty q.ty
   sameExactField f g =
     f.name == g.name && f.optional == g.optional && f.numeric == g.numeric
       && sameExactKind f g && exactSame (depth + 1) f.ty g.ty
@@ -1496,7 +1496,8 @@ trivialTrue src dst = case src, dst of
   TNever, _ -> true
   TLiteral _ base, _ | primitiveMatch base dst -> true
   _, _ | primitiveMatch src dst -> true
-  TNamed _ x [], TNamed _ y [] | x == y -> true
+  TNamed i x as, TNamed j y bs
+    | (i == -2) == (j == -2) && x == y && A.length as == A.length bs && allZip (\a b -> exactSame 0 a.ty b.ty) as bs -> true
   _, _ -> false
 
 cacheableType :: Type -> Boolean
@@ -1583,8 +1584,8 @@ compareAsCore projection resolve defs depth path mode src dst
       TLiteral _ base, _ | depth < 64 && primitiveMatch base dst -> true
       _, _ | primitiveMatch src dst -> true
       TNamed _ x [], TNamed _ y [] | sameTypeRef src dst || x == y || origin defs 0 x == origin defs 0 y -> true
-      TNamed _ x as, TNamed _ y bs
-        | sameTypeRef src dst || (x == y && A.length as == A.length bs && allZip (\a b -> sameReference defs a.ty b.ty) as bs) -> true
+      TNamed i x as, TNamed j y bs
+        | sameTypeRef src dst || ((i == -2) == (j == -2) && x == y && A.length as == A.length bs && allZip (\a b -> sameReference defs a.ty b.ty || exactSame 0 a.ty b.ty) as bs) -> true
       TNamed _ x _, TNamed _ y _
         | (x == "Partial" || x == "Readonly" || y == "Required" || y == "Readonly")
         , optionalityConflict defs src dst -> false

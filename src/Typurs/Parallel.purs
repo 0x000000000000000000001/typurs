@@ -1,5 +1,5 @@
 module Typurs.Parallel
-  ( Output, Batch, Task, tryParallel, parTraverse, parBoth, parExplore, parDag, parallelism, traceWorkers, tracePhase, traceSpan
+  ( Output, Batch, Task, Prefetch, tryParallel, delayEffect, parTraverse, parBoth, parExplore, parDag, parDagFork, withPrefetch, prefetchSubmit, prefetchAwait, parallelism, traceWorkers, tracePhase, traceSpan
   , module Typurs.Memo
   ) where
 
@@ -27,6 +27,10 @@ foreign import traceSpan :: forall a. String -> Effect a -> Effect a
 -- Only options, root paths and completed outputs leave their owning thread. The empty
 -- result requests a serial retry if the transport cannot run all batches.
 foreign import tryParallel :: (Task -> Effect Batch) -> Array Task -> Effect (Array Batch)
+
+-- Defer a pure thunk into Effect so strict evaluation never runs it before
+-- parBoth or parTraverse dispatches it to a worker thread.
+foreign import delayEffect :: forall a. (Unit -> a) -> Effect a
 
 -- Run independent Effect computations in parallel when compiled with threaded
 -- ownership, preserving exact input order. Other backends traverse serially.
@@ -63,3 +67,27 @@ foreign import parDag :: forall a b.
   Array Int ->
   (a -> Array b -> Effect b) ->
   Effect (Array b)
+
+-- Execute an acyclic dependency graph of tasks in parallel without wave
+-- barriers, allowing each completed node to fork independent follow-up tasks
+-- into the same worker pool while immediately unblocking its DAG dependents.
+-- Side tasks are given heaviest-first; when a node unlocks no dependents, the
+-- completing worker stays warm on side task 0 while idle workers steal the rest.
+foreign import parDagFork :: forall a b c.
+  Array a ->
+  Array (Array Int) ->
+  Array Int ->
+  (a -> Array b -> Effect b) ->
+  (b -> Array (Unit -> c)) ->
+  (b -> Array c -> b) ->
+  Effect (Array b)
+
+-- Scoped asynchronous key-indexed prefetch pool. Submitted keys are computed
+-- on idle worker threads; `prefetchAwait` retrieves the completed value
+-- (computing inline if never submitted). Every submitted task finishes before
+-- `withPrefetch` returns. Non-threaded backends compute lazily on `prefetchAwait`.
+foreign import data Prefetch :: Type -> Type
+
+foreign import withPrefetch :: forall a r. (String -> a) -> (Prefetch a -> Effect r) -> Effect r
+foreign import prefetchSubmit :: forall a. Prefetch a -> String -> Effect Unit
+foreign import prefetchAwait :: forall a. Prefetch a -> String -> Effect a

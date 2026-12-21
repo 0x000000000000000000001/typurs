@@ -10,6 +10,9 @@ struct Span {
     byte_end: u32,
     tag: u8,
     line_break: bool,
+    // Non-zero ASCII byte for 1-code-unit ASCII tokens (covers all 1-char
+    // punctuation and 1-char ASCII identifiers/digits) in existing 2B padding.
+    single_ascii: u8,
 }
 
 const SPARSE_UTF16_LIMIT: usize = 1024;
@@ -186,7 +189,7 @@ fn has_line_end_utf8(slice: &[u8]) -> bool {
 }
 
 pub struct StreamInner {
-    storage: Storage,
+    storage: Rc<Storage>,
     lines: std::sync::OnceLock<Vec<u32>>,
     prev_end: u32,
     tokens: Vec<Span>,
@@ -210,6 +213,17 @@ impl Clone for StreamInner {
         }
     }
 }
+
+// Private linear token builder confined strictly to Scanner.tokenize; avoids
+// per-token nested Arc::make_mut atomic CAS before freezing into immutable Stream.
+pub struct Builder {
+    inner: std::cell::UnsafeCell<Option<StreamInner>>,
+}
+
+// SAFETY: Builder is unexported, created fresh per scan call, mutated linearly
+// on one thread inside Scanner.tokenize, and consumed once by freezeBuilder.
+unsafe impl Send for Builder {}
+unsafe impl Sync for Builder {}
 
 #[cold]
 #[inline(never)]
@@ -309,7 +323,7 @@ fn line_end(c: u16) -> bool {
     matches!(c, 10 | 13 | 0x2028 | 0x2029)
 }
 
-pub fn fromText(text: PursString) -> Stream {
+pub fn newBuilder(text: PursString) -> Builder {
     let raw = text.as_str();
     let bytes = raw.as_bytes();
     let n = bytes.len();
@@ -386,10 +400,11 @@ pub fn fromText(text: PursString) -> Stream {
         byte_end: eof_byte,
         tag: 0,
         line_break: false,
+        single_ascii: 0,
     };
-    Stream {
-        inner: Rc::new(StreamInner {
-            storage,
+    Builder {
+        inner: std::cell::UnsafeCell::new(Some(StreamInner {
+            storage: Rc::new(storage),
             lines: std::sync::OnceLock::new(),
             prev_end: 0,
             tokens: Vec::with_capacity(((len as usize >> 2) + 8).min(262144)),
@@ -397,20 +412,65 @@ pub fn fromText(text: PursString) -> Stream {
             eof,
             error: 0,
             has_escaped: false,
+        })),
+    }
+}
+
+pub fn builderSource(b: &Builder) -> Stream {
+    let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
+    Stream {
+        inner: Rc::new(StreamInner {
+            storage: inner.storage.clone(),
+            lines: std::sync::OnceLock::new(),
+            prev_end: 0,
+            tokens: Vec::new(),
+            regexes: Vec::new(),
+            eof: inner.eof,
+            error: 0,
+            has_escaped: false,
         }),
     }
 }
 
-// The scanner passes the stream linearly. make_mut also preserves value
-// semantics if a caller retains a snapshot rather than transferring ownership.
-#[inline]
-pub fn appendToken(mut s: Rc<Stream>, start: u32, end: u32, tag: u8) -> Rc<Stream> {
-    let out = Rc::make_mut(&mut Rc::make_mut(&mut s).inner);
+#[inline(always)]
+pub fn pushToken(b: Rc<Builder>, start: u32, end: u32, tag: u8) -> Rc<Builder> {
+    let out = unsafe { (*b.inner.get()).as_mut().expect("active scanner builder") };
     let prev_end = out.prev_end;
     let line_break = start > prev_end && out.storage.has_line_end(prev_end as usize, start as usize);
-    let (byte_start, byte_end) = match &out.storage {
-        Storage::Ascii { .. } => (start, end),
-        _ => (out.storage.byte_offset(start), out.storage.byte_offset(end)),
+    let (byte_start, byte_end, single_ascii) = match &*out.storage {
+        Storage::Ascii { text, bytes_ptr, len } => {
+            let sa = if end == start + 1 {
+                cached_bytes(text, *bytes_ptr, *len)[start as usize]
+            } else {
+                0
+            };
+            (start, end, sa)
+        }
+        Storage::SparseUtf16 {
+            text,
+            bytes_ptr,
+            bytes_len,
+            ..
+        } => {
+            let bs = out.storage.byte_offset(start);
+            let be = out.storage.byte_offset(end);
+            let sa = if be == bs + 1 {
+                let ch = cached_bytes(text, *bytes_ptr, *bytes_len)[bs as usize];
+                if ch < 0x80 { ch } else { 0 }
+            } else {
+                0
+            };
+            (bs, be, sa)
+        }
+        Storage::Utf16(_, units) => {
+            let sa = if end == start + 1 {
+                let u = units[start as usize];
+                if u > 0 && u < 0x80 { u as u8 } else { 0 }
+            } else {
+                0
+            };
+            (start, end, sa)
+        }
     };
     out.tokens.push(Span {
         start,
@@ -419,20 +479,22 @@ pub fn appendToken(mut s: Rc<Stream>, start: u32, end: u32, tag: u8) -> Rc<Strea
         byte_end,
         tag,
         line_break,
+        single_ascii,
     });
     out.prev_end = end;
     if tag == 10 {
         out.has_escaped = true;
     }
-    s
+    b
 }
 
 // The scanner marks a regex just before appending its token. Keep a sparse
 // index so validating regexes never needs to walk unrelated tokens.
-pub fn markRegex(mut s: Rc<Stream>) -> Rc<Stream> {
-    let out = Rc::make_mut(&mut Rc::make_mut(&mut s).inner);
+#[inline]
+pub fn pushRegex(b: Rc<Builder>) -> Rc<Builder> {
+    let out = unsafe { (*b.inner.get()).as_mut().expect("active scanner builder") };
     out.regexes.push(out.tokens.len() as u32);
-    s
+    b
 }
 
 #[inline]
@@ -441,8 +503,8 @@ pub fn regexAt(s: &Stream, i: usize) -> i32 {
 }
 
 // On lexical failure the EOF marker identifies the first invalid position.
-pub fn stopAt(mut s: Rc<Stream>, at: u32, code: i32) -> Rc<Stream> {
-    let out = Rc::make_mut(&mut Rc::make_mut(&mut s).inner);
+pub fn stopBuilder(b: Rc<Builder>, at: u32, code: i32) -> Rc<Builder> {
+    let out = unsafe { (*b.inner.get()).as_mut().expect("active scanner builder") };
     let at = at.min(out.storage.len() as u32);
     let prev_end = out.tokens.last().map_or(0, |t| t.end);
     let line_break = out.storage.has_line_end(prev_end as usize, at as usize);
@@ -455,8 +517,47 @@ pub fn stopAt(mut s: Rc<Stream>, at: u32, code: i32) -> Rc<Stream> {
         byte_end: at_byte,
         tag: 0,
         line_break,
+        single_ascii: 0,
     };
-    s
+    b
+}
+
+#[inline]
+pub fn freezeBuilder(b: &Builder) -> Stream {
+    let inner = unsafe { (*b.inner.get()).take().expect("scanner builder frozen once") };
+    Stream { inner: Rc::new(inner) }
+}
+
+#[inline]
+pub fn builderCount(b: &Builder) -> usize {
+    let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
+    inner.tokens.len()
+}
+
+#[inline]
+pub fn builderTag(b: &Builder, i: i32) -> u8 {
+    if i < 0 {
+        return 0;
+    }
+    let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
+    inner.tokens.get(i as usize).map_or(0, |s| s.tag)
+}
+
+#[inline]
+pub fn builderTokenText(b: &Builder, i: i32) -> PursString {
+    if i < 0 {
+        return PursString::EMPTY;
+    }
+    let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
+    let Some(span) = inner.tokens.get(i as usize) else {
+        return PursString::EMPTY;
+    };
+    match &*inner.storage {
+        Storage::Ascii { text, .. } | Storage::SparseUtf16 { text, .. } => {
+            text.slice_bytes(span.byte_start as usize, span.byte_end as usize)
+        }
+        Storage::Utf16(_, units) => token_text_utf16(units, span.start as usize, span.end as usize),
+    }
 }
 
 #[cold]
@@ -480,7 +581,7 @@ fn unit_at_utf16(units: &[u16], i: usize) -> char {
 
 #[inline(always)]
 pub fn unitAt(s: &Stream, i: usize) -> char {
-    match &s.storage {
+    match &*s.storage {
         Storage::Ascii { text, bytes_ptr, len } => {
             cached_bytes(text, *bytes_ptr, *len).get(i).copied().unwrap_or(0) as char
         }
@@ -552,7 +653,7 @@ fn code_point_utf16(units: &[u16], i: usize) -> i32 {
 
 #[inline(always)]
 pub fn codePoint(s: &Stream, i: usize) -> i32 {
-    match &s.storage {
+    match &*s.storage {
         Storage::Ascii { text, bytes_ptr, len } => {
             cached_bytes(text, *bytes_ptr, *len).get(i).map_or(-1, |&b| b as i32)
         }
@@ -584,7 +685,7 @@ pub fn slice(s: &Stream, lo: i32, hi: i32) -> PursString {
     let len = s.storage.len();
     let a = (lo.max(0) as usize).min(len);
     let b = (hi.max(0) as usize).clamp(a, len);
-    match &s.storage {
+    match &*s.storage {
         Storage::Ascii { text, .. } => text.slice_bytes(a, b),
         Storage::SparseUtf16 {
             text,
@@ -625,7 +726,7 @@ pub fn tokenText(s: &Stream, i: usize) -> PursString {
     let Some(span) = s.tokens.get(i) else {
         return PursString::EMPTY;
     };
-    match &s.storage {
+    match &*s.storage {
         Storage::Ascii { text, .. } | Storage::SparseUtf16 { text, .. } => {
             text.slice_bytes(span.byte_start as usize, span.byte_end as usize)
         }
@@ -651,19 +752,26 @@ fn bytes_eq_short(a: &[u8], b: &[u8]) -> bool {
 #[inline(always)]
 pub fn tokenEquals(s: &Stream, i: usize, expected: &PursString) -> bool {
     let exp = expected.as_str();
+    let exp_b = exp.as_bytes();
     let Some(span) = s.tokens.get(i) else {
-        return exp.is_empty();
+        return exp_b.is_empty();
     };
-    match &s.storage {
+    if span.single_ascii != 0 {
+        return exp_b.len() == 1 && exp_b[0] == span.single_ascii;
+    }
+    if exp_b.len() == 1 && exp_b[0] != 0 && exp_b[0] < 0x80 {
+        return false;
+    }
+    match &*s.storage {
         Storage::Ascii { text, bytes_ptr, len } => {
             let a = span.byte_start as usize;
             let b = span.byte_end as usize;
-            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *len)[a..b], exp.as_bytes())
+            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *len)[a..b], exp_b)
         }
         Storage::SparseUtf16 { text, bytes_ptr, bytes_len, .. } => {
             let a = span.byte_start as usize;
             let b = span.byte_end as usize;
-            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *bytes_len)[a..b], exp.as_bytes())
+            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *bytes_len)[a..b], exp_b)
         }
         Storage::Utf16(_, units) => {
             token_text_utf16(units, span.start as usize, span.end as usize).as_str() == exp
@@ -676,7 +784,7 @@ pub fn containsAny(s: &Stream, needles: Value) -> bool {
     if arr.is_empty() {
         return false;
     }
-    let text = match &s.storage {
+    let text = match &*s.storage {
         Storage::Ascii { text: t, .. }
         | Storage::SparseUtf16 { text: t, .. }
         | Storage::Utf16(t, _) => t.as_str(),

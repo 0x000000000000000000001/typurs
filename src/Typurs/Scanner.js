@@ -1,7 +1,7 @@
 // JavaScript strings are already indexed in UTF-16 code units. The same
 // PureScript scanner drives both hosts and owns every lexical decision.
 const newline = /[\r\n\u2028\u2029]/;
-export const fromText = text => {
+export const newBuilder = text => {
   const lines = [0];
   for (const match of text.matchAll(/\r\n|[\r\n\u2028\u2029]/g)) {
     lines.push(match.index + match[0].length);
@@ -10,27 +10,32 @@ export const fromText = text => {
     error: 0, eof: text.length, trailing: lines.length > 1, escaped: false };
 };
 
-// Each snapshot owns a prefix. Appending to the latest prefix can reuse
-// storage. Extending an older snapshot forks it before writing.
-function append(items, length, value) {
-  const result = items.length === length ? items : items.slice(0, length);
-  result.push(value);
-  return result;
-}
+export const builderSource = b => b;
 const gap = (s, at) => newline.test(s.text.slice(s.tokens[s.length - 1]?.end ?? 0, at));
-export const appendToken = s => start => end => tag => {
-  const span = { start, end, tag, lineBreak: gap(s, start) };
-  return { ...s, tokens: append(s.tokens, s.length, span), length: s.length + 1,
-    trailing: end < s.lines.at(-1), escaped: s.escaped || tag === 10 };
+export const pushToken = b => start => end => tag => {
+  b.tokens.push({ start, end, tag, lineBreak: gap(b, start) });
+  b.length += 1;
+  b.trailing = end < b.lines.at(-1);
+  if (tag === 10) b.escaped = true;
+  return b;
 };
-export const markRegex = s => ({
-  ...s, regexes: append(s.regexes, s.marked, s.length), marked: s.marked + 1,
-});
+export const pushRegex = b => {
+  b.regexes.push(b.length);
+  b.marked += 1;
+  return b;
+};
+export const stopBuilder = b => at => error => {
+  const eof = Math.min(at, b.text.length);
+  b.error = error;
+  b.eof = eof;
+  b.trailing = gap(b, eof);
+  return b;
+};
+export const freezeBuilder = b => b;
+export const builderCount = b => b.length;
+export const builderTag = b => i => (i >= 0 && i < b.length ? b.tokens[i].tag : 0);
+export const builderTokenText = b => i => (i >= 0 && i < b.length ? b.text.slice(b.tokens[i].start, b.tokens[i].end) : '');
 export const regexAt = s => i => i >= 0 && i < s.marked ? s.regexes[i] : -1;
-export const stopAt = s => at => error => {
-  const eof = Math.min(at, s.text.length);
-  return { ...s, error, eof, trailing: gap(s, eof) };
-};
 const token = (s, i) => i < s.length ? s.tokens[i] : undefined;
 export const shareStream = s => s;
 export const count = s => s.length;

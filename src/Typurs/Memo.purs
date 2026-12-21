@@ -1,4 +1,4 @@
-module Typurs.Memo (ComparisonInput(..), sameTypeRef, reuseTypeFlag, reuseTypeValue, reuseMapKeyValue, withTypeMemo, memoTypeInScope, markAssumed, markAliasCheck, markNearLimit, reuseResolution, reuseMemberResolution, reuseStep, reuseExpansion, reuseComparison, reuseRelation, reuseSubRelation, reuseScopedRelation, reuseSubScopedRelation, clearResolutions, reportVerified) where
+module Typurs.Memo (ComparisonInput(..), MemoSnapshot, captureMemoSnapshot, withMemoSnapshot, sameTypeRef, reuseTypeFlag, reuseTypeValue, reuseMapKeyValue, withTypeMemo, memoTypeInScope, markAssumed, markAliasCheck, markNearLimit, reuseResolution, reuseMemberResolution, reuseStep, reuseExpansion, reuseComparison, reuseRelation, reuseSubRelation, reuseScopedRelation, reuseSubScopedRelation, clearResolutions, reportVerified) where
 
 import Prelude (Unit)
 import Data.Map as Map
@@ -88,3 +88,9 @@ foreign import reuseSubScopedRelation :: forall d. Map.Map String d -> Int -> Ar
 
 foreign import clearResolutions :: Effect Unit
 foreign import reportVerified :: Effect Unit
+
+-- Immutable snapshot of the calling worker's memo tables, shared lock-free
+-- with forked side tasks that check bodies against the same definitions map.
+foreign import data MemoSnapshot :: Type
+foreign import captureMemoSnapshot :: Int -> MemoSnapshot
+foreign import withMemoSnapshot :: forall a. MemoSnapshot -> (Unit -> a) -> a

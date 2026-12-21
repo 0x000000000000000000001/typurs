@@ -770,6 +770,49 @@ checkListDeferred allowDefer initializers ordinary start statements =
               let current = visit allowCache flow stmt
               in current { env = Expando.restore statements name fields current.env }
           _ -> visit allowCache flow stmt
+      bodyWeight stmts = goStmts 0 stmts
+        where
+        cap = 64
+        goStmts a xs = A.foldl (\acc s -> if acc >= cap then cap else goStmt (acc + 1) s) a xs
+        goStmt a = case _ of
+          Var _ _ _ _ e -> goExpr a e
+          Destructure _ _ _ e -> goExpr a e
+          Return _ e -> goExpr a e
+          Expression e -> goExpr a e
+          Throw e -> goExpr a e
+          Block xs -> goStmts a xs
+          If c t f -> goStmts (goStmts (goExpr a c.expr) t) f
+          Loop init c upd b -> goStmts (goExpr (goExpr (goStmts a init) c.expr) upd) b
+          ForEach _ _ _ e b1 e2 b2 -> goStmts (goExpr (goStmts (goExpr a e) b1) e2) b2
+          Switch e cs -> A.foldl (\acc cl -> if acc >= cap then cap else goStmts (goExpr acc cl.test) cl.body) (goExpr a e) cs
+          Try b mc f ->
+            let a1 = goStmts a b
+                a2 = case mc of
+                  Just c -> goStmts a1 c.body
+                  Nothing -> a1
+            in goStmts a2 f
+          Labelled _ _ s -> goStmt a s
+          Function _ _ _ _ _ _ b -> goStmts (a + 2) b
+          _ -> a
+        goExpr a e
+          | a >= cap = cap
+          | otherwise = case e of
+              Call _ fn _ args -> A.foldl goExpr (goExpr (a + 2) fn) args
+              New _ fn _ args -> A.foldl goExpr (goExpr (a + 3) fn) args
+              Arrow _ _ _ _ _ b -> goStmts (a + 2) b
+              ObjectLit _ props -> A.foldl (\acc p -> goExpr (acc + 1) p.value) a props
+              ArrayLit _ elems -> A.foldl goExpr a elems
+              Member _ obj _ -> goExpr a obj
+              Index _ obj k -> goExpr (goExpr a obj) k
+              Optional x -> goExpr a x
+              Chain _ _ x -> goExpr a x
+              Spread _ x -> goExpr a x
+              Unary _ _ x -> goExpr a x
+              Binary _ _ _ l r -> goExpr (goExpr a l) r
+              Conditional _ c t f -> goExpr (goExpr (goExpr a c) t) f
+              Cast _ x _ -> goExpr a x
+              Satisfies _ x _ -> goExpr a x
+              _ -> a
       simpleParams ps = A.all (\p -> not (inferred p.ty) && not (Defaults.defaulted p)) ps
       safeAnnotatedFn env ann = case ann of
         TFunction _ _ _ -> true
@@ -797,7 +840,7 @@ checkListDeferred allowDefer initializers ordinary start statements =
                              in closed { cold = closed.cold { sameFlowFns = Set.empty } }
                      ty = (Scope.captureParameters outer ns).leave ns ps result
                      nextFlow = statementWithInitializer (Just (ok ty)) flow stmt
-                     thunk = { weight: 1 + A.length body
+                     thunk = { weight: 1 + bodyWeight body
                              , run: \_ -> (functionValue false closure (Recursion.enter spec.self (Just { at, name })) Assignment at TInfer aStart ns ps result spec body).errors }
                  in { flow: nextFlow, pending: A.snoc acc.pending thunk }
              Var at "const" _ ann value@(Arrow _ _ _ _ _ body)
@@ -805,7 +848,7 @@ checkListDeferred allowDefer initializers ordinary start statements =
                , safeAnnotatedFn flow.env ann && A.null (Expando.exprSites value) ->
                  let env = flow.env
                      nextFlow = statementWithInitializer (Just (ok ann)) flow stmt
-                     thunk = { weight: 1 + A.length body
+                     thunk = { weight: 1 + bodyWeight body
                              , run: \_ -> (check (env { initializing = at }) Assignment at ann value).errors }
                  in { flow: nextFlow, pending: A.snoc acc.pending thunk }
              Function at name ns ps result spec body
@@ -816,7 +859,7 @@ checkListDeferred allowDefer initializers ordinary start statements =
                      outer = Scope.closureScope env (-1)
                  in case Map.lookup name env.values of
                    Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
-                     let thunk = { weight: 1 + A.length body
+                     let thunk = { weight: 1 + bodyWeight body
                                  , run: \_ ->
                                      let fn = signature Nothing Assignment true outer Nothing at info ns ps result body TInfer
                                          errs = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
@@ -826,7 +869,7 @@ checkListDeferred allowDefer initializers ordinary start statements =
                    _ ->
                      let ty = (Scope.captureParameters outer ns).leave ns ps result
                          nextFlow = flow { env = bind env at "function" name ty true }
-                         thunk = { weight: 1 + A.length body
+                         thunk = { weight: 1 + bodyWeight body
                                  , run: \_ -> (signature Nothing Assignment true outer (Recursion.enter (Just { at, name }) Nothing) at info ns ps result body TInfer).errors }
                      in { flow: nextFlow, pending: A.snoc acc.pending thunk }
              _ -> ordinaryRun unit

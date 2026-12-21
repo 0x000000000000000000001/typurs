@@ -5,7 +5,6 @@ import Control.Monad.ST as ST
 import Data.Array as A
 import Data.Array.ST as STA
 import Data.Foldable (any, foldl)
-import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List(..))
 import Data.List as List
 import Data.Set as Set
@@ -742,6 +741,16 @@ sameType a b | sameTypeRef a b = true
 sameType TUndefined TUndefined = true
 sameType TUndefined _ = false
 sameType _ TUndefined = false
+sameType (TUnion xs) (TUnion ys) = sameElements sameType xs ys
+sameType (TIntersection xs) (TIntersection ys) = sameElements sameType xs ys
+sameType (TUnion _) (TIntersection _) = false
+sameType (TIntersection _) (TUnion _) = false
+sameType (TUnion [x]) b = sameType x b
+sameType a (TUnion [y]) = sameType a y
+sameType (TIntersection [x]) b = sameType x b
+sameType a (TIntersection [y]) = sameType a y
+sameType TTupleOverflow b = sameType TAny b
+sameType a TTupleOverflow = sameType a TAny
 sameType TString TString = true
 sameType TNumber TNumber = true
 sameType TBoolean TBoolean = true
@@ -766,10 +775,6 @@ sameType (TReadonlyArray a) (TReadonlyArray b) = sameType a b
 sameType (TTuple a xs) (TTuple b ys) = a.readonly == b.readonly && sameElements sameType xs ys
 sameType (TSlot _ a opt rest x) (TSlot _ b opt' rest' y) =
   a == b && opt == opt' && rest == rest' && sameType x y
-sameType (TUnion xs) (TUnion ys) = sameElements sameType xs ys
-sameType (TIntersection xs) (TIntersection ys) = sameElements sameType xs ys
-sameType (TUnion _) (TIntersection _) = false
-sameType (TIntersection _) (TUnion _) = false
 sameType (TLiteral a TString) (TLiteral b TString) = a == b || unquote a == unquote b
 sameType (TLiteral a TNumber) (TLiteral b TNumber) = a == b || case parseNumber a, parseNumber b of
   Just x, Just y -> x == y
@@ -823,12 +828,6 @@ sameType (TObject xs) (TObject ys) =
     Just _, Nothing -> false
     Nothing, Just _ -> false
     Nothing, Nothing -> sameElements sameRenderedField xs ys
-sameType (TUnion [x]) b = sameType x b
-sameType a (TUnion [y]) = sameType a y
-sameType (TIntersection [x]) b = sameType x b
-sameType a (TIntersection [y]) = sameType a y
-sameType TTupleOverflow b = sameType TAny b
-sameType a TTupleOverflow = sameType a TAny
 sameType TNonNullUnknown TNonNullUnknown = true
 sameType TNonNullUnknown (TObject []) = true
 sameType (TObject []) TNonNullUnknown = true
@@ -1750,244 +1749,174 @@ canMatchEnumSubst = case _ of
   SubstInline _ _ _ -> false
   _ -> true
 
-replaceFieldEnvMaybe :: Boolean -> Int -> SubstEnv -> Field -> Maybe Field
-replaceFieldEnvMaybe plain mode env field = mapFieldMaybe (replaceWithEnvLoop plain mode) env field
+replaceFieldEnvMaybe :: Int -> SubstEnv -> Field -> Maybe Field
+replaceFieldEnvMaybe mode env field = mapFieldMaybe (replaceWithEnvLoop mode) env field
 
-replaceArgEnvMaybe :: Boolean -> Int -> SubstEnv -> TypeArg -> Maybe TypeArg
-replaceArgEnvMaybe plain mode env arg = map (\ty -> arg { ty = ty }) (replaceWithEnvLoop plain mode env arg.ty)
+replaceArgEnvMaybe :: Int -> SubstEnv -> TypeArg -> Maybe TypeArg
+replaceArgEnvMaybe mode env arg = map (\ty -> arg { ty = ty }) (replaceWithEnvLoop mode env arg.ty)
 
-replaceParamEnvMaybe :: Boolean -> Int -> SubstEnv -> Param -> Maybe Param
-replaceParamEnvMaybe plain mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop plain mode env p.ty)
+replaceParamEnvMaybe :: Int -> SubstEnv -> Param -> Maybe Param
+replaceParamEnvMaybe mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop mode env p.ty)
 
-replaceBoundEnvMaybe :: Boolean -> Int -> SubstEnv -> TypeParam -> Maybe TypeParam
-replaceBoundEnvMaybe plain mode env tp =
-  let c' = replaceWithEnvLoop plain mode env tp.constraint
-      d' = replaceWithEnvLoop plain mode env tp.defaultType
+replaceBoundEnvMaybe :: Int -> SubstEnv -> TypeParam -> Maybe TypeParam
+replaceBoundEnvMaybe mode env tp =
+  let c' = replaceWithEnvLoop mode env tp.constraint
+      d' = replaceWithEnvLoop mode env tp.defaultType
   in case c', d' of
        Nothing, Nothing -> Nothing
        _, _ -> Just (tp { constraint = fromMaybe tp.constraint c', defaultType = fromMaybe tp.defaultType d' })
 
-replacePartEnvMaybe :: Boolean -> Int -> SubstEnv -> { headAt :: Int, ty :: Type, tail :: String } -> Maybe { headAt :: Int, ty :: Type, tail :: String }
-replacePartEnvMaybe plain mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop plain mode env p.ty)
+replacePartEnvMaybe :: Int -> SubstEnv -> { headAt :: Int, ty :: Type, tail :: String } -> Maybe { headAt :: Int, ty :: Type, tail :: String }
+replacePartEnvMaybe mode env p = map (\ty -> p { ty = ty }) (replaceWithEnvLoop mode env p.ty)
 
 -- Monomorphic structural-sharing array rewriters keep SubstEnv unboxed/borrowed
 -- without polymorphic Value boxing or Func2 indirect dispatch.
-rewriteEnvTypes :: Boolean -> Int -> SubstEnv -> Array Type -> Maybe (Array Type)
-rewriteEnvTypes plain mode env values = scan 0
+rewriteEnvTypes :: Int -> SubstEnv -> Array Type -> Maybe (Array Type)
+rewriteEnvTypes mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replaceWithEnvLoop plain mode env value of
+    Just value -> case replaceWithEnvLoop mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replaceWithEnvLoop plain mode env original)
+              | otherwise = fromMaybe original (replaceWithEnvLoop mode env original)
         in Just (A.mapWithIndex replace values)
 
-rewriteEnvFields :: Boolean -> Int -> SubstEnv -> Array Field -> Maybe (Array Field)
-rewriteEnvFields plain mode env values = scan 0
+rewriteEnvFields :: Int -> SubstEnv -> Array Field -> Maybe (Array Field)
+rewriteEnvFields mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replaceFieldEnvMaybe plain mode env value of
+    Just value -> case replaceFieldEnvMaybe mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replaceFieldEnvMaybe plain mode env original)
+              | otherwise = fromMaybe original (replaceFieldEnvMaybe mode env original)
         in Just (A.mapWithIndex replace values)
 
-rewriteEnvArgs :: Boolean -> Int -> SubstEnv -> Array TypeArg -> Maybe (Array TypeArg)
-rewriteEnvArgs plain mode env values = scan 0
+rewriteEnvArgs :: Int -> SubstEnv -> Array TypeArg -> Maybe (Array TypeArg)
+rewriteEnvArgs mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replaceArgEnvMaybe plain mode env value of
+    Just value -> case replaceArgEnvMaybe mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replaceArgEnvMaybe plain mode env original)
+              | otherwise = fromMaybe original (replaceArgEnvMaybe mode env original)
         in Just (A.mapWithIndex replace values)
 
-rewriteEnvParams :: Boolean -> Int -> SubstEnv -> Array Param -> Maybe (Array Param)
-rewriteEnvParams plain mode env values = scan 0
+rewriteEnvParams :: Int -> SubstEnv -> Array Param -> Maybe (Array Param)
+rewriteEnvParams mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replaceParamEnvMaybe plain mode env value of
+    Just value -> case replaceParamEnvMaybe mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replaceParamEnvMaybe plain mode env original)
+              | otherwise = fromMaybe original (replaceParamEnvMaybe mode env original)
         in Just (A.mapWithIndex replace values)
 
-rewriteEnvBounds :: Boolean -> Int -> SubstEnv -> Array TypeParam -> Maybe (Array TypeParam)
-rewriteEnvBounds plain mode env values = scan 0
+rewriteEnvBounds :: Int -> SubstEnv -> Array TypeParam -> Maybe (Array TypeParam)
+rewriteEnvBounds mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replaceBoundEnvMaybe plain mode env value of
+    Just value -> case replaceBoundEnvMaybe mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replaceBoundEnvMaybe plain mode env original)
+              | otherwise = fromMaybe original (replaceBoundEnvMaybe mode env original)
         in Just (A.mapWithIndex replace values)
 
-rewriteEnvParts :: Boolean -> Int -> SubstEnv -> Array { headAt :: Int, ty :: Type, tail :: String } -> Maybe (Array { headAt :: Int, ty :: Type, tail :: String })
-rewriteEnvParts plain mode env values = scan 0
+rewriteEnvParts :: Int -> SubstEnv -> Array { headAt :: Int, ty :: Type, tail :: String } -> Maybe (Array { headAt :: Int, ty :: Type, tail :: String })
+rewriteEnvParts mode env values = scan 0
   where
   scan i = case A.index values i of
     Nothing -> Nothing
-    Just value -> case replacePartEnvMaybe plain mode env value of
+    Just value -> case replacePartEnvMaybe mode env value of
       Nothing -> scan (i + 1)
       Just result ->
         let replace j original
               | j < i = original
               | j == i = result
-              | otherwise = fromMaybe original (replacePartEnvMaybe plain mode env original)
+              | otherwise = fromMaybe original (replacePartEnvMaybe mode env original)
         in Just (A.mapWithIndex replace values)
-
-isPlainSubstKey :: String -> Boolean
-isPlainSubstKey k = case CU.charAt 0 k of
-  Just '#' -> false
-  Just '@' -> false
-  _ -> true
-
-isPlainSubstEnv :: SubstEnv -> Boolean
-isPlainSubstEnv = case _ of
-  SubstEmpty -> true
-  SubstSingle k _ -> isPlainSubstKey k
-  SubstInline k _ _ -> isPlainSubstKey k
-  SubstMap m -> foldlWithIndex (\k ok _ -> ok && isPlainSubstKey k) true m
-  SubstAlias m -> foldlWithIndex (\k ok _ -> ok && isPlainSubstKey k) true m
-  SubstMask _ inner -> isPlainSubstEnv inner
-  SubstMaskMany _ inner -> isPlainSubstEnv inner
-  SubstRename ren inner -> foldlWithIndex (\k ok _ -> ok && isPlainSubstKey k) true ren && isPlainSubstEnv inner
-  SubstFn _ -> false
-
-fieldHasUnqualified :: Field -> Boolean
-fieldHasUnqualified f =
-  hasUnqualifiedNamed f.ty || case f.kind of
-    AccessorKey a ->
-      (not (inferred a.write) && hasUnqualifiedNamed a.write)
-        || (not (inferred a.key) && hasUnqualifiedNamed a.key)
-    ClassProperty _ _ info -> not (inferred info.write) && hasUnqualifiedNamed info.write
-    ComputedMethod k -> hasUnqualifiedNamed k
-    IndexKey _ k -> hasUnqualifiedNamed k
-    _ -> false
-
-hasUnqualifiedNamedNode :: Type -> Boolean
-hasUnqualifiedNamedNode = case _ of
-  TNamed _ name args ->
-    CU.charAt 0 name /= Just '#' || A.any (\a -> hasUnqualifiedNamed a.ty) args
-  TInstantiation t args ->
-    hasUnqualifiedNamed t || A.any (\a -> hasUnqualifiedNamed a.ty) args
-  TConditional _ c b y n ->
-    hasUnqualifiedNamed c || hasUnqualifiedNamed b || hasUnqualifiedNamed y || hasUnqualifiedNamed n
-  TMapped m ->
-    hasUnqualifiedNamed m.keys || hasUnqualifiedNamed m.rename || hasUnqualifiedNamed m.value
-  TTuple _ xs -> A.any hasUnqualifiedNamed xs
-  TUnion ts -> A.any hasUnqualifiedNamed ts
-  TIntersection ts -> A.any hasUnqualifiedNamed ts
-  TObject fs -> A.any fieldHasUnqualified fs
-  TFunction ns ps ret ->
-    hasUnqualifiedNamed ret
-      || A.any (\p -> hasUnqualifiedNamed p.ty) ps
-      || A.any (\p -> hasUnqualifiedNamed p.constraint || hasUnqualifiedNamed p.defaultType) ns
-  other -> hasUnqualifiedNamed other
-
-hasUnqualifiedNamed :: Type -> Boolean
-hasUnqualifiedNamed ty = case ty of
-  TNamed _ name args ->
-    if CU.charAt 0 name /= Just '#' then true
-    else if A.null args then false
-    else reuseTypeFlag ty hasUnqualifiedNamedNode
-  TEnumMember _ _ _ _ -> true
-  TQuery _ _ _ -> true
-  TArray t -> hasUnqualifiedNamed t
-  TReadonlyArray t -> hasUnqualifiedNamed t
-  TKeyOf t -> hasUnqualifiedNamed t
-  TSlot _ _ _ _ t -> hasUnqualifiedNamed t
-  TPredicate _ _ _ _ t -> hasUnqualifiedNamed t
-  TInference _ _ t -> hasUnqualifiedNamed t
-  TIndexed _ t k -> hasUnqualifiedNamed t || hasUnqualifiedNamed k
-  TTemplate _ ps -> A.any (\p -> hasUnqualifiedNamed p.ty) ps
-  TObject fs -> not (A.null fs) && reuseTypeFlag ty hasUnqualifiedNamedNode
-  TUnion ts -> not (A.null ts) && reuseTypeFlag ty hasUnqualifiedNamedNode
-  TIntersection ts -> not (A.null ts) && reuseTypeFlag ty hasUnqualifiedNamedNode
-  TFunction _ _ _ -> reuseTypeFlag ty hasUnqualifiedNamedNode
-  TMapped _ -> reuseTypeFlag ty hasUnqualifiedNamedNode
-  TConditional _ _ _ _ _ -> reuseTypeFlag ty hasUnqualifiedNamedNode
-  TInstantiation _ _ -> reuseTypeFlag ty hasUnqualifiedNamedNode
-  TTuple _ xs -> not (A.null xs) && reuseTypeFlag ty hasUnqualifiedNamedNode
-  _ -> false
 
 replaceWithEnv :: SubstEnv -> Type -> Maybe Type
 replaceWithEnv SubstEmpty _ = Nothing
-replaceWithEnv env ty
-  | isPlainSubstEnv env =
-      if not (hasUnqualifiedNamed ty) then Nothing
-      else replaceWithEnvLoop true 4 env ty
-  | otherwise = replaceWithEnvLoop false 4 env ty
+replaceWithEnv env ty = replaceWithEnvLoop 4 env ty
 
-replaceWithEnvMemoPlain :: SubstEnv -> Type -> Maybe Type
-replaceWithEnvMemoPlain env ty = replaceWithEnvNode true 0 env ty
-
-replaceWithEnvMemoAny :: SubstEnv -> Type -> Maybe Type
-replaceWithEnvMemoAny env ty = replaceWithEnvNode false 0 env ty
+replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type
+replaceWithEnvMemoNode env ty = replaceWithEnvNode 0 env ty
 
 -- mode == 0: inside active withTypeMemo frame (memoize compound nodes).
 -- mode == 1: depth threshold reached; open a scoped memo frame on compound nodes.
 -- mode > 1: shallow fast path with zero TLS/HashMap overhead.
-replaceWithEnvLoop :: Boolean -> Int -> SubstEnv -> Type -> Maybe Type
-replaceWithEnvLoop _ _ SubstEmpty _ = Nothing
-replaceWithEnvLoop plain mode env ty
-  | plain && isCompoundType ty && not (reuseTypeFlag ty hasUnqualifiedNamedNode) = Nothing
+replaceWithEnvLoop :: Int -> SubstEnv -> Type -> Maybe Type
+replaceWithEnvLoop _ SubstEmpty _ = Nothing
+replaceWithEnvLoop mode env ty
   | mode == 0 =
-      if isCompoundType ty then memoTypeInScope env ty (if plain then replaceWithEnvMemoPlain else replaceWithEnvMemoAny)
-      else replaceWithEnvNode plain 0 env ty
+      if isCompoundType ty then memoTypeInScope env ty replaceWithEnvMemoNode
+      else replaceWithEnvNode 0 env ty
   | mode == 1 && isCompoundType ty =
-      withTypeMemo (\_ -> memoTypeInScope env ty (if plain then replaceWithEnvMemoPlain else replaceWithEnvMemoAny))
-  | otherwise = replaceWithEnvNode plain (max 1 (mode - 1)) env ty
+      withTypeMemo (\_ -> memoTypeInScope env ty replaceWithEnvMemoNode)
+  | otherwise = replaceWithEnvNode (max 1 (mode - 1)) env ty
 
-replaceWithEnvNode :: Boolean -> Int -> SubstEnv -> Type -> Maybe Type
-replaceWithEnvNode _ _ SubstEmpty _ = Nothing
-replaceWithEnvNode plain mode env ty = case ty of
+replaceWithEnvNode :: Int -> SubstEnv -> Type -> Maybe Type
+replaceWithEnvNode _ SubstEmpty _ = Nothing
+replaceWithEnvNode mode env ty = case ty of
   TNamed at name args ->
-    case lookupInline env name of
-      Just { params, body } ->
-        let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs plain mode env args)
-        in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
-      Nothing -> case lookupSubst env name of
-        -- A lexical rename can target a generic alias. Its arguments
-        -- still belong to the surrounding substitution.
-        Just (TNamed _ owner []) | not (A.null args) ->
-          Just (TNamed at owner (fromMaybe args (rewriteEnvArgs plain mode env args)))
-        Just result -> Just result
-        Nothing | A.null args -> Nothing
-        Nothing -> map (TNamed at name) (rewriteEnvArgs plain mode env args)
+    let finishSubst = case _ of
+          -- A lexical rename can target a generic alias. Its arguments
+          -- still belong to the surrounding substitution.
+          Just (TNamed _ owner []) | not (A.null args) ->
+            Just (TNamed at owner (fromMaybe args (rewriteEnvArgs mode env args)))
+          Just result -> Just result
+          Nothing | A.null args -> Nothing
+          Nothing -> map (TNamed at name) (rewriteEnvArgs mode env args)
+    in case env of
+      SubstMap table -> finishSubst (Map.lookup name table)
+      SubstSingle k v -> finishSubst (if name == k then Just v else Nothing)
+      SubstAlias aMap -> finishSubst (case Map.lookup name aMap of
+        Just (AliasArgument t parent _) -> Just (materialize parent t)
+        Nothing -> Nothing)
+      SubstInline k params body ->
+        if name == k then
+          let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs mode env args)
+          in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
+        else if A.null args then Nothing
+        else map (TNamed at name) (rewriteEnvArgs mode env args)
+      _ -> case lookupInline env name of
+        Just { params, body } ->
+          let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs mode env args)
+          in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
+        Nothing -> finishSubst (lookupSubst env name)
   TEnumMember owner key info base ->
-    if plain || not (canMatchEnumSubst env) then Nothing
+    if not (canMatchEnumSubst env) then Nothing
     else case lookupSubst env (enumCaptureKey owner) of
       Just (TNamed _ saved []) -> Just (TEnumMember saved key info base)
       _ -> Nothing
   TQuery at owner path ->
-    if plain || not (canMatchEnumSubst env) then Nothing
+    if not (canMatchEnumSubst env) then Nothing
     else case lookupSubst env (enumCaptureKey owner) of
       Just (TNamed _ saved []) -> Just (TQuery at saved path)
       _ -> Nothing
   TInstantiation target args ->
-    let t' = replaceWithEnvLoop plain mode env target
-        a' = if A.null args then Nothing else rewriteEnvArgs plain mode env args
+    let t' = replaceWithEnvLoop mode env target
+        a' = if A.null args then Nothing else rewriteEnvArgs mode env args
     in case t', a' of
          Nothing, Nothing -> Nothing
          _, _ -> Just (TInstantiation (fromMaybe target t') (fromMaybe args a'))
@@ -1999,35 +1928,35 @@ replaceWithEnvNode plain mode env ty = case ty of
         scopedEnv =
           if hasInference bound then maskSubstMany (inferences bound) outerEnv
           else outerEnv
-        c' = replaceWithEnvLoop plain mode env check
-        b' = replaceWithEnvLoop plain 4 outerEnv bound
-        y' = replaceWithEnvLoop plain 4 scopedEnv yes
-        n' = replaceWithEnvLoop plain 4 outerEnv no
+        c' = replaceWithEnvLoop mode env check
+        b' = replaceWithEnvLoop 4 outerEnv bound
+        y' = replaceWithEnvLoop 4 scopedEnv yes
+        n' = replaceWithEnvLoop 4 outerEnv no
     in if name == binder && isNothing c' && isNothing b' && isNothing y' && isNothing n' then Nothing
        else Just (TConditional name (fromMaybe check c') (fromMaybe bound b') (fromMaybe yes y') (fromMaybe no n'))
-  TInference at n bound -> map (TInference at n) (replaceWithEnvLoop plain mode env bound)
+  TInference at n bound -> map (TInference at n) (replaceWithEnvLoop mode env bound)
   TMapped m ->
     let innerEnv = maskSubstOne m.name env
-        k' = replaceWithEnvLoop plain mode env m.keys
-        r' = replaceWithEnvLoop plain 4 innerEnv m.rename
-        v' = replaceWithEnvLoop plain 4 innerEnv m.value
+        k' = replaceWithEnvLoop mode env m.keys
+        r' = replaceWithEnvLoop 4 innerEnv m.rename
+        v' = replaceWithEnvLoop 4 innerEnv m.value
     in case k', r', v' of
          Nothing, Nothing, Nothing -> Nothing
          _, _, _ -> Just (TMapped (m { keys = fromMaybe m.keys k', rename = fromMaybe m.rename r', value = fromMaybe m.value v' }))
-  TTemplate h ps -> if A.null ps then Nothing else map (TTemplate h) (rewriteEnvParts plain mode env ps)
-  TSlot at n o r t -> map (TSlot at n o r) (replaceWithEnvLoop plain mode env t)
-  TTuple ro xs -> if A.null xs then Nothing else map (TTuple ro) (rewriteEnvTypes plain mode env xs)
-  TReadonlyArray t -> map TReadonlyArray (replaceWithEnvLoop plain mode env t)
-  TArray element -> map TArray (replaceWithEnvLoop plain mode env element)
-  TPredicate at name i assertion t -> map (TPredicate at name i assertion) (replaceWithEnvLoop plain mode env t)
-  TKeyOf t -> map TKeyOf (replaceWithEnvLoop plain mode env t)
+  TTemplate h ps -> if A.null ps then Nothing else map (TTemplate h) (rewriteEnvParts mode env ps)
+  TSlot at n o r t -> map (TSlot at n o r) (replaceWithEnvLoop mode env t)
+  TTuple ro xs -> if A.null xs then Nothing else map (TTuple ro) (rewriteEnvTypes mode env xs)
+  TReadonlyArray t -> map TReadonlyArray (replaceWithEnvLoop mode env t)
+  TArray element -> map TArray (replaceWithEnvLoop mode env element)
+  TPredicate at name i assertion t -> map (TPredicate at name i assertion) (replaceWithEnvLoop mode env t)
+  TKeyOf t -> map TKeyOf (replaceWithEnvLoop mode env t)
   TIndexed at t key ->
-    case replaceWithEnvLoop plain mode env t, replaceWithEnvLoop plain mode env key of
+    case replaceWithEnvLoop mode env t, replaceWithEnvLoop mode env key of
       Nothing, Nothing -> Nothing
       t', k' -> Just (TIndexed at (fromMaybe t t') (fromMaybe key k'))
-  TUnion ts -> if A.null ts then Nothing else map TUnion (rewriteEnvTypes plain mode env ts)
-  TIntersection ts -> if A.null ts then Nothing else map TIntersection (rewriteEnvTypes plain mode env ts)
-  TObject fs -> if A.null fs then Nothing else map TObject (rewriteEnvFields plain mode env fs)
+  TUnion ts -> if A.null ts then Nothing else map TUnion (rewriteEnvTypes mode env ts)
+  TIntersection ts -> if A.null ts then Nothing else map TIntersection (rewriteEnvTypes mode env ts)
+  TObject fs -> if A.null fs then Nothing else map TObject (rewriteEnvFields mode env fs)
   TFunction names ps result ->
     let isUnmasked = A.null names
         findEnv = if isUnmasked then env else maskSubstMany names env
@@ -2047,16 +1976,15 @@ replaceWithEnvNode plain mode env ty = case ty of
                else { ps: A.snoc acc.ps p, ren: acc.ren }
              renamed = foldl step { ps: [], ren: Map.empty } names
              bodyEnv = SubstRename renamed.ren findEnv
-             bodyPlain = plain && foldlWithIndex (\k ok _ -> ok && isPlainSubstKey k) true renamed.ren
-             ns' = fromMaybe renamed.ps (rewriteEnvBounds bodyPlain 4 bodyEnv renamed.ps)
-             ps' = fromMaybe ps (rewriteEnvParams bodyPlain 4 bodyEnv ps)
-             r' = fromMaybe result (replaceWithEnvLoop bodyPlain 4 bodyEnv result)
+             ns' = fromMaybe renamed.ps (rewriteEnvBounds 4 bodyEnv renamed.ps)
+             ps' = fromMaybe ps (rewriteEnvParams 4 bodyEnv ps)
+             r' = fromMaybe result (replaceWithEnvLoop 4 bodyEnv result)
          in Just (TFunction ns' ps' r')
        else
          let innerMode = if isUnmasked then mode else 4
-             ns' = if isUnmasked then Nothing else rewriteEnvBounds plain 4 findEnv names
-             ps' = if A.null ps then Nothing else rewriteEnvParams plain innerMode findEnv ps
-             r' = replaceWithEnvLoop plain innerMode findEnv result
+             ns' = if isUnmasked then Nothing else rewriteEnvBounds 4 findEnv names
+             ps' = if A.null ps then Nothing else rewriteEnvParams innerMode findEnv ps
+             r' = replaceWithEnvLoop innerMode findEnv result
          in case ns', ps', r' of
               Nothing, Nothing, Nothing -> Nothing
               _, _, _ -> Just (TFunction (fromMaybe names ns') (fromMaybe ps ps') (fromMaybe result r'))

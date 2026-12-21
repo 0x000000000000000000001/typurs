@@ -29,12 +29,18 @@ foreign import hasLineBreak :: Stream -> Int -> Boolean
 foreign import hasEscaped :: Stream -> Boolean
 foreign import issueCode :: Stream -> Int
 
-foreign import fromText :: String -> Stream
+foreign import data Builder :: Type
+foreign import newBuilder :: String -> Builder
+foreign import builderSource :: Builder -> Stream
+foreign import pushToken :: Builder -> Int -> Int -> Int -> Builder
+foreign import pushRegex :: Builder -> Builder
+foreign import stopBuilder :: Builder -> Int -> Int -> Builder
+foreign import freezeBuilder :: Builder -> Stream
+foreign import builderCount :: Builder -> Int
+foreign import builderTag :: Builder -> Int -> Int
+foreign import builderTokenText :: Builder -> Int -> String
 foreign import shareStream :: Stream -> Stream
-foreign import appendToken :: Stream -> Int -> Int -> Int -> Stream
-foreign import markRegex :: Stream -> Stream
 foreign import regexAt :: Stream -> Int -> Int
-foreign import stopAt :: Stream -> Int -> Int -> Stream
 foreign import tokenText :: Stream -> Int -> String
 foreign import tokenEquals :: Stream -> Int -> String -> Boolean
 foreign import containsAny :: Stream -> Array String -> Boolean
@@ -118,17 +124,23 @@ message s at = case _ of
   _ -> ""
 
 scan :: String -> Stream
-scan text = (tokenize (fromText text) 0 (-2) Top false Nil).stream
+scan text =
+  let b = newBuilder text
+  in (tokenize (builderSource b) b 0 (-2) Top false Nil).stream
 
 scanProgram :: String -> Stream
-scanProgram text = (tokenize (fromText text) 0 (-1) Top false Nil).stream
+scanProgram text =
+  let b = newBuilder text
+  in (tokenize (builderSource b) b 0 (-1) Top false Nil).stream
 
 -- Configs and stand-alone scans stop at the first fault. Source files
 -- retain absolute UTF-16 offsets and resume at the next literal boundary.
 type Scanned = { stream :: Stream, errors :: List Diagnostic }
 
 scanSource :: String -> Scanned
-scanSource text = tokenize (fromText text) 0 (-1) Top true Nil
+scanSource text =
+  let b = newBuilder text
+  in tokenize (builderSource b) b 0 (-1) Top true Nil
 
 report :: Stream -> Int -> Int -> List Diagnostic -> List Diagnostic
 report s at code = Cons { at, code, site: -1, message: message s at code }
@@ -145,99 +157,99 @@ simplePunct c =
 -- Depth -2 preserves whole templates, -1 scans ordinary source, and >= 0
 -- counts unmatched object/block braces inside the current substitution.
 -- Push one context only for nested templates that have substitutions.
-tokenize :: Stream -> Int -> Int -> Context -> Boolean -> List Diagnostic -> Scanned
-tokenize s i depth outer recover errors
-  | i >= size s = { stream: s, errors }
+tokenize :: Stream -> Builder -> Int -> Int -> Context -> Boolean -> List Diagnostic -> Scanned
+tokenize s b i depth outer recover errors
+  | i >= size s = { stream: freezeBuilder b, errors }
   | otherwise =
       let c = unitAt s i
       in if c == ' ' || c >= '\x09' && c <= '\x0D' then
-           tokenize s (skipAsciiWhite s (i + 1)) depth outer recover errors
+           tokenize s b (skipAsciiWhite s (i + 1)) depth outer recover errors
          else if asciiStart c then
            let prefix = idPrefix s (i + 1)
            in if unitAt s prefix == '\\' then
                 let j = idSuffix s prefix
-                in tokenize (appendToken s i j (if j == prefix then 1 else 10)) j depth outer recover errors
-              else tokenize (appendToken s i prefix 1) prefix depth outer recover errors
+                in tokenize s (pushToken b i j (if j == prefix then 1 else 10)) j depth outer recover errors
+              else tokenize s (pushToken b i prefix 1) prefix depth outer recover errors
          else if simplePunct c || depth < 0 && (c == '{' || c == '}') then
-           tokenize (appendToken s i (i + 1) 6) (i + 1) depth outer recover errors
+           tokenize s (pushToken b i (i + 1) 6) (i + 1) depth outer recover errors
          else if c == '"' || c == '\'' then
            let j = quotedEnd s (i + 1) c
-           in if j.error == 0 then tokenize (appendToken s i j.at 3) j.at depth outer recover errors
-              else if not recover then { stream: stopAt s j.at j.error, errors }
+           in if j.error == 0 then tokenize s (pushToken b i j.at 3) j.at depth outer recover errors
+              else if not recover then { stream: freezeBuilder (stopBuilder b j.at j.error), errors }
               else
                 let rest = recoverQuote s c j errors
-                in tokenize (appendToken s i rest.at 3) rest.at depth outer recover rest.errors
+                in tokenize s (pushToken b i rest.at 3) rest.at depth outer recover rest.errors
          else if digit c then
            let n = numeric s i
            in case n.errors of
-             Nil -> tokenize (appendToken s i n.at 2) n.at depth outer recover errors
-             _ | recover -> tokenize (appendToken s i n.at 2) n.at depth outer recover (n.errors <> errors)
+             Nil -> tokenize s (pushToken b i n.at 2) n.at depth outer recover errors
+             _ | recover -> tokenize s (pushToken b i n.at 2) n.at depth outer recover (n.errors <> errors)
              Cons first rest ->
                let problem = case List.last rest of
                      Just last -> last
                      Nothing -> first
-               in { stream: stopAt s problem.at problem.code, errors }
+               in { stream: freezeBuilder (stopBuilder b problem.at problem.code), errors }
          else if c >= '\x80' && white c then
-           tokenize s (i + 1) depth outer recover errors
+           tokenize s b (i + 1) depth outer recover errors
          else
            let next = unitAt s (i + 1)
            in if c == next && marker s i c then
-                if recover then tokenize s (skipMarker s i c) depth outer recover (report s i 1185 errors)
-                else { stream: stopAt s i 1185, errors }
+                if recover then tokenize s b (skipMarker s i c) depth outer recover (report s i 1185 errors)
+                else { stream: freezeBuilder (stopBuilder b i 1185), errors }
               else if c == '/' && next == '/' || i == 0 && c == '#' && next == '!' then
-                tokenize s (lineEnd s (i + 2)) depth outer recover errors
+                tokenize s b (lineEnd s (i + 2)) depth outer recover errors
               else if c == '#' && next == '!' then
-                if recover then tokenize s (i + 2) depth outer recover (report s i 18026 errors)
-                else { stream: stopAt s i 18026, errors }
+                if recover then tokenize s b (i + 2) depth outer recover (report s i 18026 errors)
+                else { stream: freezeBuilder (stopBuilder b i 18026), errors }
               else if c == '/' && next == '*' then
                 let j = blockEnd s (i + 2)
-                in if j < 0 then { stream: stopAt s (size s) 1010, errors } else tokenize s j depth outer recover errors
+                in if j < 0 then { stream: freezeBuilder (stopBuilder b (size s) 1010), errors } else tokenize s b j depth outer recover errors
               else if c == '`' && depth == -2 then
                 let j = templateEnd s (i + 1) 0 Top
-                in if j < 0 then { stream: stopAt s (size s) 1160, errors } else tokenize (appendToken s i j 4) j depth outer recover errors
+                in if j < 0 then { stream: freezeBuilder (stopBuilder b (size s) 1160), errors } else tokenize s (pushToken b i j 4) j depth outer recover errors
               else if c == '`' || c == '}' && depth == 0 then
                 let stop = templateChunk s (i + 1)
                 in if stop == 0 then
                      let code = if dangling s (size s - 1) false then 1126 else 1160
-                     in { stream: stopAt s (size s) code, errors }
+                     in { stream: freezeBuilder (stopBuilder b (size s) code), errors }
                    else if stop < 0 then
                      let j = -stop
                          tag = if c == '`' then 7 else 8
                          stack = if c == '`' && depth >= 0 then Nested depth outer else outer
-                     in tokenize (appendToken s i j tag) j 0 stack recover errors
-                   else if c == '`' then tokenize (appendToken s i stop 4) stop depth outer recover errors
+                     in tokenize s (pushToken b i j tag) j 0 stack recover errors
+                   else if c == '`' then tokenize s (pushToken b i stop 4) stop depth outer recover errors
                    else case outer of
-                     Top -> tokenize (appendToken s i stop 9) stop (-1) Top recover errors
-                     Nested previous rest -> tokenize (appendToken s i stop 9) stop previous rest recover errors
-              else if c == '/' && beginsRegex s then
+                     Top -> tokenize s (pushToken b i stop 9) stop (-1) Top recover errors
+                     Nested previous rest -> tokenize s (pushToken b i stop 9) stop previous rest recover errors
+              else if c == '/' && beginsRegex b then
                 let j = regexEnd s (i + 1) false
-                in if j < 0 then { stream: stopAt s i 1161, errors } else tokenize (appendToken (markRegex s) i j 5) j depth outer recover errors
+                in if j < 0 then { stream: freezeBuilder (stopBuilder b i 1161), errors } else tokenize s (pushToken (pushRegex b) i j 5) j depth outer recover errors
               else if c == '.' && digit next then
                 let n = numeric s i
                 in case n.errors of
-                  Nil -> tokenize (appendToken s i n.at 2) n.at depth outer recover errors
-                  _ | recover -> tokenize (appendToken s i n.at 2) n.at depth outer recover (n.errors <> errors)
+                  Nil -> tokenize s (pushToken b i n.at 2) n.at depth outer recover errors
+                  _ | recover -> tokenize s (pushToken b i n.at 2) n.at depth outer recover (n.errors <> errors)
                   Cons first rest ->
                     let problem = case List.last rest of
                           Just last -> last
                           Nothing -> first
-                    in { stream: stopAt s problem.at problem.code, errors }
+                    in { stream: freezeBuilder (stopBuilder b problem.at problem.code), errors }
               else if idStart s i || c == '#' && idStart s (i + 1) then
                 let prefix = idPrefix s (if c == '#' then i + 1 else i)
                     j = idSuffix s prefix
                     tag = if j == prefix then 1 else 10
-                in tokenize (appendToken s i j tag) j depth outer recover errors
+                in tokenize s (pushToken b i j tag) j depth outer recover errors
               else if punct c then
                 let j = i + opWidth s i c next
                     nesting = if depth < 0 then depth
                               else if c == '{' then depth + 1
                               else if c == '}' then depth - 1
                               else depth
-                in tokenize (appendToken s i j 6) j nesting outer recover errors
+                in tokenize s (pushToken b i j 6) j nesting outer recover errors
               else if recover then
                 let width = if codePoint s i > 65535 then 2 else 1
-                in tokenize (appendToken s i (i + width) 11) (i + width) depth outer recover (report s i 1127 errors)
-              else { stream: stopAt s i 1127, errors }
+                in tokenize s (pushToken b i (i + width) 11) (i + width) depth outer recover (report s i 1127 errors)
+              else { stream: freezeBuilder (stopBuilder b i 1127), errors }
 
 -- Only recognize a merge marker at the beginning of a physical line.
 -- Opening and closing labels require a space. The separator does not.
@@ -656,40 +668,45 @@ templateEnd s i braces outer
          else if c == '/' && next == '/' then templateEnd s (lineEnd s (i + 2)) braces outer
          else templateEnd s (i + 1) braces outer
 
+builderLexeme :: Builder -> Int -> String
+builderLexeme b i =
+  if builderTag b i == 10 then decodeEscaped (builderTokenText b i)
+  else builderTokenText b i
+
 -- A slash after a control header starts a new statement. Match the
 -- preceding parenthesis pair without confusing a call like x.if() or
 -- a nested call in the condition with the statement boundary.
-controlHeader :: Stream -> Int -> Boolean
-controlHeader s endToken = seek (endToken - 1) 0
+controlHeader :: Builder -> Int -> Boolean
+controlHeader b endToken = seek (endToken - 1) 0
   where
   seek i depth
     | i < 0 = false
-    | tokenTag s i /= 6 = seek (i - 1) depth
-    | otherwise = case lexeme s i of
+    | builderTag b i /= 6 = seek (i - 1) depth
+    | otherwise = case builderLexeme b i of
         ")" -> seek (i - 1) (depth + 1)
         "(" | depth > 0 -> seek (i - 1) (depth - 1)
         "(" ->
-          let kw = if lexeme s (i - 1) == "await" && lexeme s (i - 2) == "for" then i - 2 else i - 1
-              word = lexeme s kw
-              prev = lexeme s (kw - 1)
+          let kw = if builderLexeme b (i - 1) == "await" && builderLexeme b (i - 2) == "for" then i - 2 else i - 1
+              word = builderLexeme b kw
+              prev = builderLexeme b (kw - 1)
           in (word == "if" || word == "while" || word == "for" || word == "with") &&
              prev /= "." && prev /= "?."
         _ -> seek (i - 1) depth
 
 -- A slash starts a regex in expression-prefix contexts.
-beginsRegex :: Stream -> Boolean
-beginsRegex s =
-  let skipInvalid k = if k >= 0 && tokenTag s k == 11 then skipInvalid (k - 1) else k
-      prev = skipInvalid (count s - 1)
-      text = if prev < 0 then "" else lexeme s prev
-  in if prev < 0 then true else case tokenTag s prev of
+beginsRegex :: Builder -> Boolean
+beginsRegex b =
+  let skipInvalid k = if k >= 0 && builderTag b k == 11 then skipInvalid (k - 1) else k
+      prev = skipInvalid (builderCount b - 1)
+      text = if prev < 0 then "" else builderLexeme b prev
+  in if prev < 0 then true else case builderTag b prev of
     0 -> true
     7 -> true
     8 -> true
     1 -> text == "return" || text == "throw" || text == "case" || text == "void" ||
          text == "typeof" || text == "delete" || text == "in" || text == "of" ||
          text == "yield" || text == "await" || text == "instanceof" || text == "default"
-    6 | text == ")" -> controlHeader s prev
+    6 | text == ")" -> controlHeader b prev
     6 -> text /= "]" && text /= "}" && text /= "++" && text /= "--" && text /= "."
     _ -> false
 

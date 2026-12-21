@@ -121,20 +121,22 @@ application raw m key item = go
 -- name, value and modifiers still come from that property.
 type FilterDecision = { test :: Type, bound :: Type, positive :: Boolean, keep :: Boolean }
 
-filterKey :: (Type -> Type) -> Maybe FilterDecision -> Type -> Type ->
-  { decision :: Maybe FilterDecision, name :: Type }
+filterKey :: (Type -> Type) -> Array FilterDecision -> Type -> Type ->
+  { decisions :: Array FilterDecision, name :: Type }
 filterKey expand previous key query = case query of
   TConditional "" test bound yes TNever | sameArgument yes key -> decide true test bound
   TConditional "" test bound TNever no | sameArgument no key -> decide false test bound
-  _ -> { decision: Nothing, name: expand query }
+  _ -> { decisions: previous, name: expand query }
   where
-  decide positive test bound = case previous of
-    Just old | old.positive == positive && sameArgument old.test test && sameArgument old.bound bound ->
-      { decision: previous, name: if old.keep then key else TNever }
-    _ -> case expand query of
-      TNever -> { decision: Just { test, bound, positive, keep: false }, name: TNever }
-      name | sameArgument name key -> { decision: Just { test, bound, positive, keep: true }, name }
-      name -> { decision: Nothing, name }
+  decide positive test bound = case A.find (\old -> old.positive == positive && sameArgument old.test test && sameArgument old.bound bound) previous of
+    Just old ->
+      { decisions: previous, name: if old.keep then key else TNever }
+    Nothing ->
+      let add keep = if A.length previous < 16 then A.snoc previous { test, bound, positive, keep } else previous
+      in case expand query of
+        TNever -> { decisions: add false, name: TNever }
+        name | sameArgument name key -> { decisions: add true, name }
+        name -> { decisions: previous, name }
 
 -- A homomorphic map copies modifiers from its source unless the syntax
 -- explicitly adds or removes them. Indexing an optional field while
@@ -198,9 +200,9 @@ reduce owner expand generic raw m =
           let step state f =
                 let origin = Just f
                     key = keyOf f
-                    result = filterKey expand state.decision key (rename origin key)
-                in { decision: result.decision, rows: Cons (emit origin key result.name) state.rows }
-              grouped = foldl step { decision: Nothing, rows: Nil } fs
+                    result = filterKey expand state.decisions key (rename origin key)
+                in { decisions: result.decisions, rows: Cons (emit origin key result.name) state.rows }
+              grouped = foldl step { decisions: [], rows: Nil } fs
           in A.concat (A.fromFoldable (List.reverse grouped.rows))
         _ -> A.concatMap (\f -> fields (Just f) (keyOf f)) fs
       make keys = TObject (mergeFields (A.concatMap (\key -> fields (property key) key) keys))

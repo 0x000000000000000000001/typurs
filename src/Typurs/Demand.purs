@@ -3,9 +3,11 @@ module Typurs.Demand
   , Demand(..)
   , EdgeInfo
   , Precomputed
+  , MaterializedAmbient
   , emptyPrecomputed
   , precompute
   , precomputeLazyDecl
+  , prepareMaterializedAmbient
   , NodeInfo
   , ModulePlan
   , AmbientBlockPlan
@@ -23,6 +25,7 @@ module Typurs.Demand
   , mergeScanEntry
   , analyzePreparedCore
   , analyzePreparedCoreWith
+  , analyzePreparedCoreEff
   , corePlanCount
   , coreMaterialized
   , buildPlanRange
@@ -38,6 +41,8 @@ module Typurs.Demand
 import Prelude
 import Control.Monad.ST (ST)
 import Control.Monad.ST as ST
+import Control.Monad.ST.Class (liftST)
+import Control.Monad.ST.Global (Global)
 import Control.Monad.ST.Ref as STRef
 import Data.Array as A
 import Data.Array.ST as STA
@@ -51,6 +56,7 @@ import Data.Set as Set
 import Data.String (Pattern(..), contains, split)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
+import Effect (Effect)
 import Typurs.Literal (unquote)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Cursor (History, Namespace(..), Specifier, history)
@@ -1842,6 +1848,16 @@ precomputeGlobalPrune isScript ambientNames edges statements mbHistory lazyGloba
                  , importByLocal
                  }
 
+newtype MaterializedAmbient p = MaterializedAmbient
+  { parsed :: p
+  , edges :: Array EdgeInfo
+  , info :: Maybe AmbientFileInfo
+  }
+
+prepareMaterializedAmbient :: forall p. p -> Precomputed -> Array EdgeInfo -> Array String -> MaterializedAmbient p
+prepareMaterializedAmbient parsed pre edges augTargets =
+  MaterializedAmbient { parsed, edges, info: buildAmbientFileInfoFrom pre edges augTargets }
+
 precomputeLazyDecl :: Array EdgeInfo -> DeclIndex -> Precomputed
 precomputeLazyDecl edges declIdx =
   let h = history declIdx.headerCursor
@@ -1904,7 +1920,7 @@ precomputeLazyDecl edges declIdx =
       forwardEdgeIndices =
         A.fromFoldable (List.reverse (foldlWithIndex (\ei acc e -> if e.forward then Cons ei acc else acc) Nil edges))
       declRefsArr =
-        if S.count declIdx.stream <= 40000 then
+        if S.count declIdx.stream <= 250000 then
           precomputeLazySpanRefs declIdx.stream (A.length localIdNames) localIdIdx (A.length importIdNames) importIdIdx false 0 0 emptyIndex (Names.fromPairs []) declSpansArr
         else []
       prune =
@@ -3256,7 +3272,23 @@ enqueueMemberIdxTop st depIdx source md = do
     Just (NeedMap old) | memberSubsumed (Map.lookup source old) md -> do
       act <- peekBool st.activeArr depIdx
       when (not act) (void (STA.poke depIdx true st.activeArr))
-    _ -> pushFileIdxTop st depIdx (NeedMap (Map.singleton source md)) false
+    _ -> do
+      prev <- takeSlot st.pendingArr depIdx
+      case prev of
+        Just p -> case p.demand of
+          NeedAll ->
+            void (STA.poke depIdx (Just (if p.fromStar then p { fromStar = false } else p)) st.pendingArr)
+          NeedMap pm ->
+            if memberSubsumed (Map.lookup source pm) md then
+              void (STA.poke depIdx (Just (if p.fromStar then p { fromStar = false } else p)) st.pendingArr)
+            else
+              let nextPm = Map.alter (Just <<< case _ of
+                    Nothing -> md
+                    Just oldMd -> mergeMember oldMd md) source pm
+              in void (STA.poke depIdx (Just { demand: NeedMap nextPm, fromStar: false }) st.pendingArr)
+        Nothing -> do
+          _ <- STA.poke depIdx (Just { demand: NeedMap (Map.singleton source md), fromStar: false }) st.pendingArr
+          void (STA.push (QFile depIdx) st.queueArr)
 
 enqueueEdgeIdxTop :: forall h. Names.Index Int -> DemandST h -> Int -> Maybe String -> String -> Demand -> Boolean -> ST h Unit
 enqueueEdgeIdxTop nodeIdxMap st targetIdx target spec demand fromStar =
@@ -3549,142 +3581,306 @@ analyzePreparedCoreWith
   -> Array String
   -> AmbientPrep
   -> CoreDemand r p
-analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materializeAmbient preScans nodeArr nodeIdxMap rootKeys (AmbientPrep prep) =
-  let initAux :: AuxWorkState
-      initAux =
-        { specDemanded: Map.empty
-        , pendingSpec: Map.empty
-        , triggeredAmbient: Set.empty
-        , triggeredUmd: Set.empty
-        , triggeredGuardedBlocks: Set.empty
-        , blockStates: Map.empty
-        , ambOuterCache: Map.empty
-        , ambGlobalFull: Set.empty
-        }
-      nNodes = A.length nodeArr
-      Tuple stOut frozenStarExpIdx = ST.run do
-        demandedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe Demand))
-        activeArr <- STA.unsafeThaw (A.replicate nNodes false)
-        pendingArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe PendingDemand))
-        closedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe ClosedEntry))
-        visitedIdsArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray _ Boolean)))
-        visitedImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray _ Int)))
-        globalClosedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe GlobalClosedEntry))
-        scannedUmdArr <- STA.unsafeThaw (A.replicate nNodes false)
-        scannedGuardsArr <- STA.unsafeThaw (A.replicate nNodes false)
-        starIndexArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe StarBarrelIndex))
-        starExpCacheArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit)))))
-        queueArr <- STA.new
-        auxRef <- STRef.new initAux
-        dynAmbRef <- STRef.new (Map.empty :: Map.Map String (Maybe AmbientFileInfo))
-        dynMatArr <- STA.new
-        qHeadRef <- STRef.new 0
-        let st :: DemandST _
-            st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, visitedImpArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef }
-        stForArray (Set.toUnfoldable seedSet :: Array Int) \i -> do
-          let dem = case A.index nodeArr i of
-                Just { pre: Precomputed { prune } } | prune.hasGlobalBlock && not prune.hasOpaqueStmt ->
-                  NeedMap (Map.singleton "@global" AllMembers)
-                _ -> NeedAll
-          pushFileIdx st i dem false
-        ST.while
-          (do
-            qh <- STRef.read qHeadRef
-            ql <- STA.length queueArr
-            pure (qh < ql))
-          (do
-            qh <- STRef.read qHeadRef
-            _ <- STRef.write (qh + 1) qHeadRef
-            mItem <- STA.peek qh queueArr
-            case mItem of
-              Just (QFile idx) -> stepFile starExpCacheArr st idx
-              Just (QSpec spec) -> stepSpec dynAmbRef dynMatArr st spec
-              Nothing -> pure unit)
-        activeIdxArr <- STA.new
-        planTaskArr <- STA.new
-        frozenVisArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Boolean)))
-        frozenImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Int)))
-        starExpIdxArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Names.Index Unit)))
-        ST.for 0 nNodes \i -> do
-          act <- peekBool activeArr i
-          when act do
-            _ <- STA.push i activeIdxArr
-            dem <- peekSlot demandedArr i
-            case dem of
-              Just (NeedMap wantedMap) -> do
-                _ <- STA.push (Tuple i wantedMap) planTaskArr
-                mbVis <- peekSlot visitedIdsArr i
-                case mbVis of
-                  Just vis -> do
-                    fv <- STA.unsafeFreeze vis
-                    void (STA.poke i (Just fv) frozenVisArr)
-                  Nothing -> pure unit
-                mbImp <- peekSlot visitedImpArr i
-                case mbImp of
-                  Just imp -> do
-                    fi <- STA.unsafeFreeze imp
-                    void (STA.poke i (Just fi) frozenImpArr)
-                  Nothing -> pure unit
-                case A.index nodeArr i of
-                  Just pNode ->
-                    let Precomputed { prune: pIdx } = pNode.pre
-                    in when (pIdx.prunable && not (A.null pIdx.forwardEdgeIndices)) do
-                         ST.for 0 (A.length pIdx.forwardEdgeIndices) \fi -> case A.index pIdx.forwardEdgeIndices fi >>= A.index pNode.edges of
-                           Just e | e.star && e.targetIdx >= 0 -> do
-                             tAct <- peekBool activeArr e.targetIdx
-                             when tAct do
-                               cur <- peekSlot starExpIdxArr e.targetIdx
-                               case cur of
-                                 Just _ -> pure unit
-                                 Nothing -> do
-                                   resolved <- resolveStarExportsST starExpCacheArr e.targetIdx
-                                   case resolved of
-                                     Just (Tuple _ expsIdx) -> void (STA.poke e.targetIdx (Just expsIdx) starExpIdxArr)
-                                     Nothing -> pure unit
-                           _ -> pure unit
-                  Nothing -> pure unit
-              _ -> pure unit
-        activeBoolOut <- STA.unsafeFreeze activeArr
-        activeIndicesOut <- STA.unsafeFreeze activeIdxArr
-        planTasks <- STA.unsafeFreeze planTaskArr
-        frozenClosed <- STA.unsafeFreeze closedArr
-        frozenVisited <- STA.unsafeFreeze frozenVisArr
-        frozenImp <- STA.unsafeFreeze frozenImpArr
-        frozenGlobalClosed <- STA.unsafeFreeze globalClosedArr
-        frozenStarIdx <- STA.unsafeFreeze starExpIdxArr
-        finalAux <- STRef.read auxRef
-        finalDynAmb <- STRef.read dynAmbRef
-        finalDynMat <- STA.unsafeFreeze dynMatArr
-        pure (Tuple { activeBoolArr: activeBoolOut, activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, visitedImpArr: frozenImp, globalClosedArr: frozenGlobalClosed, finalAux, finalDynAmb, finalDynMat } frozenStarIdx)
-      activeIndices = stOut.activeIndices
-      active = foldl (\s i -> case A.index nodeArr i of
-        Just n -> Set.insert n.key s
-        Nothing -> s) Set.empty activeIndices
-      allAmbientFiles =
-        if Map.isEmpty stOut.finalDynAmb then ambientFiles
-        else Map.union ambientFiles (Map.mapMaybe identity stOut.finalDynAmb)
-      ambientPlans = buildAmbientPlansWith allAmbientFiles active stOut.finalAux.blockStates stOut.finalAux.triggeredGuardedBlocks stOut.finalAux.ambGlobalFull
-      skippedAmbient = Set.union ambientInfo.allBarrel (Set.difference ambientInfo.allPure stOut.finalAux.triggeredAmbient)
-  in CoreDemand
-     { nodeArr
-     , active
-     , activeBoolArr: stOut.activeBoolArr
-     , activeIndices
-     , planTasks: stOut.planTasks
-     , closedArr: stOut.closedArr
-     , visitedIdsArr: stOut.visitedIdsArr
-     , visitedImpArr: stOut.visitedImpArr
-     , globalClosedArr: stOut.globalClosedArr
-     , ambientFiles: allAmbientFiles
-     , ambOuterCache: stOut.finalAux.ambOuterCache
-     , ambGlobalFull: stOut.finalAux.ambGlobalFull
-     , ambientPlans
-     , neededAmbient: stOut.finalAux.triggeredAmbient
-     , skippedAmbient
-     , materialized: stOut.finalDynMat
-     }
-     frozenStarExpIdx
+analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materializeAmbient preScans nodeArr nodeIdxMap rootKeys prep =
+  (mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys prep).runPure materializeAmbient
+
+analyzePreparedCoreEff
+  :: forall r p
+   . (Array String -> Array String -> String -> { idents :: Array String, guards :: Array String })
+  -> (Array String -> String -> Boolean)
+  -> (String -> { statements :: Array Stmt, history :: Maybe History })
+  -> (String -> Array EdgeInfo -> Maybe { bare :: Set.Set String, qualified :: Map.Map String MemberDemand })
+  -> { isLazy :: String -> Boolean, submit :: String -> Effect Unit, await :: String -> Effect (Maybe (MaterializedAmbient p)) }
+  -> Maybe (Map.Map String PreScanEntry)
+  -> Array (NodeInfo r)
+  -> Names.Index Int
+  -> Array String
+  -> AmbientPrep
+  -> Effect (CoreDemand r p)
+analyzePreparedCoreEff findMentions mayContainAny parsedOf narrowSource ambHooks preScans nodeArr nodeIdxMap rootKeys prep =
+  (mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys prep).runEff ambHooks
+
+type DeferredAmbItem =
+  { key :: String
+  , spec :: String
+  , demand :: Demand
+  , fromStar :: Boolean
+  }
+
+forEachEff :: forall a. (a -> Effect Unit) -> Array a -> Effect Unit
+forEachEff f xs = go 0
   where
+  n = A.length xs
+  go i
+    | i >= n = pure unit
+    | otherwise = case A.index xs i of
+        Nothing -> pure unit
+        Just x -> do
+          f x
+          go (i + 1)
+
+mkCoreEngine
+  :: forall r p
+   . (Array String -> Array String -> String -> { idents :: Array String, guards :: Array String })
+  -> (Array String -> String -> Boolean)
+  -> (String -> { statements :: Array Stmt, history :: Maybe History })
+  -> (String -> Array EdgeInfo -> Maybe { bare :: Set.Set String, qualified :: Map.Map String MemberDemand })
+  -> Maybe (Map.Map String PreScanEntry)
+  -> Array (NodeInfo r)
+  -> Names.Index Int
+  -> Array String
+  -> AmbientPrep
+  -> { runPure :: (String -> Maybe (Tuple p (Tuple Precomputed (Array EdgeInfo)))) -> CoreDemand r p
+     , runEff :: { isLazy :: String -> Boolean, submit :: String -> Effect Unit, await :: String -> Effect (Maybe (MaterializedAmbient p)) } -> Effect (CoreDemand r p)
+     }
+mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys (AmbientPrep prep) =
+  { runPure, runEff }
+  where
+  initAux :: AuxWorkState
+  initAux =
+    { specDemanded: Map.empty
+    , pendingSpec: Map.empty
+    , triggeredAmbient: Set.empty
+    , triggeredUmd: Set.empty
+    , triggeredGuardedBlocks: Set.empty
+    , blockStates: Map.empty
+    , ambOuterCache: Map.empty
+    , ambGlobalFull: Set.empty
+    }
+  nNodes = A.length nodeArr
+  initCoreST
+    :: forall h
+     . ST h
+         { st :: DemandST h
+         , starExpCacheArr :: STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+         , dynAmbRef :: STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+         , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+         , submittedRef :: STRef.STRef h (Set.Set String)
+         , deferredArr :: STA.STArray h DeferredAmbItem
+         , defHeadRef :: STRef.STRef h Int
+         , qHeadRef :: STRef.STRef h Int
+         }
+  initCoreST = do
+    demandedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe Demand))
+    activeArr <- STA.unsafeThaw (A.replicate nNodes false)
+    pendingArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe PendingDemand))
+    closedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe ClosedEntry))
+    visitedIdsArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray h Boolean)))
+    visitedImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (STA.STArray h Int)))
+    globalClosedArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe GlobalClosedEntry))
+    scannedUmdArr <- STA.unsafeThaw (A.replicate nNodes false)
+    scannedGuardsArr <- STA.unsafeThaw (A.replicate nNodes false)
+    starIndexArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe StarBarrelIndex))
+    starExpCacheArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit)))))
+    queueArr <- STA.new
+    auxRef <- STRef.new initAux
+    dynAmbRef <- STRef.new (Map.empty :: Map.Map String (Maybe AmbientFileInfo))
+    dynMatArr <- STA.new
+    submittedRef <- STRef.new Set.empty
+    deferredArr <- STA.new
+    defHeadRef <- STRef.new 0
+    qHeadRef <- STRef.new 0
+    let st :: DemandST h
+        st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, visitedImpArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef }
+    stForArray (Set.toUnfoldable seedSet :: Array Int) \i -> do
+      let dem = case A.index nodeArr i of
+            Just { pre: Precomputed { prune } } | prune.hasGlobalBlock && not prune.hasOpaqueStmt ->
+              NeedMap (Map.singleton "@global" AllMembers)
+            _ -> NeedAll
+      pushFileIdx st i dem false
+    pure { st, starExpCacheArr, dynAmbRef, dynMatArr, submittedRef, deferredArr, defHeadRef, qHeadRef }
+
+  finishCoreST
+    :: forall h
+     . { st :: DemandST h
+       , starExpCacheArr :: STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+       , dynAmbRef :: STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+       , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+       , submittedRef :: STRef.STRef h (Set.Set String)
+       , deferredArr :: STA.STArray h DeferredAmbItem
+       , defHeadRef :: STRef.STRef h Int
+       , qHeadRef :: STRef.STRef h Int
+       }
+    -> ST h (Tuple
+         { activeBoolArr :: Array Boolean
+         , activeIndices :: Array Int
+         , planTasks :: Array (Tuple Int (Map.Map String MemberDemand))
+         , closedArr :: Array (Maybe ClosedEntry)
+         , visitedIdsArr :: Array (Maybe (Array Boolean))
+         , visitedImpArr :: Array (Maybe (Array Int))
+         , globalClosedArr :: Array (Maybe GlobalClosedEntry)
+         , finalAux :: AuxWorkState
+         , finalDynAmb :: Map.Map String (Maybe AmbientFileInfo)
+         , finalDynMat :: Array (Tuple String (Tuple p (Array EdgeInfo)))
+         }
+         (Array (Maybe (Names.Index Unit))))
+  finishCoreST runSt = do
+    let st = runSt.st
+        starExpCacheArr = runSt.starExpCacheArr
+    activeIdxArr <- STA.new
+    planTaskArr <- STA.new
+    frozenVisArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Boolean)))
+    frozenImpArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Array Int)))
+    starExpIdxArr <- STA.unsafeThaw (A.replicate nNodes (Nothing :: Maybe (Names.Index Unit)))
+    ST.for 0 nNodes \i -> do
+      act <- peekBool st.activeArr i
+      when act do
+        _ <- STA.push i activeIdxArr
+        dem <- peekSlot st.demandedArr i
+        case dem of
+          Just (NeedMap wantedMap) -> do
+            _ <- STA.push (Tuple i wantedMap) planTaskArr
+            mbVis <- peekSlot st.visitedIdsArr i
+            case mbVis of
+              Just vis -> do
+                fv <- STA.unsafeFreeze vis
+                void (STA.poke i (Just fv) frozenVisArr)
+              Nothing -> pure unit
+            mbImp <- peekSlot st.visitedImpArr i
+            case mbImp of
+              Just imp -> do
+                fi <- STA.unsafeFreeze imp
+                void (STA.poke i (Just fi) frozenImpArr)
+              Nothing -> pure unit
+            case A.index nodeArr i of
+              Just pNode ->
+                let Precomputed { prune: pIdx } = pNode.pre
+                in when (pIdx.prunable && not (A.null pIdx.forwardEdgeIndices)) do
+                     ST.for 0 (A.length pIdx.forwardEdgeIndices) \fi -> case A.index pIdx.forwardEdgeIndices fi >>= A.index pNode.edges of
+                       Just e | e.star && e.targetIdx >= 0 -> do
+                         tAct <- peekBool st.activeArr e.targetIdx
+                         when tAct do
+                           cur <- peekSlot starExpIdxArr e.targetIdx
+                           case cur of
+                             Just _ -> pure unit
+                             Nothing -> do
+                               resolved <- resolveStarExportsST starExpCacheArr e.targetIdx
+                               case resolved of
+                                 Just (Tuple _ expsIdx) -> void (STA.poke e.targetIdx (Just expsIdx) starExpIdxArr)
+                                 Nothing -> pure unit
+                       _ -> pure unit
+              Nothing -> pure unit
+          _ -> pure unit
+    activeBoolOut <- STA.unsafeFreeze st.activeArr
+    activeIndicesOut <- STA.unsafeFreeze activeIdxArr
+    planTasks <- STA.unsafeFreeze planTaskArr
+    frozenClosed <- STA.unsafeFreeze st.closedArr
+    frozenVisited <- STA.unsafeFreeze frozenVisArr
+    frozenImp <- STA.unsafeFreeze frozenImpArr
+    frozenGlobalClosed <- STA.unsafeFreeze st.globalClosedArr
+    frozenStarIdx <- STA.unsafeFreeze starExpIdxArr
+    finalAux <- STRef.read st.auxRef
+    finalDynAmb <- STRef.read runSt.dynAmbRef
+    finalDynMat <- STA.unsafeFreeze runSt.dynMatArr
+    pure (Tuple { activeBoolArr: activeBoolOut, activeIndices: activeIndicesOut, planTasks, closedArr: frozenClosed, visitedIdsArr: frozenVisited, visitedImpArr: frozenImp, globalClosedArr: frozenGlobalClosed, finalAux, finalDynAmb, finalDynMat } frozenStarIdx)
+
+  assembleCore (Tuple stOut frozenStarExpIdx) =
+    let activeIndices = stOut.activeIndices
+        active = foldl (\s i -> case A.index nodeArr i of
+          Just n -> Set.insert n.key s
+          Nothing -> s) Set.empty activeIndices
+        allAmbientFiles =
+          if Map.isEmpty stOut.finalDynAmb then ambientFiles
+          else Map.union ambientFiles (Map.mapMaybe identity stOut.finalDynAmb)
+        ambientPlans = buildAmbientPlansWith allAmbientFiles active stOut.finalAux.blockStates stOut.finalAux.triggeredGuardedBlocks stOut.finalAux.ambGlobalFull
+        skippedAmbient = Set.union ambientInfo.allBarrel (Set.difference ambientInfo.allPure stOut.finalAux.triggeredAmbient)
+    in CoreDemand
+       { nodeArr
+       , active
+       , activeBoolArr: stOut.activeBoolArr
+       , activeIndices
+       , planTasks: stOut.planTasks
+       , closedArr: stOut.closedArr
+       , visitedIdsArr: stOut.visitedIdsArr
+       , visitedImpArr: stOut.visitedImpArr
+       , globalClosedArr: stOut.globalClosedArr
+       , ambientFiles: allAmbientFiles
+       , ambOuterCache: stOut.finalAux.ambOuterCache
+       , ambGlobalFull: stOut.finalAux.ambGlobalFull
+       , ambientPlans
+       , neededAmbient: stOut.finalAux.triggeredAmbient
+       , skippedAmbient
+       , materialized: stOut.finalDynMat
+       }
+       frozenStarExpIdx
+
+  runPure materializeAmbient =
+    assembleCore (ST.run do
+      runSt <- initCoreST
+      ST.while
+        (do
+          qh <- STRef.read runSt.qHeadRef
+          ql <- STA.length runSt.st.queueArr
+          pure (qh < ql))
+        (do
+          qh <- STRef.read runSt.qHeadRef
+          _ <- STRef.write (qh + 1) runSt.qHeadRef
+          mItem <- STA.peek qh runSt.st.queueArr
+          case mItem of
+            Just (QFile idx) -> stepFile runSt.starExpCacheArr runSt.st idx
+            Just (QSpec spec) -> stepSpec materializeAmbient runSt.dynAmbRef runSt.dynMatArr runSt.st spec
+            Nothing -> pure unit)
+      finishCoreST runSt)
+
+  runEff ambHooks = do
+    runSt <- liftST (initCoreST :: ST Global _)
+    let drainUntilSubmitST = do
+          toSubArr <- STA.new
+          ST.while
+            (do
+              nSub <- STA.length toSubArr
+              if nSub > 0 then pure false
+              else do
+                qh <- STRef.read runSt.qHeadRef
+                ql <- STA.length runSt.st.queueArr
+                pure (qh < ql))
+            (do
+              qh <- STRef.read runSt.qHeadRef
+              _ <- STRef.write (qh + 1) runSt.qHeadRef
+              mItem <- STA.peek qh runSt.st.queueArr
+              case mItem of
+                Just (QFile idx) -> stepFile runSt.starExpCacheArr runSt.st idx
+                Just (QSpec spec) -> stepSpecDeferred ambHooks.isLazy runSt.dynAmbRef runSt.submittedRef runSt.deferredArr toSubArr runSt.st spec
+                Nothing -> pure unit)
+          STA.unsafeFreeze toSubArr
+        popDeferredBatchST = do
+          dh <- STRef.read runSt.defHeadRef
+          dl <- STA.length runSt.deferredArr
+          if dh >= dl then pure []
+          else do
+            _ <- STRef.write dl runSt.defHeadRef
+            out <- STA.new
+            ST.for dh dl \i -> do
+              mIt <- STA.peek i runSt.deferredArr
+              case mIt of
+                Just it -> void (STA.push it out)
+                Nothing -> pure unit
+            STA.unsafeFreeze out
+        isDynCachedST k = do
+          m <- STRef.read runSt.dynAmbRef
+          pure (Map.member k m)
+        applyOne it = do
+          cached <- liftST (isDynCachedST it.key)
+          if cached then
+            liftST (applyDeferredAmbST runSt.dynAmbRef runSt.dynMatArr runSt.st it Nothing)
+          else do
+            mbMat <- ambHooks.await it.key
+            liftST (applyDeferredAmbST runSt.dynAmbRef runSt.dynMatArr runSt.st it mbMat)
+        loop = do
+          toSub <- liftST drainUntilSubmitST
+          if not (A.null toSub) then do
+            forEachEff ambHooks.submit toSub
+            loop
+          else do
+            batch <- liftST popDeferredBatchST
+            if A.null batch then pure unit
+            else do
+              forEachEff applyOne batch
+              loop
+    loop
+    res <- liftST (finishCoreST runSt)
+    pure (assembleCore res)
+
   ambientFiles = prep.ambientFiles
   ambientInfo = prep.ambientInfo
   preScanArr :: Maybe (Array (Maybe PreScanEntry))
@@ -4104,22 +4300,22 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                 Just ki -> void (STA.poke ki true st.activeArr)
                 Nothing -> pure unit
           aux0 <- STRef.read st.auxRef
-          when (not (Set.member hit.key aux0.triggeredAmbient)) do
-            if hit.isPure then do
+          if Set.member hit.key aux0.triggeredAmbient then pure unit
+          else if hit.isPure then do
               _ <- STRef.write (aux0 { triggeredAmbient = Set.insert hit.key aux0.triggeredAmbient }) st.auxRef
               markActive
               stForArray fInfo.outerEdges (propagateRawEdge st)
-            else if Set.member hit.key ambientInfo.ambGlobalPruneKeys then do
+          else if Set.member hit.key ambientInfo.ambGlobalPruneKeys then do
               _ <- STRef.write (aux0 { triggeredAmbient = Set.insert hit.key aux0.triggeredAmbient }) st.auxRef
               markActive
-            else if Set.member hit.key ambientInfo.lazyGlobalKeys then do
+          else if Set.member hit.key ambientInfo.lazyGlobalKeys then do
               _ <- STRef.write (aux0 { triggeredAmbient = Set.insert hit.key aux0.triggeredAmbient }) st.auxRef
               markActive
               stForArray fInfo.outerEdges (propagateRawEdge st)
               when blk.hasGlobal do
                 stForArray blk.keptEdges (propagateRawEdge st)
                 triggerUmdAndGuards st Nothing hit.key
-            else pure unit
+          else pure unit
           aux1 <- STRef.read st.auxRef
           let bsPop = case Map.pop bk aux1.blockStates of
                 Just (Tuple p rest) -> { prev: p, hadPrev: true, restBs: rest }
@@ -4499,12 +4695,13 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
 
   stepSpec
     :: forall h
-     . STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+     . (String -> Maybe (Tuple p (Tuple Precomputed (Array EdgeInfo))))
+    -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
     -> STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
     -> DemandST h
     -> String
     -> ST h Unit
-  stepSpec dynAmbRef dynMatArr st spec = do
+  stepSpec materializeAmbient dynAmbRef dynMatArr st spec = do
     aux0 <- STRef.read st.auxRef
     case Map.pop spec aux0.pendingSpec of
       Nothing -> pure unit
@@ -4534,7 +4731,8 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                 unmanagedHits = exactHits <> wildHits
                 fallbackHit k = do
                   a <- STRef.read st.auxRef
-                  when (not (Set.member k a.triggeredAmbient)) do
+                  if Set.member k a.triggeredAmbient then pure unit
+                  else do
                     _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
                     pushFileKey st k NeedAll false
                 applyDynBlocks k fInfo =
@@ -4564,6 +4762,110 @@ analyzePreparedCoreWith findMentions mayContainAny parsedOf narrowSource materia
                         fallbackHit k
             let managedHits = fromMaybe [] (Map.lookup spec ambientInfo.managedBlocks)
             stForArray managedHits (applyBlockDemand st d fromStar)
+
+  stepSpecDeferred
+    :: forall h
+     . (String -> Boolean)
+    -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+    -> STRef.STRef h (Set.Set String)
+    -> STA.STArray h DeferredAmbItem
+    -> STA.STArray h String
+    -> DemandST h
+    -> String
+    -> ST h Unit
+  stepSpecDeferred isLazyKey dynAmbRef submittedRef deferredArr toSubArr st spec = do
+    aux0 <- STRef.read st.auxRef
+    case Map.pop spec aux0.pendingSpec of
+      Nothing -> pure unit
+      Just (Tuple { demand: incoming, fromStar } restPs) -> do
+        _ <- STRef.write (aux0 { pendingSpec = restPs }) st.auxRef
+        let prev = Map.lookup spec aux0.specDemanded
+            delta = case prev, incoming of
+              Just NeedAll, _ -> Nothing
+              _, NeedAll -> Just NeedAll
+              Nothing, NeedMap nm -> if Map.isEmpty nm then Nothing else Just (NeedMap nm)
+              Just (NeedMap old), NeedMap nm ->
+                let fresh = diffDemandMap old nm
+                in if Map.isEmpty fresh then Nothing else Just (NeedMap fresh)
+        case delta of
+          Nothing -> pure unit
+          Just d -> do
+            aux1 <- STRef.read st.auxRef
+            let specDem' = case d of
+                  NeedAll -> Map.insert spec NeedAll aux1.specDemanded
+                  NeedMap fresh -> case Map.pop spec aux1.specDemanded of
+                    Just (Tuple (NeedMap oldOwned) restSd) ->
+                      Map.insert spec (NeedMap (mergeDemandMap oldOwned fresh)) restSd
+                    _ -> Map.insert spec (NeedMap fresh) aux1.specDemanded
+            _ <- STRef.write (aux1 { specDemanded = specDem' }) st.auxRef
+            let exactHits = fromMaybe [] (Map.lookup spec ambientInfo.exact)
+                wildHits = A.mapMaybe (\w -> if matchesPattern w.pattern spec then Just w.key else Nothing) ambientInfo.wildcards
+                unmanagedHits = exactHits <> wildHits
+                fallbackHit k = do
+                  a <- STRef.read st.auxRef
+                  if Set.member k a.triggeredAmbient then pure unit
+                  else do
+                    _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
+                    pushFileKey st k NeedAll false
+                applyDynBlocks k fInfo =
+                  let blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
+                  in stForArray blks \(Tuple blockAt blk) ->
+                       when (blk.spec == spec) (applyBlockDemandIn fInfo st d fromStar { key: k, blockAt, isPure: true })
+            stForArray unmanagedHits \k -> do
+              dynAmb <- STRef.read dynAmbRef
+              case Map.lookup k dynAmb of
+                Just (Just fInfo) -> applyDynBlocks k fInfo
+                Just Nothing -> fallbackHit k
+                Nothing ->
+                  if not (isLazyKey k) then fallbackHit k
+                  else do
+                    _ <- STA.push { key: k, spec, demand: d, fromStar } deferredArr
+                    subSet <- STRef.read submittedRef
+                    when (not (Set.member k subSet)) do
+                      _ <- STRef.write (Set.insert k subSet) submittedRef
+                      void (STA.push k toSubArr)
+            let managedHits = fromMaybe [] (Map.lookup spec ambientInfo.managedBlocks)
+            stForArray managedHits (applyBlockDemand st d fromStar)
+
+  applyDeferredAmbST
+    :: forall h
+     . STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+    -> STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+    -> DemandST h
+    -> DeferredAmbItem
+    -> Maybe (MaterializedAmbient p)
+    -> ST h Unit
+  applyDeferredAmbST dynAmbRef dynMatArr st item mbMat = do
+    let k = item.key
+        fallbackHit = do
+          a <- STRef.read st.auxRef
+          if Set.member k a.triggeredAmbient then pure unit
+          else do
+            _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
+            pushFileKey st k NeedAll false
+        applyDynBlocks fInfo =
+          let blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
+          in stForArray blks \(Tuple blockAt blk) ->
+               when (blk.spec == item.spec) (applyBlockDemandIn fInfo st item.demand item.fromStar { key: k, blockAt, isPure: true })
+    dynAmb <- STRef.read dynAmbRef
+    case Map.lookup k dynAmb of
+      Just (Just fInfo) -> applyDynBlocks fInfo
+      Just Nothing -> fallbackHit
+      Nothing -> case mbMat of
+        Nothing -> do
+          _ <- STRef.write (Map.insert k Nothing dynAmb) dynAmbRef
+          fallbackHit
+        Just (MaterializedAmbient m) -> do
+          _ <- STA.push (Tuple k (Tuple m.parsed m.edges)) dynMatArr
+          case m.info of
+            Just fInfo | fInfo.allManaged -> do
+              dNow <- STRef.read dynAmbRef
+              _ <- STRef.write (Map.insert k (Just fInfo) dNow) dynAmbRef
+              applyDynBlocks fInfo
+            _ -> do
+              dNow <- STRef.read dynAmbRef
+              _ <- STRef.write (Map.insert k Nothing dNow) dynAmbRef
+              fallbackHit
 
   stepGlobalPrune :: forall h. DemandST h -> Int -> NodeInfo r -> PreGlobalPrune -> Map.Map String MemberDemand -> ST h Unit
   stepGlobalPrune st nodeIdx node gp freshMap = do

@@ -179,7 +179,80 @@ try {
     `,
   }, ['--declaration']);
 
-  console.log('splitcheck differential tests passed (9 scenarios)');
+  // 10. Leaf module unreferenced unannotated arrows & functions (valid + errors + referenced helper)
+  checkCase('leaf-unannotated', {
+    'base.ts': `
+      export interface Item { id: number; tag: string }
+      export const makeItem = (id: number, tag: string): Item => ({ id, tag });
+    `,
+    'leaf.ts': `
+      import { makeItem, type Item } from './base.js';
+      const helper = (x: number) => ({ n: x, ok: true });
+      export const unrefOk = (x: number, { id, tag }: Item) => {
+        const h = helper(x);
+        return makeItem(id + h.n, tag);
+      };
+      export const unrefBad = (x: number) => {
+        const y: string = x;
+        return y;
+      };
+      export function unrefFnBad(s: string) {
+        const n: number = s;
+        return n;
+      }
+      export const unrefAsyncBad = async (x: number) => {
+        const z: boolean = x;
+        return z;
+      };
+    `,
+  });
+
+  // 11. Class explicit-return-type method body deferral (implements, async, overrides, overloads, errors)
+  checkCase('class-methods', {
+    'iface.ts': `
+      export interface Repo {
+        get(id: string): Promise<number | null>;
+        put(id: string, val: number): Promise<boolean>;
+      }
+    `,
+    'impl.ts': `
+      import type { Repo } from './iface.js';
+      class MemRepo implements Repo {
+        store = new Map<string, number>();
+        async get(id: string): Promise<number | null> {
+          return this.store.get(id) ?? null;
+        }
+        async put(id: string, val: number): Promise<boolean> {
+          this.store.set(id, val);
+          return "not-bool";
+        }
+        badAsync(x: number): number {
+          return "wrong";
+        }
+        overloaded(x: number): number;
+        overloaded(x: string): string;
+        overloaded(x: number | string): number | string {
+          return x;
+        }
+      }
+      export const makeRepo = (): Repo => new MemRepo();
+    `,
+  });
+
+  // 12. Leaf + class with --declaration enabled (must preserve exact surface types)
+  checkCase('leaf-and-class-dts', {
+    'base.ts': `export const inc = (n: number): number => n + 1;`,
+    'leaf.ts': `
+      import { inc } from './base.js';
+      export const inferredExport = (n: number) => inc(n);
+      export class Box {
+        v = 1;
+        read(): number { return this.v; }
+      }
+    `,
+  }, ['--declaration']);
+
+  console.log('splitcheck differential tests passed (12 scenarios)');
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

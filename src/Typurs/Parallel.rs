@@ -233,7 +233,7 @@ pub fn Typurs_Parallel_tryParallel(f: Func1<Value, Value>, items: Value) -> Valu
 mod par_pool {
     use purust_core::{mk_array, Func1, Func2, PursString, Value};
     use std::cell::UnsafeCell;
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::hash::{BuildHasherDefault, Hasher};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -271,6 +271,7 @@ mod par_pool {
     }
 
     pub type FastSet<T> = HashSet<T, BuildHasherDefault<FastHasher>>;
+    pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
     const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
     type PoolTask = Box<dyn FnOnce() + Send + 'static>;
@@ -1151,6 +1152,458 @@ mod par_pool {
             .collect()
     }
 
+    const NODE_PRIO_BASE: i64 = 1_000_000_000;
+
+    #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+    enum DagWork {
+        Node(usize),
+        Side(usize, usize),
+    }
+
+    struct SideTasksCell(UnsafeCell<Option<perceus_ptr::PerceusPtr<Vec<Value>>>>);
+    unsafe impl Sync for SideTasksCell {}
+
+    struct SideSlotsCell(UnsafeCell<Option<Vec<SlotCell>>>);
+    unsafe impl Sync for SideSlotsCell {}
+
+    struct DagForkInner {
+        in_degree: Vec<usize>,
+        ready: std::collections::BinaryHeap<(i64, std::cmp::Reverse<DagWork>)>,
+        in_flight: usize,
+        waiters: usize,
+        aborted: bool,
+        panic_msg: Option<String>,
+    }
+
+    struct DagForkShared {
+        items: perceus_ptr::PerceusPtr<Vec<Value>>,
+        deps: Vec<Vec<usize>>,
+        dependents: Vec<Vec<usize>>,
+        priorities: Vec<i64>,
+        run: Func2<Value, Value, Value>,
+        fork_of: Func1<Value, Value>,
+        merge_of: Func2<Value, Value, Value>,
+        slots: Vec<SlotCell>,
+        side_tasks: Vec<SideTasksCell>,
+        side_slots: Vec<SideSlotsCell>,
+        inner: Mutex<DagForkInner>,
+        cond: Condvar,
+        active_helpers: Mutex<usize>,
+        helpers_done: Condvar,
+    }
+
+    struct DagForkGuard(Arc<DagForkShared>);
+    impl Drop for DagForkGuard {
+        fn drop(&mut self) {
+            let mut a = self.0.active_helpers.lock().unwrap();
+            *a -= 1;
+            if *a == 0 {
+                self.0.helpers_done.notify_one();
+            }
+        }
+    }
+
+    fn dag_fork_loop(shared: &DagForkShared) {
+        let mut current = {
+            let mut g = shared.inner.lock().unwrap();
+            loop {
+                if let Some((_, std::cmp::Reverse(work))) =
+                    if g.aborted { None } else { g.ready.pop() }
+                {
+                    g.in_flight += 1;
+                    break Some(work);
+                }
+                if g.aborted || g.in_flight == 0 {
+                    break None;
+                }
+                g.waiters += 1;
+                g = shared.cond.wait(g).unwrap();
+                g.waiters -= 1;
+            }
+        };
+        while let Some(work) = current {
+            let mut wake_all = false;
+            let mut wake_n = 0usize;
+            match work {
+                DagWork::Node(idx) => {
+                    let res = {
+                        let _active = ActiveGuard::enter();
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let ds = &shared.deps[idx];
+                            let mut dep_vals = Vec::with_capacity(ds.len());
+                            for &d in ds {
+                                let val = unsafe { (*shared.slots[d].0.get()).as_ref().unwrap().clone() };
+                                dep_vals.push(val);
+                            }
+                            let eff = shared.run.invoke(shared.items[idx].clone(), mk_array(dep_vals));
+                            let val = eff.unwrap_func1()(Value::Unit);
+                            let side_arr = shared.fork_of.invoke(val.clone()).unwrap_array();
+                            (val, side_arr)
+                        }))
+                    };
+                    let ok = match res {
+                        Ok((val, side_arr)) => {
+                            let side_len = side_arr.len();
+                            unsafe {
+                                *shared.slots[idx].0.get() = Some(val);
+                                if side_len > 0 {
+                                    *shared.side_tasks[idx].0.get() = Some(side_arr);
+                                    let cells: Vec<SlotCell> =
+                                        (0..side_len).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+                                    *shared.side_slots[idx].0.get() = Some(cells);
+                                }
+                            }
+                            Ok(side_len)
+                        }
+                        Err(payload) => Err(payload),
+                    };
+                    current = {
+                        let mut g = shared.inner.lock().unwrap();
+                        g.in_flight -= 1;
+                        match ok {
+                            Ok(side_len) => {
+                                let mut pushed_deps = 0usize;
+                                for &u in &shared.dependents[idx] {
+                                    g.in_degree[u] -= 1;
+                                    if g.in_degree[u] == 0 {
+                                        g.ready.push((
+                                            NODE_PRIO_BASE + shared.priorities[u],
+                                            std::cmp::Reverse(DagWork::Node(u)),
+                                        ));
+                                        pushed_deps += 1;
+                                    }
+                                }
+                                if g.aborted {
+                                    None
+                                } else if pushed_deps == 0 && side_len > 0 {
+                                    // Sink with side tasks: stay warm on heaviest chunk 0 and
+                                    // expose chunks 1..side_len to idle workers immediately.
+                                    for j in 1..side_len {
+                                        g.ready.push((
+                                            shared.priorities[idx].saturating_sub(j as i64),
+                                            std::cmp::Reverse(DagWork::Side(idx, j)),
+                                        ));
+                                    }
+                                    let extra = side_len - 1;
+                                    if extra > 0 && g.waiters > 0 {
+                                        wake_n = extra.min(g.waiters);
+                                    }
+                                    g.in_flight += 1;
+                                    Some(DagWork::Side(idx, 0))
+                                } else {
+                                    for j in 0..side_len {
+                                        g.ready.push((
+                                            shared.priorities[idx].saturating_sub(j as i64),
+                                            std::cmp::Reverse(DagWork::Side(idx, j)),
+                                        ));
+                                    }
+                                    let total_pushed = pushed_deps + side_len;
+                                    if let Some((_, std::cmp::Reverse(next_work))) = g.ready.pop() {
+                                        g.in_flight += 1;
+                                        let extra = total_pushed.saturating_sub(1);
+                                        if extra > 0 && g.waiters > 0 {
+                                            wake_n = extra.min(g.waiters);
+                                        }
+                                        Some(next_work)
+                                    } else if g.in_flight == 0 {
+                                        wake_all = g.waiters > 0;
+                                        None
+                                    } else {
+                                        loop {
+                                            g.waiters += 1;
+                                            g = shared.cond.wait(g).unwrap();
+                                            g.waiters -= 1;
+                                            if let Some((_, std::cmp::Reverse(next_work))) =
+                                                if g.aborted { None } else { g.ready.pop() }
+                                            {
+                                                g.in_flight += 1;
+                                                break Some(next_work);
+                                            }
+                                            if g.aborted || g.in_flight == 0 {
+                                                break None;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(payload) => {
+                                let msg = payload
+                                    .downcast_ref::<&str>()
+                                    .map(|s| (*s).to_owned())
+                                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                                    .unwrap_or_else(|| "worker panicked".to_owned());
+                                if g.panic_msg.is_none() {
+                                    g.panic_msg = Some(msg);
+                                }
+                                g.aborted = true;
+                                wake_all = true;
+                                None
+                            }
+                        }
+                    };
+                }
+                DagWork::Side(owner, task_idx) => {
+                    let res = {
+                        let _active = ActiveGuard::enter();
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let eff = unsafe {
+                                (&(*shared.side_tasks[owner].0.get()).as_ref().unwrap()[task_idx]).clone()
+                            };
+                            if let Some(start) = super::phase_trace_start() {
+                                let t0 = std::time::Instant::now();
+                                let off0 = start.elapsed().as_secs_f64() * 1e3;
+                                let out = eff.unwrap_func1()(Value::Unit);
+                                let dur = t0.elapsed().as_secs_f64() * 1e3;
+                                if dur >= super::trace_span_threshold_ms() {
+                                    eprintln!(
+                                        "[span]  {:7.2}..{:7.2} ms ({:6.2} ms) side:{owner}#{task_idx}",
+                                        off0,
+                                        off0 + dur,
+                                        dur
+                                    );
+                                }
+                                out
+                            } else {
+                                eff.unwrap_func1()(Value::Unit)
+                            }
+                        }))
+                    };
+                    let ok = match res {
+                        Ok(sval) => {
+                            unsafe {
+                                let cell = &(*shared.side_slots[owner].0.get()).as_ref().unwrap()[task_idx];
+                                *cell.0.get() = Some(sval);
+                            }
+                            Ok(())
+                        }
+                        Err(payload) => Err(payload),
+                    };
+                    current = {
+                        let mut g = shared.inner.lock().unwrap();
+                        g.in_flight -= 1;
+                        match ok {
+                            Ok(()) => {
+                                if g.aborted {
+                                    None
+                                } else if let Some((_, std::cmp::Reverse(next_work))) = g.ready.pop() {
+                                    g.in_flight += 1;
+                                    Some(next_work)
+                                } else if g.in_flight == 0 {
+                                    wake_all = g.waiters > 0;
+                                    None
+                                } else {
+                                    loop {
+                                        g.waiters += 1;
+                                        g = shared.cond.wait(g).unwrap();
+                                        g.waiters -= 1;
+                                        if let Some((_, std::cmp::Reverse(next_work))) =
+                                            if g.aborted { None } else { g.ready.pop() }
+                                        {
+                                            g.in_flight += 1;
+                                            break Some(next_work);
+                                        }
+                                        if g.aborted || g.in_flight == 0 {
+                                            break None;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(payload) => {
+                                let msg = payload
+                                    .downcast_ref::<&str>()
+                                    .map(|s| (*s).to_owned())
+                                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                                    .unwrap_or_else(|| "worker panicked".to_owned());
+                                if g.panic_msg.is_none() {
+                                    g.panic_msg = Some(msg);
+                                }
+                                g.aborted = true;
+                                wake_all = true;
+                                None
+                            }
+                        }
+                    };
+                }
+            }
+            if wake_all {
+                shared.cond.notify_all();
+            } else if wake_n > 0 {
+                for _ in 0..wake_n {
+                    shared.cond.notify_one();
+                }
+            }
+        }
+    }
+
+    pub fn dag_fork_serial(
+        items: &perceus_ptr::PerceusPtr<Vec<Value>>,
+        deps: &[Vec<usize>],
+        dependents: &[Vec<usize>],
+        priorities: &[i64],
+        run: &Func2<Value, Value, Value>,
+        fork_of: &Func1<Value, Value>,
+        merge_of: &Func2<Value, Value, Value>,
+    ) -> Vec<Value> {
+        let n = items.len();
+        let mut in_degree = vec![0usize; n];
+        let mut ready = std::collections::BinaryHeap::with_capacity(n);
+        for i in 0..n {
+            in_degree[i] = deps[i].len();
+            if in_degree[i] == 0 {
+                ready.push((priorities[i], std::cmp::Reverse(i)));
+            }
+        }
+        let mut slots: Vec<Option<Value>> = vec![None; n];
+        let mut side_all: Vec<Option<Vec<Value>>> = vec![None; n];
+        while let Some((_, std::cmp::Reverse(i))) = ready.pop() {
+            let mut dep_vals = Vec::with_capacity(deps[i].len());
+            for &d in &deps[i] {
+                dep_vals.push(slots[d].as_ref().unwrap().clone());
+            }
+            let eff = run.invoke(items[i].clone(), mk_array(dep_vals));
+            let val = eff.unwrap_func1()(Value::Unit);
+            let side_arr = fork_of.invoke(val.clone()).unwrap_array();
+            if !side_arr.is_empty() {
+                let mut svals = Vec::with_capacity(side_arr.len());
+                for task in side_arr.iter() {
+                    svals.push(task.clone().unwrap_func1()(Value::Unit));
+                }
+                side_all[i] = Some(svals);
+            }
+            slots[i] = Some(val);
+            for &u in &dependents[i] {
+                in_degree[u] -= 1;
+                if in_degree[u] == 0 {
+                    ready.push((priorities[u], std::cmp::Reverse(u)));
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut val = slots[i].take().expect("parDagFork: graph had a cycle");
+            if let Some(svals) = side_all[i].take() {
+                val = merge_of.invoke(val, mk_array(svals));
+            }
+            out.push(val);
+        }
+        out
+    }
+
+    pub fn dag_fork(
+        max_workers: usize,
+        items: perceus_ptr::PerceusPtr<Vec<Value>>,
+        deps: Vec<Vec<usize>>,
+        priorities: Vec<i64>,
+        run: Func2<Value, Value, Value>,
+        fork_of: Func1<Value, Value>,
+        merge_of: Func2<Value, Value, Value>,
+    ) -> Vec<Value> {
+        let n = items.len();
+        let mut in_degree = vec![0usize; n];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut ready = std::collections::BinaryHeap::with_capacity(n);
+        for i in 0..n {
+            in_degree[i] = deps[i].len();
+            if in_degree[i] == 0 {
+                ready.push((NODE_PRIO_BASE + priorities[i], std::cmp::Reverse(DagWork::Node(i))));
+            }
+            for &d in &deps[i] {
+                dependents[d].push(i);
+            }
+        }
+        let cur_depth = IN_POOL.with(|c| c.get());
+        if cur_depth >= 2 {
+            return dag_fork_serial(&items, &deps, &dependents, &priorities, &run, &fork_of, &merge_of);
+        }
+        let idle_budget = if cur_depth == 1 {
+            let active = ACTIVE_WORKERS.load(Ordering::Relaxed);
+            let idle = super::jobs().saturating_sub(active);
+            let min_sub = if n >= 6 { 6 } else if n >= 4 { 3 } else { 0 };
+            let budget = idle.max(min_sub);
+            if budget == 0 {
+                return dag_fork_serial(&items, &deps, &dependents, &priorities, &run, &fork_of, &merge_of);
+            }
+            budget + 1
+        } else {
+            usize::MAX
+        };
+        let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
+        let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
+        let workers = max_workers.min(idle_budget).min(pool.max_workers + 1);
+        let helpers = workers.saturating_sub(1);
+        if helpers > 0 {
+            pool.ensure_workers(helpers);
+        }
+        let slots: Vec<SlotCell> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+        let side_tasks: Vec<SideTasksCell> = (0..n).map(|_| SideTasksCell(UnsafeCell::new(None))).collect();
+        let side_slots: Vec<SideSlotsCell> = (0..n).map(|_| SideSlotsCell(UnsafeCell::new(None))).collect();
+        let shared = Arc::new(DagForkShared {
+            items,
+            deps,
+            dependents,
+            priorities,
+            run,
+            fork_of,
+            merge_of,
+            slots,
+            side_tasks,
+            side_slots,
+            inner: Mutex::new(DagForkInner {
+                in_degree,
+                ready,
+                in_flight: 0,
+                waiters: 0,
+                aborted: false,
+                panic_msg: None,
+            }),
+            cond: Condvar::new(),
+            active_helpers: Mutex::new(helpers),
+            helpers_done: Condvar::new(),
+        });
+        if helpers > 0 {
+            {
+                let mut q = pool.queue.lock().unwrap();
+                for _ in 0..helpers {
+                    let s = shared.clone();
+                    q.push_back(Box::new(move || {
+                        let _g = DagForkGuard(s.clone());
+                        dag_fork_loop(&s);
+                    }));
+                }
+            }
+            if helpers >= pool.max_workers {
+                pool.cond.notify_all();
+            } else {
+                for _ in 0..helpers {
+                    pool.cond.notify_one();
+                }
+            }
+        }
+        dag_fork_loop(&shared);
+        {
+            let mut a = shared.active_helpers.lock().unwrap();
+            while *a > 0 {
+                a = shared.helpers_done.wait(a).unwrap();
+            }
+        }
+        if let Some(msg) = shared.inner.lock().unwrap().panic_msg.take() {
+            panic!("{msg}");
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut val = unsafe { (*shared.slots[i].0.get()).take().expect("parDagFork: graph had a cycle") };
+            if let Some(sslots) = unsafe { (*shared.side_slots[i].0.get()).take() } {
+                let svals: Vec<Value> = sslots
+                    .iter()
+                    .map(|c| unsafe { (*c.0.get()).take().expect("parDagFork: missing side result") })
+                    .collect();
+                val = shared.merge_of.invoke(val, mk_array(svals));
+            }
+            out.push(val);
+        }
+        out
+    }
+
     pub fn both(eff_a: Value, eff_b: Value) -> (Value, Value) {
         let cur_depth = IN_POOL.with(|c| c.get());
         if cur_depth >= 2 || super::jobs() <= 1 {
@@ -1177,6 +1630,146 @@ mod par_pool {
             let b = b_res.unwrap_or_else(|e| std::panic::resume_unwind(e));
             (a, b)
         })
+    }
+
+    struct PrefetchSlot {
+        res: Mutex<Option<Result<Value, String>>>,
+        cond: Condvar,
+    }
+
+    pub struct PrefetchState {
+        compute: Func1<PursString, Value>,
+        map: Mutex<FastMap<PursString, Arc<PrefetchSlot>>>,
+        in_flight: Mutex<usize>,
+        all_done: Condvar,
+    }
+
+    pub struct PrefetchHandle(pub Arc<PrefetchState>);
+
+    pub struct PrefetchDrainGuard(pub Arc<PrefetchState>);
+
+    impl Drop for PrefetchDrainGuard {
+        fn drop(&mut self) {
+            let mut g = self.0.in_flight.lock().unwrap();
+            while *g > 0 {
+                g = self.0.all_done.wait(g).unwrap();
+            }
+            drop(g);
+            self.0.map.lock().unwrap().clear();
+        }
+    }
+
+    struct PrefetchWorkerGuard {
+        state: Arc<PrefetchState>,
+        slot: Arc<PrefetchSlot>,
+        finished: bool,
+    }
+
+    impl Drop for PrefetchWorkerGuard {
+        fn drop(&mut self) {
+            if !self.finished {
+                let mut sg = self.slot.res.lock().unwrap();
+                if sg.is_none() {
+                    *sg = Some(Err("prefetch worker panicked".to_owned()));
+                }
+                drop(sg);
+                self.slot.cond.notify_all();
+            }
+            let mut g = self.state.in_flight.lock().unwrap();
+            *g -= 1;
+            if *g == 0 {
+                self.state.all_done.notify_one();
+            }
+        }
+    }
+
+    impl PrefetchState {
+        pub fn new(compute: Func1<PursString, Value>) -> Arc<Self> {
+            Arc::new(Self {
+                compute,
+                map: Mutex::new(FastMap::default()),
+                in_flight: Mutex::new(0),
+                all_done: Condvar::new(),
+            })
+        }
+
+        pub fn submit(self: &Arc<Self>, key: PursString) {
+            let max_workers = super::jobs();
+            if max_workers <= 1 || IN_POOL.with(|c| c.get()) != 0 {
+                return;
+            }
+            let slot = {
+                let mut m = self.map.lock().unwrap();
+                if m.contains_key(&key) {
+                    return;
+                }
+                let s = Arc::new(PrefetchSlot {
+                    res: Mutex::new(None),
+                    cond: Condvar::new(),
+                });
+                m.insert(key.clone(), s.clone());
+                s
+            };
+            {
+                let mut inflight = self.in_flight.lock().unwrap();
+                *inflight += 1;
+            }
+            let pool = global_pool();
+            pool.ensure_workers(max_workers.saturating_sub(1).max(1));
+            let st = self.clone();
+            {
+                let mut q = pool.queue.lock().unwrap();
+                q.push_back(Box::new(move || {
+                    let mut guard = PrefetchWorkerGuard {
+                        state: st.clone(),
+                        slot: slot.clone(),
+                        finished: false,
+                    };
+                    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        st.compute.invoke(key)
+                    }));
+                    let val = match out {
+                        Ok(v) => Ok(v),
+                        Err(payload) => {
+                            let msg = payload
+                                .downcast_ref::<&str>()
+                                .map(|s| (*s).to_owned())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "prefetch worker panicked".to_owned());
+                            Err(msg)
+                        }
+                    };
+                    {
+                        let mut sg = slot.res.lock().unwrap();
+                        *sg = Some(val);
+                    }
+                    slot.cond.notify_all();
+                    guard.finished = true;
+                }));
+            }
+            pool.cond.notify_one();
+        }
+
+        pub fn await_key(&self, key: PursString) -> Value {
+            let maybe_slot = self.map.lock().unwrap().get(&key).cloned();
+            if let Some(slot) = maybe_slot {
+                let mut sg = slot.res.lock().unwrap();
+                while sg.is_none() {
+                    sg = slot.cond.wait(sg).unwrap();
+                }
+                match sg.as_ref().unwrap() {
+                    Ok(v) => return v.clone(),
+                    Err(msg) => panic!("{msg}"),
+                }
+            }
+            let v = self.compute.invoke(key.clone());
+            let slot = Arc::new(PrefetchSlot {
+                res: Mutex::new(Some(Ok(v.clone()))),
+                cond: Condvar::new(),
+            });
+            self.map.lock().unwrap().entry(key).or_insert(slot);
+            v
+        }
     }
 }
 
@@ -1284,6 +1877,10 @@ pub fn Typurs_Parallel_parExplore(
     })))
 }
 
+pub fn Typurs_Parallel_delayEffect(f: Func1<(), Value>) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| f.invoke(()))))
+}
+
 pub fn Typurs_Parallel_parTraverse(f: Func1<Value, Value>, items: Value) -> Value {
     Value::Func1(Func1::Shared(Rc::new(move |_| {
         let arr = items.unwrap_array();
@@ -1382,5 +1979,84 @@ pub fn Typurs_Parallel_parDag(
             );
         }
         mk_array(par_pool::dag(max_workers, arr, deps, priorities, run.clone()))
+    })))
+}
+
+pub fn Typurs_Parallel_parDagFork(
+    items: Value,
+    deps_val: Value,
+    priorities_val: Value,
+    run: Func2<Value, Value, Value>,
+    fork_of: Func1<Value, Value>,
+    merge_of: Func2<Value, Value, Value>,
+) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let arr = items.unwrap_array();
+        let n = arr.len();
+        if n == 0 {
+            return mk_array(Vec::new());
+        }
+        let deps_outer = deps_val.unwrap_array();
+        let mut deps: Vec<Vec<usize>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let ints = extract_ints(&deps_outer[i]);
+            deps.push(ints.into_iter().map(|d| d as usize).collect());
+        }
+        let priorities = extract_ints(&priorities_val);
+        let max_workers = jobs();
+        if max_workers <= 1 {
+            let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+            for i in 0..n {
+                for &d in &deps[i] {
+                    dependents[d].push(i);
+                }
+            }
+            return mk_array(par_pool::dag_fork_serial(
+                &arr,
+                &deps,
+                &dependents,
+                &priorities,
+                &run,
+                &fork_of,
+                &merge_of,
+            ));
+        }
+        mk_array(par_pool::dag_fork(
+            max_workers,
+            arr,
+            deps,
+            priorities,
+            run.clone(),
+            fork_of.clone(),
+            merge_of.clone(),
+        ))
+    })))
+}
+
+pub fn Typurs_Parallel_withPrefetch(
+    compute: Func1<PursString, Value>,
+    body: Func1<Value, Value>,
+) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let state = par_pool::PrefetchState::new(compute.clone());
+        let _drain = par_pool::PrefetchDrainGuard(state.clone());
+        let handle = Value::Class(Rc::new(par_pool::PrefetchHandle(state)));
+        let eff = body.invoke(handle);
+        eff.unwrap_func1()(Value::Unit)
+    })))
+}
+
+pub fn Typurs_Parallel_prefetchSubmit(pool: Value, key: PursString) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let handle = pool.unwrap_class::<par_pool::PrefetchHandle>();
+        handle.0.submit(key.clone());
+        Value::Unit
+    })))
+}
+
+pub fn Typurs_Parallel_prefetchAwait(pool: Value, key: PursString) -> Value {
+    Value::Func1(Func1::Shared(Rc::new(move |_| {
+        let handle = pool.unwrap_class::<par_pool::PrefetchHandle>();
+        handle.0.await_key(key.clone())
     })))
 }

@@ -39,3 +39,5 @@ export const reuseSubScopedRelation = _defs => _flags => _path => _src => _dst =
   compute();
 export const clearResolutions = () => {};
 export const reportVerified = () => {};
+export const captureMemoSnapshot = _u => null;
+export const withMemoSnapshot = _snap => f => f(undefined);
