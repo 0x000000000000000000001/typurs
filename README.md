@@ -77,11 +77,7 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 #### Codebase size compared with other native TypeScript rewrites
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/loc-comparison-dark.svg?v=79a905a1">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/loc-comparison-light.svg?v=c94e0e84">
-  <img alt="Core compiler non-test LOC comparison: typurs (62,296 LOC, 1.0x), TypeScript 7 tsgo (244,211 LOC, 3.9x), tsrs (459,748 LOC, 7.4x), and ts-rust (545,538 LOC, 8.8x)." src="docs/assets/loc-comparison-light.svg?v=c94e0e84">
-</picture>
+![Core compiler non-test LOC comparison: typurs (62,296 LOC, 1.0x), TypeScript 7 (244,211 LOC, 3.9x), tsrs (459,748 LOC, 7.4x), and ts-rust (545,538 LOC, 8.8x).](docs/assets/loc-comparison.svg?v=f6eb3335)
 
 <details>
 <summary>Compare LOC numbers side by side</summary>
