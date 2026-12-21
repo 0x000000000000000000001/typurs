@@ -1719,19 +1719,18 @@ mod map_key_values {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -1748,7 +1747,8 @@ mod map_key_values {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -1761,7 +1761,11 @@ mod map_key_values {
         let defs_keep = defs.clone();
         let value = build_fn(defs, name);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -1854,19 +1858,18 @@ mod member_resolutions {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -1893,7 +1896,8 @@ mod member_resolutions {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -1919,7 +1923,11 @@ mod member_resolutions {
         let input_keep = input.clone();
         let result = resolve_fn(defs, name, input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -2001,10 +2009,7 @@ mod comparisons {
     static VERIFY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
         static VERIFIED: Cell<usize> = const { Cell::new(0) };
         static VERIFYING: Cell<bool> = const { Cell::new(false) };
     }
@@ -2036,10 +2041,12 @@ mod comparisons {
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
         report();
     }
@@ -2071,7 +2078,8 @@ mod comparisons {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -2138,7 +2146,11 @@ mod comparisons {
         let obs = frame.finish();
         let norm_input = normalized_ci(&input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -2212,19 +2224,18 @@ mod expansions {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -2252,7 +2263,8 @@ mod expansions {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -2299,7 +2311,11 @@ mod expansions {
         let obs = frame.finish();
         let norm_input = normalized_ci(&input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -2407,25 +2423,22 @@ mod relations {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-            ctx_free: FastMap::default(),
-            named_ctx: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.ctx_free.clear();
-            cache.ctx_free.shrink_to_fit();
-            cache.named_ctx.clear();
-            cache.named_ctx.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.ctx_free.clear();
+                cache.ctx_free.shrink_to_fit();
+                cache.named_ctx.clear();
+                cache.named_ctx.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -2460,7 +2473,8 @@ mod relations {
         let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -2518,7 +2532,13 @@ mod relations {
         let _ = frame.finish();
         let can_ctx = obs.is_context_free() && depth <= 16;
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+                ctx_free: FastMap::default(),
+                named_ctx: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.ctx_free.clear();
@@ -2610,7 +2630,8 @@ mod relations {
         let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -2669,7 +2690,13 @@ mod relations {
             let can_ctx = obs.is_context_free() && depth <= 16;
             if can_ctx {
                 RECENT.with(|cell| {
-                    let mut cache = cell.borrow_mut();
+                    let mut slot = cell.borrow_mut();
+                    let cache = slot.get_or_insert_with(|| Cache {
+                        epoch: cur_epoch,
+                        map: FastMap::default(),
+                        ctx_free: FastMap::default(),
+                        named_ctx: FastMap::default(),
+                    });
                     if cache.epoch != cur_epoch {
                         cache.map.clear();
                         cache.ctx_free.clear();
@@ -2718,7 +2745,13 @@ mod relations {
                 });
             } else if value {
                 RECENT.with(|cell| {
-                    let mut cache = cell.borrow_mut();
+                    let mut slot = cell.borrow_mut();
+                    let cache = slot.get_or_insert_with(|| Cache {
+                        epoch: cur_epoch,
+                        map: FastMap::default(),
+                        ctx_free: FastMap::default(),
+                        named_ctx: FastMap::default(),
+                    });
                     if cache.epoch != cur_epoch {
                         cache.map.clear();
                         cache.ctx_free.clear();
@@ -2825,19 +2858,18 @@ mod steps {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -2867,7 +2899,8 @@ mod steps {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -2910,7 +2943,11 @@ mod steps {
         let result = run_fn(defs, flags, path, input);
         let obs = frame.finish();
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -3018,25 +3055,22 @@ mod scoped_relations {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-            ctx_free: FastMap::default(),
-            named_ctx: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.ctx_free.clear();
-            cache.ctx_free.shrink_to_fit();
-            cache.named_ctx.clear();
-            cache.named_ctx.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.ctx_free.clear();
+                cache.ctx_free.shrink_to_fit();
+                cache.named_ctx.clear();
+                cache.named_ctx.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -3073,7 +3107,8 @@ mod scoped_relations {
         let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -3141,7 +3176,13 @@ mod scoped_relations {
         let _ = frame.finish();
         let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+                ctx_free: FastMap::default(),
+                named_ctx: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.ctx_free.clear();
@@ -3247,7 +3288,8 @@ mod scoped_relations {
         let mut named_hash: Option<u64> = None;
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -3316,7 +3358,13 @@ mod scoped_relations {
             let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
             if can_ctx {
                 RECENT.with(|cell| {
-                    let mut cache = cell.borrow_mut();
+                    let mut slot = cell.borrow_mut();
+                    let cache = slot.get_or_insert_with(|| Cache {
+                        epoch: cur_epoch,
+                        map: FastMap::default(),
+                        ctx_free: FastMap::default(),
+                        named_ctx: FastMap::default(),
+                    });
                     if cache.epoch != cur_epoch {
                         cache.map.clear();
                         cache.ctx_free.clear();
@@ -3367,7 +3415,13 @@ mod scoped_relations {
                 });
             } else if value {
                 RECENT.with(|cell| {
-                    let mut cache = cell.borrow_mut();
+                    let mut slot = cell.borrow_mut();
+                    let cache = slot.get_or_insert_with(|| Cache {
+                        epoch: cur_epoch,
+                        map: FastMap::default(),
+                        ctx_free: FastMap::default(),
+                        named_ctx: FastMap::default(),
+                    });
                     if cache.epoch != cur_epoch {
                         cache.map.clear();
                         cache.ctx_free.clear();

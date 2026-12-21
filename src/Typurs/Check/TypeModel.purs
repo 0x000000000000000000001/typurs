@@ -1323,6 +1323,7 @@ usesReceiver :: Type -> Boolean
 usesReceiver ty = case ty of
   TNamed _ name [] -> name == "this"
   TNamed _ _ [a] -> usesReceiver a.ty
+  TNamed _ _ [a, b] -> usesReceiver a.ty || usesReceiver b.ty
   TNamed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
   TArray t -> usesReceiver t
   TReadonlyArray t -> usesReceiver t
@@ -1331,9 +1332,22 @@ usesReceiver ty = case ty of
   TPredicate _ _ _ _ t -> usesReceiver t
   TInference _ _ t -> usesReceiver t
   TIndexed _ owner key -> usesReceiver owner || usesReceiver key
+  TFunction [] [] result -> usesReceiver result
+  TFunction [] [p] result -> usesReceiver result || usesReceiver p.ty
+  TFunction [] [p1, p2] result -> usesReceiver result || usesReceiver p1.ty || usesReceiver p2.ty
   TFunction _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TUnion [] -> false
+  TUnion [a] -> usesReceiver a
+  TUnion [a, b] -> usesReceiver a || usesReceiver b
+  TUnion [a, b, c] -> usesReceiver a || usesReceiver b || usesReceiver c
   TUnion _ -> reuseTypeFlag ty usesReceiverWalk
+  TIntersection [] -> false
+  TIntersection [a] -> usesReceiver a
+  TIntersection [a, b] -> usesReceiver a || usesReceiver b
   TIntersection _ -> reuseTypeFlag ty usesReceiverWalk
+  TTuple _ [] -> false
+  TTuple _ [a] -> usesReceiver a
+  TTuple _ [a, b] -> usesReceiver a || usesReceiver b
   TTuple _ _ -> reuseTypeFlag ty usesReceiverWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
   TTemplate _ _ -> reuseTypeFlag ty usesReceiverWalk
@@ -2311,8 +2325,11 @@ circular defs = circularUnder defs []
 -- following arguments captured inside an alias, without constructing a
 -- new global definitions map for each union or intersection resolution.
 circularUnder :: Definitions -> Array TypeParam -> String -> Type -> Boolean
-circularUnder defs locals root ty = (go Map.empty [] { seen: Map.empty, cycle: false } ty).cycle
+circularUnder defs locals root ty =
+  if not (follows ty) then false
+  else (go Map.empty [] { seen: Map.empty, cycle: false } ty).cycle
   where
+  hasLocals = not (A.null locals)
   -- Only these forms continue an unguarded reference path. A guarded
   -- body cannot expose a cycle, regardless of its generic arguments.
   follows = case _ of
@@ -2328,9 +2345,9 @@ circularUnder defs locals root ty = (go Map.empty [] { seen: Map.empty, cycle: f
   go env path state t
     | state.cycle = state
     | otherwise = case t of
-        TNamed _ name _ | Just (AliasArgument arg parent outer) <- Map.lookup name env ->
+        TNamed _ name _ | not (Map.isEmpty env), Just (AliasArgument arg parent outer) <- Map.lookup name env ->
           go parent outer state arg
-        TNamed _ name _ | A.any (\p -> p.name == name) locals -> state
+        TNamed _ name _ | hasLocals && A.any (\p -> p.name == name) locals -> state
         TNamed _ name args -> case Map.lookup name defs of
           Just (AliasBody names body _ _ _)
             | name == root -> state { cycle = true }

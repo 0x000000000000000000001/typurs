@@ -2365,6 +2365,7 @@ scanLazySpansST
 scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQualArr freeRef guardsRef s spans = do
   let localIdIdx = env.localIdIdx
       importIdIdx = env.importIdIdx
+      hasImports = not (Names.isEmpty importIdIdx)
       importIdNames = env.importIdNames
       hasGuards = env.hasGuards
       minGuardLen = env.minGuardLen
@@ -2410,10 +2411,12 @@ scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQua
           if tag == 1 || tag == 10 then do
             let afterDot = t > lo && S.tokenTag s (t - 1) == 6 && S.unitAt s (S.start s (t - 1)) == '.'
             if afterDot then
-              when hasGuards do
+              if hasGuards then do
                 let nm = S.tokenText s t
-                when (Names.member nm guardIdx) do
+                if Names.member nm guardIdx then
                   void (STRef.modify (Set.insert nm) guardsRef)
+                else pure unit
+              else pure unit
             else if not (isDeclNamePos s lo hi t) then do
               let nm = S.tokenText s t
               if nm == "import" && t + 3 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '('
@@ -2427,56 +2430,70 @@ scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQua
                   Nothing -> pure unit
               else do
                 let afterTypeof = t > lo && (let pt = S.tokenTag s (t - 1) in pt == 1 || pt == 10) && S.isToken s (t - 1) "typeof"
-                when (afterTypeof || not (isLazySkipKeyword nm)) do
-                  case Names.lookup nm localIdIdx of
+                if afterTypeof || not (isLazySkipKeyword nm) then do
+                  matchedLocal <- case Names.lookup nm localIdIdx of
                     Just rid -> do
                       seen <- peekBool vis rid
                       when (not seen) do
                         _ <- STA.poke rid true vis
                         void (STA.push rid q)
                       when hasUmd (recordUmdHit true nm)
-                    Nothing -> pure unit
-                  case Names.lookup nm importIdIdx of
-                    Just iid -> case buildDottedDemand s hi t of
-                      Just md -> markImpQual iid md
-                      Nothing -> markImpBare iid
-                    Nothing -> when hasUmd do
-                      let dottedFree = t + 2 < hi
-                            && S.tokenTag s (t + 1) == 6 && S.end s (t + 1) - S.start s (t + 1) == 1 && S.unitAt s (S.start s (t + 1)) == '.'
-                            && (let t2 = S.tokenTag s (t + 2) in t2 == 1 || t2 == 10)
-                      if dottedFree then
-                        when (Names.member nm umdDotRootIdx) do
-                          let prop = S.tokenText s (t + 2)
-                              qKey = "@q#" <> nm
-                              mKey = "@nsm#" <> nm <> "." <> prop
-                              hitQ = Names.member qKey umdCombinedIdx
-                              hitM = Names.member mKey umdCombinedIdx
-                          when (hitQ || hitM) do
-                            void (STRef.modify (\f ->
-                              let f1 = if hitQ then Set.insert qKey f else f
-                              in if hitM then Set.insert mKey f1 else f1) freeRef)
-                      else recordUmdHit true nm
-                  when hasGuards do
-                    when (Names.member nm guardIdx) do
-                      void (STRef.modify (Set.insert nm) guardsRef)
+                      pure true
+                    Nothing -> pure false
+                  let handleNoImport =
+                        if hasUmd then do
+                          let dottedFree = t + 2 < hi
+                                && S.tokenTag s (t + 1) == 6 && S.end s (t + 1) - S.start s (t + 1) == 1 && S.unitAt s (S.start s (t + 1)) == '.'
+                                && (let t2 = S.tokenTag s (t + 2) in t2 == 1 || t2 == 10)
+                          if dottedFree then
+                            if Names.member nm umdDotRootIdx then do
+                              let prop = S.tokenText s (t + 2)
+                                  qKey = "@q#" <> nm
+                                  mKey = "@nsm#" <> nm <> "." <> prop
+                                  hitQ = Names.member qKey umdCombinedIdx
+                                  hitM = Names.member mKey umdCombinedIdx
+                              when (hitQ || hitM) do
+                                void (STRef.modify (\f ->
+                                  let f1 = if hitQ then Set.insert qKey f else f
+                                  in if hitM then Set.insert mKey f1 else f1) freeRef)
+                            else pure unit
+                          else if not matchedLocal then recordUmdHit true nm else pure unit
+                        else pure unit
+                  if hasImports then
+                    case Names.lookup nm importIdIdx of
+                      Just iid -> case buildDottedDemand s hi t of
+                        Just md -> markImpQual iid md
+                        Nothing -> markImpBare iid
+                      Nothing -> handleNoImport
+                  else handleNoImport
+                  if hasGuards && Names.member nm guardIdx then
+                    void (STRef.modify (Set.insert nm) guardsRef)
+                  else pure unit
+                else pure unit
             else pure unit
-          else when (hasGuards && tag == 3) do
+          else if hasGuards && tag == 3 then do
             let tokLen = S.end s t - S.start s t
-            when (tokLen >= minGuardLen + 2) do
+            if tokLen >= minGuardLen + 2 then do
               if tokLen <= maxGuardLen + 2 then do
                 let rawTok = S.tokenText s t
                 case Names.lookup rawTok quotedGuardIdx of
                   Just g -> void (STRef.modify (Set.insert g) guardsRef)
-                  Nothing -> when (contains (Pattern "\\") rawTok) do
+                  Nothing -> if contains (Pattern "\\") rawTok then do
                     let raw = unquote rawTok
-                    when (Names.member raw guardIdx) do
+                    if Names.member raw guardIdx then
                       void (STRef.modify (Set.insert raw) guardsRef)
+                    else pure unit
+                  else pure unit
               else do
                 let rawTok = S.tokenText s t
-                when (contains (Pattern "\\") rawTok) do
+                if contains (Pattern "\\") rawTok then do
                   let raw = unquote rawTok
-                  when (Names.member raw guardIdx) do
+                  if Names.member raw guardIdx then
                     void (STRef.modify (Set.insert raw) guardsRef)
+                  else pure unit
+                else pure unit
+            else pure unit
+          else pure unit
   ST.for 0 (A.length spans) \si -> case A.index spans si of
     Just sp -> scanOne sp
     Nothing -> pure unit

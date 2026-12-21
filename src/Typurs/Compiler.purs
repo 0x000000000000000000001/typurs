@@ -2455,7 +2455,38 @@ buildGraph opts files = do
               seen' = A.foldl (flip Set.insert) seen next
               q' = A.foldl (flip List.Cons) rest next
           in go q' seen'
-      a1PreSet = if opts.skipLibCheck && A.length extGlobals >= 2 then collectReachable extGlobals else Set.empty
+      a1RawPreSet = if opts.skipLibCheck && A.length extGlobals >= 2 then collectReachable extGlobals else Set.empty
+      addedAmbSlots = if A.null extAmbient then Set.empty
+                      else Set.fromFoldable (A.concatMap (\k -> case lookupNode k of
+                        Just n -> n.ambientNames
+                        Nothing -> []) extAmbient)
+      ambSkipPreSet =
+        if Set.isEmpty a1RawPreSet || Set.isEmpty addedAmbSlots then Set.empty
+        else
+          let rawPreKeys = A.filter (\k -> Set.member k a1RawPreSet) discovery.order
+              directAmb = Set.fromFoldable (A.filter (\k -> case lookupNode k of
+                Just n -> A.any (\e -> e.target == Nothing && Set.member e.spec addedAmbSlots) n.edges
+                Nothing -> false) rawPreKeys)
+              revPre = A.foldl (\m k ->
+                A.foldl (\m2 d ->
+                  if Set.member d a1RawPreSet then
+                    Map.alter (Just <<< case _ of
+                      Nothing -> List.Cons k List.Nil
+                      Just xs -> List.Cons k xs) d m2
+                  else m2) m (planDepsOf k)) Map.empty rawPreKeys
+              closeAmb List.Nil seen = seen
+              closeAmb (List.Cons k rest) seen = case Map.lookup k revPre of
+                Nothing -> closeAmb rest seen
+                Just ps ->
+                  let step st p =
+                        if Set.member p st.seen then st
+                        else { seen: Set.insert p st.seen, q: List.Cons p st.q }
+                      next = foldl step { seen, q: rest } ps
+                  in closeAmb next.q next.seen
+              allAmbDep = if Set.isEmpty directAmb then Set.empty else closeAmb (List.fromFoldable directAmb) directAmb
+              neededByA2 = collectReachable extAmbient
+          in Set.difference allAmbDep neededByA2
+      a1PreSet = Set.difference a1RawPreSet ambSkipPreSet
       a1PreKeys = if Set.isEmpty a1PreSet then [] else A.filter (\k -> Set.member k a1PreSet) discovery.order
   potentialGlobals <-
     if not opts.skipLibCheck || A.null extContributors then
@@ -2543,7 +2574,7 @@ buildGraph opts files = do
                   in closeBlocked next.q next.seen
               blockedAll = if Set.isEmpty directBlocked then Set.empty else closeBlocked (List.fromFoldable directBlocked) directBlocked
               indepSet = A.foldl (\s k -> if Set.member k blockedAll then s else Set.insert k s) Set.empty nonContribKeys
-              overlapSeed = Set.union blockedAll a1PreSet
+              overlapSeed = Set.union blockedAll a1RawPreSet
               blockedOverlap = if Set.isEmpty overlapSeed then Set.empty else closeBlocked (List.fromFoldable overlapSeed) overlapSeed
               overlapKeys = A.filter (\k -> not (Set.member k blockedOverlap)) nonContribKeys
           tracePhase ("phaseAIndep (" <> show (A.length overlapKeys) <> " overlap)")
@@ -2812,10 +2843,18 @@ buildGraph opts files = do
                                             else if A.null newUmd then afterPre.deferred
                                             else Set.filter (\k -> Set.member k afterPre.deferred || mayContainAny newUmd k) res.deferred
                                  pure (res { skipRef = base0.skipRef, block = Set.empty, invalidated = inv', deferred = def' })
-                parG <- loadGlobalsParallel lookupNode isPureDecl mayContainInGlobals edgeKeptInAmbient opts afterUmdPre extGlobalNodes
+                let a1GlobalBase =
+                      if Set.isEmpty ambSkipPreSet then afterUmdPre
+                      else afterUmdPre
+                        { skipRef = Set.union afterUmdPre.skipRef ambSkipPreSet
+                        , block = Set.union afterUmdPre.block ambSkipPreSet }
+                parG <- loadGlobalsParallel lookupNode isPureDecl mayContainInGlobals edgeKeptInAmbient opts a1GlobalBase extGlobalNodes
                 tracePhase ("A1 globals (" <> show (A.length extGlobalNodes) <> ")")
                 case parG of
-                  Just { cache: afterG } -> foldEffect library afterG opts.typePackages
+                  Just { cache: afterGRaw } ->
+                    let afterG = if Set.isEmpty ambSkipPreSet then afterGRaw
+                                 else afterGRaw { skipRef = base0.skipRef, block = Set.empty }
+                    in foldEffect library afterG opts.typePackages
                   Nothing -> do
                     initial <- foldEffect library base0 opts.typePackages
                     loadKeys initial extGlobals
@@ -3117,15 +3156,14 @@ buildGraph opts files = do
                   pendingA1 = if Map.isEmpty afterA1.invalidated then afterA1.deferred
                               else Set.union afterA1.deferred (Map.keys afterA1.invalidated)
                   allDeclA1 = Set.isEmpty afterA1.cycles && all (\k -> CU.take 1 k == "d") pendingA1
-                  addedSlots = Set.fromFoldable (A.concatMap (\k -> case lookupNode k of
-                    Just n -> n.ambientNames
-                    Nothing -> []) extAmbient)
+                  addedSlots = addedAmbSlots
                   rebindGlobals = A.filter (\k -> (allDeclA1 && Set.member k pendingA1) || case lookupNode k of
                     Just n -> A.any (\e -> e.target == Nothing && Set.member e.spec addedSlots && edgeKeptInAmbient k e) n.edges
                               || A.any (\nm -> Set.member nm addedSlots) n.ambientNames
                     Nothing -> false) extGlobals
                   rebindSet = Set.fromFoldable rebindGlobals
-                  deleteKeys = if allDeclA1 then Set.union pendingA1 rebindSet else rebindSet
+                  deleteKeys0 = if allDeclA1 then Set.union pendingA1 rebindSet else rebindSet
+                  deleteKeys = Set.union deleteKeys0 ambSkipPreSet
                   rebindNonGlobals = A.filter (\k -> Set.member k deleteKeys && not (Set.member k rebindSet)) discovery.order
               afterA2 <- runAmbSccsDag initA2 ambSccs
               tracePhase ("A2 ambient (" <> show (A.length extAmbient) <> ")")

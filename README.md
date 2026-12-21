@@ -50,23 +50,20 @@ Bartosz Milewski opened *Category Theory for Programmers* with this warning:
 
 In 1989, Richard Gabriel framed this exact tension as a duel between **"The Right Thing"** (building on sound, consistent, principled foundations) and **"Worse is Better"** (shipping whatever is quick, pragmatic, and good enough to spread fast, then patching the cracks forever). For decades, the industry treated "Worse is Better" as an inevitable law of nature, an overriding imperative to reach critical mass just to be viable, even though Gabriel himself later came back to write *Worse Is Better Is Worse*.
 
-`typurs` is a bet that those days are ending. PureScript is no longer confined to JavaScript: compiled natively, it can implement TypeScript itself in a fraction of the code (~4× smaller than Microsoft's Go compiler core, and ~7× to 9× smaller than the Rust ports) while competing in the same performance tier. By placing the `TypeScript -> PureScript` bridge right in front of TypeScript, we want to open Act 2 for PureScript, and give The Right Thing its chance to shine and win hearts.
+`typurs` is a bet that those days are ending. PureScript is no longer confined to JavaScript: compiled natively, it can implement TypeScript itself in a fraction of the code (~4× smaller than Microsoft's Go compiler core, and ~7× to 9× smaller than the Rust ports) while competing in the same performance tier. Handing the TypeScript community a fast, capable tool written in PureScript might look counterproductive for PureScript at first glance; we believe the opposite. It is the best gateway we could build, a drawbridge (`TypeScript -> PureScript`) lowered right in front of TypeScript to open Act II for PureScript and give The Right Thing its chance to shine and win hearts.
 
-PureScript is concise and mathematically pure. It keeps software decoupled from **hardware contingencies** (memory management, diverse or specialized compute architectures, low-level machine details) and lets **deterministic compilers** handle the translation to specific targets. For example, [purwgsl](https://github.com/0x000000000000000000001/purwgsl) goes all the way to GPUs by compiling PureScript straight into WGSL shaders.
+- **A third way (an industry first for high-level pure FP):** Rewriting TypeScript's type checker is notoriously hard. Credible native rewrites are rare, and every single one so far has reached for a low-level imperative systems language, overwhelmingly Rust (`tsrs`, `ts-rust`, `tsz`), alongside Microsoft's Go port (`tsgo`) and C++ (`tspp`). To date, no other competitive native TypeScript compiler has been written in a high-level, purely functional, immutable language. `typurs` opens a third way: you do not have to give up purity, algebraic clarity, or maintainability to compete in the native systems league. You can marry the best of both worlds: the raw speed of low-level native code, with the conciseness and simplicity of a high-level language (see the [chart](#codebase-size-compared-with-other-native-typescript-rewrites) below).
+- **The idiomaticity rule:** Contorting PureScript into imperative `Effect`/`ST` with pervasive mutable refs would defeat the whole purpose of the experiment. If the codebase does not stay clean, immutable, mathematically elegant, and enjoyable to maintain, we consider `typurs` a failure. The whole point is to let PureScript developers write declarative code and let deterministic native compilers ([purust](https://github.com/0x000000000000000000001/purust), [gopurs](https://github.com/0x000000000000000000001/gopurs)) keep real-world compositions fast.
 
-**An industry first for high-level pure FP.** Rewriting TypeScript's type checker is notoriously hard: credible native rewrites are rare, and every single one so far has reached for a low-level imperative systems language, overwhelmingly Rust (`tsrs`, `ts-rust`, `tsz`), alongside Microsoft's Go port (`tsgo`) and C++ (`tspp`). To date, no other competitive native TypeScript compiler has been written in a high-level, purely functional, immutable language. That is where `typurs` opens a third way: you do not have to give up purity, algebraic clarity, or maintainability to compete in the native systems league. You can marry the best of both worlds: the raw speed of low-level native code, with the conciseness and simplicity of a high-level language (see the [chart](#codebase-size-compared-with-other-native-typescript-rewrites) below).
+## Why TypeScript?
 
-The next time you see a project being rewritten in Rust, ask yourself: **“Could we write it in PureScript and let the compiler write the Rust?”**
+Rather than arguing from ideology, we are running the experiment in the open on one of the toughest real-world stress tests in the industry:
 
-That is how typurs works today: [purust](https://github.com/0x000000000000000000001/purust) translates our PureScript code into Rust, and the Rust compiler builds a standalone `typurs` binary that turns `.ts` files into `.js`.
+- **Real native baselines:** Comparing idiomatic PureScript (via `purust` or `gopurs`) directly against hand-written Go (Microsoft's `tsgo`) and native Rust ports, rather than only benchmarking PureScript against itself.
+- **No home-field advantage:** TypeScript's structural type system, massive real-world `node_modules` dependency graphs, and huge conformance test suite push PureScript far outside its usual Hindley-Milner comfort zone. If idiomatic PureScript holds up here, it proves it can hold up anywhere.
+- **An ecosystem multiplier (`purust` grew right alongside `typurs`):** Building `typurs` has already been a major driver in the growth of [purust](https://github.com/0x000000000000000000001/purust) itself. Real-world type checking exposed composition bottlenecks (nested folds, fusion, unboxing, loop optimizations, concurrency) that isolated microbenchmarks rarely reveal. Every general compiler pass added to solve them lives in `purust` (and `gopurs`), directly accelerating every PureScript project targeting those backends.
 
-We're testing whether a PureScript rewrite can be just as practical as writing Rust by hand, and when it is even better. Consider the hidden cost of switching languages again.
-
-Suppose AI could rewrite the entire compiler in a new language overnight. **Could your team confidently review a bug fix in that language the next morning?** Learning a language and its tools takes time.
-
-With typurs, we can **change targets without rewriting the compiler**. The people who understand the codebase today can keep fixing it tomorrow in PureScript.
-
-### Why AI (and humans) move faster in PureScript than in hand-written Rust
+## Why AI (and humans) move faster in PureScript than in hand-written Rust
 
 An unexpected lesson from building typurs is **iteration speed**. When refactoring a compiler, whether by hand or with AI agents, PureScript removes an entire class of mechanical friction:
 
@@ -77,7 +74,7 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 **Try it yourself:** point your own AI at this repository's `git log` and `bench/results/` and ask how fast the high-performance core took shape (even accounting for the narrower WIP scope, strict ESNext without JSX or LSP yet, and `purust` evolving alongside it). The timeline speaks for itself.
 
-#### Codebase size compared with other native TypeScript rewrites
+### Codebase size compared with other native TypeScript rewrites
 
 ![Core compiler non-test LOC comparison: typurs (62,296 LOC, 1.0x), TypeScript 7 (244,211 LOC, 3.9x), tsrs (459,748 LOC, 7.4x), and ts-rust (545,538 LOC, 8.8x).](docs/assets/loc-comparison.svg?v=f6eb3335)
 
@@ -101,9 +98,12 @@ Non-test source lines of code (LOC), separating the core compiler from language 
 
 ![Go led yesterday, Rust leads today and Foo could lead tomorrow. In the fourth lane the PureScript camera tracks Rust.](assets/purescript-race.png)
 
-**The lead changes. The camera keeps pace.** In this imaginary race, for **our given need** (performance here, but that could be 99.99% reliability, portability... or anything else in another context...): Go led yesterday, Rust leads today, and Foo could take the lead tomorrow. **PureScript is the camera**, and it can focus on the winner every year.
+**The lead changes. The camera keeps pace.** In this imaginary race, for **our given need** (performance here, but that could be 99.99% reliability, portability... or anything else in another context): Go led yesterday, Rust leads today, and Foo could take the lead tomorrow. **PureScript is the camera**, and it can focus on the winner every year.
 
 **And the best part? We get to root for everyone.** Any breakthrough in Rust, Go, C, Zig, Blood, or a language nobody has invented yet can make the exact same PureScript codebase faster, leaner, or more portable.
+
+- **`N` projects in PureScript, `1` compiler per new target (`!= N` big rewrites):** PureScript is concise and mathematically pure. It keeps software decoupled from **hardware contingencies** (memory management, diverse or specialized compute architectures, low-level machine details) and lets **deterministic compilers** handle the translation to specific targets. Today, [purust](https://github.com/0x000000000000000000001/purust) translates `typurs` into Rust so `rustc` builds a standalone binary that turns `.ts` files into `.js`. Elsewhere, [gopurs](https://github.com/0x000000000000000000001/gopurs) targets Go, and [purwgsl](https://github.com/0x000000000000000000001/purwgsl) goes all the way to GPUs by compiling PureScript straight into WGSL shaders.
+- **The hidden cost of rewriting:** The next time you see a project being rewritten in Rust, ask yourself: **“Could we write it in PureScript and let the compiler write the Rust?”** We are testing whether a PureScript rewrite can be just as practical as writing Rust by hand, and when it is even better. Suppose AI could rewrite the entire compiler in a new language overnight: **could your team confidently review a bug fix in that language the next morning?** Learning a language and its tools takes time. With `typurs`, we can **change targets without rewriting the compiler**, so the people who understand the codebase today can keep fixing it tomorrow in PureScript.
 
 ### What would it take to switch?
 
