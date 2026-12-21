@@ -1748,11 +1748,12 @@ buildGraph opts files = do
           likelyAmbKeys =
             if A.null lazyAmbNodes then []
             else
-              let lazySet = A.foldl (\s x -> Set.insert x.node.key s) Set.empty lazyAmbNodes
-                  byAmbName = A.foldl (\m x ->
-                    A.foldl (\m2 nm -> Map.insertWith (<>) nm [x] m2) m x.amb.ambientNames) Map.empty lazyAmbNodes
+              let lazyMap = A.foldl (\m x -> Map.insert x.node.key x.amb m) Map.empty lazyAmbNodes
+                  byAmbName = A.foldl (\m n ->
+                    if A.null n.ambientNames then m
+                    else A.foldl (\m2 nm -> Map.insertWith (<>) nm [n] m2) m n.ambientNames) Map.empty discovery.nodeArr
                   seedSpecs = A.foldl (\s n ->
-                    if Set.member n.key lazySet || n.contributor then s
+                    if Map.member n.key lazyMap || n.contributor then s
                     else A.foldl (\s2 e -> if e.target == Nothing then Set.insert e.spec s2 else s2) s n.edges)
                     Set.empty discovery.nodeArr
                   goAmb List.Nil _ _ acc = acc
@@ -1760,17 +1761,27 @@ buildGraph opts files = do
                     case Map.lookup sp byAmbName of
                       Nothing -> goAmb rest seenSpecs seenKeys acc
                       Just hits ->
-                        let step st x =
-                              if Set.member x.node.key st.seenKeys then st
-                              else
-                                let addSp st2 sp2 =
-                                      if Set.member sp2 st2.seenSpecs then st2
-                                      else { seenSpecs: Set.insert sp2 st2.seenSpecs, q: List.Cons sp2 st2.q }
-                                    added = A.foldl addSp { seenSpecs: st.seenSpecs, q: st.q } x.amb.importedSpecs
-                                in { seenSpecs: added.seenSpecs
-                                   , q: added.q
-                                   , seenKeys: Set.insert x.node.key st.seenKeys
-                                   , acc: List.Cons (Tuple (S.count x.amb.stream) x.node.key) st.acc }
+                        let step st n =
+                              if Set.member n.key st.seenKeys then st
+                              else case Map.lookup n.key lazyMap of
+                                Just amb ->
+                                  let addSp st2 sp2 =
+                                        if Set.member sp2 st2.seenSpecs then st2
+                                        else { seenSpecs: Set.insert sp2 st2.seenSpecs, q: List.Cons sp2 st2.q }
+                                      added = A.foldl addSp { seenSpecs: st.seenSpecs, q: st.q } amb.importedSpecs
+                                  in { seenSpecs: added.seenSpecs
+                                     , q: added.q
+                                     , seenKeys: Set.insert n.key st.seenKeys
+                                     , acc: List.Cons (Tuple (S.count amb.stream) n.key) st.acc }
+                                Nothing ->
+                                  let addEdge st2 e =
+                                        if e.target /= Nothing || Set.member e.spec st2.seenSpecs then st2
+                                        else { seenSpecs: Set.insert e.spec st2.seenSpecs, q: List.Cons e.spec st2.q }
+                                      added = A.foldl addEdge { seenSpecs: st.seenSpecs, q: st.q } n.edges
+                                  in { seenSpecs: added.seenSpecs
+                                     , q: added.q
+                                     , seenKeys: Set.insert n.key st.seenKeys
+                                     , acc: st.acc }
                             next = A.foldl step { seenSpecs, q: rest, seenKeys, acc } hits
                         in goAmb next.q next.seenSpecs next.seenKeys next.acc
                   found = goAmb (List.fromFoldable seedSpecs) seedSpecs Set.empty List.Nil
