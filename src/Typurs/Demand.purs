@@ -2079,6 +2079,29 @@ isDeclNamePos s lo hi t =
       next2ColonOrParen = hasNext2 && S.tokenTag s (t + 2) == 6 && S.end s (t + 2) - S.start s (t + 2) == 1 &&
         (let c2 = S.unitAt s (S.start s (t + 2)) in c2 == ':' || c2 == '(')
       isMethodOrCallDecl = not (S.isToken s t "import") && (nextCh == '(' || (nextCh == '?' && hasNext2 && S.tokenTag s (t + 2) == 6 && S.end s (t + 2) - S.start s (t + 2) == 1 && S.unitAt s (S.start s (t + 2)) == '('))
+      isGenericMethodDecl =
+        (nextCh == '<' || (nextCh == '?' && hasNext2 && S.tokenTag s (t + 2) == 6 && S.end s (t + 2) - S.start s (t + 2) == 1 && S.unitAt s (S.start s (t + 2)) == '<'))
+          && (if t <= lo then false
+              else
+                let pt = S.tokenTag s (t - 1)
+                in if pt == 6 then
+                     let plo = S.start s (t - 1)
+                         plen = S.end s (t - 1) - plo
+                         pch = S.unitAt s plo
+                     in plen == 1 && (pch == '{' || pch == ';' || pch == '*')
+                   else if pt == 1 || pt == 10 then
+                     case S.tokenText s (t - 1) of
+                       "public" -> true
+                       "private" -> true
+                       "protected" -> true
+                       "static" -> true
+                       "abstract" -> true
+                       "override" -> true
+                       "declare" -> true
+                       "async" -> true
+                       "readonly" -> true
+                       _ -> false
+                   else false)
       isColonOrOptColon = nextCh == ':' || (nextCh == '?' && next2ColonOrParen)
       prevCondOrTypeOp =
         if t <= lo then false
@@ -2119,7 +2142,7 @@ isDeclNamePos s lo hi t =
                "set" -> true
                "infer" -> true
                _ -> false
-  in isMethodOrCallDecl || afterDeclKw || (isColonOrOptColon && not prevCondOrTypeOp)
+  in isMethodOrCallDecl || isGenericMethodDecl || afterDeclKw || (isColonOrOptColon && not prevCondOrTypeOp)
 
 buildDottedDemand :: S.Stream -> Int -> Int -> Maybe MemberDemand
 buildDottedDemand s hi t =
@@ -2231,10 +2254,7 @@ scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQua
                 when hasGuards do
                   when (Names.member nm guardIdx) do
                     void (STRef.modify (Set.insert nm) guardsRef)
-            else when hasGuards do
-              let nm = S.tokenText s t
-              when (Names.member nm guardIdx) do
-                void (STRef.modify (Set.insert nm) guardsRef)
+            else pure unit
           else when (hasGuards && tag == 3) do
             let raw = unquote (S.tokenText s t)
             when (Names.member raw guardIdx) do

@@ -1,12 +1,12 @@
-module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState, create, freeze, freezeWithIds, fork, mergeInto, memo, request, canonical, fileExists, dirHasPackage, formatModuleId, moduleId, packageInfo, locate) where
+module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState(..), create, freeze, freezeWithIds, fork, mergeInto, memo, request, canonical, dirEntries, listingHasPackage, fileExists, firstExisting, dirHasPackage, formatModuleId, moduleId, rawPackage, packageInfo, locate) where
 
 import Prelude
 import Data.Array as A
-import Data.Map as Map
+import Data.Char (toCharCode)
 import Data.Maybe (Maybe(..))
-import Data.Set as Set
 import Data.String (Pattern(..), contains, toLower)
 import Data.String.CodeUnits as CU
+import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Ref as Ref
 import Typurs.NameIndex as Names
@@ -21,7 +21,7 @@ import Typurs.System as IO
 type Table a = SharedMap a
 type IdTable = { seed :: Names.Index String, table :: Table String, next :: Ref.Ref Int }
 type Location = { path :: String, base :: String, directory :: Boolean }
-type DirListing = { exact :: Map.Map String Int, lower :: Set.Set String, names :: Array String }
+type DirListing = { exact :: Names.Index Int, lower :: Names.Index Unit, names :: Array String }
 data DirState = DirOk DirListing | DirMissing | DirOther
 type Cache =
   { files :: Table (Maybe String)
@@ -119,6 +119,18 @@ directProbeOnly dir leaf =
     || leaf == "@types"
     || CU.takeRight 13 dir == "/node_modules"
 
+toLowerFast :: String -> String
+toLowerFast s =
+  let len = CU.length s
+      needsLower i
+        | i >= len = false
+        | otherwise = case CU.charAt i s of
+            Nothing -> false
+            Just ch ->
+              let c = toCharCode ch
+              in (c >= 65 && c <= 90) || c >= 128 || needsLower (i + 1)
+  in if needsLower 0 then toLower s else s
+
 dirEntries :: Cache -> String -> Effect DirState
 dirEntries cache dir = do
   hit <- beginShared cache.dirs dir
@@ -128,13 +140,9 @@ dirEntries cache dir = do
     val <- if res.status == 1 then pure DirMissing
       else if res.status /= 0 then pure DirOther
       else
-        let len = A.length res.names
-            go i exact lower
-              | i >= len = { exact, lower, names: res.names }
-              | otherwise = case A.index res.names i, A.index res.kinds i of
-                  Just nm, Just k -> go (i + 1) (Map.insert nm k exact) (Set.insert (toLower nm) lower)
-                  _, _ -> go (i + 1) exact lower
-        in pure (DirOk (go 0 Map.empty Set.empty))
+        let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
+            lower = Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names)
+        in pure (DirOk { exact, lower, names: res.names })
     finishShared cache.dirs dir val
 
 canonicalDir :: Cache -> String -> Effect String
@@ -147,7 +155,7 @@ canonicalDir cache dir = do
         Just { dir: parent, leaf } | not (directProbeOnly parent leaf) -> do
           cached <- lookupShared cache.dirs parent
           if cached.found then case cached.value of
-            DirOk listing | Map.lookup leaf listing.exact == Just 2 -> do
+            DirOk listing | Names.lookup leaf listing.exact == Just 2 -> do
               canonParent <- canonicalDir cache parent
               pure (joinChild canonParent leaf)
             _ -> IO.canonical dir
@@ -168,7 +176,7 @@ canonical cache file = do
           | otherwise -> do
               ds <- dirEntries cache dir
               case ds of
-                DirOk listing -> case Map.lookup leaf listing.exact of
+                DirOk listing -> case Names.lookup leaf listing.exact of
                   Just 1 -> do
                     canonDir <- canonicalDir cache dir
                     pure (joinChild canonDir leaf)
@@ -180,7 +188,7 @@ canonical cache file = do
     finishShared cache.paths file val
 
 hasCaseInsensitive :: String -> DirListing -> Boolean
-hasCaseInsensitive leaf listing = Set.member (toLower leaf) listing.lower
+hasCaseInsensitive leaf listing = Names.member (toLowerFast leaf) listing.lower
 
 memoExists :: Cache -> String -> Effect Boolean
 memoExists cache file = do
@@ -192,7 +200,7 @@ memoExists cache file = do
 
 checkDirState :: Cache -> String -> String -> DirState -> Effect Boolean
 checkDirState cache file leaf = case _ of
-  DirOk listing -> case Map.lookup leaf listing.exact of
+  DirOk listing -> case Names.lookup leaf listing.exact of
     Just 1 -> pure true
     Just 2 -> pure false
     Just _ -> memoExists cache file
@@ -214,6 +222,46 @@ fileExists cache file = case splitNormalized file of
         ds <- dirEntries cache dir
         checkDirState cache file leaf ds
 
+-- Probe a sequence of candidate paths while reusing the directory listing
+-- across consecutive candidates in the same directory (e.g. .ts / .d.ts).
+firstExisting :: Cache -> Array String -> Effect (Maybe String)
+firstExisting cache paths = go 0 "" DirOther
+  where
+  go i lastDir lastState = case A.index paths i of
+    Nothing -> pure Nothing
+    Just file -> case splitNormalized file of
+      Nothing -> do
+        ok <- memoExists cache file
+        if ok then pure (Just file) else go (i + 1) lastDir lastState
+      Just { dir, leaf }
+        | dir == lastDir && lastDir /= "" -> do
+            ok <- checkDirState cache file leaf lastState
+            if ok then pure (Just file) else go (i + 1) lastDir lastState
+        | directProbeOnly dir leaf -> do
+            cached <- lookupShared cache.dirs dir
+            ok <- if cached.found then checkDirState cache file leaf cached.value
+                  else memoExists cache file
+            if ok then pure (Just file) else go (i + 1) lastDir lastState
+        | otherwise -> do
+            ds <- dirEntries cache dir
+            ok <- checkDirState cache file leaf ds
+            if ok then pure (Just file) else go (i + 1) dir ds
+
+listingHasPackage :: DirListing -> String -> Boolean -> Boolean
+listingHasPackage listing entry dirOnly =
+  let low = toLowerFast entry
+      lower = listing.lower
+  in Names.member low lower || (not dirOnly &&
+       (Names.member (low <> ".d.ts") lower
+         || Names.member (low <> ".ts") lower
+         || Names.member (low <> ".js") lower
+         || Names.member (low <> ".d.mts") lower
+         || Names.member (low <> ".mts") lower
+         || Names.member (low <> ".mjs") lower
+         || Names.member (low <> ".d.cts") lower
+         || Names.member (low <> ".cts") lower
+         || Names.member (low <> ".cjs") lower))
+
 -- Check whether a package entry (directory, symlink, or single-file module)
 -- can exist inside a container such as node_modules or node_modules/@types.
 -- Listing the container once across all workers avoids repeated failing
@@ -224,19 +272,7 @@ dirHasPackage cache dir entry dirOnly = do
   case ds of
     DirMissing -> pure false
     DirOther -> pure true
-    DirOk listing ->
-      let low = toLower entry
-          lower = listing.lower
-      in pure (Set.member low lower || (not dirOnly &&
-           (Set.member (low <> ".d.ts") lower
-             || Set.member (low <> ".ts") lower
-             || Set.member (low <> ".js") lower
-             || Set.member (low <> ".d.mts") lower
-             || Set.member (low <> ".mts") lower
-             || Set.member (low <> ".mjs") lower
-             || Set.member (low <> ".d.cts") lower
-             || Set.member (low <> ".cts") lower
-             || Set.member (low <> ".cjs") lower)))
+    DirOk listing -> pure (listingHasPackage listing entry dirOnly)
 
 -- Compact per-compilation module identity for internal qualified keys.
 -- Preserves declaration classification (leading 'd') and TS suffix ("ts")
@@ -257,19 +293,23 @@ moduleId cache path = case Names.lookup path cache.ids.seed of
       n <- Ref.modify (_ + 1) cache.ids.next
       finishShared cache.ids.table path (formatModuleId (n - 1) path)
 
+rawPackage :: Cache -> String -> Effect RawPackage
+rawPackage cache dir = do
+  rawHit <- beginShared cache.rawPackages dir
+  if rawHit.found then pure rawHit.value
+  else do
+    exists <- fileExists cache (dir <> "/package.json")
+    v <- if not exists then pure MissingPackage
+         else parsePackage dir
+    finishShared cache.rawPackages dir v
+
 packageInfo :: Cache -> Mode -> String -> String -> Effect Package
 packageInfo cache mode dir path = do
   let req = request mode dir path
   hit <- beginShared cache.packages req
   if hit.found then pure hit.value
   else do
-    rawHit <- beginShared cache.rawPackages dir
-    raw <- if rawHit.found then pure rawHit.value
-      else do
-        exists <- fileExists cache (dir <> "/package.json")
-        v <- if not exists then pure MissingPackage
-             else parsePackage dir
-        finishShared cache.rawPackages dir v
+    raw <- rawPackage cache dir
     finishShared cache.packages req (resolvePackage false mode raw path)
 
 locate :: Cache -> String -> Effect Location
@@ -282,7 +322,7 @@ locate cache file = do
         cached <- lookupShared cache.dirs dir
         if cached.found then case cached.value of
           DirMissing -> pure { path: file, base: dir, directory: false }
-          DirOk listing | not (Map.member leaf listing.exact) && not (hasCaseInsensitive leaf listing) ->
+          DirOk listing | not (Names.member leaf listing.exact) && not (hasCaseInsensitive leaf listing) ->
             pure { path: file, base: dir, directory: false }
           _ -> Project.locate file
         else Project.locate file

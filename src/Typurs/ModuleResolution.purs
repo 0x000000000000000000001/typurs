@@ -2,12 +2,12 @@ module Typurs.ModuleResolution (resolveFile, resolveImport, javascriptName, isDe
 
 import Prelude
 import Data.Array as A
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as U
 import Effect (Effect)
 import Typurs.Options (Options, nodeMode)
-import Typurs.Package (Mode(..), Package)
+import Typurs.Package (Mode(..), Package, RawPackage(..))
 import Typurs.Project (resolvePath)
 import Typurs.Project.Paths as Paths
 import Typurs.System as IO
@@ -79,8 +79,10 @@ fileMode cache kind file
       case root of
         Nothing -> pure NodeRequire
         Just dir -> do
-          info <- Lookup.packageInfo cache NodeImport dir ""
-          pure (if info.esm then NodeImport else NodeRequire)
+          raw <- Lookup.rawPackage cache dir
+          pure case raw of
+            ParsedPackage info | info.esm -> NodeImport
+            _ -> NodeRequire
 
 commonJsDeclaration :: Lookup.Cache -> Mode -> String -> Effect Boolean
 commonJsDeclaration cache mode file
@@ -149,7 +151,7 @@ search :: Array String -> Effect (Maybe String)
 search = searchWith IO.fileExists
 
 searchCached :: Lookup.Cache -> Array String -> Effect (Maybe String)
-searchCached cache = searchWith (Lookup.fileExists cache)
+searchCached = Lookup.firstExisting
 
 directory :: Lookup.Cache -> Boolean -> String -> Package -> Effect (Maybe String)
 directory cache typed path info =
@@ -188,12 +190,16 @@ packageAt cache mode typed root subpath = do
 -- Search all ancestors for types before falling back to untyped JS. At
 -- each level, try the package's own declarations before its @types peer.
 packages :: Lookup.Cache -> Mode -> String -> String -> Effect (Maybe String)
-packages cache mode parent specifier = case unit of
+packages cache mode parent specifier = do
+  start <- containingDirectory cache parent
+  packagesAt cache mode start specifier
+
+packagesAt :: Lookup.Cache -> Mode -> String -> String -> Effect (Maybe String)
+packagesAt cache mode start specifier = case unit of
   _
     | A.any invalid parts || U.contains (Pattern "\\") specifier || U.take 1 specifier == "#" -> pure Nothing
     | scoped && A.length parts < 2 -> pure Nothing
     | otherwise -> do
-        start <- containingDirectory cache parent
         found <- ascend true start
         case found of
           Just _ -> pure found
@@ -210,21 +216,31 @@ packages cache mode parent specifier = case unit of
   ascend typed dir = do
     let modules = resolvePath dir "node_modules"
         up = resolvePath dir ".."
-    loc <- Lookup.locate cache modules
-    hit <- if not loc.directory || U.takeRight 13 dir == "/node_modules" then pure Nothing
+    hit <- if U.takeRight 13 dir == "/node_modules" then pure Nothing
            else do
-             hasPkg <- Lookup.dirHasPackage cache modules firstPart scoped
-             file <- if not hasPkg then pure Nothing
-                     else packageAt cache mode typed (resolvePath modules name) subpath
-             case file of
-               Nothing | typed -> do
-                 hasTypesDir <- Lookup.dirHasPackage cache modules "@types" true
-                 if not hasTypesDir then pure Nothing
+             ds <- Lookup.dirEntries cache modules
+             case ds of
+               Lookup.DirMissing -> pure Nothing
+               Lookup.DirOk listing -> do
+                 let hasPkg = Lookup.listingHasPackage listing firstPart scoped
+                 file <- if not hasPkg then pure Nothing
+                         else packageAt cache mode typed (resolvePath modules name) subpath
+                 case file of
+                   Nothing | typed -> do
+                     if not (Lookup.listingHasPackage listing "@types" true) then pure Nothing
+                     else do
+                       hasTypesPkg <- Lookup.dirHasPackage cache (modules <> "/@types") types false
+                       if hasTypesPkg then packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+                       else pure Nothing
+                   _ -> pure file
+               Lookup.DirOther -> do
+                 loc <- Lookup.locate cache modules
+                 if not loc.directory then pure Nothing
                  else do
-                   hasTypesPkg <- Lookup.dirHasPackage cache (modules <> "/@types") types false
-                   if hasTypesPkg then packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
-                   else pure Nothing
-               _ -> pure file
+                   file <- packageAt cache mode typed (resolvePath modules name) subpath
+                   case file of
+                     Nothing | typed -> packageAt cache mode true (resolvePath modules ("@types/" <> types)) subpath
+                     _ -> pure file
     case hit of
       Nothing | U.length up < U.length dir -> ascend typed up
       _ -> pure hit
@@ -335,18 +351,28 @@ resolveUncached cache opts mode parent specifier
       start <- containingDirectory cache parent
       nearest <- scope cache start
       case nearest of
-        Nothing -> packages cache mode parent specifier
+        Nothing -> packagesAt cache mode start specifier
         Just dir -> do
+          raw <- Lookup.rawPackage cache dir
           let internal = U.take 1 specifier == "#"
-              parts = split (Pattern "/") specifier
-              size = if U.take 1 specifier == "@" then 2 else 1
-              name = joinWith "/" (A.take size parts)
-              path = if internal then specifier else joinWith "/" (A.drop size parts)
-          info <- Lookup.packageInfo cache mode dir path
-          case info.exports of
-            _ | internal -> mappedTargets cache opts mode dir info.imports
-            Just targets | name == info.name -> mappedTargets cache opts mode dir targets
-            _ -> packages cache mode parent specifier
+          case raw of
+            ParsedPackage r | internal ->
+              if isJust r.importsAt then do
+                info <- Lookup.packageInfo cache mode dir specifier
+                mappedTargets cache opts mode dir info.imports
+              else pure Nothing
+            ParsedPackage r | isJust r.exportsAt -> do
+              let parts = split (Pattern "/") specifier
+                  size = if U.take 1 specifier == "@" then 2 else 1
+                  name = joinWith "/" (A.take size parts)
+              if name /= r.name then packagesAt cache mode start specifier
+              else do
+                let path = joinWith "/" (A.drop size parts)
+                info <- Lookup.packageInfo cache mode dir path
+                case info.exports of
+                  Just targets -> mappedTargets cache opts mode dir targets
+                  Nothing -> packagesAt cache mode start specifier
+            _ -> if internal then pure Nothing else packagesAt cache mode start specifier
   | otherwise = do
       let path = relativePath parent specifier
           -- Normalization discards a trailing slash or dot. Keep that
