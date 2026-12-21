@@ -4,3 +4,12 @@
 /.purmeta/
 .DS_Store
 /.psc-ide-port
+/target/
+/out/
+/out2/
+/out3/
+/out-force/
+/out-legacy/
+/node_modules/
+*.profraw
+*.profdata
