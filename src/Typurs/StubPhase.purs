@@ -236,9 +236,9 @@ lazyReadsPhaseBShared mbPlan idx =
 
 -- Conservative Phase A independence check for lazily indexed `.d.ts` files.
 -- Scans only the declaration spans retained by `Demand` instead of the whole file.
-isLazyPhaseAIndependent :: PotentialGlobals -> Array String -> Maybe Demand.ModulePlan -> Array Demand.EdgeInfo -> S.Stream -> DeclIndex -> Boolean
-isLazyPhaseAIndependent pg needles mbPlan edges s idx =
-  A.null idx.headerStmts
+isLazyPhaseAIndependent :: PotentialGlobals -> Names.Index Unit -> Maybe Demand.ModulePlan -> Array Demand.EdgeInfo -> S.Stream -> DeclIndex -> Boolean
+isLazyPhaseAIndependent pg needleIdx mbPlan edges s idx =
+  headerSafe
     && noAmbientEdge
     && clausesSafe
     && A.all spanSafe keptSpans
@@ -258,33 +258,48 @@ isLazyPhaseAIndependent pg needles mbPlan edges s idx =
     _ -> idx.decls
   localDecls = A.foldl (\acc d -> Set.insert (rootIdent d.name) acc) Set.empty keptSpans
   inScope nm = Set.member nm localDecls || Set.member nm importedLocals
+  headerSafe = A.all (\st -> case st of
+    Block [] -> true
+    Expression (Unary _ "default" (Identifier _ _)) -> true
+    _ -> false) idx.headerStmts
   clausesSafe = all (\c ->
     if c.from == -2 || c.from == -3 || c.from == -4 then
       A.all (\sp -> inScope (rootIdent sp.source)) c.names
     else true) h.clauses
-  hasNeedle w = A.elem w needles
-  spanTokensSafe isCls isNs lo hi = go lo
+  spanTokensSafe isCls isNs lo hi = go lo (if isCls then 0 else -1) 0
     where
-    go t
+    -- headerState: 0 = before class body `{` (tracking `angles`), -1 = inside body or non-class
+    go t hState angles
       | t >= hi = true
       | otherwise =
           let tag = S.tokenTag s t
           in if tag == 1 || tag == 10 then
                let w = S.tokenText s t
-               in if hasNeedle w then false
-                  else if w == "typeof" then false
-                  else if w == "import" && t + 1 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '(' then false
-                  else if (isCls || isNs) && w == "extends" then
-                    if isNs then false
-                    else if t + 1 < hi && S.tokenTag s (t + 1) == 1 then
-                      let base = S.tokenText s (t + 1)
-                      in (inScope base || not (Set.member base pg.values || Set.member base pg.types)) && go (t + 2)
+               in if Names.member w needleIdx then false
+                  else if w == "typeof" then
+                    if t + 1 < hi && (S.tokenTag s (t + 1) == 1 || S.tokenTag s (t + 1) == 10) then
+                      let target = S.tokenText s (t + 1)
+                      in if isPhaseAQuery pg target then false
+                         else go (t + 2) hState angles
                     else false
-                  else go (t + 1)
-             else go (t + 1)
+                  else if w == "import" && t + 1 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '(' then false
+                  else if isNs && w == "class" then
+                    go (t + 1) 0 0
+                  else if hState == 0 && angles == 0 && w == "extends" then
+                    if t + 1 < hi && (S.tokenTag s (t + 1) == 1 || S.tokenTag s (t + 1) == 10) then
+                      let base = S.tokenText s (t + 1)
+                      in (inScope base || not (Set.member base pg.values || Set.member base pg.types)) && go (t + 2) hState angles
+                    else false
+                  else go (t + 1) hState angles
+             else if hState == 0 && tag == 6 && S.end s t - S.start s t == 1 then
+               case S.unitAt s (S.start s t) of
+                 '<' -> go (t + 1) 0 (angles + 1)
+                 '>' | angles > 0 -> go (t + 1) 0 (angles - 1)
+                 '{' | angles == 0 -> go (t + 1) (-1) 0
+                 _ -> go (t + 1) hState angles
+             else go (t + 1) hState angles
   spanSafe d =
-    not d.isDefault
-      && not (Set.member d.name pg.namespaces)
+    not (Set.member d.name pg.namespaces)
       && (not d.isNamespace || not (Set.member d.name pg.values || Set.member d.name pg.types))
       && spanTokensSafe d.isClass d.isNamespace d.lo d.hi
 

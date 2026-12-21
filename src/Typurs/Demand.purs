@@ -2070,6 +2070,182 @@ type ClosePreEnv =
   , guardIdx :: Names.Index Unit
   }
 
+isDeclNamePos :: S.Stream -> Int -> Int -> Int -> Boolean
+isDeclNamePos s lo hi t =
+  let hasNext = t + 1 < hi
+      nextTag = if hasNext then S.tokenTag s (t + 1) else 0
+      nextCh = if nextTag == 6 && S.end s (t + 1) - S.start s (t + 1) == 1 then S.unitAt s (S.start s (t + 1)) else '\x00'
+      hasNext2 = t + 2 < hi
+      next2ColonOrParen = hasNext2 && S.tokenTag s (t + 2) == 6 && S.end s (t + 2) - S.start s (t + 2) == 1 &&
+        (let c2 = S.unitAt s (S.start s (t + 2)) in c2 == ':' || c2 == '(')
+      isMethodOrCallDecl = not (S.isToken s t "import") && (nextCh == '(' || (nextCh == '?' && hasNext2 && S.tokenTag s (t + 2) == 6 && S.end s (t + 2) - S.start s (t + 2) == 1 && S.unitAt s (S.start s (t + 2)) == '('))
+      isColonOrOptColon = nextCh == ':' || (nextCh == '?' && next2ColonOrParen)
+      prevCondOrTypeOp =
+        if t <= lo then false
+        else
+          let pt = S.tokenTag s (t - 1)
+          in if pt == 6 then
+               let plo = S.start s (t - 1)
+                   plen = S.end s (t - 1) - plo
+                   pch = S.unitAt s plo
+               in (plen == 1 && (pch == '?' || pch == '|' || pch == '&'))
+                    || (plen == 2 && pch == '=' && S.unitAt s (plo + 1) == '>')
+             else if pt == 1 || pt == 10 then
+               case S.tokenText s (t - 1) of
+                 "keyof" -> true
+                 "typeof" -> true
+                 "infer" -> true
+                 "as" -> true
+                 "in" -> true
+                 "extends" -> true
+                 _ -> false
+             else false
+      afterDeclKw =
+        if t <= lo then false
+        else
+          let pt = S.tokenTag s (t - 1)
+          in (pt == 1 || pt == 10) && case S.tokenText s (t - 1) of
+               "interface" -> true
+               "type" -> true
+               "class" -> true
+               "function" -> true
+               "enum" -> true
+               "namespace" -> true
+               "module" -> true
+               "const" -> true
+               "let" -> true
+               "var" -> true
+               "get" -> true
+               "set" -> true
+               "infer" -> true
+               _ -> false
+  in isMethodOrCallDecl || afterDeclKw || (isColonOrOptColon && not prevCondOrTypeOp)
+
+buildDottedDemand :: S.Stream -> Int -> Int -> Maybe MemberDemand
+buildDottedDemand s hi t =
+  let dotAt k = k + 2 < hi
+        && S.tokenTag s (k + 1) == 6 && S.end s (k + 1) - S.start s (k + 1) == 1 && S.unitAt s (S.start s (k + 1)) == '.'
+        && (let t2 = S.tokenTag s (k + 2) in t2 == 1 || t2 == 10)
+  in if not (dotAt t) then Nothing
+     else
+       let p1 = S.tokenText s (t + 2)
+           sub1 =
+             if not (dotAt (t + 2)) then AllMembers
+             else
+               let p2 = S.tokenText s (t + 4)
+                   sub2 =
+                     if not (dotAt (t + 4)) then AllMembers
+                     else SubMembers (Map.singleton (S.tokenText s (t + 6)) AllMembers)
+               in SubMembers (Map.singleton p2 sub2)
+       in Just (SubMembers (Map.singleton p1 sub1))
+
+scanLazySpansST
+  :: forall h
+   . Boolean
+  -> Names.Index Int
+  -> ClosePreEnv
+  -> STA.STArray h Boolean
+  -> STA.STArray h Int
+  -> Maybe (STA.STArray h Int)
+  -> STA.STArray h Int
+  -> STA.STArray h (Tuple Int MemberDemand)
+  -> S.Stream
+  -> Array { lo :: Int, hi :: Int }
+  -> RefAcc
+  -> ST h RefAcc
+scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQualArr s spans acc = do
+  let localIdIdx = env.localIdIdx
+      importIdIdx = env.importIdIdx
+      importIdNames = env.importIdNames
+      hasGuards = env.hasGuards
+      guardIdx = env.guardIdx
+  freeRef <- STRef.new acc.free
+  guardsRef <- STRef.new acc.guardHits
+  let addUmdName isBare nm set0 = case Names.lookup nm umdCombinedIdx of
+        Nothing -> set0
+        Just 2 -> if isBare then Set.insert ("@ns#" <> nm) set0 else set0
+        Just 3 -> if isBare then Set.insert ("@ns#" <> nm) (Set.insert nm set0) else Set.insert nm set0
+        Just _ -> Set.insert nm set0
+      markImpBare iid = case mbImpVis of
+        Nothing -> pure unit
+        Just impVis -> do
+          st0 <- peekInt impVis iid
+          when (st0 < 2) do
+            _ <- STA.poke iid 2 impVis
+            _ <- STA.push iid newImpBareArr
+            when (hasUmd && st0 == 0) do
+              case A.index importIdNames iid of
+                Just nm -> void (STRef.modify (addUmdName true nm) freeRef)
+                Nothing -> pure unit
+      markImpQual iid md = case mbImpVis of
+        Nothing -> pure unit
+        Just impVis -> do
+          st0 <- peekInt impVis iid
+          when (st0 < 2) do
+            when (st0 == 0) do
+              _ <- STA.poke iid 1 impVis
+              when hasUmd do
+                case A.index importIdNames iid of
+                  Just nm -> void (STRef.modify (addUmdName false nm) freeRef)
+                  Nothing -> pure unit
+            void (STA.push (Tuple iid md) newImpQualArr)
+      scanOne sp = do
+        let lo = sp.lo
+            hi = sp.hi
+        ST.for lo hi \t -> do
+          let tag = S.tokenTag s t
+          if tag == 1 || tag == 10 then do
+            let afterDot = t > lo && S.tokenTag s (t - 1) == 6 && S.unitAt s (S.start s (t - 1)) == '.'
+            if afterDot then
+              when hasGuards do
+                let nm = S.tokenText s t
+                when (Names.member nm guardIdx) do
+                  void (STRef.modify (Set.insert nm) guardsRef)
+            else if not (isDeclNamePos s lo hi t) then do
+              let nm = S.tokenText s t
+              if nm == "import" && t + 3 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '('
+                && S.tokenTag s (t + 2) == 3 && S.tokenTag s (t + 3) == 6 && S.unitAt s (S.start s (t + 3)) == ')' then do
+                let root = "import(" <> S.tokenText s (t + 2) <> ")"
+                    dotted = t + 5 < hi && S.tokenTag s (t + 4) == 6 && S.unitAt s (S.start s (t + 4)) == '.'
+                      && (S.tokenTag s (t + 5) == 1 || S.tokenTag s (t + 5) == 10)
+                    impKey = if dotted then root <> "." <> S.tokenText s (t + 5) else root
+                case Names.lookup impKey importIdIdx of
+                  Just iid -> markImpBare iid
+                  Nothing -> pure unit
+              else do
+                case Names.lookup nm localIdIdx of
+                  Just rid -> do
+                    seen <- peekBool vis rid
+                    when (not seen) do
+                      _ <- STA.poke rid true vis
+                      void (STA.push rid q)
+                    when hasUmd do
+                      void (STRef.modify (addUmdName true nm) freeRef)
+                  Nothing -> pure unit
+                case Names.lookup nm importIdIdx of
+                  Just iid -> case buildDottedDemand s hi t of
+                    Just md -> markImpQual iid md
+                    Nothing -> markImpBare iid
+                  Nothing -> when hasUmd do
+                    void (STRef.modify (addUmdName true nm) freeRef)
+                when hasGuards do
+                  when (Names.member nm guardIdx) do
+                    void (STRef.modify (Set.insert nm) guardsRef)
+            else when hasGuards do
+              let nm = S.tokenText s t
+              when (Names.member nm guardIdx) do
+                void (STRef.modify (Set.insert nm) guardsRef)
+          else when (hasGuards && tag == 3) do
+            let raw = unquote (S.tokenText s t)
+            when (Names.member raw guardIdx) do
+              void (STRef.modify (Set.insert raw) guardsRef)
+  ST.for 0 (A.length spans) \si -> case A.index spans si of
+    Just sp -> scanOne sp
+    Nothing -> pure unit
+  free' <- STRef.read freeRef
+  guards' <- STRef.read guardsRef
+  pure (acc { free = free', guardHits = guards' })
+
 closeLocalsFromPreST
   :: forall h
    . Boolean
@@ -2085,14 +2261,11 @@ closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs see
   let localIdIdx = env.localIdIdx
       localIdNames = env.localIdNames
       localIsNs = env.localIsNs
-      importIdIdx = env.importIdIdx
       importIdNames = env.importIdNames
       declRefsArr = env.declRefsArr
       nsRefsArr = env.nsRefsArr
       lazyStream = env.lazyStream
       declSpansArr = env.declSpansArr
-      hasGuards = env.hasGuards
-      guardIdx = env.guardIdx
       hasNs = not (A.null localIsNs)
   q <- STA.new
   newImpBareArr <- STA.new
@@ -2166,86 +2339,6 @@ closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs see
                         Just 3 -> Set.insert ("@ns#" <> nm) (Set.insert nm s)
                         Just _ -> Set.insert nm s) free1 pre.localRootIds
         pure (acc { guardHits = guards', free = free' })
-      scanLazySpans s spans acc = do
-        freeRef <- STRef.new acc.free
-        guardsRef <- STRef.new acc.guardHits
-        let markImpBare iid = case mbImpVis of
-              Nothing -> pure unit
-              Just impVis -> do
-                st0 <- peekInt impVis iid
-                when (st0 < 2) do
-                  _ <- STA.poke iid 2 impVis
-                  _ <- STA.push iid newImpBareArr
-                  when (hasUmd && st0 == 0) do
-                    case A.index importIdNames iid of
-                      Just nm -> void (STRef.modify (addUmdName true nm) freeRef)
-                      Nothing -> pure unit
-            markImpQual iid prop = case mbImpVis of
-              Nothing -> pure unit
-              Just impVis -> do
-                st0 <- peekInt impVis iid
-                when (st0 < 2) do
-                  when (st0 == 0) do
-                    _ <- STA.poke iid 1 impVis
-                    when hasUmd do
-                      case A.index importIdNames iid of
-                        Just nm -> void (STRef.modify (addUmdName false nm) freeRef)
-                        Nothing -> pure unit
-                  void (STA.push (Tuple iid (SubMembers (Map.singleton prop AllMembers))) newImpQualArr)
-            scanOne sp = do
-              let lo = sp.lo
-                  hi = sp.hi
-              ST.for lo hi \t -> do
-                let tag = S.tokenTag s t
-                if tag == 1 || tag == 10 then do
-                  let afterDot = t > lo && S.tokenTag s (t - 1) == 6 && S.unitAt s (S.start s (t - 1)) == '.'
-                  if afterDot then
-                    when hasGuards do
-                      let nm = S.tokenText s t
-                      when (Names.member nm guardIdx) do
-                        void (STRef.modify (Set.insert nm) guardsRef)
-                  else do
-                    let nm = S.tokenText s t
-                    if nm == "import" && t + 3 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '('
-                      && S.tokenTag s (t + 2) == 3 && S.tokenTag s (t + 3) == 6 && S.unitAt s (S.start s (t + 3)) == ')' then do
-                      let root = "import(" <> S.tokenText s (t + 2) <> ")"
-                          dotted = t + 5 < hi && S.tokenTag s (t + 4) == 6 && S.unitAt s (S.start s (t + 4)) == '.'
-                            && (S.tokenTag s (t + 5) == 1 || S.tokenTag s (t + 5) == 10)
-                          impKey = if dotted then root <> "." <> S.tokenText s (t + 5) else root
-                      case Names.lookup impKey importIdIdx of
-                        Just iid -> markImpBare iid
-                        Nothing -> pure unit
-                    else do
-                      case Names.lookup nm localIdIdx of
-                        Just rid -> do
-                          seen <- peekBool vis rid
-                          when (not seen) do
-                            _ <- STA.poke rid true vis
-                            void (STA.push rid q)
-                          when hasUmd do
-                            void (STRef.modify (addUmdName true nm) freeRef)
-                        Nothing -> pure unit
-                      case Names.lookup nm importIdIdx of
-                        Just iid -> do
-                          let dotted = t + 2 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '.'
-                                && (S.tokenTag s (t + 2) == 1 || S.tokenTag s (t + 2) == 10)
-                          if dotted then markImpQual iid (S.tokenText s (t + 2))
-                          else markImpBare iid
-                        Nothing -> when hasUmd do
-                          void (STRef.modify (addUmdName true nm) freeRef)
-                      when hasGuards do
-                        when (Names.member nm guardIdx) do
-                          void (STRef.modify (Set.insert nm) guardsRef)
-                else when (hasGuards && tag == 3) do
-                  let raw = unquote (S.tokenText s t)
-                  when (Names.member raw guardIdx) do
-                    void (STRef.modify (Set.insert raw) guardsRef)
-        ST.for 0 (A.length spans) \si -> case A.index spans si of
-          Just sp -> scanOne sp
-          Nothing -> pure unit
-        free' <- STRef.read freeRef
-        guards' <- STRef.read guardsRef
-        pure (acc { free = free', guardHits = guards' })
       go nss newRefs = do
         popped <- STA.pop q
         case popped of
@@ -2259,7 +2352,7 @@ closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs see
           Just lid -> do
             refs2 <- case lazyStream of
               Just s -> case A.index declSpansArr lid of
-                Just spans -> scanLazySpans s spans newRefs
+                Just spans -> scanLazySpansST hasUmd umdCombinedIdx env vis q mbImpVis newImpBareArr newImpQualArr s spans newRefs
                 Nothing -> pure newRefs
               Nothing -> do
                 refs1 <- case A.index declRefsArr lid of

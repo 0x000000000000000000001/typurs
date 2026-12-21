@@ -1497,62 +1497,66 @@ buildGraph opts files = do
         in Names.fromPairs (Map.toUnfoldable mAll :: Array (Tuple String Int))
       findLazyMentionsRangeWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent startIdx endIdx key =
         if A.null identTargets && A.null guardTargets then { idents: [], guards: [] }
-        else case inputStreamMeta startIdx (lookupParsed key) of
-          Just { s, hasMeta } ->
-            let hasIdents = not (A.null identTargets)
-                hasGuards = not (A.null guardTargets)
-                hasSpecial = hasMeta || hasSpecialIdent
-                limit = S.count s
-                stopAt = if endIdx < 0 || endIdx > limit then limit else endIdx
-                fullScan = startIdx == 0 && stopAt == limit
-                quickSkip =
-                  fullScan
-                    && not (S.hasEscaped s)
-                    && not hasSpecial
-                    && A.length identTargets + A.length guardTargets <= 8
-                    && not (S.containsAny s (if not hasGuards then identTargets else if not hasIdents then guardTargets else identTargets <> guardTargets))
-            in if quickSkip then { idents: [], guards: [] }
-               else
-                 let initI = if hasMeta && Names.member "ImportMeta" identIdx then Set.singleton "ImportMeta" else Set.empty
-                     scanIdx i foundI foundG
-                       | i >= stopAt = { idents: Set.toUnfoldable foundI :: Array String, guards: Set.toUnfoldable foundG :: Array String }
-                       | otherwise =
-                           let t = S.tokenTag s i
-                           in if t == 1 || t == 10 then
-                                let nm = S.lexeme s i
-                                in case Names.lookup nm combinedIdx of
-                                     Nothing -> scanIdx (i + 1) foundI foundG
-                                     Just flags ->
-                                       let hitIdent = flags == 1 || flags == 3 || flags == 5 || flags == 7
-                                           hitNsRoot = flags == 2 || flags == 3 || flags == 6 || flags == 7
-                                           hitGuard = flags >= 4
-                                           nextI0 =
-                                             if hitIdent then
-                                               let isContextualKw =
-                                                     (nm == "global" && i + 1 < limit && S.isToken s (i + 1) "{")
-                                                       || (nm == "module" && i + 1 < limit && (let t1 = S.tokenTag s (i + 1) in t1 == 3 || t1 == 1))
-                                                       || (nm == "require" && i >= 3 && S.isToken s (i - 1) "=" && S.isToken s (i - 3) "import")
-                                               in if isContextualKw then foundI else Set.insert nm foundI
-                                             else foundI
-                                           nextI =
-                                             if not hitNsRoot then nextI0
-                                             else if i + 2 < limit && S.isToken s (i + 1) "." && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10) then
-                                               let qk = "@nsm#" <> nm <> "." <> S.lexeme s (i + 2)
-                                               in if Names.member qk identIdx then Set.insert qk nextI0 else nextI0
-                                             else if i > 0 && (S.isToken s (i - 1) "namespace" || S.isToken s (i - 1) "module") then
-                                               nextI0
-                                             else
-                                               let bk = "@ns#" <> nm
-                                               in if Names.member bk identIdx then Set.insert bk nextI0 else nextI0
-                                           nextG = if hitGuard then Set.insert nm foundG else foundG
-                                       in scanIdx (i + 1) nextI nextG
-                              else if hasGuards && t == 3 then
-                                let raw = S.lexeme s i
-                                    nextG = foldl (\f g -> if contains (Pattern g) raw then Set.insert g f else f) foundG guardTargets
-                                in scanIdx (i + 1) foundI nextG
-                              else scanIdx (i + 1) foundI foundG
-                 in scanIdx startIdx initI Set.empty
-          _ -> { idents: [], guards: [] }
+        else
+          let scanStream :: S.Stream -> Boolean -> { idents :: Array String, guards :: Array String }
+              scanStream s hasMeta =
+                let hasIdents = not (A.null identTargets)
+                    hasGuards = not (A.null guardTargets)
+                    hasSpecial = hasMeta || hasSpecialIdent
+                    limit = S.count s
+                    stopAt = if endIdx < 0 || endIdx > limit then limit else endIdx
+                    fullScan = startIdx == 0 && stopAt == limit
+                    quickSkip =
+                      fullScan
+                        && not (S.hasEscaped s)
+                        && not hasSpecial
+                        && A.length identTargets + A.length guardTargets <= 8
+                        && not (S.containsAny s (if not hasGuards then identTargets else if not hasIdents then guardTargets else identTargets <> guardTargets))
+                in if quickSkip then { idents: [], guards: [] }
+                   else
+                     let initI = if hasMeta && Names.member "ImportMeta" identIdx then Set.singleton "ImportMeta" else Set.empty
+                         scanIdx i foundI foundG
+                           | i >= stopAt = { idents: Set.toUnfoldable foundI :: Array String, guards: Set.toUnfoldable foundG :: Array String }
+                           | otherwise =
+                               let t = S.tokenTag s i
+                               in if t == 1 || t == 10 then
+                                    let nm = S.lexeme s i
+                                    in case Names.lookup nm combinedIdx of
+                                         Nothing -> scanIdx (i + 1) foundI foundG
+                                         Just flags ->
+                                           let hitIdent = flags == 1 || flags == 3 || flags == 5 || flags == 7
+                                               hitNsRoot = flags == 2 || flags == 3 || flags == 6 || flags == 7
+                                               hitGuard = flags >= 4
+                                               nextI0 =
+                                                 if hitIdent then
+                                                   let isContextualKw =
+                                                         (nm == "global" && i + 1 < limit && S.isToken s (i + 1) "{")
+                                                           || (nm == "module" && i + 1 < limit && (let t1 = S.tokenTag s (i + 1) in t1 == 3 || t1 == 1))
+                                                           || (nm == "require" && i >= 3 && S.isToken s (i - 1) "=" && S.isToken s (i - 3) "import")
+                                                   in if isContextualKw then foundI else Set.insert nm foundI
+                                                 else foundI
+                                               nextI =
+                                                 if not hitNsRoot then nextI0
+                                                 else if i + 2 < limit && S.isToken s (i + 1) "." && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10) then
+                                                   let qk = "@nsm#" <> nm <> "." <> S.lexeme s (i + 2)
+                                                   in if Names.member qk identIdx then Set.insert qk nextI0 else nextI0
+                                                 else if i > 0 && (S.isToken s (i - 1) "namespace" || S.isToken s (i - 1) "module") then
+                                                   nextI0
+                                                 else
+                                                   let bk = "@ns#" <> nm
+                                                   in if Names.member bk identIdx then Set.insert bk nextI0 else nextI0
+                                               nextG = if hitGuard then Set.insert nm foundG else foundG
+                                           in scanIdx (i + 1) nextI nextG
+                                  else if hasGuards && t == 3 then
+                                    let raw = S.lexeme s i
+                                        nextG = foldl (\f g -> if contains (Pattern g) raw then Set.insert g f else f) foundG guardTargets
+                                    in scanIdx (i + 1) foundI nextG
+                                  else scanIdx (i + 1) foundI foundG
+                     in scanIdx startIdx initI Set.empty
+          in case lookupParsed key of
+               Just (Source tree) -> scanStream (stream tree.rest) (startIdx == 0 && not (List.null (history tree.rest).cold.meta))
+               Just (LazyDecl s _) -> scanStream s false
+               _ -> { idents: [], guards: [] }
       findLazyMentionsWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent key =
         findLazyMentionsRangeWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent 0 (-1) key
       findLazyMentions identTargets guardTargets key =
@@ -1579,34 +1583,38 @@ buildGraph opts files = do
                 then { names: A.snoc a.names sp.local, declAts: Set.insert sp.at a.declAts }
                 else a) acc e.names) { names: [], declAts: Set.empty } edges
         in if A.null tracked.names then Nothing
-           else case inputStream (lookupParsed k) of
-             Just s ->
-               if S.hasEscaped s then Nothing
-                  else
-                    let idx = Names.fromPairs (map (\nm -> Tuple nm unit) tracked.names)
-                        limit = S.count s
-                        addSub root prop qm =
-                          let sub = case Map.lookup root qm of
-                                Just (Demand.SubMembers m) -> Demand.SubMembers (Map.insert prop Demand.AllMembers m)
-                                Just Demand.AllMembers -> Demand.AllMembers
-                                Nothing -> Demand.SubMembers (Map.singleton prop Demand.AllMembers)
-                          in Map.insert root sub qm
-                        go i bare qual
-                          | i >= limit = Just { bare, qualified: qual }
-                          | otherwise =
-                              let t = S.tokenTag s i
-                              in if t == 1 || t == 10 then
-                                   let nm = S.lexeme s i
-                                   in if not (Names.member nm idx) || Set.member i tracked.declAts
-                                         || (i > 0 && S.isToken s (i - 1) ".")
-                                      then go (i + 1) bare qual
-                                      else if i + 2 < limit && (S.isToken s (i + 1) "." || S.isToken s (i + 1) "?.")
-                                           && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10)
-                                      then go (i + 3) bare (addSub nm (S.lexeme s (i + 2)) qual)
-                                      else go (i + 1) (Set.insert nm bare) qual
-                                 else go (i + 1) bare qual
-                    in go 0 Set.empty Map.empty
-             _ -> Nothing
+           else
+             let narrowStream :: S.Stream -> Maybe { bare :: Set.Set String, qualified :: Map.Map String Demand.MemberDemand }
+                 narrowStream s =
+                   if S.hasEscaped s then Nothing
+                   else
+                     let idx = Names.fromPairs (map (\nm -> Tuple nm unit) tracked.names)
+                         limit = S.count s
+                         addSub root prop qm =
+                           let sub = case Map.lookup root qm of
+                                 Just (Demand.SubMembers m) -> Demand.SubMembers (Map.insert prop Demand.AllMembers m)
+                                 Just Demand.AllMembers -> Demand.AllMembers
+                                 Nothing -> Demand.SubMembers (Map.singleton prop Demand.AllMembers)
+                           in Map.insert root sub qm
+                         go i bare qual
+                           | i >= limit = Just { bare, qualified: qual }
+                           | otherwise =
+                               let t = S.tokenTag s i
+                               in if t == 1 || t == 10 then
+                                    let nm = S.lexeme s i
+                                    in if not (Names.member nm idx) || Set.member i tracked.declAts
+                                          || (i > 0 && S.isToken s (i - 1) ".")
+                                       then go (i + 1) bare qual
+                                       else if i + 2 < limit && (S.isToken s (i + 1) "." || S.isToken s (i + 1) "?.")
+                                            && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10)
+                                       then go (i + 3) bare (addSub nm (S.lexeme s (i + 2)) qual)
+                                       else go (i + 1) (Set.insert nm bare) qual
+                                  else go (i + 1) bare qual
+                     in go 0 Set.empty Map.empty
+             in case lookupParsed k of
+                  Just (Source tree) -> narrowStream (stream tree.rest)
+                  Just (LazyDecl s _) -> narrowStream s
+                  _ -> Nothing
       parsedOfKey k = case lookupParsed k of
         Just (Source tree) -> { statements: tree.node, history: Just (history tree.rest) }
         _ -> { statements: [], history: Nothing }
@@ -2004,16 +2012,18 @@ buildGraph opts files = do
           else loadKeys c partSingles.yes
         afterSingles <- loadKeys afterPar partSingles.no
         foldEffect loadCyclicPar afterSingles split.no
-      weightOfKey k = case inputStream (lookupParsed k) of
-        Just s ->
-          let raw = S.count s
-          in case lookupNode k of
-            Just n | not n.external -> raw * 6 + 500
-            _ -> case Map.lookup k base0.plans of
-              Just pl | pl.filterBody ->
-                min raw (max 20 (Set.size pl.neededLocals * 120 + Set.size pl.neededNamespaces * 200 + Set.size pl.wantedExports * 30))
-              _ -> raw
-        _ -> 0
+      weightOfKey k =
+        let raw = case lookupParsed k of
+              Just (Source tree) -> S.count (stream tree.rest)
+              Just (LazyDecl s _) -> S.count s
+              _ -> 0
+        in if raw == 0 then 0
+           else case lookupNode k of
+             Just n | not n.external -> raw * 6 + 500
+             _ -> case Map.lookup k base0.plans of
+               Just pl | pl.filterBody ->
+                 min raw (max 20 (Set.size pl.neededLocals * 120 + Set.size pl.neededNamespaces * 200 + Set.size pl.wantedExports * 30))
+               _ -> raw
       isCleanCyclicDag allowDeferred base comp after =
         Map.size after.graph == Map.size base.graph + A.length comp
           && A.all (\k -> Map.member k after.graph) comp
@@ -2290,6 +2300,7 @@ buildGraph opts files = do
         Nothing -> true) extContributors
       contribSet = Set.fromFoldable extContributors
       indepNeedles = A.cons "ImportMeta" potentialGlobals.umd
+      indepNeedleIdx = Names.fromPairs (map (\nm -> Tuple nm unit) indepNeedles)
   phaseAIndepInfo <-
         if not opts.skipLibCheck || A.null extContributors || hasUnknownAug then
           pure { indepSet: Set.empty, overlapKeys: [] }
@@ -2305,7 +2316,7 @@ buildGraph opts files = do
                   n.cleanSyntax
                     && not (Set.member k allAugTargets)
                     && not (A.any (\d -> Set.member d contribSet) (planDepsOf k))
-                    && StubPhase.isLazyPhaseAIndependent potentialGlobals indepNeedles (Map.lookup k base0.plans) n.edges s idx
+                    && StubPhase.isLazyPhaseAIndependent potentialGlobals indepNeedleIdx (Map.lookup k base0.plans) n.edges s idx
                 _, _ -> false
               nNon = A.length nonContribKeys
           directBlockedList <-
@@ -3394,18 +3405,6 @@ allowDefer :: Options -> Boolean
 allowDefer opts = opts.moduleKind == "" || opts.moduleKind == "esnext" || opts.moduleKind == "preserve"
 
 data Input = Unreadable String | SyntaxErrors S.Stream (Array Diagnostic) | Source Syntax | LazyDecl S.Stream DeclIndex
-
-inputStream :: Maybe Input -> Maybe S.Stream
-inputStream = case _ of
-  Just (Source tree) -> Just (stream tree.rest)
-  Just (LazyDecl s _) -> Just s
-  _ -> Nothing
-
-inputStreamMeta :: Int -> Maybe Input -> Maybe { s :: S.Stream, hasMeta :: Boolean }
-inputStreamMeta startIdx = case _ of
-  Just (Source tree) -> Just { s: stream tree.rest, hasMeta: startIdx == 0 && not (List.null (history tree.rest).cold.meta) }
-  Just (LazyDecl s _) -> Just { s, hasMeta: false }
-  _ -> Nothing
 
 -- A retry rebinds names and rechecks the body against the completed global
 -- environment. The tokens, syntax and edit list are immutable and can be
