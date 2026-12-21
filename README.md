@@ -60,10 +60,23 @@ With typurs, we can **change targets without rewriting the compiler**. The peopl
 
 An unexpected lesson from building typurs is **iteration speed**. When refactoring a compiler, whether by hand or with AI agents, PureScript removes an entire class of mechanical friction:
 
-- **Zero borrow-checker tax on architectural refactors:** PureScript is pure, immutable, and strongly typed (`~54k` lines, `0` `unsafeCoerce`). Restructuring a whole pass (demand analysis, parallel DAG scheduling, cross-phase overlap) takes minutes, with no lifetime plumbing, aliasing bugs, or data races to debug.
+- **Zero borrow-checker tax on architectural refactors:** PureScript is pure, immutable, and strongly typed (`~56k` lines, `0` `unsafeCoerce`). Restructuring a whole pass (demand analysis, parallel DAG scheduling, cross-phase overlap) takes minutes, with no lifetime plumbing, aliasing bugs, or data races to debug.
 - **A 10-second verification loop with 100% native parity:** every algorithmic change is compiled and tested on Node in seconds before paying a single Rust/LTO build, with byte-for-byte identical output once compiled by `purust`.
 - **A much smaller context surface:** keeping the compiler clean and declarative means far less boilerplate for both human reviewers and LLMs to hold in working memory than a massive imperative port.
 - **Separation of concerns:** low-level memory and codegen optimizations live once in `purust`, accelerating every module of typurs without cluttering the compiler logic.
+
+#### Codebase size compared with other native TypeScript rewrites
+
+Non-test source lines of code (LOC), separating the core compiler from language server (LSP), linter, and Effect-plugin code:
+
+| Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC | Revision |
+| --- | --- | ---: | ---: | ---: | --- |
+| **typurs** | PureScript (+ 6.1k Rust runtime FFI) | **56,220** *(62,296 incl. `.rs`)* | **1.0×** | 62,296 *(56,530 on Node)* | WIP `main` |
+| **TypeScript 7 (`tsgo`)** | Go | 244,211 | **~3.9×** *(~4.3× vs `.purs`)* | 316,251 | `4ba2fafe` |
+| **tsrs** (Cloudflare / Oxc) | Rust | 459,748 | **~7.4×** *(~8.2× vs `.purs`)* | 567,417 | `a65767f` |
+| **ts-rust** (`tsc-rs`) | Rust | 545,538 | **~8.8×** *(~9.7× vs `.purs`)* | 740,557 | `91f3d02` |
+
+*Scope note: `tsgo`, `tsrs`, and `ts-rust` are full drop-in ports that also cover JSX/TSX, `--build`/watch mode, and legacy ES3/ES5 emit targets, while `typurs` is currently a strict ESNext WIP (98.5% standalone corpus agreement, no JSX or LSP yet). Even accounting for that remaining scope, keeping the compiler in pure PureScript yields a drastically smaller and cleaner core. On Node, typurs runs the exact same 56.2k PureScript core with only 310 lines of JS FFI.*
 
 **Try it yourself:** point your own AI at this repository's `git log` and `bench/results/` and ask how fast the high-performance core took shape (even accounting for the narrower WIP scope, strict ESNext without JSX or LSP yet, and `purust` evolving alongside it). The timeline speaks for itself.
 

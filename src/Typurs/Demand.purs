@@ -49,6 +49,7 @@ import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
+import Typurs.Literal (unquote)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Cursor (History, Namespace(..), Specifier, history)
 import Typurs.Parser.DeclIndex (DeclIndex)
@@ -2196,9 +2197,14 @@ closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs see
                   hi = sp.hi
               ST.for lo hi \t -> do
                 let tag = S.tokenTag s t
-                when (tag == 1 || tag == 10) do
+                if tag == 1 || tag == 10 then do
                   let afterDot = t > lo && S.tokenTag s (t - 1) == 6 && S.unitAt s (S.start s (t - 1)) == '.'
-                  when (not afterDot) do
+                  if afterDot then
+                    when hasGuards do
+                      let nm = S.tokenText s t
+                      when (Names.member nm guardIdx) do
+                        void (STRef.modify (Set.insert nm) guardsRef)
+                  else do
                     let nm = S.tokenText s t
                     if nm == "import" && t + 3 < hi && S.tokenTag s (t + 1) == 6 && S.unitAt s (S.start s (t + 1)) == '('
                       && S.tokenTag s (t + 2) == 3 && S.tokenTag s (t + 3) == 6 && S.unitAt s (S.start s (t + 3)) == ')' then do
@@ -2230,6 +2236,10 @@ closeLocalsFromPreST hasUmd umdCombinedIdx env vis mbImpVis initNss prevRefs see
                       when hasGuards do
                         when (Names.member nm guardIdx) do
                           void (STRef.modify (Set.insert nm) guardsRef)
+                else when (hasGuards && tag == 3) do
+                  let raw = unquote (S.tokenText s t)
+                  when (Names.member raw guardIdx) do
+                    void (STRef.modify (Set.insert raw) guardsRef)
         ST.for 0 (A.length spans) \si -> case A.index spans si of
           Just sp -> scanOne sp
           Nothing -> pure unit

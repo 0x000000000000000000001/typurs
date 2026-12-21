@@ -898,6 +898,34 @@ try {
     ].join('\n') + '\n',
   }, 2, ['TS2322']);
 
+  // 14. Lazy .d.ts declaration indexing must still report hard syntax errors
+  //     inside un-demanded declarations of external ES-module .d.ts files.
+  const lazySyntaxCases = [
+    ['lazy-syntax-type-alias', 'export interface Ok { n: number; }\nexport type Broken = ;\n', ['TS1110']],
+    ['lazy-syntax-unclosed-generic', 'export interface Ok { n: number; }\nexport type Broken = Array<string;\n', ['TS1005']],
+    ['lazy-syntax-bad-param', 'export interface Ok { n: number; }\nexport declare function broken(x: ): void;\n', ['TS1110']],
+    ['lazy-syntax-class-member', 'export interface Ok { n: number; }\nexport declare class Broken { run(a: ): number; }\n', ['TS1110']],
+    ['lazy-syntax-namespace-member', 'export interface Ok { n: number; }\nexport declare namespace Broken { export interface Inner { k: ; } }\n', ['TS1110']],
+  ];
+  for (const [caseName, dtsContent, expectedCodes] of lazySyntaxCases) {
+    checkDifferential(caseName, {
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          target: 'esnext',
+          module: 'nodenext',
+          moduleResolution: 'nodenext',
+          skipLibCheck: true,
+          noEmit: true,
+        },
+        include: ['src/**/*'],
+      }),
+      'node_modules/syn-pkg/package.json': JSON.stringify({ name: 'syn-pkg', version: '1.0.0', types: './index.d.ts' }),
+      'node_modules/syn-pkg/index.d.ts': dtsContent,
+      'src/main.ts': 'import type { Ok } from "syn-pkg";\nexport const x: Ok = { n: 1 };\n',
+    }, 2, expectedCodes);
+  }
+
   console.log('Demand skipLibCheck and parallel ambient DAG tests passed');
 } finally {
   rmSync(root, { recursive: true, force: true });
