@@ -1103,7 +1103,7 @@ contradictory resolve defs groups =
             overlaps f
               | not (isNamed f) = false
               | bySpelling f, not (privateField f), Just names <- index =
-                  case Map.lookup f.name names of
+                  case Names.lookup f.name names of
                     Just fields -> any (matches f) fields
                     Nothing -> false
               | otherwise =
@@ -1477,11 +1477,40 @@ trivialTrue src dst = case src, dst of
   TNamed _ x [], TNamed _ y [] | x == y -> true
   _, _ -> false
 
+cacheableType :: Type -> Boolean
+cacheableType = case _ of
+  TNamed _ _ _ -> true
+  TObject _ -> true
+  TFunction _ _ _ -> true
+  TUnion _ -> true
+  TIntersection _ -> true
+  TConditional _ _ _ _ _ -> true
+  TMapped _ -> true
+  TIndexed _ _ _ -> true
+  TQuery _ _ _ -> true
+  TInstantiation _ _ -> true
+  _ -> false
+
+cacheableSub :: Type -> Type -> Boolean
+cacheableSub src dst = case src, dst of
+  TNamed _ _ _, dst' -> cacheableType dst'
+  src', TNamed _ _ _ -> cacheableType src'
+  TObject _, TObject _ -> true
+  TIntersection _, _ -> true
+  _, TIntersection _ -> true
+  TUnion _, _ -> true
+  _, TUnion _ -> true
+  TConditional _ _ _ _ _, _ -> true
+  _, TConditional _ _ _ _ _ -> true
+  TMapped _, _ -> true
+  _, TMapped _ -> true
+  _, _ -> false
+
 compareAs :: Comparison
 compareAs projection resolve defs depth path mode src dst
   | depth <= 64 && sameTypeRef src dst && sameRefTrue src = true
   | depth <= 16 && trivialTrue src dst = true
-  | depth <= 16 && (structured src || structured dst) =
+  | depth <= 16 && (cacheableType src || cacheableType dst) =
       let modeBits = case mode of
             Strict -> 0
             Method -> 256
@@ -1497,7 +1526,7 @@ compareAs projection resolve defs depth path mode src dst
                      Comparable -> 1024
                      _ -> 0
                in reuseRelation defs (projBits + modeBits + depth) src dst resolve evalEmptyPathRelation
-         else if growingReceiverShape src dst then
+         else if growingReceiverShape src dst || not (cacheableSub src dst) then
            compareAsCore projection resolve defs depth path mode src dst
          else
            case projection of
@@ -1616,6 +1645,7 @@ compareAsCore projection resolve defs depth path mode src dst
       -- from the other members. The projected read type is only a bound.
       _, TIndexed _ owner key | TKeyOf _ <- resolve defs key, TIntersection _ <- resolve defs owner ->
         let matches seen ty
+              | A.length seen + depth >= 40 && not (markNearLimit true) = false
               | A.length seen + depth > 64 = false
               | otherwise = case ty of
                   TAny -> true
@@ -1655,10 +1685,6 @@ compareAsCore projection resolve defs depth path mode src dst
         let pair = Compared depth src dst
             seen = A.cons pair path
             check = compareTypes projection resolve defs (depth + 1) seen
-            -- An annotation restricts comparisons of two instantiations
-            -- of the same declaration. Other origins stay structural.
-            -- Object aliases retain the variance of projected parameters.
-            -- An alias directly returning T[K] reduces to its value instead.
             objectAlias = case _ of
               TObject _ -> true
               TMapped _ -> true
@@ -1667,8 +1693,9 @@ compareAsCore projection resolve defs depth path mode src dst
             forwardingAlias = case _ of
               TNamed _ _ _ -> true
               _ -> false
-            variance = case Map.lookup x defs of
-              Just (AliasBody ps body _ _ iface) | x == y && A.any (\p -> (p.modifier /= "" && (iface || not (forwardingAlias body))) || (iface || objectAlias body) && not (inferred p.constraint)) ps ->
+            dx = if x == y then Map.lookup x defs else Nothing
+            variance = if x /= y then true else case dx of
+              Just (AliasBody ps body _ _ iface) | A.any (\p -> (p.modifier /= "" && (iface || not (forwardingAlias body))) || (iface || objectAlias body) && not (inferred p.constraint)) ps ->
                 let a = instantiate ps (map _.ty as)
                     b = instantiate ps (map _.ty bs)
                     respects p = case Map.lookup p.name a, Map.lookup p.name b of
@@ -1683,7 +1710,7 @@ compareAsCore projection resolve defs depth path mode src dst
               _ -> true
             measuredShortcut _ =
               if x /= y || comparing projection || A.null as || A.null bs then false
-              else if x == "Record" && not (Map.member "Record" defs) && A.length as == 2 && A.length bs == 2 then
+              else if x == "Record" && isNothing dx && A.length as == 2 && A.length bs == 2 then
                 case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
                   Just ka, Just va, Just kb, Just vb -> check kb.ty ka.ty && check va.ty vb.ty
                   _, _, _, _ -> false
@@ -1714,7 +1741,7 @@ compareAsCore projection resolve defs depth path mode src dst
                                  Just v, Just la, Just lb -> fitsPair v la.ty lb.ty && loopIdx (i + 1)
                                  _, _, _ -> false
                        in loopIdx 0
-                     else case Map.lookup x defs of
+                     else case dx of
                        Just (AliasBody ps _ _ _ _) | A.length ps == nVs ->
                          let a = instantiate ps (map _.ty as)
                              b = instantiate ps (map _.ty bs)
@@ -2728,28 +2755,29 @@ relate projection resolve defs depth path mode src dst =
                     binder _ = false
                 in Map.union evidence (Map.filter binder (inferSignature names [] left [] right))
             _, _ -> evidence
-          paramEvidence = inferSignature names (receiverPair.p <> runtimeParameters ps) TInfer (receiverPair.q <> positional resolve scoped (runtimeParameters args)) TInfer
           allowed sub p = case Map.lookup p.name sub of
             Nothing -> true
             Just t -> inferred p.constraint || compareTypes projection resolve scoped depth path t (substitute sub p.constraint)
           runWith sub =
             compareAs projection resolve scoped depth path mode (substitute sub (TFunction [] ps result)) (TFunction [] args returns)
-          hasReturnOnly = A.any (\p -> not (inferred p.constraint) && Map.member p.name table && not (Map.member p.name paramEvidence)) names
       in enoughArguments &&
          if A.all (allowed table) names then runWith table
-         else if hasReturnOnly then
-           let relaxed = A.foldl (\m p ->
-                 if not (inferred p.constraint) && Map.member p.name m && not (Map.member p.name paramEvidence) then
-                   Map.insert p.name (substitute m p.constraint) m
-                 else m) table names
-           in A.all (allowed relaxed) names && runWith relaxed
-         else if mode == Method then
-           let relaxed = A.foldl (\m p ->
-                 if not (inferred p.constraint) && not (allowed m p) then
-                   Map.insert p.name (substitute m p.constraint) m
-                 else m) table names
-           in A.all (allowed relaxed) names && runWith relaxed
-         else false
+         else
+           let paramEvidence = inferSignature names (receiverPair.p <> runtimeParameters ps) TInfer (receiverPair.q <> positional resolve scoped (runtimeParameters args)) TInfer
+               hasReturnOnly = A.any (\p -> not (inferred p.constraint) && Map.member p.name table && not (Map.member p.name paramEvidence)) names
+           in if hasReturnOnly then
+                let relaxed = A.foldl (\m p ->
+                      if not (inferred p.constraint) && Map.member p.name m && not (Map.member p.name paramEvidence) then
+                        Map.insert p.name (substitute m p.constraint) m
+                      else m) table names
+                in A.all (allowed relaxed) names && runWith relaxed
+              else if mode == Method then
+                let relaxed = A.foldl (\m p ->
+                      if not (inferred p.constraint) && not (allowed m p) then
+                        Map.insert p.name (substitute m p.constraint) m
+                      else m) table names
+                in A.all (allowed relaxed) names && runWith relaxed
+              else false
     TFunction _ raw result, TFunction _ other expected ->
       let ps = positional resolve defs (runtimeParameters raw)
           qs = positional resolve defs (runtimeParameters other)

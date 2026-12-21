@@ -1130,18 +1130,19 @@ mod par_pool {
 
     pub fn both(eff_a: Value, eff_b: Value) -> (Value, Value) {
         let cur_depth = IN_POOL.with(|c| c.get());
-        if cur_depth > 0 || super::jobs() <= 1 {
+        if cur_depth >= 2 || super::jobs() <= 1 {
             let a = eff_a.unwrap_func1()(Value::Unit);
             let b = eff_b.unwrap_func1()(Value::Unit);
             return (a, b);
         }
+        let next_depth = cur_depth + 1;
         std::thread::scope(|scope| {
             let handle = std::thread::Builder::new()
                 .name("typurs-fork".into())
                 .stack_size(WORKER_STACK_BYTES)
                 .spawn_scoped(scope, move || {
                     super::pin_pcore_qos();
-                    let _depth_guard = PoolDepthGuard::enter(1);
+                    let _depth_guard = PoolDepthGuard::enter(next_depth);
                     eff_b.unwrap_func1()(Value::Unit)
                 })
                 .expect("spawn typurs fork worker");

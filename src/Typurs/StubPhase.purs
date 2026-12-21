@@ -288,7 +288,9 @@ isLazyPhaseAIndependent pg needleIdx mbPlan edges s idx =
                   else if hState == 0 && angles == 0 && w == "extends" then
                     if t + 1 < hi && (S.tokenTag s (t + 1) == 1 || S.tokenTag s (t + 1) == 10) then
                       let base = S.tokenText s (t + 1)
-                      in (inScope base || not (Set.member base pg.values || Set.member base pg.types)) && go (t + 2) hState angles
+                      in if inScope base || not (Set.member base pg.values || Set.member base pg.types) then
+                           go (t + 2) hState angles
+                         else false
                     else false
                   else go (t + 1) hState angles
              else if hState == 0 && tag == 6 && S.end s t - S.start s t == 1 then

@@ -344,7 +344,9 @@ routeErrors routes file cursor body spaces
            (declarations file body <> A.concatMap block (A.fromFoldable spaces) <> A.mapMaybe alias (A.concatMap _.names clauses))
 
 applyRoutes :: Routes -> Surface -> Surface
-applyRoutes routes surface =
+applyRoutes routes surface
+  | Map.isEmpty routes.additions && Map.isEmpty routes.enums = surface
+  | otherwise =
   let classValue key b = case b.ty of
         TObject fields -> not b.typeOnly && A.any (\f -> isClassKey f && case f.ty of
           TFunction _ _ (TNamed _ name _) -> key == name

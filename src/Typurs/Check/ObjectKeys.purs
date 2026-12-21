@@ -9,6 +9,7 @@ import Typurs.Check.Scope (Context, Typed, readValue)
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.Types
 import Typurs.Check.Validation (KeyContext(..), computedKeyErrors)
+import Typurs.NameIndex as Names
 import Typurs.Syntax (Expr(..), Diagnostic, Type(..), FieldKind(..), Property, Field)
 
 -- Resolve a key once before contextual checking and duplicate detection.
@@ -99,7 +100,7 @@ targets fields probes
 contextual :: Definitions -> Targets -> Property -> Maybe Field
 contextual defs (Direct fields) p = expected defs p fields
 contextual defs (Indexed names other) p = case kind p of
-  NamedKey | Just (Cons f _) <- Map.lookup p.name names -> Just f
+  NamedKey | Just (Cons f _) <- Names.lookup p.name names -> Just f
   _ -> expected defs p other
 
 label :: Property -> String

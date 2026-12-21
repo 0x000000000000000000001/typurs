@@ -27,7 +27,98 @@ pub fn locate(path: &str) -> Location {
     }
 }
 
+#[inline]
+fn is_clean_abs(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() <= 1 || b[0] != b'/' || b[b.len() - 1] == b'/' {
+        return false;
+    }
+    let mut prev_slash = true;
+    let mut dots: i8 = 0;
+    for &c in &b[1..] {
+        if c == b'\\' {
+            return false;
+        }
+        if c == b'/' {
+            if prev_slash || dots == 1 || dots == 2 {
+                return false;
+            }
+            prev_slash = true;
+            dots = 0;
+        } else if c == b'.' {
+            if dots >= 0 && dots < 3 {
+                dots += 1;
+            } else {
+                dots = -1;
+            }
+            prev_slash = false;
+        } else {
+            prev_slash = false;
+            dots = -1;
+        }
+    }
+    dots != 1 && dots != 2
+}
+
+#[inline]
+fn is_simple_rel(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || b[0] == b'/' || b[b.len() - 1] == b'/' {
+        return false;
+    }
+    let mut prev_slash = true;
+    let mut dots: i8 = 0;
+    for &c in b {
+        if c == b'\\' {
+            return false;
+        }
+        if c == b'/' {
+            if prev_slash || dots == 1 || dots == 2 {
+                return false;
+            }
+            prev_slash = true;
+            dots = 0;
+        } else if c == b'.' {
+            if dots >= 0 && dots < 3 {
+                dots += 1;
+            } else {
+                dots = -1;
+            }
+            prev_slash = false;
+        } else {
+            prev_slash = false;
+            dots = -1;
+        }
+    }
+    dots != 1 && dots != 2
+}
+
 pub fn resolvePath(base: &str, name: &str) -> String {
+    if is_clean_abs(base) {
+        if name.is_empty() {
+            return base.to_owned();
+        }
+        if name == ".." {
+            if let Some(idx) = base.rfind('/') {
+                return if idx == 0 {
+                    "/".to_owned()
+                } else {
+                    base[..idx].to_owned()
+                };
+            }
+        } else if is_simple_rel(name) {
+            let mut out = String::with_capacity(base.len() + 1 + name.len());
+            out.push_str(base);
+            out.push('/');
+            out.push_str(name);
+            return out;
+        }
+    } else if base == "/" && is_simple_rel(name) {
+        let mut out = String::with_capacity(1 + name.len());
+        out.push('/');
+        out.push_str(name);
+        return out;
+    }
     let mut result = PathBuf::new();
     for component in Path::new(base).join(name.replace('\\', "/")).components() {
         match component {

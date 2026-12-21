@@ -22,7 +22,7 @@ import Typurs.Ambient as Ambient
 import Typurs.Script as Script
 import Typurs.StubPhase as StubPhase
 import Typurs.Umd as Umd
-import Typurs.Checker (Pass(..), Binding, checker, signatureNames)
+import Typurs.Checker (Pass(..), Binding, PendingBody, checkerDeferred, signatureNames)
 import Typurs.Namespaces as Namespaces
 import Typurs.Check.Library as Library
 import Typurs.Check.Types (Definition(..), Definitions, enumName, hiddenDeclaration, sameType)
@@ -44,7 +44,7 @@ import Typurs.Options (Options)
 import Typurs.Parallel (Batch, Output, Task, parBoth, parDag, parExplore, parTraverse, parallelism, traceWorkers, tracePhase, traceSpan, tryParallel, clearResolutions, reportVerified)
 import Typurs.Parser (parse, parseRange, parseWithEnums)
 import Typurs.Parser.Cursor (AttributeConstraint, Cursor(..), Dependency, History, Namespace(..), Parsed, history, staticDependency, stream)
-import Typurs.Parser.DeclIndex (DeclIndex)
+import Typurs.Parser.DeclIndex (AmbientIndex, DeclIndex)
 import Typurs.Parser.DeclIndex as DeclIndex
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
@@ -152,12 +152,59 @@ type AmbientValues =
   }
 
 makeAmbientValues :: Array Binding -> AmbientValues
-makeAmbientValues vals = { values: vals, names: Names.fromPairs (map (\b -> Tuple b.name unit) vals) }
+makeAmbientValues vals = { values: vals, names: Names.fromKeys (map _.name vals) }
 
-type Cache = { lookup :: Lookup.Cache, nodeIdx :: Names.Index Int, parsedArr :: Array Input, nodeArr :: Array DiscoveredNode, graph :: Graph, remaining :: Int, prepared :: Int, registry :: Ambient.Registry, routes :: Ambient.Routes, fragments :: Ambient.Fragments, ambient :: Map.Map String (Array Binding), scripts :: Script.State, ambientValues :: Maybe AmbientValues, umd :: Umd.Registry, shared :: Definitions, deferred :: Set.Set String, invalidated :: Graph, seed :: Graph, cycles :: Set.Set String, inference :: Cycles.Graph, problems :: Cycles.Problems, block :: Set.Set String, trackDelta :: Boolean, skipSharedInsert :: Boolean, sharedDelta :: List.List (Tuple String Definition), ambientDelta :: List.List AmbientDelta, globalDelta :: List.List GlobalDelta, scriptDelta :: List.List ScriptDelta, deltaOverflow :: Boolean, skipRef :: Set.Set String, plans :: Map.Map String Demand.ModulePlan, ambientPlans :: Map.Map String (Map.Map Int Demand.AmbientBlockPlan) }
+type PendingFileCheck =
+  { key :: String
+  , pending :: Array PendingBody
+  , finalize :: Array (Array Diagnostic) -> { errors :: Array String, declarationError :: String }
+  }
+
+type Cache = { lookup :: Lookup.Cache, nodeIdx :: Names.Index Int, parsedArr :: Array Input, nodeArr :: Array DiscoveredNode, graph :: Graph, remaining :: Int, prepared :: Int, registry :: Ambient.Registry, routes :: Ambient.Routes, fragments :: Ambient.Fragments, ambient :: Map.Map String (Array Binding), scripts :: Script.State, ambientValues :: Maybe AmbientValues, umd :: Umd.Registry, shared :: Definitions, deferred :: Set.Set String, invalidated :: Graph, seed :: Graph, cycles :: Set.Set String, inference :: Cycles.Graph, problems :: Cycles.Problems, block :: Set.Set String, trackDelta :: Boolean, skipSharedInsert :: Boolean, deferBodies :: Boolean, pendingChecks :: List.List PendingFileCheck, sharedDelta :: List.List (Tuple String Definition), ambientDelta :: List.List AmbientDelta, globalDelta :: List.List GlobalDelta, scriptDelta :: List.List ScriptDelta, deltaOverflow :: Boolean, skipRef :: Set.Set String, plans :: Map.Map String Demand.ModulePlan, ambientPlans :: Map.Map String (Map.Map Int Demand.AmbientBlockPlan) }
 
 start :: Lookup.Cache -> Int -> Cache
-start lookup remaining = { lookup, nodeIdx: Names.fromPairs [], parsedArr: [], nodeArr: [], graph: Map.empty, remaining, prepared: 0, registry: Map.empty, routes: Ambient.emptyRoutes, fragments: Map.empty, ambient: Map.empty, scripts: Script.empty, ambientValues: Nothing, umd: Map.empty, shared: Map.empty, deferred: Set.empty, invalidated: Map.empty, seed: Map.empty, cycles: Set.empty, inference: Map.empty, problems: Map.empty, block: Set.empty, trackDelta: false, skipSharedInsert: false, sharedDelta: List.Nil, ambientDelta: List.Nil, globalDelta: List.Nil, scriptDelta: List.Nil, deltaOverflow: false, skipRef: Set.empty, plans: Map.empty, ambientPlans: Map.empty }
+start lookup remaining = { lookup, nodeIdx: Names.fromPairs [], parsedArr: [], nodeArr: [], graph: Map.empty, remaining, prepared: 0, registry: Map.empty, routes: Ambient.emptyRoutes, fragments: Map.empty, ambient: Map.empty, scripts: Script.empty, ambientValues: Nothing, umd: Map.empty, shared: Map.empty, deferred: Set.empty, invalidated: Map.empty, seed: Map.empty, cycles: Set.empty, inference: Map.empty, problems: Map.empty, block: Set.empty, trackDelta: false, skipSharedInsert: false, deferBodies: false, pendingChecks: List.Nil, sharedDelta: List.Nil, ambientDelta: List.Nil, globalDelta: List.Nil, scriptDelta: List.Nil, deltaOverflow: false, skipRef: Set.empty, plans: Map.empty, ambientPlans: Map.empty }
+
+-- Execute deferred pure function-body checks in parallel (sorted heaviest-first
+-- for balanced load across workers) and finalize each file's diagnostics in exact
+-- source order.
+runPendingChecks :: Cache -> Effect Cache
+runPendingChecks cache =
+  let checks = A.fromFoldable (List.reverse cache.pendingChecks)
+  in if A.null checks then pure (cache { pendingChecks = List.Nil })
+     else do
+       let items = A.concat (A.mapWithIndex (\fi fc ->
+             A.mapWithIndex (\bi pb -> { fi, bi, weight: pb.weight, run: pb.run }) fc.pending) checks)
+           nItems = A.length items
+           totalWeight = A.foldl (\acc it -> acc + it.weight) 0 items
+       results <-
+         if nItems < 12 || totalWeight < 160 then
+           pure (map (\it -> { fi: it.fi, bi: it.bi, errs: it.run unit }) items)
+         else do
+           -- Partition into <= 14 contiguous chunks by descending weight so each
+           -- worker stays warm on thread-local Memo.rs caches while balancing
+           -- large single-file workloads (e.g. Compiler checker.ts / vscode).
+           let nBuckets = min 14 (max 2 (nItems / 4))
+               sorted = A.sortBy (\a b -> compare b.weight a.weight) items
+               buckets = ST.run do
+                 bs <- STA.unsafeThaw (A.replicate nBuckets [])
+                 ST.for 0 nItems \i -> case A.index sorted i of
+                   Nothing -> pure unit
+                   Just it -> do
+                     let b = mod i nBuckets
+                     _ <- STA.modify b (\arr -> A.snoc arr it) bs
+                     pure unit
+                 STA.unsafeFreeze bs
+           nested <- parTraverse (\b -> pure (map (\it -> { fi: it.fi, bi: it.bi, errs: it.run unit }) b)) buckets
+           pure (A.concat nested)
+       let byFile = A.foldl (\m r -> Map.insertWith Map.union r.fi (Map.singleton r.bi r.errs) m) Map.empty results
+           applyOne fi g fc =
+             let fileMap = fromMaybe Map.empty (Map.lookup fi byFile)
+                 chunks = A.mapWithIndex (\bi _ -> fromMaybe [] (Map.lookup bi fileMap)) fc.pending
+                 fin = fc.finalize chunks
+             in Map.update (\entry -> Just (entry { output = entry.output { errors = fin.errors, declarationError = fin.declarationError } })) fc.key g
+           updatedGraph = A.foldl (\acc (Tuple fi fc) -> applyOne fi acc fc) cache.graph (A.mapWithIndex Tuple checks)
+       pure (cache { graph = updatedGraph, pendingChecks = List.Nil })
 
 lookupByIdx :: forall a. Names.Index Int -> Array a -> String -> Maybe a
 lookupByIdx idx arr k = Names.lookup k idx >>= A.index arr
@@ -534,6 +581,7 @@ discoverReachable opts initialLookup owner files = do
       mergeLookups _ = pure unit
       seedItems = map ExploreFile initialSeeds
   explored <- parExplore (Lookup.fork initialLookup) keyOf inspectOne nextOf mergeLookups seedItems
+  tracePhase ("disc-explore (" <> show (A.length explored) <> ")")
   let assembled = assembleRawResults explored
       rawResults = assembled.files
       rawIdx = assembled.idx
@@ -552,9 +600,39 @@ discoverReachable opts initialLookup owner files = do
       pure (A.concat resolvedBatches)
     else pure (map resolveOneIdx rawResults)
   let initFrontier = A.mapMaybe (\s -> Names.lookup s.path rawIdx) initialSeeds
-      final = walkDiscoveredBfs rawResults idxByFile initialLookup.ids.seed initFrontier
-  frozen <- Lookup.freezeWithIds initialLookup final.idIdx final.nextId
-  pure { nodeArr: final.nodeArr, parsedArr: final.parsedArr, nodeIdx: final.nodeIdx, order: final.order, lookup: frozen }
+      bfs = walkDiscoveredOrder rawResults idxByFile initialLookup.ids.seed initFrontier
+  tracePhase ("disc-walk (" <> show (A.length bfs.orderRIdx) <> ")")
+  let nOrd = A.length bfs.orderRIdx
+      allIdPairs = if Map.isEmpty bfs.extraIdMap then bfs.idPairs else bfs.idPairs <> (Map.toUnfoldable bfs.extraIdMap :: Array (Tuple String String))
+      buildAllNodes =
+        if nOrd >= 64 then do
+          let mkOrdChunks i acc
+                | i >= nOrd = A.fromFoldable (List.reverse acc)
+                | otherwise = mkOrdChunks (i + 64) (List.Cons (A.slice i (min nOrd (i + 64)) bfs.orderRIdx) acc)
+          built <- parTraverse (\ch -> pure (buildDiscoveredChunk rawResults idxByFile bfs.idArr bfs.bfsPosArr bfs.extraIdMap ch)) (mkOrdChunks 0 List.Nil)
+          pure { nodeArr: A.concatMap _.nodes built, parsedArr: A.concatMap _.parsed built }
+        else
+          let one = buildDiscoveredChunk rawResults idxByFile bfs.idArr bfs.bfsPosArr bfs.extraIdMap bfs.orderRIdx
+          in pure { nodeArr: one.nodes, parsedArr: one.parsed }
+      buildIndices =
+        if nOrd >= 64 then
+          parBoth (pure (Names.fromPairs (A.mapWithIndex (\i k -> Tuple k i) bfs.order))) (pure (Names.fromPairs allIdPairs))
+        else
+          pure (Tuple (Names.fromPairs (A.mapWithIndex (\i k -> Tuple k i) bfs.order)) (Names.fromPairs allIdPairs))
+      buildNodesAndFreeze =
+        if nOrd >= 64 then parBoth buildAllNodes (Lookup.freezeTables initialLookup)
+        else do
+          bn <- buildAllNodes
+          fr <- Lookup.freezeTables initialLookup
+          pure (Tuple bn fr)
+  Tuple (Tuple builtNodes frozenTables) (Tuple nodeIdx idIdx) <-
+    if nOrd >= 64 then parBoth buildNodesAndFreeze buildIndices
+    else do
+      bnf <- buildNodesAndFreeze
+      ix <- buildIndices
+      pure (Tuple bnf ix)
+  frozen <- Lookup.withSeedIds frozenTables idIdx bfs.nextId
+  pure { nodeArr: builtNodes.nodeArr, parsedArr: builtNodes.parsedArr, nodeIdx, order: bfs.order, lookup: frozen }
   where
   hasNestedGlobal (Namespace n) = n.name == "@global" || any hasNestedGlobal n.children
   isEmptyBlock (Block []) = true
@@ -674,6 +752,35 @@ discoverReachable opts initialLookup owner files = do
             , targets: A.fromFoldable (List.reverse afterDeps.targets)
             , rawEdges }
             [])
+      LazyAmbient amb -> do
+        let s = amb.stream
+            resolveRef acc ref
+              | ref.kind == "invalid" = pure (acc { ok = false })
+              | ref.kind == "lib" = pure acc
+              | otherwise = do
+                  let types = ref.kind == "types"
+                  res <- if types then resolveTypes workerLookup opts item.file ref.name else resolvePathReference item.file ref.name
+                  case res of
+                    Nothing -> pure (acc { ok = false })
+                    Just targetFile -> do
+                      depPath <- Lookup.canonical workerLookup targetFile
+                      pure (acc { targets = List.Cons { depPath, nextFile: targetFile, nextExternal: item.external || types, pkgEntry: types } acc.targets, nTargets = acc.nTargets + 1 })
+        mode <- fileMode workerLookup opts.moduleKind item.path
+        afterRefs <- foldEffect resolveRef { targets: List.Nil, nTargets: 0, ok: true } (references s)
+        let pendingArr = map (\spec -> { depAt: -1, depMode: mode, spec, bare: false, forward: false, star: false, names: [] }) amb.importedSpecs
+        afterDeps <- foldEffect (resolvePendingDep workerLookup item.file item.external) { targets: afterRefs.targets, nTargets: afterRefs.nTargets, edges: List.Nil } pendingArr
+        let cleanRefs = afterRefs.ok
+            rawEdges = A.fromFoldable (List.reverse afterDeps.edges)
+        pure (RawFile
+          { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript: true
+          , contributor: true, pureAmbient: cleanRefs, pureRefBarrel: false, pureUmd: false, cleanSyntax: cleanRefs
+          , ambientNames: amb.ambientNames, umdNames: []
+          , augPaths: []
+          , hasGlobalAccess: false
+          , reexports: false, input, pre: Demand.emptyPrecomputed
+          , targets: A.fromFoldable (List.reverse afterDeps.targets)
+          , rawEdges }
+          [])
       Source first -> do
         let s = stream first.rest
             h = history first.rest
@@ -822,27 +929,28 @@ discoverReachable opts initialLookup owner files = do
           , ambientNames: [], umdNames: [], augPaths: [], hasGlobalAccess: false, reexports: false, input, pre: Demand.emptyPrecomputed, targets: [], rawEdges: [] }
           [])
 
-walkDiscoveredBfs
+-- Serial integer BFS assigning exact deterministic module IDs and BFS order,
+-- followed by parallel per-node edge/record construction in buildDiscoveredChunk.
+walkDiscoveredOrder
   :: Array RawDiscovered
   -> Array ResolvedIndices
   -> Names.Index String
   -> Array Int
-  -> { nodeArr :: Array DiscoveredNode
-     , parsedArr :: Array Input
-     , nodeIdx :: Names.Index Int
+  -> { orderRIdx :: Array Int
      , order :: Array String
-     , idIdx :: Names.Index String
+     , idArr :: Array String
+     , bfsPosArr :: Array Int
+     , idPairs :: Array (Tuple String String)
+     , extraIdMap :: Map.Map String String
      , nextId :: Int
      }
-walkDiscoveredBfs rawResults idxByFile seedIdx initFrontier = ST.run do
+walkDiscoveredOrder rawResults idxByFile seedIdx initFrontier = ST.run do
   let nRaw = A.length rawResults
       hasSeed = not (Names.isEmpty seedIdx)
   idArr <- STA.unsafeThaw (A.replicate nRaw "")
   bfsPosArr <- STA.unsafeThaw (A.replicate nRaw (-1))
   queueArr <- STA.new
   orderArr <- STA.new
-  nodesArr <- STA.new
-  parsedArrMut <- STA.new
   idPairsArr <- STA.new
   extraIdMapRef <- STRef.new (Map.empty :: Map.Map String String)
   nextIdRef <- STRef.new 0
@@ -856,6 +964,39 @@ walkDiscoveredBfs rawResults idxByFile seedIdx initFrontier = ST.run do
         _ <- STA.poke idx pos bfsPosArr
         _ <- STA.push idx queueArr
         pure unit
+  let ensureId depIdx dp =
+        if depIdx >= 0 then do
+          mDep <- STA.peek depIdx idArr
+          case mDep of
+            Just cur | cur /= "" -> pure cur
+            _ -> case if hasSeed then Names.lookup dp seedIdx else Nothing of
+              Just k -> do
+                _ <- STA.push (Tuple dp k) idPairsArr
+                _ <- STA.poke depIdx k idArr
+                pure k
+              Nothing -> do
+                nid <- STRef.read nextIdRef
+                let k = Lookup.formatModuleId nid dp
+                _ <- STRef.write (nid + 1) nextIdRef
+                _ <- STA.push (Tuple dp k) idPairsArr
+                _ <- STA.poke depIdx k idArr
+                pure k
+        else do
+          im <- STRef.read extraIdMapRef
+          case Map.lookup dp im of
+            Just k -> pure k
+            Nothing -> case if hasSeed then Names.lookup dp seedIdx else Nothing of
+              Just k -> do
+                _ <- STRef.write Map.empty extraIdMapRef
+                _ <- STRef.write (Map.insert dp k im) extraIdMapRef
+                pure k
+              Nothing -> do
+                nid <- STRef.read nextIdRef
+                let k = Lookup.formatModuleId nid dp
+                _ <- STRef.write (nid + 1) nextIdRef
+                _ <- STRef.write Map.empty extraIdMapRef
+                _ <- STRef.write (Map.insert dp k im) extraIdMapRef
+                pure k
   ST.while
     (do
       qh <- STRef.read qHeadRef
@@ -869,167 +1010,106 @@ walkDiscoveredBfs rawResults idxByFile seedIdx initFrontier = ST.run do
         Just rIdx -> case A.index rawResults rIdx of
           Just r -> do
             let rIdxEntry = fromMaybe { targetIdx: [], augIdx: [] } (A.index idxByFile rIdx)
-            mCur <- STA.peek rIdx idArr
-            key <- case mCur of
-              Just cur | cur /= "" -> pure cur
-              _ -> case if hasSeed then Names.lookup r.path seedIdx else Nothing of
-                Just k -> do
-                  _ <- STA.push (Tuple r.path k) idPairsArr
-                  _ <- STA.poke rIdx k idArr
-                  pure k
-                Nothing -> do
-                  nid <- STRef.read nextIdRef
-                  let k = Lookup.formatModuleId nid r.path
-                  _ <- STRef.write (nid + 1) nextIdRef
-                  _ <- STA.push (Tuple r.path k) idPairsArr
-                  _ <- STA.poke rIdx k idArr
-                  pure k
-            targetKeysArr <- STA.new
-            targetBfsArr <- STA.new
-            deps <-
-              if A.null r.targets then pure []
-              else do
-                depsArr <- STA.new
-                ST.for 0 (A.length r.targets) \ti -> case A.index r.targets ti of
-                  Nothing -> pure unit
-                  Just t -> do
-                    let depIdx = fromMaybe (-1) (A.index rIdxEntry.targetIdx ti)
-                    if depIdx >= 0 then do
-                      mDep <- STA.peek depIdx idArr
-                      depKey <- case mDep of
-                        Just cur | cur /= "" -> pure cur
-                        _ -> case if hasSeed then Names.lookup t.depPath seedIdx else Nothing of
-                          Just k -> do
-                            _ <- STA.push (Tuple t.depPath k) idPairsArr
-                            _ <- STA.poke depIdx k idArr
-                            pure k
-                          Nothing -> do
-                            nid <- STRef.read nextIdRef
-                            let k = Lookup.formatModuleId nid t.depPath
-                            _ <- STRef.write (nid + 1) nextIdRef
-                            _ <- STA.push (Tuple t.depPath k) idPairsArr
-                            _ <- STA.poke depIdx k idArr
-                            pure k
-                      _ <- STA.push depKey targetKeysArr
-                      depBfs <- if depKey /= key then do
-                        _ <- STA.push depKey depsArr
-                        mPos <- STA.peek depIdx bfsPosArr
-                        case mPos of
-                          Just p | p >= 0 -> pure p
-                          _ -> do
-                            pos <- STA.length queueArr
-                            _ <- STA.poke depIdx pos bfsPosArr
-                            _ <- STA.push depIdx queueArr
-                            pure pos
-                      else map (fromMaybe (-1)) (STA.peek depIdx bfsPosArr)
-                      void (STA.push depBfs targetBfsArr)
-                    else do
-                      im <- STRef.read extraIdMapRef
-                      depKey <- case Map.lookup t.depPath im of
-                        Just k -> pure k
-                        Nothing -> case if hasSeed then Names.lookup t.depPath seedIdx else Nothing of
-                          Just k -> do
-                            _ <- STRef.write Map.empty extraIdMapRef
-                            _ <- STRef.write (Map.insert t.depPath k im) extraIdMapRef
-                            pure k
-                          Nothing -> do
-                            nid <- STRef.read nextIdRef
-                            let k = Lookup.formatModuleId nid t.depPath
-                            _ <- STRef.write (nid + 1) nextIdRef
-                            _ <- STRef.write Map.empty extraIdMapRef
-                            _ <- STRef.write (Map.insert t.depPath k im) extraIdMapRef
-                            pure k
-                      _ <- STA.push depKey targetKeysArr
-                      _ <- STA.push (-1) targetBfsArr
-                      when (depKey /= key) do
-                        _ <- STA.push depKey depsArr
-                        pure unit
-                STA.unsafeFreeze depsArr
-            edgeRes <-
-              if A.null r.rawEdges then pure { edges: [], resolvedEdges: [] }
-              else do
-                edgesArr <- STA.new
-                resArr <- STA.new
-                ST.foreach r.rawEdges \e -> do
-                  tgt <- if e.targetIdx >= 0 then STA.peek e.targetIdx targetKeysArr else pure Nothing
-                  tBfs <- if e.targetIdx >= 0 then map (fromMaybe (-1)) (STA.peek e.targetIdx targetBfsArr) else pure (-1)
-                  _ <- STA.push { depAt: e.depAt, target: tgt, targetIdx: tBfs, spec: e.spec, bare: e.bare, forward: e.forward, star: e.star, names: e.names } edgesArr
-                  case e.resPath, e.targetPath, tgt of
-                    Nothing, _, _ -> do
-                      _ <- STA.push { depAt: e.depAt, depMode: e.depMode, spec: e.spec, path: Nothing, configured: e.resConfigured, depPath: "", targetKey: "" } resArr
-                      pure unit
-                    Just rp, Just dp, Just tk -> do
-                      _ <- STA.push { depAt: e.depAt, depMode: e.depMode, spec: e.spec, path: Just rp, configured: e.resConfigured, depPath: dp, targetKey: tk } resArr
-                      pure unit
-                    _, _, _ -> pure unit
-                es <- STA.unsafeFreeze edgesArr
-                resEs <- STA.unsafeFreeze resArr
-                pure { edges: es, resolvedEdges: resEs }
-            let edges = edgeRes.edges
-                resolvedEdges = edgeRes.resolvedEdges
-            augTargets <-
-              if A.null r.augPaths then pure []
-              else do
-                augsArr <- STA.new
-                ST.for 0 (A.length r.augPaths) \ai -> case A.index r.augPaths ai of
-                  Nothing -> pure unit
-                  Just dp -> do
-                    let depIdx = fromMaybe (-1) (A.index rIdxEntry.augIdx ai)
-                    ak <- if depIdx >= 0 then do
-                      mDep <- STA.peek depIdx idArr
-                      case mDep of
-                        Just cur | cur /= "" -> pure cur
-                        _ -> case if hasSeed then Names.lookup dp seedIdx else Nothing of
-                          Just k -> do
-                            _ <- STA.push (Tuple dp k) idPairsArr
-                            _ <- STA.poke depIdx k idArr
-                            pure k
-                          Nothing -> do
-                            nid <- STRef.read nextIdRef
-                            let k = Lookup.formatModuleId nid dp
-                            _ <- STRef.write (nid + 1) nextIdRef
-                            _ <- STA.push (Tuple dp k) idPairsArr
-                            _ <- STA.poke depIdx k idArr
-                            pure k
-                    else do
-                      im <- STRef.read extraIdMapRef
-                      case Map.lookup dp im of
-                        Just k -> pure k
-                        Nothing -> case if hasSeed then Names.lookup dp seedIdx else Nothing of
-                          Just k -> do
-                            _ <- STRef.write Map.empty extraIdMapRef
-                            _ <- STRef.write (Map.insert dp k im) extraIdMapRef
-                            pure k
-                          Nothing -> do
-                            nid <- STRef.read nextIdRef
-                            let k = Lookup.formatModuleId nid dp
-                            _ <- STRef.write (nid + 1) nextIdRef
-                            _ <- STRef.write Map.empty extraIdMapRef
-                            _ <- STRef.write (Map.insert dp k im) extraIdMapRef
-                            pure k
-                    _ <- STA.push ak augsArr
-                    pure unit
-                STA.unsafeFreeze augsArr
-            let node = { key, path: r.path, file: r.file, fileMode: r.fileMode, external: r.external, declaration: r.declaration, isScript: r.isScript
-                       , contributor: r.contributor, pureAmbient: r.pureAmbient, pureRefBarrel: r.pureRefBarrel
-                       , pureUmd: r.pureUmd, cleanSyntax: r.cleanSyntax, ambientNames: r.ambientNames, umdNames: r.umdNames
-                       , augTargets, hasGlobalAccess: r.hasGlobalAccess, reexports: r.reexports, deps, edges, resolvedEdges, pre: r.pre }
-            _ <- STA.push node nodesArr
-            _ <- STA.push r.input parsedArrMut
-            _ <- STA.push key orderArr
-            pure unit
+            key <- ensureId rIdx r.path
+            when (not (A.null r.targets)) do
+              ST.for 0 (A.length r.targets) \ti -> case A.index r.targets ti of
+                Nothing -> pure unit
+                Just t -> do
+                  let depIdx = fromMaybe (-1) (A.index rIdxEntry.targetIdx ti)
+                  depKey <- ensureId depIdx t.depPath
+                  when (depIdx >= 0 && depKey /= key) do
+                    mPos <- STA.peek depIdx bfsPosArr
+                    case mPos of
+                      Just p | p >= 0 -> pure unit
+                      _ -> do
+                        pos <- STA.length queueArr
+                        _ <- STA.poke depIdx pos bfsPosArr
+                        void (STA.push depIdx queueArr)
+            when (not (A.null r.augPaths)) do
+              ST.for 0 (A.length r.augPaths) \ai -> case A.index r.augPaths ai of
+                Nothing -> pure unit
+                Just dp -> do
+                  let depIdx = fromMaybe (-1) (A.index rIdxEntry.augIdx ai)
+                  void (ensureId depIdx dp)
+            void (STA.push key orderArr)
           Nothing -> pure unit
         Nothing -> pure unit)
-  nodeArr <- STA.unsafeFreeze nodesArr
-  parsedArr <- STA.unsafeFreeze parsedArrMut
+  orderRIdx <- STA.unsafeFreeze queueArr
+  order <- STA.unsafeFreeze orderArr
+  idArrFrozen <- STA.unsafeFreeze idArr
+  bfsPosArrFrozen <- STA.unsafeFreeze bfsPosArr
   idPairs <- STA.unsafeFreeze idPairsArr
   extraIdMap <- STRef.read extraIdMapRef
   nextId <- STRef.read nextIdRef
-  order <- STA.unsafeFreeze orderArr
-  let nodeIdx = Names.fromPairs (A.mapWithIndex (\i k -> Tuple k i) order)
-      allIdPairs = if Map.isEmpty extraIdMap then idPairs else idPairs <> (Map.toUnfoldable extraIdMap :: Array (Tuple String String))
-      idIdx = Names.fromPairs allIdPairs
-  pure { nodeArr, parsedArr, nodeIdx, order, idIdx, nextId }
+  pure { orderRIdx, order, idArr: idArrFrozen, bfsPosArr: bfsPosArrFrozen, idPairs, extraIdMap, nextId }
+
+buildDiscoveredChunk
+  :: Array RawDiscovered
+  -> Array ResolvedIndices
+  -> Array String
+  -> Array Int
+  -> Map.Map String String
+  -> Array Int
+  -> { nodes :: Array DiscoveredNode, parsed :: Array Input }
+buildDiscoveredChunk rawResults idxByFile idArr bfsPosArr extraIdMap rIndices = ST.run do
+  let lookupKey depIdx dp =
+        if depIdx >= 0 then fromMaybe "" (A.index idArr depIdx)
+        else fromMaybe "" (Map.lookup dp extraIdMap)
+  nodesArr <- STA.new
+  parsedArrMut <- STA.new
+  ST.for 0 (A.length rIndices) \i -> case A.index rIndices i of
+    Nothing -> pure unit
+    Just rIdx -> case A.index rawResults rIdx of
+      Nothing -> pure unit
+      Just r -> do
+        let rIdxEntry = fromMaybe { targetIdx: [], augIdx: [] } (A.index idxByFile rIdx)
+            key = fromMaybe "" (A.index idArr rIdx)
+        targetKeysArr <- STA.new
+        targetBfsArr <- STA.new
+        deps <-
+          if A.null r.targets then pure []
+          else do
+            depsArr <- STA.new
+            ST.for 0 (A.length r.targets) \ti -> case A.index r.targets ti of
+              Nothing -> pure unit
+              Just t -> do
+                let depIdx = fromMaybe (-1) (A.index rIdxEntry.targetIdx ti)
+                    depKey = lookupKey depIdx t.depPath
+                    depBfs = if depIdx >= 0 then fromMaybe (-1) (A.index bfsPosArr depIdx) else (-1)
+                _ <- STA.push depKey targetKeysArr
+                _ <- STA.push depBfs targetBfsArr
+                when (depKey /= key) (void (STA.push depKey depsArr))
+            STA.unsafeFreeze depsArr
+        edgeRes <-
+          if A.null r.rawEdges then pure { edges: [], resolvedEdges: [] }
+          else do
+            edgesArr <- STA.new
+            resArr <- STA.new
+            ST.for 0 (A.length r.rawEdges) \ei -> case A.index r.rawEdges ei of
+              Nothing -> pure unit
+              Just e -> do
+                tgt <- if e.targetIdx >= 0 then STA.peek e.targetIdx targetKeysArr else pure Nothing
+                tBfs <- if e.targetIdx >= 0 then map (fromMaybe (-1)) (STA.peek e.targetIdx targetBfsArr) else pure (-1)
+                _ <- STA.push { depAt: e.depAt, target: tgt, targetIdx: tBfs, spec: e.spec, bare: e.bare, forward: e.forward, star: e.star, names: e.names } edgesArr
+                case e.resPath, e.targetPath, tgt of
+                  Nothing, _, _ -> void (STA.push { depAt: e.depAt, depMode: e.depMode, spec: e.spec, path: Nothing, configured: e.resConfigured, depPath: "", targetKey: "" } resArr)
+                  Just rp, Just dp, Just tk -> void (STA.push { depAt: e.depAt, depMode: e.depMode, spec: e.spec, path: Just rp, configured: e.resConfigured, depPath: dp, targetKey: tk } resArr)
+                  _, _, _ -> pure unit
+            es <- STA.unsafeFreeze edgesArr
+            resEs <- STA.unsafeFreeze resArr
+            pure { edges: es, resolvedEdges: resEs }
+        let augTargets =
+              if A.null r.augPaths then []
+              else A.mapWithIndex (\ai dp -> lookupKey (fromMaybe (-1) (A.index rIdxEntry.augIdx ai)) dp) r.augPaths
+            node = { key, path: r.path, file: r.file, fileMode: r.fileMode, external: r.external, declaration: r.declaration, isScript: r.isScript
+                   , contributor: r.contributor, pureAmbient: r.pureAmbient, pureRefBarrel: r.pureRefBarrel
+                   , pureUmd: r.pureUmd, cleanSyntax: r.cleanSyntax, ambientNames: r.ambientNames, umdNames: r.umdNames
+                   , augTargets, hasGlobalAccess: r.hasGlobalAccess, reexports: r.reexports, deps, edges: edgeRes.edges, resolvedEdges: edgeRes.resolvedEdges, pre: r.pre }
+        _ <- STA.push node nodesArr
+        void (STA.push r.input parsedArrMut)
+  nodes <- STA.unsafeFreeze nodesArr
+  parsed <- STA.unsafeFreeze parsedArrMut
+  pure { nodes, parsed }
 
 isCleanParallel :: Boolean -> Cache -> String -> Cache -> Boolean
 isCleanParallel requireNoDeferred base key after =
@@ -1062,6 +1142,7 @@ parTraverseHeavyFirst c f nodes = do
   let weight n = case lookupByIdx c.nodeIdx c.parsedArr n.key of
         Just (Source tree) -> S.count (stream tree.rest)
         Just (LazyDecl s _) -> S.count s
+        Just (LazyAmbient amb) -> S.count amb.stream
         _ -> 0
       indexed = A.mapWithIndex (\idx node -> { idx, node, w: weight node }) nodes
       totalWeight = A.foldl (\acc x -> acc + x.w) 0 indexed
@@ -1091,15 +1172,16 @@ loadBatchParallel requireNoDeferred opts c nodes = do
       Nothing -> true
       Just _ -> false) pairs then pure Nothing
   else
-    let mergeOne acc (Tuple n mRes) = case mRes of
-          Nothing -> acc
-          Just res ->
-            let graph' = Map.insert n.key res.entry acc.graph
-                shared' = A.foldl (\m (Tuple k v) -> Map.insert k v m) acc.shared res.sharedDelta
-                sd' = if c.trackDelta then A.foldl (flip List.Cons) acc.sharedDelta res.sharedDelta else acc.sharedDelta
-            in { graph: graph', shared: shared', sharedDelta: sd' }
-        merged = A.foldl mergeOne { graph: c.graph, shared: c.shared, sharedDelta: c.sharedDelta } pairs
-    in pure (Just (c { graph = merged.graph, shared = merged.shared, trackDelta = c.trackDelta, sharedDelta = merged.sharedDelta, ambientDelta = c.ambientDelta, globalDelta = c.globalDelta, scriptDelta = c.scriptDelta, deltaOverflow = c.deltaOverflow }))
+    let allShared = A.concatMap (\(Tuple _ mRes) -> case mRes of
+          Just res -> res.sharedDelta
+          Nothing -> []) pairs
+        graph' = A.foldl (\g (Tuple n mRes) -> case mRes of
+          Just res -> Map.insert n.key res.entry g
+          Nothing -> g) c.graph pairs
+        shared' = if A.null allShared then c.shared
+                  else A.foldl (\m (Tuple k v) -> Map.insert k v m) c.shared allShared
+        sd' = if c.trackDelta && not (A.null allShared) then A.foldl (flip List.Cons) c.sharedDelta allShared else c.sharedDelta
+    in pure (Just (c { graph = graph', shared = shared', trackDelta = c.trackDelta, sharedDelta = sd', ambientDelta = c.ambientDelta, globalDelta = c.globalDelta, scriptDelta = c.scriptDelta, deltaOverflow = c.deltaOverflow }))
 
 isCleanAmbient :: Cache -> String -> Cache -> Boolean
 isCleanAmbient base key after =
@@ -1446,6 +1528,12 @@ surfaceChanged before after key = case Map.lookup key before, Map.lookup key aft
   Just { info: Script }, Just { info: Script } -> false
   _, _ -> true
 
+publicSurfaceChanged :: Graph -> Graph -> String -> Boolean
+publicSurfaceChanged before after key = case Map.lookup key before, Map.lookup key after of
+  Just { info: Checked x _ }, Just { info: Checked y _ } -> not (Cycles.samePublic x y)
+  Just { info: Script }, Just { info: Script } -> false
+  _, _ -> true
+
 type BuiltGraph = { cache :: Cache, discovery :: Discovery }
 
 buildGraph :: Options -> Array String -> Effect BuiltGraph
@@ -1469,8 +1557,8 @@ buildGraph opts files = do
   discovery <- if useSchedule then discoverReachable opts lookup owner files
                else pure { nodeArr: [], parsedArr: [], nodeIdx: Names.fromPairs [], order: [], lookup }
   tracePhase ("discovery (" <> show (A.length discovery.order) <> " files)")
-  let lookupNode k = lookupByIdx discovery.nodeIdx discovery.nodeArr k
-      lookupParsed k = lookupByIdx discovery.nodeIdx discovery.parsedArr k
+  let discNode k = lookupByIdx discovery.nodeIdx discovery.nodeArr k
+      discParsed k = lookupByIdx discovery.nodeIdx discovery.parsedArr k
       useDemand = opts.skipLibCheck && not opts.noCheck && not (A.null discovery.nodeArr)
   rootKeys <- if useDemand then do
     let keyOf acc file = do
@@ -1494,25 +1582,31 @@ buildGraph opts files = do
             mGuard = A.foldl (\m nm -> Map.insert nm 4 m) Map.empty guardTargets
             m0 = if Map.isEmpty mNs then mIdent else Map.unionWith (+) mIdent mNs
             mAll = if Map.isEmpty mGuard then m0 else Map.unionWith (+) m0 mGuard
-        in Names.fromPairs (Map.toUnfoldable mAll :: Array (Tuple String Int))
-      findLazyMentionsRangeWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent startIdx endIdx key =
+            minG = case A.uncons guardTargets of
+              Nothing -> 0
+              Just { head, tail } -> A.foldl (\acc g -> min acc (CU.length g)) (CU.length head) tail
+        in { idx: Names.fromPairs (Map.toUnfoldable mAll :: Array (Tuple String Int))
+           , needles: (Set.toUnfoldable (Map.keys mAll) :: Array String)
+           , minGuardLen: minG }
+      findLazyMentionsRangeWith identTargets identIdx combined guardTargets startIdx endIdx key =
         if A.null identTargets && A.null guardTargets then { idents: [], guards: [] }
         else
-          let scanStream :: S.Stream -> Boolean -> { idents :: Array String, guards :: Array String }
+          let combinedIdx = combined.idx
+              rawNeedles = combined.needles
+              minGuardLen = combined.minGuardLen
+              scanStream :: S.Stream -> Boolean -> { idents :: Array String, guards :: Array String }
               scanStream s hasMeta =
-                let hasIdents = not (A.null identTargets)
-                    hasGuards = not (A.null guardTargets)
-                    hasSpecial = hasMeta || hasSpecialIdent
+                let hasGuards = not (A.null guardTargets)
                     limit = S.count s
                     stopAt = if endIdx < 0 || endIdx > limit then limit else endIdx
                     fullScan = startIdx == 0 && stopAt == limit
                     quickSkip =
                       fullScan
                         && not (S.hasEscaped s)
-                        && not hasSpecial
-                        && A.length identTargets + A.length guardTargets <= 8
-                        && not (S.containsAny s (if not hasGuards then identTargets else if not hasIdents then guardTargets else identTargets <> guardTargets))
-                in if quickSkip then { idents: [], guards: [] }
+                        && A.length rawNeedles <= 12
+                        && (A.null rawNeedles || not (S.containsAny s rawNeedles))
+                in if quickSkip then
+                     { idents: if hasMeta && Names.member "ImportMeta" identIdx then ["ImportMeta"] else [], guards: [] }
                    else
                      let initI = if hasMeta && Names.member "ImportMeta" identIdx then Set.singleton "ImportMeta" else Set.empty
                          scanIdx i foundI foundG
@@ -1547,33 +1641,35 @@ buildGraph opts files = do
                                                    in if Names.member bk identIdx then Set.insert bk nextI0 else nextI0
                                                nextG = if hitGuard then Set.insert nm foundG else foundG
                                            in scanIdx (i + 1) nextI nextG
-                                  else if hasGuards && t == 3 then
+                                  else if hasGuards && t == 3 && S.end s i - S.start s i >= minGuardLen + 2 then
                                     let raw = S.lexeme s i
                                         nextG = foldl (\f g -> if contains (Pattern g) raw then Set.insert g f else f) foundG guardTargets
                                     in scanIdx (i + 1) foundI nextG
                                   else scanIdx (i + 1) foundI foundG
                      in scanIdx startIdx initI Set.empty
-          in case lookupParsed key of
+          in case discParsed key of
                Just (Source tree) -> scanStream (stream tree.rest) (startIdx == 0 && not (List.null (history tree.rest).cold.meta))
                Just (LazyDecl s _) -> scanStream s false
+               Just (LazyAmbient amb) -> scanStream amb.stream false
                _ -> { idents: [], guards: [] }
-      findLazyMentionsWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent key =
-        findLazyMentionsRangeWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent 0 (-1) key
+      findLazyMentionsWith identTargets identIdx combined guardTargets key =
+        findLazyMentionsRangeWith identTargets identIdx combined guardTargets 0 (-1) key
       findLazyMentions identTargets guardTargets key =
         if A.null identTargets && A.null guardTargets then { idents: [], guards: [] }
         else
-          let identIdx = Names.fromPairs (map (\nm -> Tuple nm unit) identTargets)
-              combinedIdx = buildMentionIdx identTargets guardTargets
-              hasSpecialIdent = A.any (\nm -> CU.take 1 nm == "@") identTargets
-          in findLazyMentionsWith identTargets identIdx combinedIdx guardTargets hasSpecialIdent key
+          let identIdx = Names.fromKeys identTargets
+              combined = buildMentionIdx identTargets guardTargets
+          in findLazyMentionsWith identTargets identIdx combined guardTargets key
       mayContainAny targets key =
         if A.null targets then false
-        else case lookupParsed key of
+        else case discParsed key of
           Just (Source tree) ->
             let s = stream tree.rest
             in S.hasEscaped s || S.containsAny s targets
           Just (LazyDecl s _) ->
             S.hasEscaped s || S.containsAny s targets
+          Just (LazyAmbient amb) ->
+            S.hasEscaped amb.stream || S.containsAny amb.stream targets
           _ -> true
       narrowSourceKey k edges =
         let tracked = A.foldl (\acc e ->
@@ -1588,7 +1684,7 @@ buildGraph opts files = do
                  narrowStream s =
                    if S.hasEscaped s then Nothing
                    else
-                     let idx = Names.fromPairs (map (\nm -> Tuple nm unit) tracked.names)
+                     let idx = Names.fromKeys tracked.names
                          limit = S.count s
                          addSub root prop qm =
                            let sub = case Map.lookup root qm of
@@ -1611,15 +1707,33 @@ buildGraph opts files = do
                                        else go (i + 1) (Set.insert nm bare) qual
                                   else go (i + 1) bare qual
                      in go 0 Set.empty Map.empty
-             in case lookupParsed k of
+             in case discParsed k of
                   Just (Source tree) -> narrowStream (stream tree.rest)
                   Just (LazyDecl s _) -> narrowStream s
                   _ -> Nothing
-      parsedOfKey k = case lookupParsed k of
+      parsedOfKey k = case discParsed k of
         Just (Source tree) -> { statements: tree.node, history: Just (history tree.rest) }
         _ -> { statements: [], history: Nothing }
-  demand <-
-    if not useDemand then pure Nothing
+      materializeAmbient k = case discNode k, discParsed k of
+        Just n, Just (LazyAmbient amb) ->
+          let tree = parse false true amb.reservedAngles amb.allowDefer amb.stream
+              s = stream tree.rest
+              h = history tree.rest
+              specTargets = A.foldl (\m e -> Map.insert e.spec (Tuple e.target e.targetIdx) m) Map.empty n.edges
+              mkEdge dep =
+                let Tuple tgt tIdx = fromMaybe (Tuple Nothing (-1)) (Map.lookup dep.path specTargets)
+                    star = dep.forward && S.lexeme s dep.first == "export" && A.any (\sp -> sp.local == "*") dep.names
+                    specNames = map (\sp -> { at: sp.at, source: sp.source, local: sp.local }) dep.names
+                in { depAt: dep.at, target: tgt, targetIdx: tIdx, spec: dep.path, bare: dep.bare, forward: dep.forward, star, names: specNames }
+              realEdges = map mkEdge (A.fromFoldable (List.reverse h.imports))
+              pre = Demand.precompute
+                { external: n.external, declaration: n.declaration, isScript: n.isScript, contributor: n.contributor
+                , pureRefBarrel: false, pureUmd: false, hasAugments: false, cleanSyntax: n.cleanSyntax, tokenCount: S.count s, ambientNames: n.ambientNames
+                , edges: realEdges, statements: tree.node, history: Just h }
+          in Just (Tuple (Source tree) (Tuple pre realEdges))
+        _, _ -> Nothing
+  Tuple demand materializedAmb <-
+    if not useDemand then pure (Tuple Nothing [])
     else do
       let prep = Demand.prepare discovery.nodeArr
           keys = Demand.scanKeys prep
@@ -1632,19 +1746,19 @@ buildGraph opts files = do
               nCands = A.length cands
           if nCands < 16 then pure Nothing
           else do
-            let umdIdx = Names.fromPairs (map (\nm -> Tuple nm unit) keys.umdKeys)
-                hasSpecialUmd = A.any (\nm -> CU.take 1 nm == "@") keys.umdKeys
+            let umdIdx = Names.fromKeys keys.umdKeys
                 combinedWithGuards = buildMentionIdx keys.umdKeys keys.guardKeys
                 combinedNoGuards = buildMentionIdx keys.umdKeys []
                 findPreMentions useG =
-                  if useG then findLazyMentionsWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys hasSpecialUmd
-                  else findLazyMentionsWith keys.umdKeys umdIdx combinedNoGuards [] hasSpecialUmd
+                  if useG then findLazyMentionsWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
+                  else findLazyMentionsWith keys.umdKeys umdIdx combinedNoGuards []
                 findPreMentionsRange useG =
-                  if useG then findLazyMentionsRangeWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys hasSpecialUmd
-                  else findLazyMentionsRangeWith keys.umdKeys umdIdx combinedNoGuards [] hasSpecialUmd
-                tokenCountOf n = case lookupParsed n.key of
+                  if useG then findLazyMentionsRangeWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
+                  else findLazyMentionsRangeWith keys.umdKeys umdIdx combinedNoGuards []
+                tokenCountOf n = case discParsed n.key of
                   Just (Source tree) -> S.count (stream tree.rest)
                   Just (LazyDecl s _) -> S.count s
+                  Just (LazyAmbient amb) -> S.count amb.stream
                   _ -> 0
                 tagged = map (\n -> Tuple (tokenCountOf n) n) cands
                 heavy = A.sortBy (\(Tuple a _) (Tuple b _) -> compare b a) (A.filter (\(Tuple c _) -> c >= 1000) tagged)
@@ -1669,28 +1783,32 @@ buildGraph opts files = do
                   Just { fromTok, stop, first } -> case A.head task.batch of
                     Nothing -> pure []
                     Just n ->
-                      let hg = first && needGuard && Demand.needsAmbientScan n && mayContainAny keys.guardKeys n.key
-                          m = findPreMentionsRange true fromTok stop n.key
+                      let hasG = needGuard && mayContainAny keys.guardKeys n.key
+                          hg = first && hasG && Demand.needsAmbientScan n
+                          m = findPreMentionsRange hasG fromTok stop n.key
                           ent = if hg then Demand.withScanMentions m (Demand.scanNode prep true false n)
                                 else Demand.scanMentions m
                       in pure [Tuple n.key ent]
                   Nothing -> pure (A.mapMaybe (\n ->
                     let isSeed = Demand.needsSeedMentionScan prep n
-                        hg = needGuard && Demand.needsAmbientScan n && mayContainAny keys.guardKeys n.key
+                        needAmb = Demand.needsAmbientScan n
+                        hg = needGuard && needAmb && mayContainAny keys.guardKeys n.key
                     in if hg then
                          let baseEnt = Demand.scanNode prep true false n
                          in if isSeed then
                               Just (Tuple n.key (Demand.withScanMentions (findPreMentions true n.key) baseEnt))
                             else Just (Tuple n.key baseEnt)
                        else if isSeed then
-                         Just (Tuple n.key (Demand.scanMentions (findPreMentions needGuard n.key)))
+                         let seedGuards = needGuard && not needAmb && mayContainAny keys.guardKeys n.key
+                         in Just (Tuple n.key (Demand.scanMentions (findPreMentions seedGuards n.key)))
                        else Nothing) task.batch)
             scannedChunks <- parTraverse scanChunk chunks
             pure (Just (A.foldl (\m batch -> A.foldl (\m2 (Tuple k v) -> Map.insertWith Demand.mergeScanEntry k v m2) m batch) Map.empty scannedChunks))
       tracePhase "preScans"
-      let core = Demand.analyzePreparedCore findLazyMentions mayContainAny parsedOfKey narrowSourceKey preScans discovery.nodeArr discovery.nodeIdx rootKeys prep
+      let core = Demand.analyzePreparedCoreWith findLazyMentions mayContainAny parsedOfKey narrowSourceKey materializeAmbient preScans discovery.nodeArr discovery.nodeIdx rootKeys prep
           nPlans = Demand.corePlanCount core
-      tracePhase ("demand core (" <> show nPlans <> " plans)")
+          matAmb = Demand.coreMaterialized core
+      tracePhase ("demand core (" <> show nPlans <> " plans, matAmb=" <> show (A.length matAmb) <> ")")
       planBatches <-
         if nPlans >= 64 then do
           let stride = max 16 ((nPlans + 15) / 16)
@@ -1700,9 +1818,29 @@ buildGraph opts files = do
           parTraverse (\(Tuple lo hi) -> pure (Demand.buildPlanRange core lo hi)) (mkRanges 0 List.Nil)
         else pure [Demand.buildPlanRange core 0 nPlans]
       tracePhase "demand finishPlans"
-      pure (Just (Demand.finishPlans core planBatches))
-  let allExtDeclKeys = A.foldl (\acc n ->
-        if n.external && n.declaration then Set.insert n.key acc else acc) Set.empty discovery.nodeArr
+      pure (Tuple (Just (Demand.finishPlans core planBatches)) matAmb)
+  let Tuple finalNodeArr finalParsedArr =
+        if A.null materializedAmb then Tuple discovery.nodeArr discovery.parsedArr
+        else ST.run do
+          nArr <- STA.thaw discovery.nodeArr
+          pArr <- STA.thaw discovery.parsedArr
+          ST.for 0 (A.length materializedAmb) \i -> case A.index materializedAmb i of
+            Just (Tuple k (Tuple parsedVal realEdges)) -> case Names.lookup k discovery.nodeIdx of
+              Just slotIdx -> do
+                _ <- STA.poke slotIdx parsedVal pArr
+                mNode <- STA.peek slotIdx nArr
+                case mNode of
+                  Just n -> void (STA.poke slotIdx (n { edges = realEdges }) nArr)
+                  Nothing -> pure unit
+              Nothing -> pure unit
+            Nothing -> pure unit
+          fn <- STA.unsafeFreeze nArr
+          fp <- STA.unsafeFreeze pArr
+          pure (Tuple fn fp)
+      lookupNode k = lookupByIdx discovery.nodeIdx finalNodeArr k
+      lookupParsed k = lookupByIdx discovery.nodeIdx finalParsedArr k
+      allExtDeclKeys = A.foldl (\acc n ->
+        if n.external && n.declaration then Set.insert n.key acc else acc) Set.empty finalNodeArr
       baseSkipRef = case demand of
         Just dm -> Set.union dm.skippedAmbient (Set.difference allExtDeclKeys dm.active)
         Nothing -> Set.empty
@@ -1718,7 +1856,7 @@ buildGraph opts files = do
                     Just tk | Set.member e.depAt pl.neededDeps && Set.member tk dm.active && tk /= n.key -> Just tk
                     _ -> Nothing) n.edges
                 _, _ -> A.filter (\d -> Set.member d dm.active) n.deps
-          in map (\n -> if Set.member n.key dm.active then computeDeps n else []) discovery.nodeArr
+          in map (\n -> if Set.member n.key dm.active then computeDeps n else []) finalNodeArr
       planDepsOf k = case demand of
         Just dm -> case Names.lookup k discovery.nodeIdx >>= A.index planDepsArr of
           Just ds -> ds
@@ -1750,8 +1888,8 @@ buildGraph opts files = do
         Nothing -> false) extContributors
       ambSet = Set.fromFoldable extAmbient
       base0 = case demand of
-        Just dm -> (start discovery.lookup (-1)) { nodeIdx = discovery.nodeIdx, parsedArr = discovery.parsedArr, nodeArr = discovery.nodeArr, skipRef = Set.union baseSkipRef ambSet, plans = dm.plans, ambientPlans = dm.ambientPlans }
-        Nothing -> (start discovery.lookup (-1)) { nodeIdx = discovery.nodeIdx, parsedArr = discovery.parsedArr, nodeArr = discovery.nodeArr, skipRef = ambSet }
+        Just dm -> (start discovery.lookup (-1)) { nodeIdx = discovery.nodeIdx, parsedArr = finalParsedArr, nodeArr = finalNodeArr, skipRef = Set.union baseSkipRef ambSet, plans = dm.plans, ambientPlans = dm.ambientPlans }
+        Nothing -> (start discovery.lookup (-1)) { nodeIdx = discovery.nodeIdx, parsedArr = finalParsedArr, nodeArr = finalNodeArr, skipRef = ambSet }
   let loadKeys c ks = foldEffect (\acc k -> case lookupNode k of
         Just n -> loadNode opts n.external [] acc n
         Nothing -> pure acc) c ks
@@ -1905,54 +2043,82 @@ buildGraph opts files = do
                    batchKeys = Graph.feedbackBatches many sccDeps (max 32 (A.length many / 3))
                    batchNodes = map (A.mapMaybe lookupNode) batchKeys
                    waveOf = A.foldl (\m (Tuple wi ks) -> A.foldl (\m2 k -> Map.insert k wi m2) m ks) Map.empty (A.mapWithIndex Tuple batchKeys)
-                   manyIdx = Names.fromPairs (map (\k -> Tuple k unit) many)
+                   manyIdx = Names.fromKeys many
+                   readsSharedOf k = case lookupNode k, lookupByIdx discovery.nodeIdx c.parsedArr k of
+                     Just n, Just (Source tree) | opts.skipLibCheck && n.external && n.declaration ->
+                       StubPhase.readsPhaseBShared manyIdx (Map.lookup k c.plans) n.edges tree.node (history tree.rest)
+                     Just n, Just (LazyDecl _ idx) | opts.skipLibCheck && n.external && n.declaration ->
+                       StubPhase.lazyReadsPhaseBShared (Map.lookup k c.plans) idx
+                     _, _ -> true
+                   readsSharedSet = Set.fromFoldable (A.filter readsSharedOf many)
                    needsR2 k =
                      let myW = fromMaybe 0 (Map.lookup k waveOf)
-                         sawMissing = A.any (\d -> fromMaybe 999 (Map.lookup d waveOf) >= myW) (sccDeps k)
-                         readsShared = case lookupNode k, lookupParsed k of
-                           Just n, Just (Source tree) | opts.skipLibCheck && n.external && n.declaration ->
-                             StubPhase.readsPhaseBShared manyIdx (Map.lookup k c.plans) n.edges tree.node (history tree.rest)
-                           Just n, Just (LazyDecl _ idx) | opts.skipLibCheck && n.external && n.declaration ->
-                             StubPhase.lazyReadsPhaseBShared (Map.lookup k c.plans) idx
-                           _, _ -> true
-                     in sawMissing || readsShared
+                     in Set.member k readsSharedSet
+                       || A.any (\d -> fromMaybe 999 (Map.lookup d waveOf) >= myW) (sccDeps k)
                    r2Keys = A.filter needsR2 many
                    r2Set = Set.fromFoldable r2Keys
                    r2Waves = A.filter (not <<< A.null) (map (A.filter (\n -> Set.member n.key r2Set)) batchNodes)
-               r1 <- runWaves base1 outerSeed batchNodes
+                   classifyDiff prevG currG k =
+                     if publicSurfaceChanged prevG currG k then Just (Tuple k true)
+                     else if surfaceChanged prevG currG k then Just (Tuple k false)
+                     else Nothing
+                   findDiffInfo prevG currG touched =
+                     let nT = A.length touched
+                     in if nT < 16 then pure (A.mapMaybe (classifyDiff prevG currG) touched)
+                        else do
+                          let mkCh i acc
+                                | i >= nT = A.fromFoldable (List.reverse acc)
+                                | otherwise = mkCh (i + 16) (List.Cons (A.slice i (min nT (i + 16)) touched) acc)
+                          parts <- parTraverse (\ch -> pure (A.mapMaybe (classifyDiff prevG currG) ch)) (mkCh 0 List.Nil)
+                          pure (A.concat parts)
+               r1 <- traceSpan ("cyc-R1(" <> show (A.length many) <> "," <> show (A.length batchNodes) <> "w)") (runWaves base1 outerSeed batchNodes)
                case r1 of
                  Nothing -> loadCyclicSeq c many
                  Just c1 -> do
                    let seed1 = mergeSeed c1.graph outerSeed
                        cleared2 = A.foldl (flip Map.delete) c1.graph r2Keys
                        base2 = c1 { graph = cleared2, block = innerBlock, seed = seed1, deferred = Set.empty, invalidated = Map.empty }
-                   r2 <- if A.null r2Waves then pure (Just c1) else runWaves base2 seed1 r2Waves
+                   r2 <- if A.null r2Waves then pure (Just c1)
+                         else traceSpan ("cyc-R2(" <> show (A.length r2Keys) <> "," <> show (A.length r2Waves) <> "w)") (runWaves base2 seed1 r2Waves)
                    case r2 of
                      Nothing -> loadCyclicSeq c many
                      Just c2 -> do
-                       let converge rounds prev curr touched =
-                             let diffKeys = Set.fromFoldable (A.filter (surfaceChanged prev.graph curr.graph) touched)
-                             in if Set.isEmpty diffKeys then
-                                  pure (Just (curr { seed = outerSeed, block = outerBlock, deferred = Set.empty }))
-                                else if rounds <= 0 then pure Nothing
-                                else do
-                                  let dirty = A.filter (\k -> A.any (\d -> Set.member d diffKeys) (planDepsOf k)) many
-                                  if A.null dirty then
-                                    pure (Just (curr { seed = outerSeed, block = outerBlock, deferred = Set.empty }))
-                                  else do
-                                    let dirtySet = Set.fromFoldable dirty
-                                        cleared = A.foldl (flip Map.delete) curr.graph dirty
-                                        seedN = mergeSeed curr.graph outerSeed
-                                        baseN = curr { graph = cleared, seed = seedN, block = innerBlock, deferred = Set.empty, invalidated = Map.empty }
-                                    rn <- if A.length dirty <= 24 then
-                                            runSplit baseN seedN (A.mapMaybe lookupNode dirty)
-                                          else
-                                            let dirtyWaves = A.filter (not <<< A.null) (map (A.filter (\n -> Set.member n.key dirtySet)) batchNodes)
-                                            in runWaves baseN seedN dirtyWaves
-                                    case rn of
-                                      Nothing -> pure Nothing
-                                      Just next -> converge (rounds - 1) curr next dirty
-                       done <- converge 6 c1 c2 r2Keys
+                       let converge firstWave rounds prev curr touched = do
+                             diffPairs <- findDiffInfo prev.graph curr.graph touched
+                             if A.null diffPairs then
+                               pure (Just (curr { seed = outerSeed, block = outerBlock, deferred = Set.empty }))
+                             else if rounds <= 0 then pure Nothing
+                             else do
+                               let pubDiffSet = A.foldl (\s (Tuple dk isPub) -> if isPub then Set.insert dk s else s) Set.empty diffPairs
+                                   maxDefW = A.foldl (\acc (Tuple dk _) -> max acc (fromMaybe 999 (Map.lookup dk waveOf))) (-1) diffPairs
+                                   dirty =
+                                     if not firstWave then
+                                       let anyDiff = Set.fromFoldable (map (\(Tuple dk _) -> dk) diffPairs)
+                                       in A.filter (\k -> A.any (\d -> Set.member d pubDiffSet || (Set.member k readsSharedSet && Set.member d anyDiff)) (planDepsOf k) || (Set.member k readsSharedSet && not (A.null diffPairs))) many
+                                     else
+                                       let isDirtyWave k =
+                                             if Set.member k r2Set then
+                                               let myW = fromMaybe 0 (Map.lookup k waveOf)
+                                               in (Set.member k readsSharedSet && maxDefW >= myW)
+                                                 || (not (Set.isEmpty pubDiffSet) && A.any (\d -> Set.member d pubDiffSet && (d == k || fromMaybe 999 (Map.lookup d waveOf) >= myW)) (planDepsOf k))
+                                             else not (Set.isEmpty pubDiffSet) && A.any (\d -> Set.member d pubDiffSet) (planDepsOf k)
+                                       in A.filter isDirtyWave many
+                               if A.null dirty then
+                                 pure (Just (curr { seed = outerSeed, block = outerBlock, deferred = Set.empty }))
+                               else do
+                                 let dirtySet = Set.fromFoldable dirty
+                                     cleared = A.foldl (flip Map.delete) curr.graph dirty
+                                     seedN = mergeSeed curr.graph outerSeed
+                                     baseN = curr { graph = cleared, seed = seedN, block = innerBlock, deferred = Set.empty, invalidated = Map.empty }
+                                 rn <- traceSpan ("cyc-conv(" <> show (A.length dirty) <> ",pub=" <> show (Set.size pubDiffSet) <> ",rs=" <> show (Set.size readsSharedSet) <> ")") (if A.length dirty <= 24 then
+                                         runSplit baseN seedN (A.mapMaybe lookupNode dirty)
+                                       else
+                                         let dirtyWaves = A.filter (not <<< A.null) (map (A.filter (\n -> Set.member n.key dirtySet)) batchNodes)
+                                         in runWaves baseN seedN dirtyWaves)
+                                 case rn of
+                                   Nothing -> pure Nothing
+                                   Just next -> converge false (rounds - 1) curr next dirty
+                       done <- converge true 6 c1 c2 r2Keys
                        case done of
                          Just finalScc -> pure finalScc
                          Nothing -> loadCyclicSeq c many
@@ -2016,6 +2182,7 @@ buildGraph opts files = do
         let raw = case lookupParsed k of
               Just (Source tree) -> S.count (stream tree.rest)
               Just (LazyDecl s _) -> S.count s
+              Just (LazyAmbient amb) -> S.count amb.stream
               _ -> 0
         in if raw == 0 then 0
            else case lookupNode k of
@@ -2076,7 +2243,7 @@ buildGraph opts files = do
               priorities = A.mapWithIndex (\i _ -> fromMaybe 1 (Map.lookup i prioMap)) segSccs
               hasConsumer = A.foldl (\s ds -> A.foldl (flip Set.insert) s ds) Set.empty depIndices
               needTransitiveGraph = opts.declaration
-              badResult = { ok: false, sccIdx: -1, entries: [], sharedDelta: [], deferred: Set.empty, shared: c.shared, graph: c.graph, addedByScc: Map.empty, entriesByScc: Map.empty, seenSccs: Set.empty }
+              badResult = { ok: false, sccIdx: -1, entries: [], sharedDelta: [], deferred: Set.empty, shared: c.shared, graph: c.graph, addedByScc: Map.empty, entriesByScc: Map.empty, seenSccs: Set.empty, pendingChecks: List.Nil }
               insertPairs :: forall v. Array (Tuple String v) -> Map.Map String v -> Map.Map String v
               insertPairs pairs m = A.foldl (\acc (Tuple dk dv) -> Map.insert dk dv acc) m pairs
               useParCyclic comp =
@@ -2119,6 +2286,7 @@ buildGraph opts files = do
                         else A.foldl (\g dr -> A.foldl (\g2 (Tuple dk dv) -> Map.insert dk dv g2) g dr.entries) c.graph depResults
                       base = c { graph = workerGraph, shared = mergedDeps.shared, deferred = workerDeferred, trackDelta = true
                                , skipSharedInsert = isSink && A.length comp == 1
+                               , deferBodies = false, pendingChecks = List.Nil
                                , sharedDelta = List.Nil, ambientDelta = List.Nil
                                , globalDelta = List.Nil, scriptDelta = List.Nil, deltaOverflow = false }
                   case comp of
@@ -2134,13 +2302,13 @@ buildGraph opts files = do
                                 defOut = if allowDeferred then res.deferred else Set.empty
                                 oneEntry = [Tuple k entry]
                             in if isSink then
-                                 pure { ok: true, sccIdx, entries: oneEntry, sharedDelta: deltaArr, deferred: defOut, shared: c.shared, graph: c.graph, addedByScc: Map.empty, entriesByScc: Map.empty, seenSccs: Set.empty }
+                                 pure { ok: true, sccIdx, entries: oneEntry, sharedDelta: deltaArr, deferred: defOut, shared: c.shared, graph: c.graph, addedByScc: Map.empty, entriesByScc: Map.empty, seenSccs: Set.empty, pendingChecks: res.pendingChecks }
                                else
                                  let added' = if A.null deltaArr then mergedDeps.addedByScc else Map.insert sccIdx deltaArr mergedDeps.addedByScc
                                      entriesBy' = if needTransitiveGraph then Map.insert sccIdx oneEntry mergedDeps.entriesByScc else Map.empty
                                      graphOut = if needTransitiveGraph then res.graph else c.graph
                                      seen' = Set.insert sccIdx mergedDeps.seenSccs
-                                 in pure { ok: true, sccIdx, entries: oneEntry, sharedDelta: deltaArr, deferred: defOut, shared: res.shared, graph: graphOut, addedByScc: added', entriesByScc: entriesBy', seenSccs: seen' }
+                                 in pure { ok: true, sccIdx, entries: oneEntry, sharedDelta: deltaArr, deferred: defOut, shared: res.shared, graph: graphOut, addedByScc: added', entriesByScc: entriesBy', seenSccs: seen', pendingChecks: res.pendingChecks }
                     _ -> do
                       let cycLabel = "dag-cyc(" <> show (A.length comp) <> "):" <> fromMaybe "" (A.head comp >>= lookupNode <#> _.path)
                       res <- traceSpan cycLabel (if useParCyclic comp then loadCyclicPar base comp else loadCyclicSeq base comp)
@@ -2154,22 +2322,28 @@ buildGraph opts files = do
                             graphOut = if needTransitiveGraph then res.graph else c.graph
                             seen' = Set.insert sccIdx mergedDeps.seenSccs
                         in if A.length entries /= A.length comp then pure badResult
-                           else pure { ok: true, sccIdx, entries, sharedDelta: deltaArr, deferred: defOut, shared: res.shared, graph: graphOut, addedByScc: added', entriesByScc: entriesBy', seenSccs: seen' }
+                           else pure { ok: true, sccIdx, entries, sharedDelta: deltaArr, deferred: defOut, shared: res.shared, graph: graphOut, addedByScc: added', entriesByScc: entriesBy', seenSccs: seen', pendingChecks: List.Nil }
           results <- parDag (A.mapWithIndex Tuple segSccs) depIndices priorities runOne
           if not (A.all _.ok results) then pure Nothing
-          else
+          else do
             let bestShared = A.foldl (\acc dr ->
                   if Set.size dr.seenSccs > Set.size acc.seenSccs then { shared: dr.shared, seenSccs: dr.seenSccs } else acc)
                   { shared: c.shared, seenSccs: Set.empty } results
-                mergeRes acc dr =
-                  let graph' = A.foldl (\g (Tuple dk dv) -> Map.insert dk dv g) acc.graph dr.entries
-                      shared' = if dr.sccIdx >= 0 && Set.member dr.sccIdx bestShared.seenSccs then acc.shared
-                                else A.foldl (\m (Tuple dk dv) -> Map.insert dk dv m) acc.shared dr.sharedDelta
-                      deferred' = if allowDeferred then Set.union acc.deferred dr.deferred else acc.deferred
-                      sd' = if c.trackDelta then A.foldl (flip List.Cons) acc.sharedDelta dr.sharedDelta else acc.sharedDelta
-                  in { graph: graph', shared: shared', deferred: deferred', sharedDelta: sd' }
-                merged = A.foldl mergeRes { graph: c.graph, shared: bestShared.shared, deferred: c.deferred, sharedDelta: c.sharedDelta } results
-            in pure (Just (c { graph = merged.graph, shared = merged.shared, deferred = merged.deferred, sharedDelta = merged.sharedDelta }))
+                allSharedDeltas = A.concatMap (\dr ->
+                  if dr.sccIdx >= 0 && Set.member dr.sccIdx bestShared.seenSccs then [] else dr.sharedDelta) results
+                allEntries = A.concatMap _.entries results
+                graph' = A.foldl (\g (Tuple dk dv) -> Map.insert dk dv g) c.graph allEntries
+                shared' = if A.null allSharedDeltas then bestShared.shared
+                          else A.foldl (\m (Tuple dk dv) -> Map.insert dk dv m) bestShared.shared allSharedDeltas
+                deferred' = if allowDeferred then A.foldl (\s dr -> Set.union s dr.deferred) c.deferred results else c.deferred
+                sd' = if c.trackDelta then A.foldl (\acc dr -> A.foldl (flip List.Cons) acc dr.sharedDelta) c.sharedDelta results else c.sharedDelta
+                pc' = A.foldl (\acc dr -> foldl (flip List.Cons) acc dr.pendingChecks) List.Nil results
+                out0 = c { graph = graph', shared = shared', deferred = deferred', sharedDelta = sd', deferBodies = false, pendingChecks = pc' }
+            out <- if List.null pc' then pure out0
+                   else do
+                     let nBodies = foldl (\acc fc -> acc + A.length fc.pending) 0 pc'
+                     traceSpan ("splitcheck(" <> show nBodies <> ")") (runPendingChecks out0)
+            pure (Just out)
       runSccsDag depsFn minWeight c remSccs = do
         let pending = A.mapMaybe (\comp ->
               let todo = A.filter (\k -> not (Map.member k c.graph)) comp
@@ -2283,15 +2457,28 @@ buildGraph opts files = do
           in go q' seen'
       a1PreSet = if opts.skipLibCheck && A.length extGlobals >= 2 then collectReachable extGlobals else Set.empty
       a1PreKeys = if Set.isEmpty a1PreSet then [] else A.filter (\k -> Set.member k a1PreSet) discovery.order
-      potentialGlobals =
-        if not opts.skipLibCheck || A.null extContributors then
-          { values: Set.empty, types: Set.empty, namespaces: Set.empty, umd: [] }
-        else
-          StubPhase.collectPotentialGlobals (A.mapMaybe (\k -> case lookupNode k, lookupParsed k of
+  potentialGlobals <-
+    if not opts.skipLibCheck || A.null extContributors then
+      pure { values: Set.empty, types: Set.empty, namespaces: Set.empty, umd: [] }
+    else do
+      let contribInputs = A.mapMaybe (\k -> case lookupNode k, lookupParsed k of
             Just n, Just (Source tree) ->
               Just { isScript: n.isScript, umdNames: n.umdNames, statements: tree.node, namespaces: (history tree.rest).namespaces }
-            _, _ -> Nothing) extContributors)
-      allAugTargets = A.foldl (\s k -> case lookupNode k of
+            _, _ -> Nothing) extContributors
+          nC = A.length contribInputs
+      if nC < 8 then pure (StubPhase.collectPotentialGlobals contribInputs)
+      else do
+        let mkCh i acc
+              | i >= nC = A.fromFoldable (List.reverse acc)
+              | otherwise = mkCh (i + 4) (List.Cons (A.slice i (min nC (i + 4)) contribInputs) acc)
+        parts <- parTraverse (\ch -> pure (StubPhase.collectPotentialGlobals ch)) (mkCh 0 List.Nil)
+        let mergePg a b =
+              { values: Set.union a.values b.values
+              , types: Set.union a.types b.types
+              , namespaces: Set.union a.namespaces b.namespaces
+              , umd: a.umd <> b.umd }
+        pure (A.foldl mergePg { values: Set.empty, types: Set.empty, namespaces: Set.empty, umd: [] } parts)
+  let allAugTargets = A.foldl (\s k -> case lookupNode k of
         Just n -> A.foldl (flip Set.insert) s n.augTargets
         Nothing -> s) Set.empty extContributors
       hasUnknownAug = A.any (\k -> case lookupNode k of
@@ -2300,13 +2487,13 @@ buildGraph opts files = do
         Nothing -> true) extContributors
       contribSet = Set.fromFoldable extContributors
       indepNeedles = A.cons "ImportMeta" potentialGlobals.umd
-      indepNeedleIdx = Names.fromPairs (map (\nm -> Tuple nm unit) indepNeedles)
-  phaseAIndepInfo <-
+      indepNeedleIdx = Names.fromKeys indepNeedles
+      nonContribKeys = A.filter (\k -> Set.member k nonContribExtDeclSet) extDecls
+      computePhaseAIndep =
         if not opts.skipLibCheck || A.null extContributors || hasUnknownAug then
           pure { indepSet: Set.empty, overlapKeys: [] }
         else do
-          let nonContribKeys = A.filter (\k -> Set.member k nonContribExtDeclSet) extDecls
-              isDirectIndep k = case lookupNode k, lookupParsed k of
+          let isDirectIndep k = case lookupNode k, lookupParsed k of
                 Just n, Just (Source tree) ->
                   n.cleanSyntax
                     && not (Set.member k allAugTargets)
@@ -2324,6 +2511,7 @@ buildGraph opts files = do
               let tokCount k = case lookupParsed k of
                     Just (Source tree) -> S.count (stream tree.rest)
                     Just (LazyDecl s _) -> S.count s
+                    Just (LazyAmbient amb) -> S.count amb.stream
                     _ -> 0
                   tagged = map (\k -> Tuple (tokCount k) k) nonContribKeys
                   heavy = map (\(Tuple _ k) -> [k]) (A.sortBy (\(Tuple a _) (Tuple b _) -> compare b a) (A.filter (\(Tuple c _) -> c >= 2000) tagged))
@@ -2360,8 +2548,6 @@ buildGraph opts files = do
               overlapKeys = A.filter (\k -> not (Set.member k blockedOverlap)) nonContribKeys
           tracePhase ("phaseAIndep (" <> show (A.length overlapKeys) <> " overlap)")
           pure { indepSet, overlapKeys }
-  let phaseAIndepSet = phaseAIndepInfo.indepSet
-      indepOverlapKeys = phaseAIndepInfo.overlapKeys
       tokensFor k =
         let keepStmtDecl allowed st = case Demand.stmtDeclName st of
               Just nm -> Set.member nm allowed
@@ -2452,17 +2638,31 @@ buildGraph opts files = do
                in Just (Tuple toks false)
              _, _, _ -> Nothing
   let runPhaseA = do
-        prunedTokensByKey <-
-          let tokenKeys = extGlobals <> A.filter (\k -> not (Set.member k phaseAIndepSet)) a1PreKeys
-          in if A.length tokenKeys >= 8 then do
-               pairs <- parTraverse (\k -> pure (map (Tuple k) (tokensFor k))) tokenKeys
-               pure (A.foldl (\m mb -> case mb of
-                 Just (Tuple k ts) -> Map.insert k ts m
-                 Nothing -> m) Map.empty pairs)
-             else
-               pure (A.foldl (\m k -> case tokensFor k of
-                 Just ts -> Map.insert k ts m
-                 Nothing -> m) Map.empty tokenKeys)
+        let extGlobalNodes = A.mapMaybe lookupNode extGlobals
+            a1UmdKeys = if opts.skipLibCheck && A.length extGlobalNodes >= 2
+                        then A.filter (\u -> A.any (\n -> A.elem u (planDepsOf n.key)) extGlobalNodes) extUmd
+                        else []
+            canParA1 = opts.skipLibCheck && A.length extGlobalNodes >= 2 && A.length extGlobalNodes == A.length extGlobals
+            computePrunedTokens =
+              let tokenKeys = extGlobals <> a1PreKeys
+              in if A.length tokenKeys >= 8 then do
+                   pairs <- parTraverse (\k -> pure (map (Tuple k) (tokensFor k))) tokenKeys
+                   pure (A.foldl (\m mb -> case mb of
+                     Just (Tuple k ts) -> Map.insert k ts m
+                     Nothing -> m) Map.empty pairs)
+                 else
+                   pure (A.foldl (\m k -> case tokensFor k of
+                     Just ts -> Map.insert k ts m
+                     Nothing -> m) Map.empty tokenKeys)
+            runA1Pre = do
+              res <- runDeclSubset (base0 { skipRef = Set.union base0.skipRef globalSet, block = globalSet }) a1PreKeys
+              pure (res { skipRef = base0.skipRef, block = Set.empty })
+        Tuple prunedTokensByKey preResult <-
+          if canParA1 && not (A.null a1PreKeys)
+          then parBoth computePrunedTokens runA1Pre
+          else do
+            toks <- computePrunedTokens
+            pure (Tuple toks base0)
         let mayContainInGlobals targets k =
               if A.null targets then false
               else case Map.lookup k prunedTokensByKey of
@@ -2532,9 +2732,14 @@ buildGraph opts files = do
             isPureDecl scriptsMembers n =
               opts.skipLibCheck && n.external && n.declaration && n.cleanSyntax && A.null n.augTargets
                 && not (Map.member n.key base0.scripts.targets)
-                && ((not n.contributor && Set.member n.key phaseAIndepSet) || case lookupParsed n.key of
+                && (case lookupParsed n.key of
                      Just (Source tree) ->
                        StubPhase.isPureIndependentDecl potentialGlobals scriptsMembers (Map.lookup n.key base0.plans) tree.node (history tree.rest)
+                     Just (LazyDecl s idx) ->
+                       not n.contributor
+                         && not (Set.member n.key allAugTargets)
+                         && not (A.any (\d -> Set.member d contribSet) (planDepsOf n.key))
+                         && StubPhase.isLazyPhaseAIndependent potentialGlobals indepNeedleIdx (Map.lookup n.key base0.plans) n.edges s idx
                      _ -> false)
             dirtyGlobalsFor scriptsMembers allKeys diff =
               if A.null diff.slotOwners && A.null diff.nameOwners && Set.isEmpty diff.graphKeys then []
@@ -2554,7 +2759,7 @@ buildGraph opts files = do
                   in (not (Set.isEmpty diff.graphKeys) && A.any (\d -> Set.member d diff.graphKeys) (planDepsOf k))
                     || slotHit
                     || (not (A.null relevantNames) && not (isPureDecl scriptsMembers n) && mayContainInGlobals relevantNames k)) allKeys
-            rebindGlobalsParIn startC universeKeys initialKeys =
+            rebindGlobalsParIn startC universeKeys extraKeys initialKeys =
               let nodes = A.mapMaybe lookupNode initialKeys
               in if not opts.skipLibCheck || A.null nodes || A.length nodes /= A.length initialKeys || not (Set.isEmpty startC.cycles) then
                    pure Nothing
@@ -2564,10 +2769,12 @@ buildGraph opts files = do
                    case r1 of
                      Nothing -> pure Nothing
                      Just res1 ->
-                       let converge rounds prev prevGraph curr touchedKeys touchedTypes ownerPublic touchedAmbIds =
+                       let converge rounds prev prevGraph curr touchedKeys touchedTypes ownerPublic touchedAmbIds extraDirty =
                              let diff = changedGlobalInputs prev prevGraph curr touchedKeys touchedTypes ownerPublic touchedAmbIds
                                  dirty = dirtyGlobalsFor curr.scripts.members universeKeys diff
-                             in if A.null dirty then pure (Just curr)
+                                 extraDirty' = if A.null extraKeys then extraDirty
+                                               else A.foldl (flip Set.insert) extraDirty (dirtyGlobalsFor curr.scripts.members extraKeys diff)
+                             in if A.null dirty then pure (Just (Tuple curr extraDirty'))
                                 else if rounds <= 0 then pure Nothing
                                 else do
                                   tracePhase ("rebind converge round=" <> show (5 - rounds) <> " dirty=" <> show (A.length dirty) <> " names=" <> show (A.length diff.nameOwners) <> " slots=" <> show (A.length diff.slotOwners) <> " graph=" <> show (Set.size diff.graphKeys))
@@ -2578,16 +2785,11 @@ buildGraph opts files = do
                                   rn <- loadGlobalsParallel lookupNode isPureDecl mayContainInGlobals edgeKeptInAmbient opts baseN dirtyNodes
                                   case rn of
                                     Nothing -> pure Nothing
-                                    Just resN -> converge (rounds - 1) curr curr.graph resN.cache dirty resN.touchedTypes resN.ownerPublic resN.ambientIds
-                       in converge 4 startC startC.seed res1.cache initialKeys res1.touchedTypes res1.ownerPublic res1.ambientIds
+                                    Just resN -> converge (rounds - 1) curr curr.graph resN.cache dirty resN.touchedTypes resN.ownerPublic resN.ambientIds extraDirty'
+                       in converge 4 startC startC.seed res1.cache initialKeys res1.touchedTypes res1.ownerPublic res1.ambientIds Set.empty
             rebindGlobalsPar startC keys =
               if A.length keys < 2 then pure Nothing
-              else rebindGlobalsParIn startC keys keys
-            extGlobalNodes = A.mapMaybe lookupNode extGlobals
-            a1UmdKeys = if opts.skipLibCheck && A.length extGlobalNodes >= 2
-                        then A.filter (\u -> A.any (\n -> A.elem u (planDepsOf n.key)) extGlobalNodes) extUmd
-                        else []
-            canParA1 = opts.skipLibCheck && A.length extGlobalNodes >= 2 && A.length extGlobalNodes == A.length extGlobals
+              else map (map (\(Tuple res _) -> res)) (rebindGlobalsParIn startC keys [] keys)
         afterA3 <- do
             pass1A1 <- if not canParA1 then do
                 initial <- foldEffect library base0 opts.typePackages
@@ -2595,10 +2797,7 @@ buildGraph opts files = do
               else do
                 -- Pre-load active non-contributor external declaration modules and any UMD
                 -- modules imported by global scripts, then bind all external globals in parallel.
-                afterPre <- if A.null a1PreKeys then pure base0
-                            else do
-                              res <- runDeclSubset (base0 { skipRef = Set.union base0.skipRef globalSet, block = globalSet }) a1PreKeys
-                              pure (res { skipRef = base0.skipRef, block = Set.empty })
+                let afterPre = preResult
                 tracePhase ("A1 pre (" <> show (A.length a1PreKeys) <> ")")
                 afterUmdPre <- if A.null a1UmdKeys then pure afterPre
                                else do
@@ -2915,9 +3114,7 @@ buildGraph opts files = do
                           runAmbSccsDag afterHead tail
               let preAmbientVals = if Map.isEmpty afterA1.ambient then Nothing else Just (makeAmbientValues (Script.values afterA1.scripts "" afterA1.ambient))
                   initA2 = afterA1 { skipRef = baseSkipRef, ambientValues = preAmbientVals, deferred = Set.empty, invalidated = Map.empty }
-              afterA2 <- runAmbSccsDag initA2 ambSccs
-              tracePhase ("A2 ambient (" <> show (A.length extAmbient) <> ")")
-              let pendingA1 = if Map.isEmpty afterA1.invalidated then afterA1.deferred
+                  pendingA1 = if Map.isEmpty afterA1.invalidated then afterA1.deferred
                               else Set.union afterA1.deferred (Map.keys afterA1.invalidated)
                   allDeclA1 = Set.isEmpty afterA1.cycles && all (\k -> CU.take 1 k == "d") pendingA1
                   addedSlots = Set.fromFoldable (A.concatMap (\k -> case lookupNode k of
@@ -2929,14 +3126,16 @@ buildGraph opts files = do
                     Nothing -> false) extGlobals
                   rebindSet = Set.fromFoldable rebindGlobals
                   deleteKeys = if allDeclA1 then Set.union pendingA1 rebindSet else rebindSet
+                  rebindNonGlobals = A.filter (\k -> Set.member k deleteKeys && not (Set.member k rebindSet)) discovery.order
+              afterA2 <- runAmbSccsDag initA2 ambSccs
+              tracePhase ("A2 ambient (" <> show (A.length extAmbient) <> ")")
               if Set.isEmpty deleteKeys then
                 pure (afterA2 { seed = Map.empty, deferred = afterA1.deferred, invalidated = afterA1.invalidated })
               else do
-                let keepA3 = A.foldl (flip Map.delete) afterA2.graph (Set.toUnfoldable deleteKeys :: Array String)
-                    startA3 = afterA2 { graph = keepA3, seed = afterA2.graph, deferred = Set.empty, invalidated = Map.empty }
-                    rebindNonGlobals = A.filter (\k -> Set.member k deleteKeys && not (Set.member k rebindSet)) discovery.order
+                let keepA3All = A.foldl (flip Map.delete) afterA2.graph (Set.toUnfoldable deleteKeys :: Array String)
+                    startA3All = afterA2 { graph = keepA3All, seed = afterA2.graph, deferred = Set.empty, invalidated = Map.empty }
                     serialA3 = do
-                      preludeA3 <- if allDeclA1 && not (Set.isEmpty pendingA1) then foldEffect library startA3 opts.typePackages else pure startA3
+                      preludeA3 <- if allDeclA1 && not (Set.isEmpty pendingA1) then foldEffect library startA3All opts.typePackages else pure startA3All
                       passA3 <- loadKeys preludeA3 rebindGlobals
                       passA3All <- if A.null rebindNonGlobals then pure passA3 else loadKeys passA3 rebindNonGlobals
                       let finalDef = if allDeclA1 then passA3All.deferred else Set.union afterA1.deferred passA3All.deferred
@@ -2945,18 +3144,19 @@ buildGraph opts files = do
                 if not opts.skipLibCheck || A.length rebindGlobals < 2 then serialA3
                 else do
                   tracePhase ("A3 start (rebindG=" <> show (A.length rebindGlobals) <> ", rebindNG=" <> show (A.length rebindNonGlobals) <> ", pendA1=" <> show (Set.size pendingA1) <> ")")
-                  parA3 <- rebindGlobalsParIn (startA3 { block = deleteKeys }) extGlobals rebindGlobals
+                  parA3 <- rebindGlobalsParIn (startA3All { block = deleteKeys }) extGlobals [] rebindGlobals
                   case parA3 of
                     Nothing -> serialA3
-                    Just afterG3Raw -> do
+                    Just (Tuple afterG3Raw _) -> do
                       tracePhase "A3 afterG3"
                       let afterG3 = afterG3Raw { block = Set.empty }
                       afterNonG <- if A.null rebindNonGlobals then pure afterG3
                                    else do
                                      let valsG3 = if Map.isEmpty afterG3.ambient then Nothing else Just (makeAmbientValues (Script.values afterG3.scripts "" afterG3.ambient))
                                      runDeclSubset (afterG3 { ambientValues = valsG3 }) rebindNonGlobals
-                      tracePhase "A3 afterNonG"
-                      let changedNG = Set.fromFoldable (A.filter (surfaceChanged afterA2.graph afterNonG.graph) rebindNonGlobals)
+                      tracePhase ("A3 afterNonG (" <> show (A.length rebindNonGlobals) <> ")")
+                      let changedNG = if A.null rebindNonGlobals then Set.empty
+                                      else Set.fromFoldable (A.filter (surfaceChanged afterA2.graph afterNonG.graph) rebindNonGlobals)
                           staleG = if Set.isEmpty changedNG then []
                                    else A.filter (\k -> A.any (\d -> Set.member d changedNG) (planDepsOf k)) rebindGlobals
                       afterStale <- if A.null staleG then pure afterNonG
@@ -2981,6 +3181,8 @@ buildGraph opts files = do
                   in S.count s > 0 && S.containsAny s newUmdNames
                 Just (LazyDecl s _) ->
                   S.count s > 0 && S.containsAny s newUmdNames
+                Just (LazyAmbient amb) ->
+                  S.count amb.stream > 0 && S.containsAny amb.stream newUmdNames
                 _ -> false
               rebindForUmd = if A.null newUmdNames then []
                              else A.filter mentionsUmd extGlobals
@@ -2996,14 +3198,41 @@ buildGraph opts files = do
             pure (rebound { seed = Map.empty, deferred = Set.union afterA3.deferred rebound.deferred, invalidated = afterA3.invalidated })
         tracePhase ("Phase A done (extUmd=" <> show (A.length extUmd) <> ")")
         pure afterA
-      runIndepPhaseB = do
-        res <- traceSpan ("indep-phase-b(" <> show (A.length indepOverlapKeys) <> ")") (runDeclSubset (base0 { trackDelta = true }) indepOverlapKeys)
-        pure (Just res)
-      useOverlap = opts.skipLibCheck && A.length indepOverlapKeys >= 4 && not (A.null extContributors)
-  Tuple rawAfterA mbIndep <-
-    if useOverlap then parBoth runPhaseA runIndepPhaseB
-    else map (\a -> Tuple a Nothing) runPhaseA
-  let isCleanIndep ic =
+      runBgDuringA = do
+        indepInfo <- computePhaseAIndep
+        let indepSet = indepInfo.indepSet
+            overlapKeys = indepInfo.overlapKeys
+            phaseBLazyTasks =
+              if not opts.skipLibCheck || A.null extDecls then []
+              else A.mapMaybe (\k ->
+                if Set.member k indepSet then Nothing
+                else case Names.lookup k discovery.nodeIdx of
+                  Nothing -> Nothing
+                  Just slotIdx -> case A.index discovery.parsedArr slotIdx of
+                    Just (LazyDecl _ declIdx) ->
+                      let mbKeep = case Map.lookup k base0.plans of
+                            Just pl | pl.filterBody -> Just pl
+                            _ -> Nothing
+                      in Just { slotIdx, declIdx, mbKeep }
+                    _ -> Nothing) extDecls
+            runIndepPhaseB =
+              if A.length overlapKeys < 4 then pure Nothing
+              else do
+                res <- traceSpan ("indep-phase-b(" <> show (A.length overlapKeys) <> ")") (runDeclSubset (base0 { trackDelta = true }) overlapKeys)
+                pure (Just res)
+            runPreMatPhaseB =
+              if A.null phaseBLazyTasks then pure []
+              else traceSpan ("preMat(" <> show (A.length phaseBLazyTasks) <> ")") (pure (map (\t -> Tuple t.slotIdx (Source (DeclIndex.materialize t.declIdx t.mbKeep))) phaseBLazyTasks))
+        Tuple mbIndep preMatEntries <- parBoth runIndepPhaseB runPreMatPhaseB
+        pure { mbIndep, overlapKeys, preMatEntries }
+      useOverlap = opts.skipLibCheck && not (A.null extContributors) && not hasUnknownAug && A.length nonContribKeys >= 4
+  Tuple rawAfterA bgRes <-
+    if useOverlap then parBoth runPhaseA runBgDuringA
+    else map (\a -> Tuple a { mbIndep: Nothing, overlapKeys: [], preMatEntries: [] }) runPhaseA
+  let indepOverlapKeys = bgRes.overlapKeys
+      mbIndep = bgRes.mbIndep
+      preMatEntries = bgRes.preMatEntries
+      isCleanIndep ic =
         Map.size ic.graph == A.length indepOverlapKeys
           && A.all (\k -> Map.member k ic.graph) indepOverlapKeys
           && not ic.deltaOverflow
@@ -3021,7 +3250,7 @@ buildGraph opts files = do
           && Map.isEmpty ic.scripts.comments
           && Map.isEmpty ic.scripts.correlations
           && Map.isEmpty ic.inference
-      afterA = case mbIndep of
+      afterA0 = case mbIndep of
         Just ic
           | isCleanIndep ic
           , A.all (\k -> not (Map.member k rawAfterA.graph)
@@ -3031,6 +3260,16 @@ buildGraph opts files = do
               { graph = Map.union rawAfterA.graph ic.graph
               , shared = Map.union rawAfterA.shared ic.shared }
         _ -> rawAfterA
+      afterA =
+        if A.null preMatEntries then afterA0
+        else
+          let updatedParsed = ST.run do
+                arr <- STA.thaw afterA0.parsedArr
+                ST.for 0 (A.length preMatEntries) \i -> case A.index preMatEntries i of
+                  Just (Tuple slotIdx val) -> void (STA.poke slotIdx val arr)
+                  Nothing -> pure unit
+                STA.unsafeFreeze arr
+          in afterA0 { parsedArr = updatedParsed }
   -- Phase B + C: Process remaining external declaration modules and eligible
   -- non-contributor project root files together in one unified bottom-up DAG so
   -- root files launch immediately once their own dependencies resolve, overlapping
@@ -3056,7 +3295,7 @@ buildGraph opts files = do
       if not allCleanRoots then pure Nothing else do
         let pendingRoots = A.filter (\k -> not (Map.member k readyA.graph)) rootKeysUniq
             combinedKeys = pendingExt <> pendingRoots
-            combinedIdx = Names.fromPairs (map (\k -> Tuple k unit) combinedKeys)
+            combinedIdx = Names.fromKeys combinedKeys
             combinedDepsOf k = A.filter (\d -> Names.member d combinedIdx) (planDepsOf k)
             combinedSccs = Graph.stronglyConnected combinedKeys combinedDepsOf
         map Just (runSccsDag combinedDepsOf 200 readyA combinedSccs)
@@ -3065,7 +3304,7 @@ buildGraph opts files = do
     Just doneAll -> pure doneAll
     Nothing -> do
       afterB <- if A.null pendingExt then pure readyA else do
-          let extIdx = Names.fromPairs (map (\k -> Tuple k unit) pendingExt)
+          let extIdx = Names.fromKeys pendingExt
               extDepsOf k = A.filter (\d -> Names.member d extIdx) (planDepsOf k)
               extSccs = Graph.stronglyConnected pendingExt extDepsOf
           runSccsDag extDepsOf 400 readyA extSccs
@@ -3404,7 +3643,7 @@ strictScript s header output
 allowDefer :: Options -> Boolean
 allowDefer opts = opts.moduleKind == "" || opts.moduleKind == "esnext" || opts.moduleKind == "preserve"
 
-data Input = Unreadable String | SyntaxErrors S.Stream (Array Diagnostic) | Source Syntax | LazyDecl S.Stream DeclIndex
+data Input = Unreadable String | SyntaxErrors S.Stream (Array Diagnostic) | Source Syntax | LazyDecl S.Stream DeclIndex | LazyAmbient AmbientIndex
 
 -- A retry rebinds names and rechecks the body against the completed global
 -- environment. The tokens, syntax and edit list are immutable and can be
@@ -3417,9 +3656,20 @@ readInputWithLazy lazyOk nodeIdx parsedArr seed key file declaration emitFile de
   Just (Source tree@{ rest: Cursor _ _ _ keep _ h })
     | h.declarationFile == declaration && keep == emitFile && h.cfg.reservedAngles == reserved file && h.cfg.allowDefer == defer -> pure (Source tree)
   Just (LazyDecl s idx)
-    | declaration && not emitFile && idx.reservedAngles == reserved file && idx.allowDefer == defer -> pure (LazyDecl s idx)
+    | declaration && not emitFile && idx.reservedAngles == reserved file && idx.allowDefer == defer ->
+        case Map.lookup key seed of
+          Just { syntax: Just tree@{ rest: Cursor _ _ _ keep _ h } }
+            | h.declarationFile == declaration && keep == emitFile && h.cfg.reservedAngles == reserved file && h.cfg.allowDefer == defer -> pure (Source tree)
+          _ -> pure (LazyDecl s idx)
+  Just (LazyAmbient amb)
+    | declaration && not emitFile && amb.reservedAngles == reserved file && amb.allowDefer == defer ->
+        case Map.lookup key seed of
+          Just { syntax: Just tree@{ rest: Cursor _ _ _ keep _ h } }
+            | h.declarationFile == declaration && keep == emitFile && h.cfg.reservedAngles == reserved file && h.cfg.allowDefer == defer -> pure (Source tree)
+          _ -> pure (LazyAmbient amb)
   Just (Source _) -> fromDisk
   Just (LazyDecl _ _) -> fromDisk
+  Just (LazyAmbient _) -> fromDisk
   Just other -> pure other
   Nothing -> case Map.lookup key seed of
     Just { syntax: Just tree@{ rest: Cursor _ _ _ keep _ h } }
@@ -3692,6 +3942,7 @@ loadUsingKnown mbKnown trees opts external stack cache file = do
                 in DeclIndex.materialize declIdx (case plan of
                   Just pl | pl.filterBody -> Just pl
                   _ -> Nothing)
+              LazyAmbient amb -> parse false true amb.reservedAngles amb.allowDefer amb.stream
               Source src -> src
               _ -> parse emitFile declarationFile (A.elem (CU.takeRight 4 file) [".mts", ".cts"]) (allowDefer opts) (S.scan "")
             s = stream first.rest
@@ -3848,11 +4099,15 @@ loadUsingKnown mbKnown trees opts external stack cache file = do
                 entry = { path, output, info: Delayed, syntax: Just p }
                 known = imports.cache
             pure (known { graph = Map.insert key entry known.graph })
-          else
-            pure (finishLoad opts external file path key mode declarationFile emitFile skipLib privateModule staticDeps moduleFile isScript script ancestors cache s p spaces deps names prunedNode prunedSpaces prunedCursor refs imports)
+          else do
+            let deferHere = cache.deferBodies || (not opts.noCheck && not skipLib && not isScript && A.length prunedNode >= 24)
+                finished = finishLoad deferHere opts external file path key mode declarationFile emitFile skipLib privateModule staticDeps moduleFile isScript script ancestors cache s p spaces deps names prunedNode prunedSpaces prunedCursor refs imports
+            if not cache.deferBodies && not (List.null finished.pendingChecks) then
+              runPendingChecks finished
+            else pure finished
 
-finishLoad :: Options -> Boolean -> String -> String -> String -> Mode -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Array String -> Cache -> S.Stream -> Parsed (Array Stmt) -> { external :: List.List Namespace, local :: List.List Namespace } -> List.List Dependency -> Array Exposed.Name -> Array Stmt -> List.List Namespace -> Cursor -> Referenced -> Imports -> Cache
-finishLoad opts external file path key mode declarationFile emitFile skipLib privateModule staticDeps moduleFile isScript script ancestors cache s p spaces deps names prunedNode prunedSpaces prunedCursor refs imports =
+finishLoad :: Boolean -> Options -> Boolean -> String -> String -> String -> Mode -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Array String -> Cache -> S.Stream -> Parsed (Array Stmt) -> { external :: List.List Namespace, local :: List.List Namespace } -> List.List Dependency -> Array Exposed.Name -> Array Stmt -> List.List Namespace -> Cursor -> Referenced -> Imports -> Cache
+finishLoad deferHere opts external file path key mode declarationFile emitFile skipLib privateModule staticDeps moduleFile isScript script ancestors cache s p spaces deps names prunedNode prunedSpaces prunedCursor refs imports =
             -- Declaration files are always parsed. Under skipLibCheck bind
             -- their exports without validating every type in the library.
             let unsupportedEmit = emitFile && not opts.emitDeclarationOnly && (mode == NodeRequire || CU.takeRight 4 file == ".cts")
@@ -3895,7 +4150,8 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                 -- local declaration shadows its name. Avoid modifying the
                 -- shared map on files that never mention import.meta or ImportMeta.
                 localMeta = A.mapMaybe (\b -> if b.isInterface && b.name == "ImportMeta" then Just b.ty else Nothing) extra.names
-                needsImportMeta = not (A.null localMeta) || not (List.null (history p.rest).cold.meta) || S.hasEscaped s || S.containsAny s ["ImportMeta"]
+                needsImportMeta = not (A.null localMeta) || not (List.null (history p.rest).cold.meta)
+                  || (Map.member "ImportMeta" imports.cache.shared && (S.hasEscaped s || S.containsAny s ["ImportMeta"]))
                 shared = if not needsImportMeta then imports.cache.shared
                          else
                            let globalMeta = case Map.lookup "ImportMeta" imports.cache.shared of
@@ -3927,7 +4183,8 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                         in if not anyHit then [] else A.filter (\b -> Set.member b.name declNames) globalValues
                     Nothing -> globalValues
                   else globalValues
-                visible = Umd.overlay imports.cache.scripts.members umd.bindings (scopedGlobals <> map augment extra.names) <> localImports.bindings
+                extraNames = if Map.isEmpty signatures then extra.names else map augment extra.names
+                visible = Umd.overlay imports.cache.scripts.members umd.bindings (scopedGlobals <> extraNames) <> localImports.bindings
                 localScope = if isScript then shared else
                   let local = Script.hideNamespaces extra.local shared
                   in if Map.isEmpty imports.cache.registry then local
@@ -3946,18 +4203,24 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                               not (A.any (localClass target) p.node) -> Class (cls { parent = TAny })
                   stmt -> stmt
                 body = if not isScript || A.null problems then prunedNode else map recoverBase p.node
+                globalExports = (history p.rest).cold.globals
+                hasUmd = declarationFile && not privateModule && not skipCheck && not (List.null globalExports)
+                canDefer = deferHere && not skipCheck && not skipLib && not isScript && not hasUmd
+                  && List.null spaces.external && List.null extra.local
+                  && Map.isEmpty interfaces && Map.isEmpty signatures
+                  && not (Map.member key imports.cache.scripts.targets)
                 check
-                  | skipCheck = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
-                  | A.null body && List.null prunedSpaces = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
-                  | skipLib && privateModule && not script = { diagnostics: [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
-                  | not script && not wantTypes && not (history p.rest).hasAliases && privateModule && Map.isEmpty known && A.null visible && List.null prunedSpaces = { diagnostics: checker isScript queries opts.noUncheckedIndexedAccess p.node, bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
-                  | otherwise = Namespaces.checkWithGlobals (if isScript then key else "") interfaces (if isScript then signatures else Map.empty)
+                  | skipCheck = { diagnostics: [], pending: [], finalize: \_ -> [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
+                  | A.null body && List.null prunedSpaces = { diagnostics: [], pending: [], finalize: \_ -> [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
+                  | skipLib && privateModule && not script = { diagnostics: [], pending: [], finalize: \_ -> [], bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
+                  | not script && not wantTypes && not (history p.rest).hasAliases && privateModule && Map.isEmpty known && A.null visible && List.null prunedSpaces =
+                      let c = checkerDeferred canDefer isScript queries opts.noUncheckedIndexedAccess p.node
+                      in { diagnostics: c.diagnostics, pending: c.pending, finalize: c.finalize, bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
+                  | otherwise = Namespaces.checkWithGlobalsDeferred canDefer (if isScript then key else "") interfaces (if isScript then signatures else Map.empty)
                       { kinds, correlations: imports.cache.scripts.correlations } imports.cache.scripts.members pass localScope queries opts.noUncheckedIndexedAccess visible body extra.local
                 augmentedNames = extra.published
                 globals = if script then check.bindings <> augmentedNames else augmentedNames
                 shareExports = script && not opts.noEmit && not (List.null extra.local)
-                globalExports = (history p.rest).cold.globals
-                hasUmd = declarationFile && not privateModule && not skipCheck && not (List.null globalExports)
                 contributes = not (A.null globals) || shareExports || hasUmd
                 changed = contributes && not self
                 ambientValues
@@ -4028,7 +4291,7 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                   Block xs -> enumNames xs
                   Var _ storage name _ _ | A.elem storage ["enum", "const-enum", "ambient-enum", "ambient-const-enum"] -> [name]
                   _ -> []) stmts
-                localEnums = Set.fromFoldable (enumNames p.node)
+                localEnums = if opts.noCheck || skipLib then Set.empty else Set.fromFoldable (enumNames p.node)
                 typeInScope name =
                   A.elem name ["any", "unknown", "never", "void", "undefined", "null", "boolean", "number", "string", "symbol", "bigint", "object"]
                   || Library.owner name
@@ -4051,36 +4314,56 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                            else ConstEnumEmit.prepare imports.edges aliases
                 replace d = A.any (\e -> e.at == d.at && e.code == d.code ||
                   (d.code == 7053 || d.code == 7015) && (e.site == d.at || e.at == d.at)) prepared.issues
-                checked = if A.null prepared.issues then check.diagnostics
-                          else A.filter (not <<< replace) check.diagnostics <> prepared.issues
-                diagnostics = if opts.noCheck || skipLib then [] else
-                  Exports.defaultMerges p.rest p.node spaces.local $
-                  recovered.errors <> localImports.errors <> umd.errors <> extra.diagnostics <> checked <> resolved.errors <> published.errors <> assignments <>
-                  Ambient.routeErrors imports.cache.routes key p.rest p.node spaces.external
-                -- Some alias cycles also close during local type expansion.
-                importErrors
-                  | skipLib = A.filter (\d -> d.code >= 90000) imports.errors
-                  | A.null problems = linked
-                  | otherwise = linked <> A.filter (\issue -> not (A.elem issue diagnostics)) problems
-                regex = if opts.noCheck || skipLib then [] else RegExp.validate s
-                semantic = map (atOffset s) (importErrors <> syntax <> diagnostics) <> regex
-                filtered = Comments.apply s rules semantic refs.errors
-                -- Retain the source only when a global conflict can consume
-                -- a directive after this file has finished checking.
                 late = (rules.unchecked || not (Map.isEmpty rules.lines)) &&
                        (script || hasUmd || not (List.null spaces.external) || Map.member key scripts.targets)
-                validated = if late then
-                    let pending = { stream: s, rules, unused: map (render file s) filtered.unused }
+                deferNow = not (A.null check.pending) && not late && not opts.noCheck && not skipLib
+                finalizeOutput checkDiags =
+                  let importErrors'
+                        | skipLib = A.filter (\d -> d.code >= 90000) imports.errors
+                        | A.null problems = linked
+                        | otherwise = linked <> A.filter (\issue -> not (A.elem issue diagnostics')) problems
+                      checked' = if A.null prepared.issues then checkDiags
+                                 else A.filter (not <<< replace) checkDiags <> prepared.issues
+                      diagnostics' = if opts.noCheck || skipLib then [] else
+                        Exports.defaultMerges p.rest p.node spaces.local $
+                        recovered.errors <> localImports.errors <> umd.errors <> extra.diagnostics <> checked' <> resolved.errors <> published.errors <> assignments <>
+                        Ambient.routeErrors imports.cache.routes key p.rest p.node spaces.external
+                  in if skipLib && not late && A.null importErrors' && A.null refs.errors && not unsupportedEmit && not wantTypes then
+                       { filtered: { errors: [], unused: Map.empty }, errors: [], declarationError: "" }
+                     else
+                       let regex' = if opts.noCheck || skipLib then [] else RegExp.validate s
+                           semantic' = map (atOffset s) (importErrors' <> syntax <> diagnostics') <> regex'
+                           filtered' = Comments.apply s rules semantic' refs.errors
+                           unused' = if late then [] else A.fromFoldable (Map.values filtered'.unused)
+                           declarationIssues' = if (opts.noEmit || opts.noEmitOnError) && not (A.null filtered'.errors && A.null unused')
+                                                then [] else map (atOffset s) types.issues
+                           errors' = map (render file s) (ordered (filtered'.errors <> unused' <> declarationIssues'))
+                                 <> (if unsupportedEmit then [file <> "(1,1): error TS90001: Typurs does not support CommonJS JavaScript emit yet. Use --noEmit or an ECMAScript module."] else [])
+                                 <> (if opts.noEmit || not (A.null declarationIssues') || types.error == "" then [] else [file <> "(1,1): error TS90004: " <> types.error])
+                       in { filtered: filtered', errors: errors', declarationError: if A.null declarationIssues' then types.error else "Invalid declaration" }
+                immediateResult =
+                  if deferNow then Nothing
+                  else
+                    let diags = if A.null check.pending then check.diagnostics else check.finalize (map (\pb -> pb.run unit) check.pending)
+                    in Just (finalizeOutput diags)
+                validated = case immediateResult of
+                  Just r | late ->
+                    let pending = { stream: s, rules, unused: map (render file s) r.filtered.unused }
                     in scripts { comments = Map.insert key pending scripts.comments }
-                  else scripts
-                unused = if late then [] else A.fromFoldable (Map.values filtered.unused)
-                -- With noEmit or noEmitOnError, TypeScript requests
-                -- declaration diagnostics only after semantic success.
-                declarationIssues = if (opts.noEmit || opts.noEmitOnError) && not (A.null filtered.errors && A.null unused)
-                                    then [] else map (atOffset s) types.issues
-                errors = map (render file s) (ordered (filtered.errors <> unused <> declarationIssues))
-                      <> (if unsupportedEmit then [file <> "(1,1): error TS90001: Typurs does not support CommonJS JavaScript emit yet. Use --noEmit or an ECMAScript module."] else [])
-                      <> (if opts.noEmit || not (A.null declarationIssues) || types.error == "" then [] else [file <> "(1,1): error TS90004: " <> types.error])
+                  _ -> scripts
+                errors = case immediateResult of
+                  Just r -> r.errors
+                  Nothing -> []
+                declError = case immediateResult of
+                  Just r -> r.declarationError
+                  Nothing -> ""
+                pendingChecks' =
+                  if deferNow then
+                    let fin chunks =
+                          let r = finalizeOutput (check.finalize chunks)
+                          in { errors: r.errors, declarationError: r.declarationError }
+                    in List.Cons { key, pending: check.pending, finalize: fin } imports.cache.pendingChecks
+                  else imports.cache.pendingChecks
                 js = if not emitFile || opts.emitDeclarationOnly || not canEmit || unsupportedEmit
                      then { text: "", mappings: "" }
                      else
@@ -4099,7 +4382,7 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                   | isScript = Script
                   | skipCheck = publishedModule empty
                   | otherwise = publishedModule (withLocals p.node extra.local imports.edges resolved.aliases published.surface)
-                output = { file, errors, js: js.text, mappings: js.mappings, dts: types.text, directives: refs.directives, declarationError: if A.null declarationIssues then types.error else "Invalid declaration"
+                output = { file, errors, js: js.text, mappings: js.mappings, dts: types.text, directives: refs.directives, declarationError: declError
                          , canEmit: canEmit && not external && not unsupportedEmit }
                 -- Private type names are qualified by the declaring module. A
                 -- worker can share this persistent map across all descendants
@@ -4167,7 +4450,7 @@ finishLoad opts external file path key mode declarationFile emitFile skipLib pri
                   || (not opts.noCheck && script && not (Map.isEmpty check.correlations))
                   || (not opts.noCheck && not script && Map.member key imports.cache.scripts.targets)
                 deltaOverflow' = imports.cache.deltaOverflow || (imports.cache.trackDelta && loadOverflow)
-            in imports.cache { inference = inference, shared = installed.defs, sharedDelta = sharedDelta', globalDelta = globalDelta', scriptDelta = scriptDelta', deltaOverflow = deltaOverflow', fragments = installed.parts, ambient = ambient, ambientValues = ambientValues, scripts = validated, umd = updatedUmd, deferred = deferred, invalidated = invalidated, graph = Map.insert key { path, output, info, syntax: saved } imports.cache.graph }
+            in imports.cache { inference = inference, shared = installed.defs, sharedDelta = sharedDelta', globalDelta = globalDelta', scriptDelta = scriptDelta', deltaOverflow = deltaOverflow', pendingChecks = pendingChecks', fragments = installed.parts, ambient = ambient, ambientValues = ambientValues, scripts = validated, umd = updatedUmd, deferred = deferred, invalidated = invalidated, graph = Map.insert key { path, output, info, syntax: saved } imports.cache.graph }
 data AmbientLocation = AmbientDeclaration | FileAugmentation | NestedAugmentation
 
 publishAmbient :: EdgeLookup -> Options -> Boolean -> AmbientLocation -> Array String -> String -> String -> S.Stream -> Mode -> Cursor ->

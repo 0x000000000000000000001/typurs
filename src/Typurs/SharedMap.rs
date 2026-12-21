@@ -43,7 +43,7 @@ struct InFlightSlot {
     cond: Condvar,
 }
 
-type InFlightMap = HashMap<PursString, Arc<InFlightSlot>, BuildHasherDefault<FastHasher>>;
+type InFlightMap = HashMap<PursString, Option<Arc<InFlightSlot>>, BuildHasherDefault<FastHasher>>;
 
 struct LiveShard {
     map: RwLock<FastMap>,
@@ -108,16 +108,18 @@ impl SharedMapInner {
                     if let Some(v) = s.map.read().unwrap().get(key).cloned() {
                         return Some(v);
                     }
-                    if let Some(existing) = fl.get(key) {
-                        Some(existing.clone())
+                    if let Some(existing) = fl.get_mut(key) {
+                        let slot = existing
+                            .get_or_insert_with(|| {
+                                Arc::new(InFlightSlot {
+                                    val: Mutex::new(None),
+                                    cond: Condvar::new(),
+                                })
+                            })
+                            .clone();
+                        Some(slot)
                     } else {
-                        fl.insert(
-                            key.clone(),
-                            Arc::new(InFlightSlot {
-                                val: Mutex::new(None),
-                                cond: Condvar::new(),
-                            }),
-                        );
+                        fl.insert(key.clone(), None);
                         None
                     }
                 };
@@ -164,7 +166,7 @@ impl SharedMapInner {
                     let mut g = s.map.write().unwrap();
                     g.entry(key.clone()).or_insert(val).clone()
                 };
-                let slot = s.in_flight.lock().unwrap().remove(&key);
+                let slot = s.in_flight.lock().unwrap().remove(&key).flatten();
                 if let Some(slot) = slot {
                     let mut sg = slot.val.lock().unwrap();
                     *sg = Some(stored.clone());

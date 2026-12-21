@@ -1,4 +1,4 @@
-module Typurs.Namespaces (Checked, check, checkWithGlobals, augmentations, interfaces) where
+module Typurs.Namespaces (Checked, CheckedDeferred, check, checkWithGlobals, checkWithGlobalsDeferred, augmentations, interfaces) where
 
 import Prelude
 import Data.Array as A
@@ -14,7 +14,7 @@ import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Scope (Correlations, Globals)
-import Typurs.Checker (Binding, Pass(..), scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes)
+import Typurs.Checker (Binding, Pass(..), PendingBody, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesDeferred)
 import Typurs.Check.Library as Library
 import Typurs.Check.Types (diagnostic, Definition(..), Definitions, inferred, isNamed, isClassKey, queryKey, unknownName)
 import Typurs.Modules (NamespaceTypes, bindingIndex, exposeNested, exposeNestedValues, exposeScope, lookupBindings, namespaces, namespaceMarker)
@@ -23,6 +23,11 @@ import Typurs.Syntax (LiteralOrigin(..), Diagnostic, Expr(..), FieldKind(..), St
 
 type Checked =
   { bindings :: Array Binding, members :: NamespaceTypes, diagnostics :: Array Diagnostic
+  , snapshots :: Map.Map Int (Array Binding), correlations :: Correlations }
+
+type CheckedDeferred =
+  { bindings :: Array Binding, members :: NamespaceTypes, diagnostics :: Array Diagnostic
+  , pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic
   , snapshots :: Map.Map Int (Array Binding), correlations :: Correlations }
 
 -- Reopened global namespaces see qualified types contributed by sibling
@@ -52,6 +57,20 @@ check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, correlations
 checkWithGlobals :: String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports =
   checkIn (emptyPrefix shared) source members "" (if source == "" then [] else imports) interfacesByName signatures globals Nothing pass shared queries strict imports
+
+checkWithGlobalsDeferred :: Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkWithGlobalsDeferred allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations =
+  case declarations of
+    Nil | allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
+            Check -> true
+            _ -> false) ->
+      let result = bodyWithTypesDeferred true false (emptyPrefix shared) globals interfacesByName signatures Nothing pass Map.empty shared queries strict imports body
+      in { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize
+         , members: result.members, snapshots: result.bases, correlations: result.correlations }
+    _ ->
+      let result = checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports body declarations
+      in { bindings: result.bindings, diagnostics: result.diagnostics, pending: [], finalize: \_ -> result.diagnostics
+         , members: result.members, snapshots: result.snapshots, correlations: result.correlations }
 
 -- With skipLibCheck, independent ambient declarations only export their
 -- own signatures. Their types remain symbolic until the linker qualifies

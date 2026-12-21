@@ -313,27 +313,29 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
       -- A consumer may shadow a global used by a typeof query. Bind it
       -- in the declaring scope without making it a legal named export.
       -- Later entries for imports and local declarations take priority.
-      globalValues = selected globals
-      importedValues = selected byType.no
-      localValues = selected locals
-      typeValues = if Set.isEmpty queries then [] else map (\b -> b { name = CU.drop 8 b.name }) byType.yes
-      queryNames = Set.fromFoldable (map _.name (globalValues <> importedValues <> localValues <> typeValues))
+      noQueries = Set.isEmpty queries
+      noSpecs = A.null specs
+      globalValues = if noQueries then [] else selected globals
+      importedValues = if noQueries then [] else selected byType.no
+      localValues = if noQueries then [] else selected locals
+      typeValues = if noQueries then [] else map (\b -> b { name = CU.drop 8 b.name }) byType.yes
+      queryNames = if noQueries then Set.empty else Set.fromFoldable (map _.name (globalValues <> importedValues <> localValues <> typeValues))
       exported = Qualification.binding { file, prefix, linked, hasPrivate, localNames, queryNames, globalInterfaces }
       -- The public binding and its hidden definition share the qualified
       -- body. Preserve declaration order and both meanings of a class.
       -- Export lists may select a declaration repeatedly, also through
       -- aliases. Capture its lexical references once per declaration.
-      sources = Set.fromFoldable (map _.source specs)
+      sources = if noSpecs then Set.empty else Set.fromFoldable (map _.source specs)
       qualifyLocal b =
         if valuesOnly then
-          if not b.typeOnly && (visible b || Set.member b.name sources || Set.member b.name queries)
+          if not b.typeOnly && (visible b || (not noSpecs && Set.member b.name sources) || (not noQueries && Set.member b.name queries))
           then exported b else b
-        else if namespaceType b || visible b || Set.member b.name sources || Set.member b.name queries
+        else if namespaceType b || visible b || (not noSpecs && Set.member b.name sources) || (not noQueries && Set.member b.name queries)
           then exported b else b
       captured = map qualifyLocal locals
       qualifyOuter b =
         if valuesOnly && b.typeOnly then b
-        else if Set.member b.name sources then exported b else b
+        else if not noSpecs && Set.member b.name sources then exported b else b
       imported = if linked || directPeers then identity else exported
       hidden capture b = if keepPrivate && isPrivate b then capture b else (capture b) { name = private b.name }
       retained b = case directAlias b of
@@ -368,7 +370,6 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
             in local { ty = TNamed (-1) target (map arg local.params) }
         | otherwise = capture b
       namespace name types = (newOrigin (file <> "#" <> name)) { namespace = name, members = map exported types }
-      entries = Map.toUnfoldable spaces :: Array (Tuple String (Array Binding))
       -- An import() namespace preserves const declarations through
       -- export stars. Explicit export specifiers introduce aliases
       -- with their own writability, handled in namedOrigins.
@@ -376,7 +377,8 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
       -- Ordinary ambient enums have the same object type at runtime.
       remember table member
         | member.storage == "const-enum" =
-            Map.insert member.name ((newOrigin (file <> "#" <> member.name)) { constEnum = true }) table
+            if noSpecs && not (Map.member member.name exportedNames) then table
+            else Map.insert member.name ((newOrigin (file <> "#" <> member.name)) { constEnum = true }) table
         | member.name /= "default" && Map.member member.name exportedNames && (member.storage == "const" || member.storage == "ambient") =
             Map.insert member.name ((newOrigin (file <> "#" <> member.name)) { immutable = true }) table
         | otherwise = table
@@ -384,16 +386,22 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
       -- export list or assignment instead retains its evolving origin.
       constants table stmt = case stmt of
         Var _ storage name TInfer value
-          | Set.member name sources && not (Map.member name exportedNames)
+          | not noSpecs && Set.member name sources && not (Map.member name exportedNames)
           , Just kind <- Implicit.evolving storage value ->
               Map.insert name ((newOrigin (file <> "#" <> name)) { implicit = Just kind }) table
         _ -> foldl remember table (Members.declared stmt)
-      declared = foldl constants (Map.fromFoldable (map (\(Tuple n types) -> Tuple n (namespace n types)) entries)) body
-      direct = Map.filterKeys (\n -> Map.member n exportedNames) declared
-      importIndex = bindingIndex (A.length specs) imports
+      initSpaces =
+        if Map.isEmpty spaces then Map.empty
+        else
+          let entries = Map.toUnfoldable spaces :: Array (Tuple String (Array Binding))
+              kept = if noSpecs then A.filter (\(Tuple n _) -> Map.member n exportedNames) entries else entries
+          in Map.fromFoldable (map (\(Tuple n types) -> Tuple n (namespace n types)) kept)
+      declared = if A.null body then initSpaces else foldl constants initSpaces body
+      direct = if noSpecs then declared else Map.filterKeys (\n -> Map.member n exportedNames) declared
+      importIndex = if noSpecs then Direct [] else bindingIndex (A.length specs) imports
       -- The enclosing scope can be much larger than the local block.
       -- Only explicit export specifiers need to search this union.
-      localIndex = if A.null specs then Direct [] else bindingIndex (A.length specs) (captured <> map qualifyOuter enclosing)
+      localIndex = if noSpecs then Direct [] else bindingIndex (A.length specs) (captured <> map qualifyOuter enclosing)
       select spec =
         -- If only one half is declared exported, the local and exported
         -- symbols are distinct. An export assignment resolves the value.
@@ -412,16 +420,18 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
             entries = matches imported (lookupBindings importIndex spec.source) <> matches identity facets
         in entries <> if spec.typeOnly || A.all _.typeOnly entries then
              hiddenValues imported importIndex <> hiddenValues exported localIndex else []
+      allOrigins = if noSpecs then direct else Map.union direct (namedOrigins file declared localIndex edges specs)
+      queryDefs = if noQueries then [] else
+        map (query identity) globalValues <> map (query imported) importedValues <> map (query identity) (selected captured) <> map (query imported) typeValues
   in publishStars
      { shorthand: false
      , public: if valuesOnly
                then map (publish identity) (A.filter (\b -> not b.typeOnly && visible b) captured)
-                    <> A.filter (not <<< _.typeOnly) (A.concatMap select specs)
-               else map (publish identity) (A.filter visible captured) <> A.concatMap select specs
+                    <> (if noSpecs then [] else A.filter (not <<< _.typeOnly) (A.concatMap select specs))
+               else map (publish identity) (A.filter visible captured) <> (if noSpecs then [] else A.concatMap select specs)
      , definitions: if valuesOnly then [] else
-         map (query identity) globalValues <> map (query imported) importedValues <> map (query identity) (selected captured) <> map (query imported) typeValues
-         <> A.mapMaybe retained importedAliases <> map (hidden identity) (A.filter namespaceType captured)
-     , origins: Map.union direct (namedOrigins file declared localIndex edges specs)
+         queryDefs <> A.mapMaybe retained importedAliases <> map (hidden identity) (A.filter namespaceType captured)
+     , origins: allOrigins
      , locals: [], renamed: Map.empty
      } edges
 

@@ -1,7 +1,9 @@
 module Typurs.Check.TypeModel where
 
 import Prelude
+import Control.Monad.ST as ST
 import Data.Array as A
+import Data.Array.ST as STA
 import Data.Foldable (any, foldl)
 import Data.List (List(..))
 import Data.List as List
@@ -17,7 +19,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Template as Template
 import Typurs.Literal as Literal
-import Typurs.Memo (memoTypeInScope, reuseTypeFlag, sameTypeRef, withTypeMemo)
+import Typurs.Memo (memoTypeInScope, reuseTypeFlag, reuseTypeValue, sameTypeRef, withTypeMemo)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (decimal, parseNumber)
 import Typurs.Syntax (TupleInfo, typeParam, FieldKind(..), TypeParam, TypeArg, Diagnostic, Expr(..), Field, Param, Type(..))
@@ -435,7 +437,7 @@ fieldNamed name fields = find 0
         in Just (ctor { kind = NamedKey, name = name, ty = ty })
     Nothing -> Nothing
     Just f
-      | isNamed f && f.name == name && not (privateField f) -> Just f
+      | f.name == name && isNamed f && not (privateField f) -> Just f
       | otherwise -> find (i + 1)
 
 isReadonly :: Field -> Boolean
@@ -602,6 +604,28 @@ hasLiteralParameter (TFunction _ ps _) = A.any (case _ of
   { ty: TLiteral _ _ } -> true
   _ -> false) ps
 hasLiteralParameter _ = false
+
+-- Indexed variant of `readField` for large object types.
+readFieldObj :: Type -> String -> Array Field -> Maybe Field
+readFieldObj obj name fs
+  | A.length fs < 12 || name == "prototype" = readField name fs
+  | otherwise = case Names.lookup name (reuseTypeValue obj buildFieldIndex) of
+      Nothing -> Nothing
+      Just (Cons f rest) -> case f.kind of
+        MethodKey -> case rest of
+          Nil -> Just f
+          _ ->
+            let methods = collectMethods rest [f.ty]
+            in case methods of
+                 [_] -> Just f
+                 _ -> Just (f { ty = TIntersection methods })
+        _ -> Just f
+      Just Nil -> Nothing
+  where
+  collectMethods Nil acc = acc
+  collectMethods (Cons m ms) acc = case m.kind of
+    MethodKey -> collectMethods ms (A.snoc acc m.ty)
+    _ -> collectMethods ms acc
 
 -- Method signatures with the same key form a single overloaded value.
 -- Keep the individual fields intact for declaration and conflict checking.
@@ -891,7 +915,7 @@ sameField a b = case a.kind, b.kind of
 -- Repeated lookups on a large object share a table of overloads.
 -- A contextual read selects the first visible declaration. Structural
 -- comparisons can try the remaining overloads in declaration order.
-type FieldIndex = Map.Map String (List Field)
+type FieldIndex = Names.Index (List Field)
 
 isPlainPublicKind :: FieldKind -> Boolean
 isPlainPublicKind = case _ of
@@ -906,20 +930,25 @@ isPlainPublicKind = case _ of
   _ -> false
 
 indexByName :: Array Field -> FieldIndex
-indexByName fields = go (A.length fields - 1) Map.empty
-  where
-  go i table
-    | i < 0 = table
-    | otherwise = case A.index fields i of
-        Just f | isNamed f && not (privateField f) ->
-          go (i - 1) (Map.alter (Just <<< case _ of
-            Nothing -> Cons f Nil
-            Just xs -> Cons f xs) f.name table)
-        _ -> go (i - 1) table
+indexByName fields =
+  let n = A.length fields
+  in if n == 0 then Names.fromPairs []
+     else
+       let Tuple keys vals = ST.run do
+             ks <- STA.new
+             vs <- STA.new
+             ST.for 0 n \i -> case A.index fields i of
+               Just f | isNamed f && not (privateField f) -> do
+                 _ <- STA.push f.name ks
+                 void (STA.push f vs)
+               _ -> pure unit
+             kArr <- STA.unsafeFreeze ks
+             vArr <- STA.unsafeFreeze vs
+             pure (Tuple kArr vArr)
+       in Names.groupPairs keys vals
 
 buildFieldIndex :: Type -> Names.Index (List Field)
-buildFieldIndex (TObject fields) =
-  Names.fromPairs (Map.toUnfoldable (indexByName fields) :: Array (Tuple String (List Field)))
+buildFieldIndex (TObject fields) = indexByName fields
 buildFieldIndex _ = Names.fromPairs []
 
 findFieldIndexed :: Maybe (Names.Index (List Field)) -> Array Field -> Field -> Maybe Field
@@ -1165,11 +1194,11 @@ project expand = go 0
             singleton (TLiteral _ TNumber) = true
             singleton (TUnique _ _) = true
             singleton _ = false
-            lookup fs = case key of
+            lookup obj fs = case key of
               TLiteral raw TNumber
-                | Just n <- parseNumber raw, Just f <- readField (decimal n) fs -> Just f
-                | Just f <- readField raw fs -> Just f
-              TLiteral raw _ | Just f <- readField (unquote raw) fs -> Just f
+                | Just n <- parseNumber raw, Just f <- readFieldObj obj (decimal n) fs -> Just f
+                | Just f <- readFieldObj obj raw fs -> Just f
+              TLiteral raw _ | Just f <- readFieldObj obj (unquote raw) fs -> Just f
               _ -> indexField expand key fs
         in case owner, key of
           _, TNever -> Just TNever
@@ -1211,7 +1240,7 @@ project expand = go 0
                   [] -> Just TUnknown
                   [one] -> Just one
                   distinct -> Just (intersectTypes distinct)
-          TObject fs, _ -> case lookup fs of
+          TObject fs, _ -> case lookup owner fs of
             Just f -> Just (optional f.optional f.ty)
             Nothing -> case key of
               TLiteral value TString -> Library.member owner (unquote value)
@@ -1293,21 +1322,22 @@ mapBound f p = p { constraint = f p.constraint, defaultType = f p.defaultType }
 usesReceiver :: Type -> Boolean
 usesReceiver ty = case ty of
   TNamed _ name [] -> name == "this"
+  TNamed _ _ [a] -> usesReceiver a.ty
   TNamed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TArray t -> usesReceiver t
+  TReadonlyArray t -> usesReceiver t
+  TKeyOf owner -> usesReceiver owner
+  TSlot _ _ _ _ t -> usesReceiver t
+  TPredicate _ _ _ _ t -> usesReceiver t
+  TInference _ _ t -> usesReceiver t
+  TIndexed _ owner key -> usesReceiver owner || usesReceiver key
   TFunction _ _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TIndexed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TKeyOf _ -> reuseTypeFlag ty usesReceiverWalk
-  TArray _ -> reuseTypeFlag ty usesReceiverWalk
-  TReadonlyArray _ -> reuseTypeFlag ty usesReceiverWalk
   TUnion _ -> reuseTypeFlag ty usesReceiverWalk
   TIntersection _ -> reuseTypeFlag ty usesReceiverWalk
   TTuple _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TSlot _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TPredicate _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
   TTemplate _ _ -> reuseTypeFlag ty usesReceiverWalk
   TMapped _ -> reuseTypeFlag ty usesReceiverWalk
-  TInference _ _ _ -> reuseTypeFlag ty usesReceiverWalk
   TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> usesReceiver inner
   _ -> false
 

@@ -516,7 +516,7 @@ memberFor writing env strict at obj root name =
         TTuple _ ts | name == "length" -> ok (tupleLength ts)
         TTuple { readonly: ro } ts -> access (depth + 1) (if ro then TReadonlyArray (tupleElement ts) else TArray (tupleElement ts))
         TObject fs | privateId -> privateAccess fs
-        object@(TObject fs) -> case readField name fs of
+        object@(TObject fs) -> case readFieldObj object name fs of
           Just {kind: ClassProperty owner visibility info}
             | (if writing then info.writeAccess else visibility) == "private" && env.cold.className /= owner ->
             invalid (diagnostic at 2341 ("Property '" <> name <> "' is private and only accessible within class '" <> owner <> "'."))

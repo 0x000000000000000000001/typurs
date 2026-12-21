@@ -926,6 +926,75 @@ try {
     }, 2, expectedCodes);
   }
 
+  // 15. Lazy ambient declaration indexing (`declare module "spec" { ... }`):
+  //     unused ambient modules must skip AST construction while still reporting
+  //     hard syntax errors, and used ambient modules (including `import x = require(...)`)
+  //     must resolve identically to TS7.
+  const lazyAmbientBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        target: 'esnext',
+        module: 'nodenext',
+        moduleResolution: 'nodenext',
+        skipLibCheck: true,
+        noEmit: true,
+        types: ['fake-amb'],
+      },
+      include: ['src/**/*'],
+    }),
+    'node_modules/@types/fake-amb/package.json': JSON.stringify({ name: '@types/fake-amb', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/@types/fake-amb/index.d.ts': [
+      '/// <reference path="base.d.ts" />',
+      '/// <reference path="used.d.ts" />',
+      '/// <reference path="unused.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-amb/base.d.ts': [
+      'declare module "amb:base" {',
+      '  class Emitter { emit(ev: string): boolean; }',
+      '  namespace Emitter {',
+      '    export interface BaseItem { id: number; }',
+      '  }',
+      '  export = Emitter;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-amb/used.d.ts': [
+      'declare module "amb:used" {',
+      '  import Emitter = require("amb:base");',
+      '  export interface Service extends Emitter {',
+      '    fetch(id: number): Emitter.BaseItem;',
+      '  }',
+      '  export function makeService(): Service;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-amb/unused.d.ts': [
+      'declare module "amb:unused" {',
+      '  import Emitter = require("amb:base");',
+      '  export function neverCalled(x: Emitter.BaseItem): void;',
+      '}',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('lazy-ambient-used-and-unused', {
+    ...lazyAmbientBase,
+    'src/main.ts': [
+      'import { makeService } from "amb:used";',
+      'const svc = makeService();',
+      'export const okId: number = svc.fetch(1).id;',
+      'export const okEmit: boolean = svc.emit("go");',
+      'export const badId: string = svc.fetch(1).id;',
+      'export const badArg = svc.fetch("nope");',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322', 'TS2345']);
+  checkDifferential('lazy-ambient-unused-syntax-error', {
+    ...lazyAmbientBase,
+    'node_modules/@types/fake-amb/unused.d.ts': [
+      'declare module "amb:unused" {',
+      '  export type Broken = ;',
+      '}',
+    ].join('\n') + '\n',
+    'src/main.ts': 'import { makeService } from "amb:used";\nexport const n: number = makeService().fetch(1).id;\n',
+  }, 2, ['TS1110']);
+
   console.log('Demand skipLibCheck and parallel ambient DAG tests passed');
 } finally {
   rmSync(root, { recursive: true, force: true });

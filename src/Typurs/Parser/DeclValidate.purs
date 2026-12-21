@@ -1,6 +1,7 @@
 module Typurs.Parser.DeclValidate
   ( validateDecl
   , validateType
+  , validateAmbientModule
   ) where
 
 import Prelude
@@ -18,9 +19,9 @@ import Typurs.Scanner as S
 maxDepth :: Int
 maxDepth = 128
 
-isP :: S.Stream -> Int -> Int -> Char -> Boolean
-isP s n i ch =
-  i < n && S.tokenTag s i == 6 && S.end s i - S.start s i == 1 && S.unitAt s (S.start s i) == ch
+isP :: S.Stream -> Int -> Int -> String -> Boolean
+isP s n i tok =
+  i < n && S.tokenTag s i == 6 && S.isToken s i tok
 
 isId :: S.Stream -> Int -> Int -> Boolean
 isId s n i =
@@ -37,23 +38,23 @@ isPunctTok s n i expected =
 isSemiEnd :: S.Stream -> Int -> Int -> Boolean
 isSemiEnd s n i
   | i >= n = true
-  | isP s n i ';' || isP s n i '}' = true
-  | S.hasLineBreak s i = not (isP s n i '.' || isPunctTok s n i "?.")
+  | isP s n i ";" || isP s n i "}" = true
+  | S.hasLineBreak s i = not (isP s n i "." || isPunctTok s n i "?.")
   | otherwise = false
 
 eatSemi :: S.Stream -> Int -> Int -> Int
 eatSemi s n i
   | i < 0 = -1
-  | isP s n i ';' = i + 1
+  | isP s n i ";" = i + 1
   | isSemiEnd s n i = i
   | otherwise = -1
 
 eatMemberSep :: S.Stream -> Int -> Int -> Int
 eatMemberSep s n i
   | i < 0 = -1
-  | isP s n i ',' || isP s n i ';' = i + 1
-  | i >= n || isP s n i '}' = i
-  | S.hasLineBreak s i = if isP s n i '.' || isPunctTok s n i "?." then -1 else i
+  | isP s n i "," || isP s n i ";" = i + 1
+  | i >= n || isP s n i "}" = i
+  | S.hasLineBreak s i = if isP s n i "." || isPunctTok s n i "?." then -1 else i
   | otherwise = -1
 
 isKeyword :: S.Stream -> Int -> Boolean
@@ -148,7 +149,7 @@ isParamMod s n i
   | otherwise =
       let nxt = i + 1
           nt = if nxt < n then S.tokenTag s nxt else 0
-          follows = nt == 1 || nt == 10 || (nt == 6 && (isPunctTok s n nxt "..." || isP s n nxt '{' || isP s n nxt '['))
+          follows = nt == 1 || nt == 10 || (nt == 6 && (isPunctTok s n nxt "..." || isP s n nxt "{" || isP s n nxt "["))
       in follows && case S.tokenText s i of
            "public" -> true
            "private" -> true
@@ -165,6 +166,136 @@ validateDecl s n k inNamespace = vDecl s n 0 k inNamespace
 
 validateType :: S.Stream -> Int -> Int -> Int
 validateType s n i = vType s n 0 false i
+
+-- Validate a single top-level `declare module "spec" { ... }` block starting at
+-- the `"declare"` token `k`. Returns the exact end token index `hi` (past `}`),
+-- or `-1` on any syntax error, `global {`, wildcard, or unsupported construct.
+validateAmbientModule :: S.Stream -> Int -> Int -> Int
+validateAmbientModule s n k
+  | k + 3 >= n || not (isIdentTok s n k "declare") || not (isIdentTok s n (k + 1) "module")
+      || S.tokenTag s (k + 2) /= 3 || not (isP s n (k + 3) "{") = -1
+  | otherwise = loop (k + 4)
+  where
+  vSpecList pos allowType allowString = go pos
+    where
+    go p
+      | p >= n = -1
+      | isP s n p "}" = p + 1
+      | otherwise =
+          let p0 = if allowType && isIdentTok s n p "type" && p + 1 < n
+                     && not (isP s n (p + 1) "," || isP s n (p + 1) "}" || isIdentTok s n (p + 1) "as")
+                   then p + 1 else p
+              okName = isId s n p0 || (allowString && S.tokenTag s p0 == 3)
+          in if not okName then -1
+             else
+               let p1 = p0 + 1
+                   p2 = if isIdentTok s n p1 "as" then
+                          let a = p1 + 1
+                          in if isId s n a || (allowString && S.tokenTag s a == 3) then a + 1 else -1
+                        else p1
+               in if p2 < 0 then -1
+                  else if isP s n p2 "," then go (p2 + 1)
+                  else if isP s n p2 "}" then p2 + 1
+                  else -1
+  vFromSpec pos =
+    if pos < n && S.tokenTag s pos == 3 then
+      let nxt = pos + 1
+      in if isIdentTok s n nxt "with" || isIdentTok s n nxt "assert" then -1
+         else eatSemi s n nxt
+    else -1
+  vImportStmt p0
+    | p0 >= n = -1
+    | S.tokenTag s p0 == 3 = vFromSpec p0
+    | otherwise =
+        let p = if isIdentTok s n p0 "type" && p0 + 1 < n
+                  && not (isIdentTok s n (p0 + 1) "from" || isP s n (p0 + 1) "," || isP s n (p0 + 1) "=")
+                then p0 + 1 else p0
+        in if isP s n p "*" then
+             if isIdentTok s n (p + 1) "as" && isId s n (p + 2) && isIdentTok s n (p + 3) "from" then
+               vFromSpec (p + 4)
+             else -1
+           else if isP s n p "{" then
+             let afterList = vSpecList (p + 1) true true
+             in if afterList < 0 || not (isIdentTok s n afterList "from") then -1
+                else vFromSpec (afterList + 1)
+           else if isId s n p then
+             let p1 = p + 1
+             in if isIdentTok s n p1 "from" then vFromSpec (p1 + 1)
+                else if isP s n p1 "," then
+                  let p2 = p1 + 1
+                  in if isP s n p2 "*" then
+                       if isIdentTok s n (p2 + 1) "as" && isId s n (p2 + 2) && isIdentTok s n (p2 + 3) "from" then
+                         vFromSpec (p2 + 4)
+                       else -1
+                     else if isP s n p2 "{" then
+                       let afterList = vSpecList (p2 + 1) true true
+                       in if afterList < 0 || not (isIdentTok s n afterList "from") then -1
+                          else vFromSpec (afterList + 1)
+                     else -1
+                else if isP s n p1 "=" then
+                  if isIdentTok s n (p1 + 1) "require" then
+                    if isP s n (p1 + 2) "(" && p1 + 3 < n && S.tokenTag s (p1 + 3) == 3 && isP s n (p1 + 4) ")" then
+                      eatSemi s n (p1 + 5)
+                    else -1
+                  else if isId s n (p1 + 1) then
+                    let q = vQualName s n (p1 + 2)
+                    in if q < 0 then -1 else eatSemi s n q
+                  else -1
+                else -1
+           else -1
+  vExportStmt p0
+    | p0 >= n = -1
+    | isP s n p0 "*" =
+        let p1 = p0 + 1
+            p2 = if isIdentTok s n p1 "as" then
+                   if isId s n (p1 + 1) || (p1 + 1 < n && S.tokenTag s (p1 + 1) == 3) then p1 + 2 else -1
+                 else p1
+        in if p2 < 0 || not (isIdentTok s n p2 "from") then -1
+           else vFromSpec (p2 + 1)
+    | isP s n p0 "=" =
+        if isId s n (p0 + 1) then
+          let q = vQualName s n (p0 + 2)
+          in if q < 0 then -1 else eatSemi s n q
+        else -1
+    | isP s n p0 "{" =
+        let afterList = vSpecList (p0 + 1) true true
+        in if afterList < 0 then -1
+           else if isIdentTok s n afterList "from" then vFromSpec (afterList + 1)
+           else eatSemi s n afterList
+    | isIdentTok s n p0 "type" && (isP s n (p0 + 1) "{" || isP s n (p0 + 1) "*") =
+        vExportStmt (p0 + 1)
+    | isIdentTok s n p0 "as" = -1
+    | isIdentTok s n p0 "default" =
+        let p1 = p0 + 1
+        in if not (isId s n p1) then -1
+           else
+             let w = S.tokenText s p1
+             in if w == "class" || w == "abstract" || w == "function" || w == "async" || w == "interface" then
+                  vDecl s n 1 p1 true
+                else if not (isKeyword s p1) then
+                  eatSemi s n (p1 + 1)
+                else -1
+    | otherwise = vDecl s n 1 p0 true
+  loop p
+    | p >= n = -1
+    | isP s n p "}" = p + 1
+    | isP s n p ";" = loop (p + 1)
+    | not (isId s n p) = -1
+    | otherwise =
+        let w = S.tokenText s p
+        in if w == "global" then -1
+           else if w == "import" then
+             let nextP = vImportStmt (p + 1)
+             in if nextP < 0 then -1 else loop nextP
+           else if w == "export" then
+             let nextP = vExportStmt (p + 1)
+             in if nextP < 0 then -1 else loop nextP
+           else if w == "declare" && isIdentTok s n (p + 1) "global" then -1
+           else if w == "declare" && isIdentTok s n (p + 1) "module" && p + 2 < n && S.tokenTag s (p + 2) == 3 then -1
+           else if w == "module" && p + 1 < n && S.tokenTag s (p + 1) == 3 then -1
+           else
+             let nextP = vDecl s n 1 p true
+             in if nextP < 0 then -1 else loop nextP
 
 vDecl :: S.Stream -> Int -> Int -> Int -> Boolean -> Int
 vDecl s n d k inNs
@@ -200,7 +331,7 @@ vInterface s n d i
       in if afterTp < 0 then -1
          else
            let afterExt = if isIdentTok s n afterTp "extends" then vHeritageList s n d (afterTp + 1) else afterTp
-           in if afterExt < 0 || not (isP s n afterExt '{') then -1
+           in if afterExt < 0 || not (isP s n afterExt "{") then -1
               else vObjectMembers s n (d + 1) (afterExt + 1)
 
 vTypeAlias :: S.Stream -> Int -> Int -> Int -> Int
@@ -208,11 +339,11 @@ vTypeAlias s n d i
   | not (isId s n i) || S.hasLineBreak s i = -1
   | otherwise =
       let afterTp = vTypeParams s n d (i + 1)
-      in if afterTp < 0 || not (isP s n afterTp '=') then -1
+      in if afterTp < 0 || not (isP s n afterTp "=") then -1
          else
            let rhs = afterTp + 1
                afterTy =
-                 if isIdentTok s n rhs "intrinsic" && not (isP s n (rhs + 1) '.' || isP s n (rhs + 1) '<') then
+                 if isIdentTok s n rhs "intrinsic" && not (isP s n (rhs + 1) "." || isP s n (rhs + 1) "<") then
                    rhs + 1
                  else vType s n d false rhs
            in eatSemi s n afterTy
@@ -227,8 +358,8 @@ vFunction s n d i
            let afterPs = vParams s n d false afterTp
            in if afterPs < 0 then -1
               else
-                let afterRet = if isP s n afterPs ':' then vReturnType s n d (afterPs + 1) else afterPs
-                in if afterRet < 0 || isP s n afterRet '{' then -1
+                let afterRet = if isP s n afterPs ":" then vReturnType s n d (afterPs + 1) else afterPs
+                in if afterRet < 0 || isP s n afterRet "{" then -1
                    else eatSemi s n afterRet
 
 vVar :: S.Stream -> Int -> Int -> Boolean -> Int -> Int
@@ -238,13 +369,13 @@ vVar s n d isConst i
   | isKeyword s i = -1
   | otherwise =
       let a0 = i + 1
-      in if isP s n a0 '!' then -1
+      in if isP s n a0 "!" then -1
          else
-           let a1 = if isP s n a0 ':' then vType s n d false (a0 + 1) else a0
+           let a1 = if isP s n a0 ":" then vType s n d false (a0 + 1) else a0
            in if a1 < 0 then -1
               else
-                let a2 = if isP s n a1 '=' then vAmbientInit s n (a1 + 1) else a1
-                in if a2 < 0 || isP s n a2 ',' then -1
+                let a2 = if isP s n a1 "=" then vAmbientInit s n (a1 + 1) else a1
+                in if a2 < 0 || isP s n a2 "," then -1
                    else eatSemi s n a2
 
 vAmbientInit :: S.Stream -> Int -> Int -> Int
@@ -254,7 +385,7 @@ vAmbientInit s n i
       2 -> i + 1
       3 -> i + 1
       4 -> i + 1
-      6 | isP s n i '-' && i + 1 < n && S.tokenTag s (i + 1) == 2 -> i + 2
+      6 | isP s n i "-" && i + 1 < n && S.tokenTag s (i + 1) == 2 -> i + 2
       1 ->
         let w = S.tokenText s i
         in if w == "true" || w == "false" || w == "null" || w == "undefined" then i + 1
@@ -263,35 +394,35 @@ vAmbientInit s n i
       _ -> -1
   where
   vInitChain k
-    | isP s n k '.' && isId s n (k + 1) = vInitChain (k + 2)
+    | isP s n k "." && isId s n (k + 1) = vInitChain (k + 2)
     | otherwise = k
 
 vEnum :: S.Stream -> Int -> Int -> Int
 vEnum s n i
   | not (isId s n i) || isKeyword s i || S.unitAt s (S.start s i) == '#' = -1
-  | not (isP s n (i + 1) '{') = -1
+  | not (isP s n (i + 1) "{") = -1
   | otherwise = loop (i + 2)
   where
   loop k
     | k >= n = -1
-    | isP s n k '}' = k + 1
+    | isP s n k "}" = k + 1
     | otherwise =
         let t = S.tokenTag s k
             keyOk = (t == 1 && S.unitAt s (S.start s k) /= '#') || t == 3
         in if not keyOk then -1
            else
              let a1 = k + 1
-                 a2 = if isP s n a1 '=' then vEnumInit (a1 + 1) else a1
+                 a2 = if isP s n a1 "=" then vEnumInit (a1 + 1) else a1
              in if a2 < 0 then -1
-                else if isP s n a2 ',' then loop (a2 + 1)
-                else if isP s n a2 '}' then a2 + 1
+                else if isP s n a2 "," then loop (a2 + 1)
+                else if isP s n a2 "}" then a2 + 1
                 else -1
   vEnumInit k
     | k >= n = -1
     | otherwise = case S.tokenTag s k of
         2 -> k + 1
         3 -> k + 1
-        6 | (isP s n k '-' || isP s n k '+') && k + 1 < n && S.tokenTag s (k + 1) == 2 -> k + 2
+        6 | (isP s n k "-" || isP s n k "+") && k + 1 < n && S.tokenTag s (k + 1) == 2 -> k + 2
         _ -> -1
 
 vNamespace :: S.Stream -> Int -> Int -> Int -> Int
@@ -299,28 +430,24 @@ vNamespace s n d i
   | d >= maxDepth || not (isId s n i) || S.hasLineBreak s i = -1
   | otherwise =
       let afterName = vDottedName (i + 1)
-      in if afterName < 0 || not (isP s n afterName '{') then -1
+      in if afterName < 0 || not (isP s n afterName "{") then -1
          else loop (afterName + 1)
   where
   vDottedName k
-    | isP s n k '.' = if isId s n (k + 1) then vDottedName (k + 2) else -1
+    | isP s n k "." = if isId s n (k + 1) then vDottedName (k + 2) else -1
     | otherwise = k
   loop k
     | k >= n = -1
-    | isP s n k '}' = k + 1
-    | isP s n k ';' = loop (k + 1)
+    | isP s n k "}" = k + 1
+    | isP s n k ";" = loop (k + 1)
     | not (isId s n k) = -1
     | otherwise =
         let w = S.tokenText s k
         in if w == "import" || w == "global" then -1
            else if w == "export" then
-             if isP s n (k + 1) '{' then
-               let afterExp = vExportBrace s n (k + 2)
-               in if afterExp < 0 then -1 else loop afterExp
-             else if isIdentTok s n (k + 1) "type" && isP s n (k + 2) '{' then
-               let afterExp = vExportBrace s n (k + 3)
-               in if afterExp < 0 then -1 else loop afterExp
-             else if isIdentTok s n (k + 1) "default" || isIdentTok s n (k + 1) "as" || isP s n (k + 1) '=' || isP s n (k + 1) '*' then -1
+             if isP s n (k + 1) "{" || (isIdentTok s n (k + 1) "type" && isP s n (k + 2) "{")
+               || isIdentTok s n (k + 1) "default" || isIdentTok s n (k + 1) "as"
+               || isP s n (k + 1) "=" || isP s n (k + 1) "*" then -1
              else
                let nextK = vDecl s n (d + 1) (k + 1) true
                in if nextK < 0 then -1 else loop nextK
@@ -328,28 +455,6 @@ vNamespace s n d i
            else
              let nextK = vDecl s n (d + 1) k true
              in if nextK < 0 then -1 else loop nextK
-
-vExportBrace :: S.Stream -> Int -> Int -> Int
-vExportBrace s n i = loop i
-  where
-  loop k
-    | k >= n = -1
-    | isP s n k '}' =
-        let after = k + 1
-        in if isIdentTok s n after "from" then -1 else eatSemi s n after
-    | otherwise =
-        let k1 = if isIdentTok s n k "type" && isId s n (k + 1) && not (isIdentTok s n (k + 1) "as") then k + 1 else k
-        in if not (isId s n k1) then -1
-           else
-             let k2 = if isIdentTok s n (k1 + 1) "as" then
-                        if isId s n (k1 + 2) then k1 + 3 else -1
-                      else k1 + 1
-             in if k2 < 0 then -1
-                else if isP s n k2 ',' then loop (k2 + 1)
-                else if isP s n k2 '}' then
-                  let after = k2 + 1
-                  in if isIdentTok s n after "from" then -1 else eatSemi s n after
-                else -1
 
 vClass :: S.Stream -> Int -> Int -> Int -> Int
 vClass s n d i
@@ -364,7 +469,7 @@ vClass s n d i
                 let afterExt =
                       if isIdentTok s n afterTp "extends" then
                         let base = vHeritage s n d (afterTp + 1)
-                        in if base < 0 || isP s n base '(' || isP s n base '[' || isPunctTok s n base "?." || isP s n base ',' then -1
+                        in if base < 0 || isP s n base "(" || isP s n base "[" || isPunctTok s n base "?." || isP s n base "," then -1
                            else base
                       else afterTp
                 in if afterExt < 0 then -1
@@ -372,7 +477,7 @@ vClass s n d i
                      let afterImpl =
                            if isIdentTok s n afterExt "implements" then vHeritageList s n d (afterExt + 1)
                            else afterExt
-                     in if afterImpl < 0 || not (isP s n afterImpl '{') then -1
+                     in if afterImpl < 0 || not (isP s n afterImpl "{") then -1
                         else vClassMembers s n (d + 1) (afterImpl + 1)
 
 vHeritage :: S.Stream -> Int -> Int -> Int -> Int
@@ -381,7 +486,7 @@ vHeritage s n d i
   | otherwise =
       let q = vQualName s n (i + 1)
       in if q < 0 then -1
-         else if isP s n q '<' then vTypeArgs s n d (q + 1)
+         else if isP s n q "<" then vTypeArgs s n d (q + 1)
          else q
 
 vHeritageList :: S.Stream -> Int -> Int -> Int -> Int
@@ -390,8 +495,8 @@ vHeritageList s n d i = loop i
   loop k =
     let after = vHeritage s n d k
     in if after < 0 then -1
-       else if isP s n after '(' || isPunctTok s n after "?." then -1
-       else if isP s n after ',' then loop (after + 1)
+       else if isP s n after "(" || isPunctTok s n after "?." then -1
+       else if isP s n after "," then loop (after + 1)
        else after
 
 vClassMembers :: S.Stream -> Int -> Int -> Int -> Int
@@ -401,7 +506,7 @@ vClassMembers s n d start = loop start
     let nxt = k + 1
         nt = if nxt < n then S.tokenTag s nxt else 0
     in (isStatic || not (S.hasLineBreak s nxt))
-         && (nt == 1 || nt == 10 || nt == 2 || nt == 3 || (nt == 6 && (isP s n nxt '[' || isP s n nxt '*')))
+         && (nt == 1 || nt == 10 || nt == 2 || nt == 3 || (nt == 6 && (isP s n nxt "[" || isP s n nxt "*")))
 
   skipMods k =
     if not (isId s n k) then k
@@ -420,16 +525,16 @@ vClassMembers s n d start = loop start
 
   loop k
     | k >= n = -1
-    | isP s n k '}' = k + 1
-    | isP s n k ';' = loop (k + 1)
-    | isP s n k '@' = -1
-    | isIdentTok s n k "static" && isP s n (k + 1) '{' = -1
+    | isP s n k "}" = k + 1
+    | isP s n k ";" = loop (k + 1)
+    | isP s n k "@" = -1
+    | isIdentTok s n k "static" && isP s n (k + 1) "{" = -1
     | isId s n k && isClassStmtKw s k && isId s n (k + 1) && not (S.hasLineBreak s (k + 1)) = -1
     | otherwise =
         let m0 = skipMods k
             hasGetSet = isId s n m0 && (S.isToken s m0 "get" || S.isToken s m0 "set") && isModFollows m0 false
             m1 = if hasGetSet then m0 + 1 else m0
-        in if isP s n m1 '[' then
+        in if isP s n m1 "[" then
              if not hasGetSet && isIndexParamStart s n (m1 + 1) then
                let afterIdx = vIndexSig s n d (m1 + 1)
                in if afterIdx < 0 then -1
@@ -439,14 +544,14 @@ vClassMembers s n d start = loop start
              else
                let afterKey = vComputedKey s n d (m1 + 1)
                in if afterKey < 0 then -1
-                  else if hasGetSet && not (isP s n afterKey '(') then -1
+                  else if hasGetSet && not (isP s n afterKey "(") then -1
                   else
                     let nextK = vClassMemberBody false afterKey
                     in if nextK < 0 then -1 else loop nextK
            else
              let kt = if m1 < n then S.tokenTag s m1 else 0
              in if kt == 1 || kt == 10 || kt == 2 || kt == 3 then
-                  if hasGetSet && not (isP s n (m1 + 1) '(') then -1
+                  if hasGetSet && not (isP s n (m1 + 1) "(") then -1
                   else
                     let isCtor = not hasGetSet && kt == 1 && S.isToken s m1 "constructor"
                         nextK = vClassMemberBody isCtor (m1 + 1)
@@ -454,37 +559,37 @@ vClassMembers s n d start = loop start
                 else -1
 
   vClassMemberBody isCtor afterKey
-    | isP s n afterKey '!' = -1
+    | isP s n afterKey "!" = -1
     | otherwise =
-        let a = if isP s n afterKey '?' then afterKey + 1 else afterKey
+        let a = if isP s n afterKey "?" then afterKey + 1 else afterKey
         in if isCtor then
-             if not (isP s n a '(') then -1
+             if not (isP s n a "(") then -1
              else
                let afterPs = vParams s n d true a
-               in if afterPs < 0 || isP s n afterPs '{' || isP s n afterPs ':' then -1
+               in if afterPs < 0 || isP s n afterPs "{" || isP s n afterPs ":" then -1
                   else eatSemi s n afterPs
-           else if isP s n a '(' || isP s n a '<' then
+           else if isP s n a "(" || isP s n a "<" then
              let afterTp = vTypeParams s n d a
              in if afterTp < 0 then -1
                 else
                   let afterPs = vParams s n d true afterTp
                   in if afterPs < 0 then -1
                      else
-                       let afterRet = if isP s n afterPs ':' then vReturnType s n d (afterPs + 1) else afterPs
-                       in if afterRet < 0 || isP s n afterRet '{' then -1
+                       let afterRet = if isP s n afterPs ":" then vReturnType s n d (afterPs + 1) else afterPs
+                       in if afterRet < 0 || isP s n afterRet "{" then -1
                           else eatSemi s n afterRet
            else
-             let a1 = if isP s n a ':' then vType s n d false (a + 1) else a
+             let a1 = if isP s n a ":" then vType s n d false (a + 1) else a
              in if a1 < 0 then -1
                 else
-                  let a2 = if isP s n a1 '=' then vAmbientInit s n (a1 + 1) else a1
-                  in if a2 < 0 || isP s n a2 '@' then -1
+                  let a2 = if isP s n a1 "=" then vAmbientInit s n (a1 + 1) else a1
+                  in if a2 < 0 || isP s n a2 "@" then -1
                      else eatSemi s n a2
 
 vTypeParams :: S.Stream -> Int -> Int -> Int -> Int
 vTypeParams s n d i
-  | not (isP s n i '<') = i
-  | isP s n (i + 1) '>' = -1
+  | not (isP s n i "<") = i
+  | isP s n (i + 1) ">" = -1
   | otherwise = loop (i + 1)
   where
   skipVar k
@@ -496,7 +601,7 @@ vTypeParams s n d i
     | otherwise = k
   loop k
     | k >= n = -1
-    | isP s n k '>' = k + 1
+    | isP s n k ">" = k + 1
     | otherwise =
         let p = skipVar k
         in if not (isId s n p) then -1
@@ -505,32 +610,32 @@ vTypeParams s n d i
                  a2 = if isIdentTok s n a1 "extends" then vType s n d false (a1 + 1) else a1
              in if a2 < 0 then -1
                 else
-                  let a3 = if isP s n a2 '=' then vType s n d false (a2 + 1) else a2
+                  let a3 = if isP s n a2 "=" then vType s n d false (a2 + 1) else a2
                   in if a3 < 0 then -1
-                     else if isP s n a3 ',' then loop (a3 + 1)
-                     else if isP s n a3 '>' then a3 + 1
+                     else if isP s n a3 "," then loop (a3 + 1)
+                     else if isP s n a3 ">" then a3 + 1
                      else -1
 
 vTypeArgs :: S.Stream -> Int -> Int -> Int -> Int
 vTypeArgs s n d i
-  | d >= maxDepth || i >= n || isP s n i '>' = -1
+  | d >= maxDepth || i >= n || isP s n i ">" = -1
   | otherwise = loop i
   where
   loop k
     | k >= n = -1
-    | isP s n k '>' = k + 1
-    | isP s n k ',' = -1
+    | isP s n k ">" = k + 1
+    | isP s n k "," = -1
     | otherwise =
         let after = vType s n (d + 1) false k
         in if after < 0 then -1
-           else if isP s n after ',' then loop (after + 1)
-           else if isP s n after '>' then after + 1
+           else if isP s n after "," then loop (after + 1)
+           else if isP s n after ">" then after + 1
            else -1
 
 vParams :: S.Stream -> Int -> Int -> Boolean -> Int -> Int
 vParams s n d allowMods i
-  | d >= maxDepth || not (isP s n i '(') = -1
-  | isP s n (i + 1) ')' = i + 2
+  | d >= maxDepth || not (isP s n i "(") = -1
+  | isP s n (i + 1) ")" = i + 2
   | otherwise = loop true (i + 1)
   where
   skipPMods k
@@ -538,8 +643,8 @@ vParams s n d allowMods i
     | otherwise = k
   loop isFirst k
     | k >= n = -1
-    | isP s n k ')' = k + 1
-    | isP s n k ',' || isP s n k '@' = -1
+    | isP s n k ")" = k + 1
+    | isP s n k "," || isP s n k "@" = -1
     | otherwise =
         let k0 = if isFirst && isIdentTok s n k "this" then k else skipPMods k
             hasRest = isPunctTok s n k0 "..."
@@ -547,53 +652,53 @@ vParams s n d allowMods i
             afterPat =
               if isId s n k1 then
                 if S.unitAt s (S.start s k1) == '#' then -1 else k1 + 1
-              else if isP s n k1 '{' || isP s n k1 '[' then vSimplePattern s n (d + 1) k1
+              else if isP s n k1 "{" || isP s n k1 "[" then vSimplePattern s n (d + 1) k1
               else -1
         in if afterPat < 0 then -1
            else
-             let a1 = if isP s n afterPat '?' then afterPat + 1 else afterPat
-                 a2 = if isP s n a1 ':' then vType s n (d + 1) false (a1 + 1) else a1
-             in if a2 < 0 || isP s n a2 '=' then -1
-                else if isP s n a2 ',' then loop false (a2 + 1)
-                else if isP s n a2 ')' then a2 + 1
+             let a1 = if isP s n afterPat "?" then afterPat + 1 else afterPat
+                 a2 = if isP s n a1 ":" then vType s n (d + 1) false (a1 + 1) else a1
+             in if a2 < 0 || isP s n a2 "=" then -1
+                else if isP s n a2 "," then loop false (a2 + 1)
+                else if isP s n a2 ")" then a2 + 1
                 else -1
 
 vSimplePattern :: S.Stream -> Int -> Int -> Int -> Int
 vSimplePattern s n d i
   | d >= maxDepth = -1
   | otherwise =
-      if isP s n i '{' then loopObj (i + 1)
-      else if isP s n i '[' then loopArr (i + 1)
+      if isP s n i "{" then loopObj (i + 1)
+      else if isP s n i "[" then loopArr (i + 1)
       else if isId s n i && not (isKeyword s i) then i + 1
       else -1
   where
   loopObj k
     | k >= n = -1
-    | isP s n k '}' = k + 1
+    | isP s n k "}" = k + 1
     | isPunctTok s n k "..." =
-        if isId s n (k + 1) && not (isKeyword s (k + 1)) && isP s n (k + 2) '}' then k + 3 else -1
+        if isId s n (k + 1) && not (isKeyword s (k + 1)) && isP s n (k + 2) "}" then k + 3 else -1
     | isId s n k =
         let nxt =
-              if isP s n (k + 1) ':' then vSimplePattern s n (d + 1) (k + 2)
+              if isP s n (k + 1) ":" then vSimplePattern s n (d + 1) (k + 2)
               else if isKeyword s k then -1
               else k + 1
         in if nxt < 0 then -1
-           else if isP s n nxt ',' then loopObj (nxt + 1)
-           else if isP s n nxt '}' then nxt + 1
+           else if isP s n nxt "," then loopObj (nxt + 1)
+           else if isP s n nxt "}" then nxt + 1
            else -1
     | otherwise = -1
   loopArr k
     | k >= n = -1
-    | isP s n k ']' = k + 1
-    | isP s n k ',' = loopArr (k + 1)
+    | isP s n k "]" = k + 1
+    | isP s n k "," = loopArr (k + 1)
     | isPunctTok s n k "..." =
         let nxt = vSimplePattern s n (d + 1) (k + 1)
-        in if nxt < 0 || not (isP s n nxt ']') then -1 else nxt + 1
+        in if nxt < 0 || not (isP s n nxt "]") then -1 else nxt + 1
     | otherwise =
         let nxt = vSimplePattern s n (d + 1) k
         in if nxt < 0 then -1
-           else if isP s n nxt ',' then loopArr (nxt + 1)
-           else if isP s n nxt ']' then nxt + 1
+           else if isP s n nxt "," then loopArr (nxt + 1)
+           else if isP s n nxt "]" then nxt + 1
            else -1
 
 vReturnType :: S.Stream -> Int -> Int -> Int -> Int
@@ -612,7 +717,7 @@ vReturnType s n d i
 
 vQualName :: S.Stream -> Int -> Int -> Int
 vQualName s n i
-  | isP s n i '.' =
+  | isP s n i "." =
       if isId s n (i + 1) then vQualName s n (i + 2) else -1
   | otherwise = i
 
@@ -632,12 +737,12 @@ vTypeFull s n d inTuple i =
   in if u < 0 then -1
      else if isIdentTok s n u "extends" && not (S.hasLineBreak s u) then
        let bound = vUnion s n (d + 1) false (u + 1)
-       in if bound < 0 || not (isP s n bound '?') then -1
+       in if bound < 0 || not (isP s n bound "?") then -1
           else
             let yes = vType s n (d + 1) false (bound + 1)
-            in if yes < 0 || not (isP s n yes ':') then -1
+            in if yes < 0 || not (isP s n yes ":") then -1
                else vType s n (d + 1) false (yes + 1)
-     else if not (S.hasLineBreak s u) && (isP s n u '!' || (not inTuple && isP s n u '?' && isJsdocEnd u)) then -1
+     else if not (S.hasLineBreak s u) && (isP s n u "!" || (not inTuple && isP s n u "?" && isJsdocEnd u)) then -1
      else u
   where
   isJsdocEnd k =
@@ -648,24 +753,24 @@ vTypeFull s n d inTuple i =
 
 vUnion :: S.Stream -> Int -> Int -> Boolean -> Int -> Int
 vUnion s n d allowCond i =
-  let start = if isP s n i '|' then i + 1 else i
+  let start = if isP s n i "|" then i + 1 else i
       first = vIntersection s n d allowCond start
   in if first < 0 then -1 else loop first
   where
   loop k
-    | isP s n k '|' =
+    | isP s n k "|" =
         let nxt = vIntersection s n d allowCond (k + 1)
         in if nxt < 0 then -1 else loop nxt
     | otherwise = k
 
 vIntersection :: S.Stream -> Int -> Int -> Boolean -> Int -> Int
 vIntersection s n d allowCond i =
-  let start = if isP s n i '&' then i + 1 else i
+  let start = if isP s n i "&" then i + 1 else i
       first = vPrimary s n d allowCond start
   in if first < 0 then -1 else loop first
   where
   loop k
-    | isP s n k '&' =
+    | isP s n k "&" =
         let nxt = vPrimary s n d allowCond (k + 1)
         in if nxt < 0 then -1 else loop nxt
     | otherwise = k
@@ -684,19 +789,19 @@ vPrimary s n d allowCond i
             in if isIdentTok s n after "extends" then
                  let bound = vUnion s n (d + 1) false (after + 1)
                  in if bound < 0 then -1
-                    else if allowCond && isP s n bound '?' then vArrays s n d after
+                    else if allowCond && isP s n bound "?" then vArrays s n d after
                     else vArrays s n d bound
                else vArrays s n d after
-          "import" | isP s n (i + 1) '(' || isP s n (i + 1) '.' -> vImportType s n d false i
+          "import" | isP s n (i + 1) "(" || isP s n (i + 1) "." -> vImportType s n d false i
           "typeof" ->
             if isIdentTok s n (i + 1) "import" then vImportType s n d true (i + 1)
             else if not (isId s n (i + 1)) then -1
             else
               let q = vQualName s n (i + 2)
-                  afterArgs = if q >= 0 && isP s n q '<' && not (S.hasLineBreak s q) then vTypeArgs s n d (q + 1) else q
+                  afterArgs = if q >= 0 && isP s n q "<" && not (S.hasLineBreak s q) then vTypeArgs s n d (q + 1) else q
               in if afterArgs < 0 then -1 else vArrays s n d afterArgs
           "abstract" | isIdentTok s n (i + 1) "new" -> vCtorType s n d (i + 2)
-          "new" | isP s n (i + 1) '(' || isP s n (i + 1) '<' -> vCtorType s n d (i + 1)
+          "new" | isP s n (i + 1) "(" || isP s n (i + 1) "<" -> vCtorType s n d (i + 1)
           "true" -> vArrays s n d (i + 1)
           "false" -> vArrays s n d (i + 1)
           "null" -> vArrays s n d (i + 1)
@@ -704,7 +809,7 @@ vPrimary s n d allowCond i
           "this" -> vArrays s n d (i + 1)
           _ ->
             let q = vQualName s n (i + 1)
-                afterArgs = if q >= 0 && isP s n q '<' then vTypeArgs s n d (q + 1) else q
+                afterArgs = if q >= 0 && isP s n q "<" then vTypeArgs s n d (q + 1) else q
             in if afterArgs < 0 then -1 else vArrays s n d afterArgs
       6 ->
         if S.end s i - S.start s i /= 1 then -1
@@ -748,36 +853,36 @@ vFnType s n d i =
 vParenOrFn :: S.Stream -> Int -> Int -> Int -> Int
 vParenOrFn s n d i =
   let n1 = i + 1
-  in if isP s n n1 '{' || isP s n n1 '[' || isParamMod s n n1 then
+  in if isP s n n1 "{" || isP s n n1 "[" || isParamMod s n n1 then
        let afterPs = vParams s n d false i
        in if afterPs >= 0 && isPunctTok s n afterPs "=>" then
             vReturnType s n (d + 1) (afterPs + 1)
           else
             let inner = vType s n (d + 1) false n1
-            in if inner < 0 || not (isP s n inner ')') then -1
+            in if inner < 0 || not (isP s n inner ")") then -1
                else vArrays s n d (inner + 1)
-     else if isP s n n1 ')' || isPunctTok s n n1 "..." ||
-         (isId s n n1 && (isP s n (n1 + 1) ':' || isP s n (n1 + 1) '?' || isP s n (n1 + 1) ','
-           || (isP s n (n1 + 1) ')' && isPunctTok s n (n1 + 2) "=>"))) then
+     else if isP s n n1 ")" || isPunctTok s n n1 "..." ||
+         (isId s n n1 && (isP s n (n1 + 1) ":" || isP s n (n1 + 1) "?" || isP s n (n1 + 1) ","
+           || (isP s n (n1 + 1) ")" && isPunctTok s n (n1 + 2) "=>"))) then
        vFnType s n d i
      else
        let inner = vType s n (d + 1) false n1
-       in if inner < 0 || not (isP s n inner ')') then -1
+       in if inner < 0 || not (isP s n inner ")") then -1
           else vArrays s n d (inner + 1)
 
 vImportType :: S.Stream -> Int -> Int -> Boolean -> Int -> Int
 vImportType s n d isQuery i
-  | not (isP s n (i + 1) '(') = -1
-  | i + 3 >= n || S.tokenTag s (i + 2) /= 3 || not (isP s n (i + 3) ')') = -1
+  | not (isP s n (i + 1) "(") = -1
+  | i + 3 >= n || S.tokenTag s (i + 2) /= 3 || not (isP s n (i + 3) ")") = -1
   | otherwise =
       let after = i + 4
-          q = if isP s n after '.' then
+          q = if isP s n after "." then
                 if isId s n (after + 1) then vQualName s n (after + 2) else -1
               else after
       in if q < 0 then -1
          else
            let afterArgs =
-                 if isP s n q '<' && (not isQuery || not (S.hasLineBreak s q)) then
+                 if isP s n q "<" && (not isQuery || not (S.hasLineBreak s q)) then
                    vTypeArgs s n d (q + 1)
                  else q
            in if afterArgs < 0 then -1 else vArrays s n d afterArgs
@@ -798,79 +903,79 @@ vTuple s n d start = loop start
   where
   loop k
     | k >= n = -1
-    | isP s n k ']' = k + 1
+    | isP s n k "]" = k + 1
     | otherwise =
         let k1 = if isPunctTok s n k "..." then k + 1 else k
-            isLabel = isId s n k1 && (isP s n (k1 + 1) ':' || (isP s n (k1 + 1) '?' && isP s n (k1 + 2) ':'))
-            valStart = if isLabel then (if isP s n (k1 + 1) '?' then k1 + 3 else k1 + 2) else k1
+            isLabel = isId s n k1 && (isP s n (k1 + 1) ":" || (isP s n (k1 + 1) "?" && isP s n (k1 + 2) ":"))
+            valStart = if isLabel then (if isP s n (k1 + 1) "?" then k1 + 3 else k1 + 2) else k1
             afterTy = vType s n d true valStart
         in if afterTy < 0 then -1
            else
-             let afterOpt = if isP s n afterTy '?' then afterTy + 1 else afterTy
-             in if isP s n afterOpt ',' then loop (afterOpt + 1)
-                else if isP s n afterOpt ']' then afterOpt + 1
+             let afterOpt = if isP s n afterTy "?" then afterTy + 1 else afterTy
+             in if isP s n afterOpt "," then loop (afterOpt + 1)
+                else if isP s n afterOpt "]" then afterOpt + 1
                 else -1
 
 vArrays :: S.Stream -> Int -> Int -> Int -> Int
 vArrays s n d i
-  | isP s n i '[' && not (S.hasLineBreak s i) =
-      if isP s n (i + 1) ']' then vArrays s n d (i + 2)
+  | isP s n i "[" && not (S.hasLineBreak s i) =
+      if isP s n (i + 1) "]" then vArrays s n d (i + 2)
       else
         let key = vType s n (d + 1) false (i + 1)
-        in if key < 0 || not (isP s n key ']') then -1
+        in if key < 0 || not (isP s n key "]") then -1
            else vArrays s n d (key + 1)
   | otherwise = i
 
 isIndexParamStart :: S.Stream -> Int -> Int -> Boolean
 isIndexParamStart s n i =
-  isId s n i && isP s n (i + 1) ':'
+  isId s n i && isP s n (i + 1) ":"
 
 vIndexSig :: S.Stream -> Int -> Int -> Int -> Int
 vIndexSig s n d i
-  | not (isId s n i) || not (isP s n (i + 1) ':') = -1
+  | not (isId s n i) || not (isP s n (i + 1) ":") = -1
   | otherwise =
       let afterKey = vType s n d false (i + 2)
-      in if afterKey < 0 || not (isP s n afterKey ']') then -1
+      in if afterKey < 0 || not (isP s n afterKey "]") then -1
          else
            let a = afterKey + 1
-           in if isP s n a ':' then vType s n d false (a + 1) else a
+           in if isP s n a ":" then vType s n d false (a + 1) else a
 
 vComputedKey :: S.Stream -> Int -> Int -> Int -> Int
 vComputedKey s n _ i
   | i >= n = -1
   | otherwise = case S.tokenTag s i of
-      2 -> if isP s n (i + 1) ']' then i + 2 else -1
-      3 -> if isP s n (i + 1) ']' then i + 2 else -1
-      4 -> if isP s n (i + 1) ']' then i + 2 else -1
-      6 | isP s n i '-' && i + 1 < n && S.tokenTag s (i + 1) == 2 && isP s n (i + 2) ']' -> i + 3
+      2 -> if isP s n (i + 1) "]" then i + 2 else -1
+      3 -> if isP s n (i + 1) "]" then i + 2 else -1
+      4 -> if isP s n (i + 1) "]" then i + 2 else -1
+      6 | isP s n i "-" && i + 1 < n && S.tokenTag s (i + 1) == 2 && isP s n (i + 2) "]" -> i + 3
       1 ->
         let q = vQualName s n (i + 1)
-        in if q >= 0 && isP s n q ']' then q + 1 else -1
+        in if q >= 0 && isP s n q "]" then q + 1 else -1
       _ -> -1
 
 vObjectType :: S.Stream -> Int -> Int -> Int -> Int
 vObjectType s n d i =
   let k0 =
-        if (isP s n i '+' || isP s n i '-') && isIdentTok s n (i + 1) "readonly" then i + 2
+        if (isP s n i "+" || isP s n i "-") && isIdentTok s n (i + 1) "readonly" then i + 2
         else if isIdentTok s n i "readonly" then i + 1
         else i
-  in if isP s n k0 '[' && isId s n (k0 + 1) && isIdentTok s n (k0 + 2) "in" then
+  in if isP s n k0 "[" && isId s n (k0 + 1) && isIdentTok s n (k0 + 2) "in" then
        let keys = vType s n d false (k0 + 3)
        in if keys < 0 then -1
           else
             let afterAs = if isIdentTok s n keys "as" then vType s n d false (keys + 1) else keys
-            in if afterAs < 0 || not (isP s n afterAs ']') then -1
+            in if afterAs < 0 || not (isP s n afterAs "]") then -1
                else
                  let m1 = afterAs + 1
                      m2 =
-                       if (isP s n m1 '+' || isP s n m1 '-') && isP s n (m1 + 1) '?' then m1 + 2
-                       else if isP s n m1 '?' then m1 + 1
+                       if (isP s n m1 "+" || isP s n m1 "-") && isP s n (m1 + 1) "?" then m1 + 2
+                       else if isP s n m1 "?" then m1 + 1
                        else m1
-                     afterVal = if isP s n m2 ':' then vType s n d false (m2 + 1) else m2
+                     afterVal = if isP s n m2 ":" then vType s n d false (m2 + 1) else m2
                  in if afterVal < 0 then -1
                     else
-                      let afterSemi = if isP s n afterVal ';' then afterVal + 1 else afterVal
-                      in if isP s n afterSemi '}' then afterSemi + 1 else -1
+                      let afterSemi = if isP s n afterVal ";" then afterVal + 1 else afterVal
+                      in if isP s n afterSemi "}" then afterSemi + 1 else -1
      else vObjectMembers s n d i
 
 vObjectMembers :: S.Stream -> Int -> Int -> Int -> Int
@@ -878,15 +983,15 @@ vObjectMembers s n d start = loop start
   where
   loop k
     | k >= n = -1
-    | isP s n k '}' = k + 1
-    | isP s n k ';' = loop (k + 1)
-    | isP s n k '(' || isP s n k '<' =
+    | isP s n k "}" = k + 1
+    | isP s n k ";" = loop (k + 1)
+    | isP s n k "(" || isP s n k "<" =
         let nextK = vCallOrMethod k
         in if nextK < 0 then -1 else loop nextK
-    | isIdentTok s n k "new" && (isP s n (k + 1) '(' || isP s n (k + 1) '<') =
+    | isIdentTok s n k "new" && (isP s n (k + 1) "(" || isP s n (k + 1) "<") =
         let nextK = vCallOrMethod (k + 1)
         in if nextK < 0 then -1 else loop nextK
-    | isP s n k '[' =
+    | isP s n k "[" =
         if isIndexParamStart s n (k + 1) then
           let afterIdx = vIndexSig s n d (k + 1)
           in if afterIdx < 0 then -1
@@ -903,11 +1008,11 @@ vObjectMembers s n d start = loop start
         let w = S.tokenText s k
             nxt = k + 1
             nt = if nxt < n then S.tokenTag s nxt else 0
-            hasFollow = not (S.hasLineBreak s nxt) && (nt == 1 || nt == 10 || nt == 2 || nt == 3 || (nt == 6 && isP s n nxt '['))
-        in if isObjStmtKw s k && not (isP s n nxt ':' || isP s n nxt '?' || isP s n nxt '(' || isP s n nxt '<' || isP s n nxt ';' || isP s n nxt ',' || isP s n nxt '}') then
+            hasFollow = not (S.hasLineBreak s nxt) && (nt == 1 || nt == 10 || nt == 2 || nt == 3 || (nt == 6 && isP s n nxt "["))
+        in if isObjStmtKw s k && not (isP s n nxt ":" || isP s n nxt "?" || isP s n nxt "(" || isP s n nxt "<" || isP s n nxt ";" || isP s n nxt "," || isP s n nxt "}") then
              -1
            else if w == "readonly" && hasFollow then
-             if isP s n nxt '[' then
+             if isP s n nxt "[" then
                if isIndexParamStart s n (nxt + 1) then
                  let afterIdx = vIndexSig s n d (nxt + 1)
                  in if afterIdx < 0 then -1
@@ -924,13 +1029,13 @@ vObjectMembers s n d start = loop start
                let nextK = vPropOrMethod (nxt + 1)
                in if nextK < 0 then -1 else loop nextK
            else if (w == "get" || w == "set") && not (S.hasLineBreak s nxt) then
-             if isP s n nxt '[' then
+             if isP s n nxt "[" then
                let afterKey = vComputedKey s n d (nxt + 1)
-               in if afterKey >= 0 && isP s n afterKey '(' then
+               in if afterKey >= 0 && isP s n afterKey "(" then
                     let nextK = vAccessorBody afterKey
                     in if nextK < 0 then -1 else loop nextK
                   else -1
-             else if (nt == 1 || nt == 10 || nt == 2 || nt == 3) && isP s n (nxt + 1) '(' then
+             else if (nt == 1 || nt == 10 || nt == 2 || nt == 3) && isP s n (nxt + 1) "(" then
                let nextK = vAccessorBody (nxt + 1)
                in if nextK < 0 then -1 else loop nextK
              else
@@ -948,8 +1053,8 @@ vObjectMembers s n d start = loop start
     let afterPs = vParams s n d false parenIdx
     in if afterPs < 0 then -1
        else
-         let afterRet = if isP s n afterPs ':' then vReturnType s n d (afterPs + 1) else afterPs
-         in if afterRet < 0 || isP s n afterRet '{' then -1
+         let afterRet = if isP s n afterPs ":" then vReturnType s n d (afterPs + 1) else afterPs
+         in if afterRet < 0 || isP s n afterRet "{" then -1
             else eatMemberSep s n afterRet
 
   vCallOrMethod k =
@@ -959,15 +1064,15 @@ vObjectMembers s n d start = loop start
          let afterPs = vParams s n d false afterTp
          in if afterPs < 0 then -1
             else
-              let afterRet = if isP s n afterPs ':' then vReturnType s n d (afterPs + 1) else afterPs
+              let afterRet = if isP s n afterPs ":" then vReturnType s n d (afterPs + 1) else afterPs
               in if afterRet < 0 then -1
                  else eatMemberSep s n afterRet
 
   vPropOrMethod afterKey =
-    let a = if isP s n afterKey '?' then afterKey + 1 else afterKey
-    in if isP s n a '(' || isP s n a '<' then vCallOrMethod a
-       else if isP s n a ':' then
+    let a = if isP s n afterKey "?" then afterKey + 1 else afterKey
+    in if isP s n a "(" || isP s n a "<" then vCallOrMethod a
+       else if isP s n a ":" then
          let afterTy = vType s n d false (a + 1)
-         in if afterTy < 0 || isP s n afterTy '=' then -1
+         in if afterTy < 0 || isP s n afterTy "=" then -1
             else eatMemberSep s n afterTy
        else eatMemberSep s n a

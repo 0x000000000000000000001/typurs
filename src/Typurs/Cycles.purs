@@ -1,4 +1,4 @@
-module Typurs.Cycles (Graph, Node, gather, diagnose, Problems, same) where
+module Typurs.Cycles (Graph, Node, gather, diagnose, Problems, same, samePublic) where
 
 import Prelude
 import Data.Array as A
@@ -9,10 +9,13 @@ import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.String (Pattern(..))
 import Data.String.CodeUnits as CU
+import Data.Tuple (Tuple(..))
+import Typurs.Check.Implicit as Implicit
 import Typurs.ExportNames as Exposed
 import Typurs.Check.TypeModel (diagnostic, sameType)
+import Typurs.Memo (sameTypeRef)
 import Typurs.Pattern (bindings)
-import Typurs.Modules (Edge, Surface)
+import Typurs.Modules (Edge, Origin, Surface)
 import Typurs.Parser.Cursor (Namespace(..), Specifier)
 import Typurs.Scanner as S
 import Typurs.Syntax (Diagnostic, Expr(..), Stmt(..), Type(..), TypeParam)
@@ -327,6 +330,67 @@ diagnose graph =
 -- export, including private definitions reachable through its type.
 same :: Surface -> Surface -> Boolean
 same a b =
-  let matches x y = x.name == y.name && x.typeOnly == y.typeOnly && sameType x.ty y.ty
-      equal xs ys = A.length xs == A.length ys && A.all identity (A.zipWith matches xs ys)
-  in equal a.public b.public && equal a.definitions b.definitions
+  sameBindings a.public b.public && sameBindings a.definitions b.definitions
+  where
+  matches x y = x.name == y.name && x.typeOnly == y.typeOnly && (sameTypeRef x.ty y.ty || sameType x.ty y.ty)
+  sameBindings xs ys =
+    let n = A.length xs
+        go i
+          | i >= n = true
+          | otherwise = case A.index xs i, A.index ys i of
+              Just x, Just y -> matches x y && go (i + 1)
+              _, _ -> false
+    in n == A.length ys && go 0
+
+-- True when every surface field observable by `Modules.linkWithIndex`
+-- (public bindings, origins, renamed map, shorthand, and export= target)
+-- is unchanged. Importers that do not inspect `cache.shared` definitions
+-- cannot observe changes limited to `surface.definitions`.
+samePublic :: Surface -> Surface -> Boolean
+samePublic a b =
+  a.shorthand == b.shorthand
+    && sameBindings a.public b.public
+    && sameOrigins a.origins b.origins
+    && a.renamed == b.renamed
+    && (not (Map.member "=" a.origins) || sameBindings a.definitions b.definitions)
+  where
+  matches x y =
+    x.name == y.name
+      && x.typeOnly == y.typeOnly
+      && x.isInterface == y.isInterface
+      && A.length x.params == A.length y.params
+      && (sameTypeRef x.ty y.ty || sameType x.ty y.ty)
+  sameBindings xs ys =
+    let n = A.length xs
+        go i
+          | i >= n = true
+          | otherwise = case A.index xs i, A.index ys i of
+              Just x, Just y -> matches x y && go (i + 1)
+              _, _ -> false
+    in n == A.length ys && go 0
+  sameAuto a1 a2 = case a1, a2 of
+    Nothing, Nothing -> true
+    Just Implicit.Scalar, Just Implicit.Scalar -> true
+    Just Implicit.Elements, Just Implicit.Elements -> true
+    _, _ -> false
+  sameOrigin o1 o2 =
+    o1.id == o2.id
+      && o1.namespace == o2.namespace
+      && o1.constEnum == o2.constEnum
+      && o1.immutable == o2.immutable
+      && o1.restricted == o2.restricted
+      && o1.importedOnly == o2.importedOnly
+      && sameAuto o1.implicit o2.implicit
+      && sameBindings o1.members o2.members
+  sameOrigins m1 m2 =
+    Map.size m1 == Map.size m2
+      && (let ks = Map.toUnfoldable m1 :: Array (Tuple String Origin)
+              n = A.length ks
+              go i
+                | i >= n = true
+                | otherwise = case A.index ks i of
+                    Just (Tuple k o1) -> case Map.lookup k m2 of
+                      Just o2 -> sameOrigin o1 o2 && go (i + 1)
+                      Nothing -> false
+                    Nothing -> true
+          in go 0)

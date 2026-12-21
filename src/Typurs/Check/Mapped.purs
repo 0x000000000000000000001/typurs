@@ -94,9 +94,9 @@ application raw m key item = go
     -- object for the owner before this map runs. Project the requested
     -- member before substituting the key, even for a different object.
     -- The selected field may itself refer to the current key.
-    _, TIndexed _ (TObject fields) (TNamed _ k [])
+    _, TIndexed _ obj@(TObject fields) (TNamed _ k [])
       | k == m.name, TLiteral label _ <- key
-      , A.all ordinary fields, Just field <- readField (unquote label) fields ->
+      , A.all ordinary fields, Just field <- readFieldObj obj (unquote label) fields ->
           optional field.optional (subst field.ty)
     TIndexed _ owner index, TIndexed at target prop ->
       TIndexed at (go owner target) (go index prop)
@@ -144,7 +144,7 @@ reduce owner expand generic raw m =
   let ro inherited = if m.readonly == "" then inherited else m.readonly /= "-readonly"
       opt inherited = mappedOptional m.optional inherited
       property key = case owner, key of
-        TObject fs, TLiteral literal _ | Just field <- readField (unquote literal) fs -> Just field
+        TObject fs, TLiteral literal _ | Just field <- readFieldObj owner (unquote literal) fs -> Just field
         TObject fs, _ -> indexField expand key fs
         _, _ -> Nothing
       present t = case expand t of

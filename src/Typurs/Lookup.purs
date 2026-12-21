@@ -1,10 +1,10 @@
-module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState(..), create, freeze, freezeWithIds, fork, mergeInto, memo, request, canonical, dirEntries, listingHasPackage, fileExists, firstExisting, dirHasPackage, formatModuleId, moduleId, rawPackage, packageInfo, locate) where
+module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState(..), create, freeze, freezeTables, withSeedIds, freezeWithIds, fork, mergeInto, memo, request, canonical, dirEntries, listingHasPackage, fileExists, firstExisting, dirHasPackage, formatModuleId, moduleId, rawPackage, packageInfo, locate) where
 
 import Prelude
 import Data.Array as A
 import Data.Char (toCharCode)
 import Data.Maybe (Maybe(..))
-import Data.String (Pattern(..), contains, toLower)
+import Data.String (toLower)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -21,7 +21,7 @@ import Typurs.System as IO
 type Table a = SharedMap a
 type IdTable = { seed :: Names.Index String, table :: Table String, next :: Ref.Ref Int }
 type Location = { path :: String, base :: String, directory :: Boolean }
-type DirListing = { exact :: Names.Index Int, lower :: Names.Index Unit, names :: Array String }
+type DirListing = { exact :: Names.Index Int, lower :: Maybe (Names.Index Unit), names :: Array String }
 data DirState = DirOk DirListing | DirMissing | DirOther
 type Cache =
   { files :: Table (Maybe String)
@@ -56,9 +56,8 @@ create = do
 freeze :: Cache -> Effect Cache
 freeze cache = freezeWithIds cache cache.ids.seed (-1)
 
-freezeWithIds :: Cache -> Names.Index String -> Int -> Effect Cache
-freezeWithIds cache seedIds nextId = do
-  when (nextId >= 0) (Ref.write nextId cache.ids.next)
+freezeTables :: Cache -> Effect Cache
+freezeTables cache = do
   files <- freezeShared cache.files
   mappings <- freezeShared cache.mappings
   scopes <- freezeShared cache.scopes
@@ -70,7 +69,17 @@ freezeWithIds cache seedIds nextId = do
   dirs <- freezeShared cache.dirs
   idTable <- freezeShared cache.ids.table
   pure { files, mappings, scopes, rawPackages, packages, paths, exists, locations, dirs
-       , ids: { seed: seedIds, table: idTable, next: cache.ids.next } }
+       , ids: { seed: cache.ids.seed, table: idTable, next: cache.ids.next } }
+
+withSeedIds :: Cache -> Names.Index String -> Int -> Effect Cache
+withSeedIds cache seedIds nextId = do
+  when (nextId >= 0) (Ref.write nextId cache.ids.next)
+  pure (cache { ids = cache.ids { seed = seedIds } })
+
+freezeWithIds :: Cache -> Names.Index String -> Int -> Effect Cache
+freezeWithIds cache seedIds nextId = do
+  frozen <- freezeTables cache
+  withSeedIds frozen seedIds nextId
 
 -- Workers share the concurrent filesystem tables directly during discovery.
 fork :: Cache -> Effect Cache
@@ -96,17 +105,28 @@ joinChild :: String -> String -> String
 joinChild dir leaf = if dir == "/" then "/" <> leaf else dir <> "/" <> leaf
 
 splitNormalized :: String -> Maybe { dir :: String, leaf :: String }
-splitNormalized path
-  | CU.take 1 path /= "/" || CU.length path <= 1 || CU.takeRight 1 path == "/" = Nothing
-  | contains (Pattern "\\") path || contains (Pattern "//") path
-      || contains (Pattern "/./") path || contains (Pattern "/../") path = Nothing
-  | otherwise = case CU.lastIndexOf (Pattern "/") path of
-      Nothing -> Nothing
-      Just idx ->
-        let dir = if idx == 0 then "/" else CU.take idx path
-            leaf = CU.drop (idx + 1) path
-        in if leaf == "" || leaf == "." || leaf == ".." then Nothing
-           else Just { dir, leaf }
+splitNormalized path =
+  if len <= 1 || CU.charAt 0 path /= Just '/' || CU.charAt (len - 1) path == Just '/' then Nothing
+  else go 1 0 true 0
+  where
+  len = CU.length path
+  go i lastSlash prevSlash dots
+    | i >= len =
+        if dots == 1 || dots == 2 then Nothing
+        else
+          let dir = if lastSlash == 0 then "/" else CU.take lastSlash path
+              leaf = CU.drop (lastSlash + 1) path
+          in Just { dir, leaf }
+    | otherwise = case CU.charAt i path of
+        Nothing -> Nothing
+        Just '\\' -> Nothing
+        Just '/' ->
+          if prevSlash || dots == 1 || dots == 2 then Nothing
+          else go (i + 1) i true 0
+        Just '.' ->
+          let nextDots = if dots >= 0 && dots < 3 then dots + 1 else -1
+          in go (i + 1) lastSlash false nextDots
+        Just _ -> go (i + 1) lastSlash false (-1)
 
 -- Avoid listing broad container directories (root, node_modules, or ancestor
 -- probes for package.json/tsconfig.json) where a single stat is faster.
@@ -119,17 +139,20 @@ directProbeOnly dir leaf =
     || leaf == "@types"
     || CU.takeRight 13 dir == "/node_modules"
 
+hasUpper :: String -> Boolean
+hasUpper s = go 0
+  where
+  len = CU.length s
+  go i
+    | i >= len = false
+    | otherwise = case CU.charAt i s of
+        Nothing -> false
+        Just ch ->
+          let c = toCharCode ch
+          in if (c >= 65 && c <= 90) || c >= 128 then true else go (i + 1)
+
 toLowerFast :: String -> String
-toLowerFast s =
-  let len = CU.length s
-      needsLower i
-        | i >= len = false
-        | otherwise = case CU.charAt i s of
-            Nothing -> false
-            Just ch ->
-              let c = toCharCode ch
-              in (c >= 65 && c <= 90) || c >= 128 || needsLower (i + 1)
-  in if needsLower 0 then toLower s else s
+toLowerFast s = if hasUpper s then toLower s else s
 
 dirEntries :: Cache -> String -> Effect DirState
 dirEntries cache dir = do
@@ -141,7 +164,10 @@ dirEntries cache dir = do
       else if res.status /= 0 then pure DirOther
       else
         let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
-            lower = Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names)
+            lower =
+              if A.any hasUpper res.names then
+                Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names))
+              else Nothing
         in pure (DirOk { exact, lower, names: res.names })
     finishShared cache.dirs dir val
 
@@ -188,7 +214,9 @@ canonical cache file = do
     finishShared cache.paths file val
 
 hasCaseInsensitive :: String -> DirListing -> Boolean
-hasCaseInsensitive leaf listing = Names.member (toLowerFast leaf) listing.lower
+hasCaseInsensitive leaf listing = case listing.lower of
+  Just tbl -> Names.member (toLowerFast leaf) tbl
+  Nothing -> hasUpper leaf && Names.member (toLower leaf) listing.exact
 
 memoExists :: Cache -> String -> Effect Boolean
 memoExists cache file = do
@@ -250,17 +278,19 @@ firstExisting cache paths = go 0 "" DirOther
 listingHasPackage :: DirListing -> String -> Boolean -> Boolean
 listingHasPackage listing entry dirOnly =
   let low = toLowerFast entry
-      lower = listing.lower
-  in Names.member low lower || (not dirOnly &&
-       (Names.member (low <> ".d.ts") lower
-         || Names.member (low <> ".ts") lower
-         || Names.member (low <> ".js") lower
-         || Names.member (low <> ".d.mts") lower
-         || Names.member (low <> ".mts") lower
-         || Names.member (low <> ".mjs") lower
-         || Names.member (low <> ".d.cts") lower
-         || Names.member (low <> ".cts") lower
-         || Names.member (low <> ".cjs") lower))
+      has nm = case listing.lower of
+        Just tbl -> Names.member nm tbl
+        Nothing -> Names.member nm listing.exact
+  in has low || (not dirOnly &&
+       (has (low <> ".d.ts")
+         || has (low <> ".ts")
+         || has (low <> ".js")
+         || has (low <> ".d.mts")
+         || has (low <> ".mts")
+         || has (low <> ".mjs")
+         || has (low <> ".d.cts")
+         || has (low <> ".cts")
+         || has (low <> ".cjs")))
 
 -- Check whether a package entry (directory, symlink, or single-file module)
 -- can exist inside a container such as node_modules or node_modules/@types.

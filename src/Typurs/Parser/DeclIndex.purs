@@ -1,7 +1,9 @@
 module Typurs.Parser.DeclIndex
   ( DeclSpan
   , DeclIndex
+  , AmbientIndex
   , indexStream
+  , indexAmbientStream
   , materialize
   , keptSpansFor
   ) where
@@ -15,10 +17,12 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
+import Data.String (Pattern(..), contains)
+import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
 import Typurs.Parser (initialDeclCursor, parse, parseRangeInto)
 import Typurs.Parser.Cursor (Cursor(..), Dependency, Parsed, failed, history, index)
-import Typurs.Parser.DeclValidate (validateDecl)
+import Typurs.Parser.DeclValidate (validateAmbientModule, validateDecl)
 import Typurs.Scanner as S
 import Typurs.Syntax (Stmt)
 
@@ -30,6 +34,14 @@ type DeclSpan =
   , isNamespace :: Boolean
   , isClass :: Boolean
   , isDefault :: Boolean
+  }
+
+type AmbientIndex =
+  { stream :: S.Stream
+  , reservedAngles :: Boolean
+  , allowDefer :: Boolean
+  , ambientNames :: Array String
+  , importedSpecs :: Array String
   }
 
 type DeclIndex =
@@ -160,6 +172,73 @@ scanHeaderStmt s n start rejectDepth0EqBeforeFrom = go start 0 0 0 0 false
              if tpl <= 0 then Nothing else go (i + 1) braces parens brackets (tpl - 1) seenFrom
            else go (i + 1) braces parens brackets tpl seenFrom
 
+-- Fast zero-AST indexer for pure ambient module declaration files
+-- (e.g. `@types/node/*.d.ts` consisting solely of `declare module "spec" { ... }`
+-- blocks without `global {`, wildcards, or relative imports).
+indexAmbientStream :: Boolean -> Boolean -> S.Stream -> Maybe AmbientIndex
+indexAmbientStream reservedAngles allowDefer s
+  | S.issueCode s /= 0 || S.hasEscaped s = Nothing
+  | otherwise =
+      if n < 5 then Nothing
+      else loop 0 Nil Set.empty
+  where
+  n = S.count s
+  isRelative spec =
+    spec == "." || spec == ".." || CU.take 2 spec == "./" || CU.take 3 spec == "../" || CU.take 1 spec == "/"
+  -- Scan validated `[lo, hi)` for all `from "spec"`, `import "spec"`, `require("spec")`, and `import("spec")`.
+  -- Returns `Nothing` if any relative specifier is encountered (falls back to full parser).
+  collectSpecs lo hi seen0 = go lo seen0
+    where
+    addSpec raw acc =
+      let spec = unquote raw
+      in if isRelative spec then Nothing else Just (Set.insert spec acc)
+    go k acc
+      | k >= hi = Just acc
+      | S.tokenTag s k == 1 =
+          if S.isToken s k "from" && k + 1 < hi && S.tokenTag s (k + 1) == 3 then
+            case addSpec (S.tokenText s (k + 1)) acc of
+              Nothing -> Nothing
+              Just acc' -> go (k + 2) acc'
+          else if S.isToken s k "import" then
+            if k + 1 < hi && S.tokenTag s (k + 1) == 3 then
+              case addSpec (S.tokenText s (k + 1)) acc of
+                Nothing -> Nothing
+                Just acc' -> go (k + 2) acc'
+            else if k + 3 < hi && S.isToken s (k + 1) "(" && S.tokenTag s (k + 2) == 3 && S.isToken s (k + 3) ")" then
+              case addSpec (S.tokenText s (k + 2)) acc of
+                Nothing -> Nothing
+                Just acc' -> go (k + 4) acc'
+            else go (k + 1) acc
+          else if S.isToken s k "require" && k + 3 < hi && S.isToken s (k + 1) "(" && S.tokenTag s (k + 2) == 3 && S.isToken s (k + 3) ")" then
+            case addSpec (S.tokenText s (k + 2)) acc of
+              Nothing -> Nothing
+              Just acc' -> go (k + 4) acc'
+          else go (k + 1) acc
+      | otherwise = go (k + 1) acc
+  loop i names specs
+    | i >= n =
+        if List.null names then Nothing
+        else Just
+          { stream: s
+          , reservedAngles
+          , allowDefer
+          , ambientNames: A.fromFoldable (List.reverse names)
+          , importedSpecs: Set.toUnfoldable specs :: Array String
+          }
+    | S.isToken s i ";" = loop (i + 1) names specs
+    | i + 3 < n && S.tokenTag s i == 1 && S.isToken s i "declare"
+        && S.tokenTag s (i + 1) == 1 && S.isToken s (i + 1) "module"
+        && S.tokenTag s (i + 2) == 3 && S.isToken s (i + 3) "{" =
+        let modSpec = unquote (S.tokenText s (i + 2))
+        in if modSpec == "" || contains (Pattern "*") modSpec || isRelative modSpec then Nothing
+           else
+             let hi = validateAmbientModule s n i
+             in if hi <= i then Nothing
+                else case collectSpecs (i + 4) (hi - 1) specs of
+                  Nothing -> Nothing
+                  Just specs' -> loop hi (Cons modSpec names) specs'
+    | otherwise = Nothing
+
 -- Fast single-pass top-level declaration indexer + zero-allocation syntax
 -- validator for clean external `.d.ts` modules.
 -- Parses only the small import/export header statements and validates every
@@ -183,16 +262,24 @@ indexStream reservedAngles allowDefer s
                     else Just { cur: res.rest, stmts: if A.null res.node then stmts else List.Cons res.node stmts }
                finish hasMod hasDef cur stmts decls inlineDeps =
                  if not hasMod || List.null decls then Nothing
-                 else Just
-                   { stream: s
-                   , reservedAngles
-                   , allowDefer
-                   , headerCursor: cur
-                   , headerStmts: A.concat (A.fromFoldable (List.reverse stmts))
-                   , decls: A.fromFoldable (List.reverse decls)
-                   , inlineDeps: A.fromFoldable (List.reverse inlineDeps)
-                   , hasDefaultDecl: hasDef
-                   }
+                 else
+                   let declArr = A.fromFoldable (List.reverse decls)
+                       -- Standalone unmerged namespaces (e.g. `declare namespace Errors`)
+                       -- benefit from member-level `cleanNsDecls` pruning in `Demand`;
+                       -- fall back to full parsing when one is present.
+                       nonNsNames = foldl (\acc d -> if d.isNamespace then acc else Set.insert d.name acc) Set.empty declArr
+                       hasStandaloneNs = A.any (\d -> d.isNamespace && not (Set.member d.name nonNsNames)) declArr
+                   in if hasStandaloneNs then Nothing
+                      else Just
+                        { stream: s
+                        , reservedAngles
+                        , allowDefer
+                        , headerCursor: cur
+                        , headerStmts: A.concat (A.fromFoldable (List.reverse stmts))
+                        , decls: declArr
+                        , inlineDeps: A.fromFoldable (List.reverse inlineDeps)
+                        , hasDefaultDecl: hasDef
+                        }
                scanOneDecl lo k exported isDefault =
                  if k >= n || S.tokenTag s k /= 1 then Nothing
                  else
@@ -316,7 +403,7 @@ materialize
        }
   -> Parsed (Array Stmt)
 materialize idx mbKeep = case mbKeep of
-  Nothing -> fullParse
+  Nothing -> fullParse unit
   Just keep ->
     let spans = keptSpansFor keep idx.decls
         step acc sp = case acc of
@@ -327,7 +414,7 @@ materialize idx mbKeep = case mbKeep of
             in if failed res.rest || index res.rest /= sp.hi || not (List.null h.cold.syntaxErrors) then Nothing
                else Just { cur: res.rest, chunks: if A.null res.node then st.chunks else Cons res.node st.chunks }
     in case foldl step (Just { cur: idx.headerCursor, chunks: if A.null idx.headerStmts then Nil else Cons idx.headerStmts Nil }) spans of
-         Nothing -> fullParse
+         Nothing -> fullParse unit
          Just built ->
            let rest = case built.cur of
                  Cursor s _ d emit f h ->
@@ -335,4 +422,4 @@ materialize idx mbKeep = case mbKeep of
                    in Cursor s (S.count s) d emit f (h { imports = sortedImports })
            in { node: A.concat (A.fromFoldable (List.reverse built.chunks)), rest }
   where
-  fullParse = parse false true idx.reservedAngles idx.allowDefer idx.stream
+  fullParse _ = parse false true idx.reservedAngles idx.allowDefer idx.stream

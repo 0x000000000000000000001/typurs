@@ -166,7 +166,7 @@ isResolvedLeaf ty = case ty of
   TEnumMember _ _ _ _ -> true
   TPredicate _ _ _ _ _ -> true
   TInference _ _ _ -> true
-  TObject fs -> A.null fs || not (reuseTypeFlag ty hasComputedFields)
+  TObject fs -> A.null fs || (if A.length fs <= 12 then not (A.any isComputedField fs) else not (reuseTypeFlag ty hasComputedFields))
   TTuple _ xs -> not (A.any restSlot xs)
   _ -> false
 
@@ -372,7 +372,7 @@ isComputedField f = case f.kind of
 
 isContextFreeBody :: Definitions -> Array TypeParam -> Type -> Boolean
 isContextFreeBody defs ps ty = case ty of
-  TObject fs -> A.null fs || not (reuseTypeFlag ty hasComputedFields)
+  TObject fs -> A.null fs || (if A.length fs <= 12 then not (A.any isComputedField fs) else not (reuseTypeFlag ty hasComputedFields))
   TUnion _ -> true
   TIntersection parts -> not (A.any mayYieldEmptyObj parts)
   TFunction _ _ _ -> true
@@ -409,10 +409,8 @@ expandNamed matching depth path defs t = case t of
     else if not (Library.isLibrary t) && not (markAliasCheck name (A.elem name path)) then
       case lookupType defs name of
         Just (AliasBody ps body _ _ _) | isContextFreeBody defs ps body ->
-          case body of
-            TObject _ | A.null ps && A.null args -> body
-            TFunction _ _ _ | A.null ps && A.null args -> body
-            _ -> reuseExpansion defs name (ComparisonInput false 0 [] t) sameComparison expandApplication
+          if A.null ps && A.null args && isResolvedLeaf body then body
+          else reuseExpansion defs name (ComparisonInput false 0 [] t) sameComparison expandApplication
         _ -> reuseExpansion defs name (ComparisonInput matching depth path t) sameComparison expandApplication
     else reuseExpansion defs name (ComparisonInput matching depth path t) sameComparison expandApplication
   TNonNullUnknown -> TObject []
@@ -573,8 +571,8 @@ resolveUsing select matching initial active defs input = step select initial Map
                         Just _ -> false
                       _ -> false
                     hasNamedField = case _ of
-                      TObject fs -> case k of
-                        TLiteral raw _ -> case readField (unquote raw) fs of
+                      part@(TObject fs) -> case k of
+                        TLiteral raw _ -> case readFieldObj part (unquote raw) fs of
                           Just _ -> true
                           Nothing -> false
                         _ -> false

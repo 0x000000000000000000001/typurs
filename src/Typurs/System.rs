@@ -73,7 +73,10 @@ pub fn readDir(path: &str) -> DirResult {
             let mut kinds = Vec::new();
             for entry in entries {
                 let Ok(entry) = entry else { continue };
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let name = match entry.file_name().into_string() {
+                    Ok(s) => s,
+                    Err(os) => os.to_string_lossy().into_owned(),
+                };
                 let kind = match entry.file_type() {
                     Ok(ft) if ft.is_symlink() => 3,
                     Ok(ft) if ft.is_file() => 1,
@@ -161,6 +164,29 @@ pub fn canonical(file: &str) -> String {
 }
 
 pub fn relativeTo(file: &str, path: &str) -> String {
+    if !path.is_empty()
+        && !path.starts_with('/')
+        && !path.as_bytes().contains(&b'\\')
+        && !file.ends_with('/')
+        && !file.as_bytes().contains(&b'\\')
+    {
+        return match file.rfind('/') {
+            Some(0) => {
+                let mut out = String::with_capacity(1 + path.len());
+                out.push('/');
+                out.push_str(path);
+                out
+            }
+            Some(idx) => {
+                let mut out = String::with_capacity(idx + 1 + path.len());
+                out.push_str(&file[..idx]);
+                out.push('/');
+                out.push_str(path);
+                out
+            }
+            None => path.to_owned(),
+        };
+    }
     Path::new(file)
         .parent()
         .unwrap_or(Path::new(""))

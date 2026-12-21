@@ -970,10 +970,7 @@ mod resolutions {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     #[inline(always)]
@@ -984,10 +981,12 @@ mod resolutions {
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -1012,7 +1011,8 @@ mod resolutions {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -1038,7 +1038,11 @@ mod resolutions {
         let input_keep = input.clone();
         let result = resolve(defs, input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -1074,7 +1078,7 @@ mod assumed {
     use std::cell::RefCell;
 
     thread_local! {
-        static STACK: RefCell<Vec<bool>> = RefCell::new(Vec::with_capacity(32));
+        static STACK: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     }
 
     pub struct Frame {
@@ -1205,11 +1209,13 @@ mod context_obs {
     use std::cell::RefCell;
 
     const MAX_TOUCHED: usize = 128;
+    pub const MAX_DEPTH_SHIFT: u8 = 24;
 
     #[derive(Clone, Default)]
     pub struct Obs {
         pub hit_path: bool,
         pub near_limit: bool,
+        pub depth_shift: u8,
         pub bloom: u64,
         pub touched: Vec<(u64, PursString)>,
     }
@@ -1247,12 +1253,23 @@ mod context_obs {
             self.push_hashed(super::hash_str_bytes(name.as_str()), name);
         }
 
+        #[inline]
         fn merge_from(&mut self, other: &Obs) {
+            self.merge_from_shifted(other, 0);
+        }
+
+        fn merge_from_shifted(&mut self, other: &Obs, added_shift: u8) {
             if other.hit_path {
                 self.hit_path = true;
             }
             if other.near_limit {
                 self.near_limit = true;
+            }
+            let total_shift = other.depth_shift.saturating_add(added_shift);
+            if total_shift > MAX_DEPTH_SHIFT {
+                self.near_limit = true;
+            } else if total_shift > self.depth_shift {
+                self.depth_shift = total_shift;
             }
             if self.hit_path || self.near_limit {
                 self.bloom = 0;
@@ -1342,15 +1359,38 @@ mod context_obs {
     }
 
     #[inline]
-    pub fn propagate(obs: &Obs) {
-        if !obs.hit_path && !obs.near_limit && obs.touched.is_empty() {
+    pub fn can_reuse_at(obs: &Obs, added_shift: usize) -> Option<u8> {
+        if !obs.is_context_free() || added_shift > MAX_DEPTH_SHIFT as usize {
+            return None;
+        }
+        let add = added_shift as u8;
+        if obs.depth_shift.saturating_add(add) <= MAX_DEPTH_SHIFT {
+            Some(add)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn propagate_shifted(obs: &Obs, added_shift: u8) {
+        if !obs.hit_path
+            && !obs.near_limit
+            && obs.depth_shift == 0
+            && added_shift == 0
+            && obs.touched.is_empty()
+        {
             return;
         }
         STACK.with(|cell| {
             if let Some(top) = cell.borrow_mut().last_mut() {
-                top.merge_from(obs);
+                top.merge_from_shifted(obs, added_shift);
             }
         });
+    }
+
+    #[inline]
+    pub fn propagate(obs: &Obs) {
+        propagate_shifted(obs, 0);
     }
 
     pub fn clear() {
@@ -1392,19 +1432,18 @@ mod type_flags {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -1420,7 +1459,8 @@ mod type_flags {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -1433,7 +1473,11 @@ mod type_flags {
         let input_keep = input.clone();
         let value = pred_fn(input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -1486,19 +1530,18 @@ mod type_values {
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        static RECENT: RefCell<Cache> = RefCell::new(Cache {
-            epoch: 0,
-            map: FastMap::default(),
-        });
+        static RECENT: RefCell<Option<Cache>> = const { RefCell::new(None) };
     }
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            cache.map.clear();
-            cache.map.shrink_to_fit();
-            cache.epoch = next;
+            let mut slot = cell.borrow_mut();
+            if let Some(cache) = slot.as_mut() {
+                cache.map.clear();
+                cache.map.shrink_to_fit();
+                cache.epoch = next;
+            }
         });
     }
 
@@ -1514,7 +1557,8 @@ mod type_values {
         let cur_epoch = EPOCH.load(Ordering::Relaxed);
 
         let found = RECENT.with(|cell| {
-            let cache = cell.borrow();
+            let slot = cell.borrow();
+            let cache = slot.as_ref()?;
             if cache.epoch != cur_epoch {
                 return None;
             }
@@ -1527,7 +1571,11 @@ mod type_values {
         let input_keep = input.clone();
         let value = build_fn(input);
         RECENT.with(|cell| {
-            let mut cache = cell.borrow_mut();
+            let mut slot = cell.borrow_mut();
+            let cache = slot.get_or_insert_with(|| Cache {
+                epoch: cur_epoch,
+                map: FastMap::default(),
+            });
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
@@ -1950,18 +1998,21 @@ mod comparisons {
 
     static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
+    static VERIFY_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
     thread_local! {
         static RECENT: RefCell<Cache> = RefCell::new(Cache {
             epoch: 0,
             map: FastMap::default(),
         });
         static VERIFIED: Cell<usize> = const { Cell::new(0) };
-        static VERIFY: bool = std::env::var("TYPURS_VERIFY_COMPARISONS").as_deref() == Ok("1");
         static VERIFYING: Cell<bool> = const { Cell::new(false) };
     }
 
+    #[inline(always)]
     pub fn should_verify() -> bool {
-        VERIFY.with(|flag| *flag) && !VERIFYING.with(|active| active.get())
+        *VERIFY_ENV.get_or_init(|| std::env::var("TYPURS_VERIFY_COMPARISONS").as_deref() == Ok("1"))
+            && !VERIFYING.with(|active| active.get())
     }
 
     pub fn record_verified() {
@@ -2040,10 +2091,11 @@ mod comparisons {
             if *q_d <= 16 {
                 let mut q_norm: Option<std::rc::Rc<ComparisonInput>> = None;
                 for entry in bucket.iter().rev() {
-                    if !entry.obs.is_context_free() {
-                        continue;
-                    }
                     let ComparisonInput::ComparisonInput(e_m, e_d, _, e_ty) = &*entry.input;
+                    let delta = if *q_d > *e_d { (*q_d - *e_d) as usize } else { 0 };
+                    let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
+                        continue;
+                    };
                     if *e_m != *q_m || !disjoint_path(q_path, &entry.obs) {
                         continue;
                     }
@@ -2057,10 +2109,7 @@ mod comparisons {
                         equal(entry.norm_input.clone(), qn.clone())
                     };
                     if same_ty {
-                        context_obs::propagate(&entry.obs);
-                        if *q_d > *e_d {
-                            context_obs::record_near_limit();
-                        }
+                        context_obs::propagate_shifted(&entry.obs, shift);
                         return Some(entry.value);
                     }
                 }
@@ -2218,10 +2267,11 @@ mod expansions {
             if *q_d <= 16 {
                 let mut q_norm: Option<std::rc::Rc<ComparisonInput>> = None;
                 for entry in bucket.iter().rev() {
-                    if !entry.obs.is_context_free() {
-                        continue;
-                    }
                     let ComparisonInput::ComparisonInput(e_m, e_d, _, e_ty) = &*entry.input;
+                    let delta = if *q_d > *e_d { (*q_d - *e_d) as usize } else { 0 };
+                    let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
+                        continue;
+                    };
                     if *e_m != *q_m || !disjoint_path(q_path, &entry.obs) {
                         continue;
                     }
@@ -2230,10 +2280,7 @@ mod expansions {
                         equal(entry.norm_input.clone(), qn.clone())
                     };
                     if same_ty {
-                        context_obs::propagate(&entry.obs);
-                        if *q_d > *e_d {
-                            context_obs::record_near_limit();
-                        }
+                        context_obs::propagate_shifted(&entry.obs, shift);
                         return Some(entry.result.clone());
                     }
                 }
@@ -2419,23 +2466,22 @@ mod relations {
             }
             if depth <= 16 {
                 if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    context_obs::propagate(&entry.obs);
-                    if depth > entry.depth {
-                        context_obs::record_near_limit();
+                    if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
+                        context_obs::propagate_shifted(&entry.obs, shift);
+                        return Some((entry.value, depth != entry.depth));
                     }
-                    return Some((entry.value, depth != entry.depth));
                 }
                 named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
                         for entry in bucket.iter().rev() {
+                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
+                                continue;
+                            };
                             if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
                                 && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
                             {
-                                context_obs::propagate(&entry.obs);
-                                if depth > entry.depth {
-                                    context_obs::record_near_limit();
-                                }
+                                context_obs::propagate_shifted(&entry.obs, shift);
                                 return Some((entry.value, true));
                             }
                         }
@@ -2570,23 +2616,22 @@ mod relations {
             }
             if depth <= 16 {
                 if let Some(entry) = cache.ctx_free.get(&ctx_key) {
-                    context_obs::propagate(&entry.obs);
-                    if depth > entry.depth {
-                        context_obs::record_near_limit();
+                    if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
+                        context_obs::propagate_shifted(&entry.obs, shift);
+                        return Some((entry.value, depth != entry.depth));
                     }
-                    return Some((entry.value, depth != entry.depth));
                 }
                 named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, res_ptr)) {
                         for entry in bucket.iter().rev() {
+                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
+                                continue;
+                            };
                             if (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
                                 && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
                             {
-                                context_obs::propagate(&entry.obs);
-                                if depth > entry.depth {
-                                    context_obs::record_near_limit();
-                                }
+                                context_obs::propagate_shifted(&entry.obs, shift);
                                 return Some((entry.value, true));
                             }
                         }
@@ -2838,17 +2883,14 @@ mod steps {
             }
             if depth <= 16 {
                 for entry in bucket.iter().rev() {
-                    if !entry.obs.is_context_free() {
+                    let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
                         continue;
-                    }
+                    };
                     if !disjoint_path(&path, &entry.obs) {
                         continue;
                     }
                     if eq_step_type(&*entry.input, &*input, 0) {
-                        context_obs::propagate(&entry.obs);
-                        if depth > entry.depth {
-                            context_obs::record_near_limit();
-                        }
+                        context_obs::propagate_shifted(&entry.obs, shift);
                         return Some(entry.result.clone());
                     }
                 }
@@ -3038,25 +3080,26 @@ mod scoped_relations {
             if cond_depth <= 16 && depth <= 16 {
                 if let Some(entry) = cache.ctx_free.get(&ctx_key) {
                     if disjoint_path(&path, &entry.obs) {
-                        context_obs::propagate(&entry.obs);
-                        if cond_depth > entry.cond_depth || depth > entry.depth {
-                            context_obs::record_near_limit();
+                        let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, true));
                         }
-                        return Some((entry.value, true));
                     }
                 }
                 named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
                         for entry in bucket.iter().rev() {
+                            let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
+                                continue;
+                            };
                             if disjoint_path(&path, &entry.obs)
                                 && (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
                                 && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
                             {
-                                context_obs::propagate(&entry.obs);
-                                if cond_depth > entry.cond_depth || depth > entry.depth {
-                                    context_obs::record_near_limit();
-                                }
+                                context_obs::propagate_shifted(&entry.obs, shift);
                                 return Some((entry.value, true));
                             }
                         }
@@ -3211,25 +3254,26 @@ mod scoped_relations {
             if cond_depth <= 16 && depth <= 16 {
                 if let Some(entry) = cache.ctx_free.get(&ctx_key) {
                     if disjoint_path(&path, &entry.obs) {
-                        context_obs::propagate(&entry.obs);
-                        if cond_depth > entry.cond_depth || depth > entry.depth {
-                            context_obs::record_near_limit();
+                        let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                        if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
+                            context_obs::propagate_shifted(&entry.obs, shift);
+                            return Some((entry.value, true));
                         }
-                        return Some((entry.value, true));
                     }
                 }
                 named_hash = named_pair_hash(&*src, &*dst);
                 if let Some(nh) = named_hash {
                     if let Some(bucket) = cache.named_ctx.get(&(defs_ptr, mode_bits, nh, run_fn as usize)) {
                         for entry in bucket.iter().rev() {
+                            let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
+                            let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
+                                continue;
+                            };
                             if disjoint_path(&path, &entry.obs)
                                 && (std::rc::Rc::ptr_eq(&entry.src, &src) || eq_step_type(&*entry.src, &*src, 0))
                                 && (std::rc::Rc::ptr_eq(&entry.dst, &dst) || eq_step_type(&*entry.dst, &*dst, 0))
                             {
-                                context_obs::propagate(&entry.obs);
-                                if cond_depth > entry.cond_depth || depth > entry.depth {
-                                    context_obs::record_near_limit();
-                                }
+                                context_obs::propagate_shifted(&entry.obs, shift);
                                 return Some((entry.value, true));
                             }
                         }
