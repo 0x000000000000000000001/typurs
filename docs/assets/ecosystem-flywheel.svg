@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="208" viewBox="0 0 860 208" role="img" aria-label="Ecosystem flywheel: typurs exposes real-world bottlenecks, driving general optimizations in purust and gopurs that accelerate every PureScript project">
+  <defs>
+    <radialGradient id="dso-bg" cx="50%" cy="45%" r="72%">
+      <stop offset="0%" stop-color="#0E1822"/>
+      <stop offset="100%" stop-color="#080D13"/>
+    </radialGradient>
+    <clipPath id="panel-clip">
+      <rect x="1" y="1" width="858" height="206" rx="11.5"/>
+    </clipPath>
+    <pattern id="dso-subgrid" x="20" y="20" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#0F1C28" stroke-width="0.75"/>
+    </pattern>
+    <filter id="glow-soft" filterUnits="userSpaceOnUse" x="0" y="0" width="860" height="208">
+      <feGaussianBlur stdDeviation="3.0"/>
+    </filter>
+    <filter id="glow-strong" filterUnits="userSpaceOnUse" x="0" y="0" width="860" height="208">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
+    <linearGradient id="cfill-0" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0E3C56" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="cstroke-0" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#229CD8"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+    <linearGradient id="cfill-1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14523E" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#30D99B" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="cstroke-1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#28CA90"/>
+      <stop offset="100%" stop-color="#63F5BF"/>
+    </linearGradient>
+    <linearGradient id="cfill-2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2E4A11" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#90DF2E" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="cstroke-2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#82CE26"/>
+      <stop offset="100%" stop-color="#BFF74A"/>
+    </linearGradient>
+    <linearGradient id="arrow-12" gradientUnits="userSpaceOnUse" x1="242" y1="91" x2="320" y2="91">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#30D99B"/>
+    </linearGradient>
+    <linearGradient id="arrow-23" gradientUnits="userSpaceOnUse" x1="540" y1="91" x2="618" y2="91">
+      <stop offset="0%" stop-color="#30D99B"/>
+      <stop offset="100%" stop-color="#A3E635"/>
+    </linearGradient>
+    <linearGradient id="loop-back" gradientUnits="userSpaceOnUse" x1="430" y1="176" x2="132" y2="176">
+      <stop offset="0%" stop-color="#30D99B"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="859" height="207" rx="12" fill="url(#dso-bg)" stroke="#1E3245" stroke-width="1"/>
+  <rect x="1" y="1" width="858" height="206" fill="url(#dso-subgrid)" clip-path="url(#panel-clip)"/>
+  <rect x="1.5" y="1.5" width="857" height="205" rx="11" fill="none" stroke="#2D4A64" stroke-opacity="0.35" stroke-width="0.75"/>
+  <path d="M 9 19 V 9 H 19 M 841 9 H 851 V 19 M 9 189 V 199 H 19 M 841 199 H 851 V 189" fill="none" stroke="#3F6485" stroke-width="1.1" stroke-linecap="square"/>
+  <text x="24" y="25" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" letter-spacing="1.1" fill="#6E8DA8">ECOSYSTEM FLYWHEEL</text>
+  <text x="836" y="25" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#52718C">REAL-WORLD WORKLOAD · GENERAL BACKEND PASSES</text>
+  <line x1="24" y1="33" x2="836" y2="33" stroke="#162736" stroke-width="0.9"/>
+  <line x1="244" y1="91" x2="312" y2="91" stroke="#38BDF8" stroke-width="4.5" stroke-opacity="0.32" filter="url(#glow-soft)"/>
+  <line x1="244" y1="91" x2="311" y2="91" stroke="url(#arrow-12)" stroke-width="2.2"/>
+  <polygon points="319,91 309,86 309,96" fill="#30D99B"/>
+  <text x="281" y="79" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#8CC5E8">exposes</text>
+  <text x="281" y="110" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#7CA1BF">bottlenecks</text>
+  <line x1="542" y1="91" x2="610" y2="91" stroke="#30D99B" stroke-width="4.5" stroke-opacity="0.32" filter="url(#glow-soft)"/>
+  <line x1="542" y1="91" x2="609" y2="91" stroke="url(#arrow-23)" stroke-width="2.2"/>
+  <polygon points="617,91 607,86 607,96" fill="#A3E635"/>
+  <text x="579" y="79" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#8DE8C0">accelerates</text>
+  <text x="579" y="110" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#7CA1BF">all targets</text>
+  <path d="M 430 140 V 166 Q 430 176 420 176 H 142 Q 132 176 132 166 V 148" fill="none" stroke="#30D99B" stroke-width="4" stroke-opacity="0.25" filter="url(#glow-soft)"/>
+  <path d="M 430 140 V 166 Q 430 176 420 176 H 142 Q 132 176 132 166 V 148" fill="none" stroke="url(#loop-back)" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <polygon points="132,141 127,151 137,151" fill="#38BDF8"/>
+  <rect x="173" y="165" width="216" height="22" rx="11" fill="#0A131C" stroke="#284A64" stroke-width="1"/>
+  <text x="281" y="179.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#9BD3EA">faster typurs -&gt; deeper workloads</text>
+  <text x="728" y="179.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#8CC068">zero target hacks in PureScript code</text>
+  <rect x="24" y="42" width="216" height="98" rx="8" fill="#38BDF8" fill-opacity="0.14" filter="url(#glow-strong)"/>
+  <rect x="24" y="42" width="216" height="98" rx="8" fill="url(#cfill-0)" stroke="url(#cstroke-0)" stroke-width="1.35"/>
+  <line x1="36" y1="43.5" x2="228" y2="43.5" stroke="#7DD3FC" stroke-opacity="0.72" stroke-width="1.3"/>
+  <text x="132" y="63" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#7DD3FC">01 · STRESS TEST</text>
+  <text x="132" y="89" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#F0F7FC">typurs</text>
+  <text x="132" y="111" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#B7CEE0">1,860+ real TS files</text>
+  <text x="132" y="127" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#7D9BB5">structural types &amp; node_modules</text>
+  <rect x="322" y="42" width="216" height="98" rx="8" fill="#3AE8A7" fill-opacity="0.14" filter="url(#glow-strong)"/>
+  <rect x="322" y="42" width="216" height="98" rx="8" fill="url(#cfill-1)" stroke="url(#cstroke-1)" stroke-width="1.35"/>
+  <line x1="334" y1="43.5" x2="526" y2="43.5" stroke="#63F5BF" stroke-opacity="0.72" stroke-width="1.3"/>
+  <text x="430" y="63" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#63F5BF">02 · GENERAL PASSES</text>
+  <text x="430" y="89" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#F0F7FC">purust &amp; gopurs</text>
+  <text x="430" y="111" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#B7CEE0">fusion, unboxing, loop opts</text>
+  <text x="430" y="127" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#7D9BB5">parallelism &amp; memory layout</text>
+  <rect x="620" y="42" width="216" height="98" rx="8" fill="#A3E635" fill-opacity="0.14" filter="url(#glow-strong)"/>
+  <rect x="620" y="42" width="216" height="98" rx="8" fill="url(#cfill-2)" stroke="url(#cstroke-2)" stroke-width="1.35"/>
+  <line x1="632" y1="43.5" x2="824" y2="43.5" stroke="#BFF74A" stroke-opacity="0.72" stroke-width="1.3"/>
+  <text x="728" y="63" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#BFF74A">03 · ECOSYSTEM GAIN</text>
+  <text x="728" y="89" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#F0F7FC">Every PureScript App</text>
+  <text x="728" y="111" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#B7CEE0">typurs, cst, tidy, and yours</text>
+  <text x="728" y="127" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#7D9BB5">fast idiomatic pure FP by default</text>
+</svg>

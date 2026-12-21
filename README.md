@@ -57,11 +57,13 @@ In 1989, Richard Gabriel framed this exact tension as a duel between **"The Righ
 
 ## Why TypeScript?
 
-Rather than arguing from ideology, we are running the experiment in the open on one of the toughest real-world stress tests in the industry:
+We love the beauty of theory, but also **value empiricism**, and are running the experiment in the open on one of the toughest real-world stress tests in the industry:
 
 - **Real native baselines:** Comparing idiomatic PureScript (via `purust` or `gopurs`) directly against hand-written Go (Microsoft's `tsgo`) and native Rust ports, rather than only benchmarking PureScript against itself.
 - **No home-field advantage:** TypeScript's structural type system, massive real-world `node_modules` dependency graphs, and huge conformance test suite push PureScript far outside its usual Hindley-Milner comfort zone. If idiomatic PureScript holds up here, it proves it can hold up anywhere.
 - **An ecosystem multiplier (`purust` grew right alongside `typurs`):** Building `typurs` has already been a major driver in the growth of [purust](https://github.com/0x000000000000000000001/purust) itself. Real-world type checking exposed composition bottlenecks (nested folds, fusion, unboxing, loop optimizations, concurrency) that isolated microbenchmarks rarely reveal. Every general compiler pass added to solve them lives in `purust` (and `gopurs`), directly accelerating every PureScript project targeting those backends.
+
+![Ecosystem flywheel: typurs stress-tests 1,860+ real TypeScript files to expose bottlenecks, driving general compiler passes in purust and gopurs that accelerate every PureScript app without target-specific hacks.](docs/assets/ecosystem-flywheel.svg?v=4fa55ae5)
 
 ## Why AI (and humans) move faster in PureScript than in hand-written Rust
 

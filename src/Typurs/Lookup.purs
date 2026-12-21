@@ -4,7 +4,7 @@ import Prelude
 import Data.Array as A
 import Data.Char (toCharCode)
 import Data.Maybe (Maybe(..))
-import Data.String (toLower)
+import Data.String (Pattern(..), toLower)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
@@ -106,27 +106,17 @@ joinChild dir leaf = if dir == "/" then "/" <> leaf else dir <> "/" <> leaf
 
 splitNormalized :: String -> Maybe { dir :: String, leaf :: String }
 splitNormalized path =
-  if len <= 1 || CU.charAt 0 path /= Just '/' || CU.charAt (len - 1) path == Just '/' then Nothing
-  else go 1 0 true 0
-  where
-  len = CU.length path
-  go i lastSlash prevSlash dots
-    | i >= len =
-        if dots == 1 || dots == 2 then Nothing
-        else
-          let dir = if lastSlash == 0 then "/" else CU.take lastSlash path
-              leaf = CU.drop (lastSlash + 1) path
-          in Just { dir, leaf }
-    | otherwise = case CU.charAt i path of
-        Nothing -> Nothing
-        Just '\\' -> Nothing
-        Just '/' ->
-          if prevSlash || dots == 1 || dots == 2 then Nothing
-          else go (i + 1) i true 0
-        Just '.' ->
-          let nextDots = if dots >= 0 && dots < 3 then dots + 1 else -1
-          in go (i + 1) lastSlash false nextDots
-        Just _ -> go (i + 1) lastSlash false (-1)
+  let len = CU.length path
+  in if len <= 1 || CU.take 1 path /= "/" || CU.takeRight 1 path == "/" then Nothing
+     else if CU.contains (Pattern "\\") path || CU.contains (Pattern "//") path
+             || CU.contains (Pattern "/./") path || CU.contains (Pattern "/../") path
+             || CU.takeRight 2 path == "/." || CU.takeRight 3 path == "/.." then Nothing
+     else case CU.lastIndexOf (Pattern "/") path of
+       Nothing -> Nothing
+       Just lastSlash ->
+         let dir = if lastSlash == 0 then "/" else CU.take lastSlash path
+             leaf = CU.drop (lastSlash + 1) path
+         in Just { dir, leaf }
 
 -- Avoid listing broad container directories (root, node_modules, or ancestor
 -- probes for package.json/tsconfig.json) where a single stat is faster.

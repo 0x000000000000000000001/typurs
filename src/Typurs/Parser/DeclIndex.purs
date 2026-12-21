@@ -2,6 +2,7 @@ module Typurs.Parser.DeclIndex
   ( DeclSpan
   , DeclIndex
   , AmbientIndex
+  , IndexResult(..)
   , indexStream
   , indexAmbientStream
   , materialize
@@ -239,18 +240,25 @@ indexAmbientStream reservedAngles allowDefer s
                   Just specs' -> loop hi (Cons modSpec names) specs'
     | otherwise = Nothing
 
+data IndexResult
+  = IndexedDecl DeclIndex
+  | IndexedFull (Parsed (Array Stmt))
+  | IndexFallback
+
 -- Fast single-pass top-level declaration indexer + zero-allocation syntax
 -- validator for clean external `.d.ts` modules.
--- Parses only the small import/export header statements and validates every
--- top-level declaration span without allocating ASTs, so unused files and
+-- Parses contiguous import/export header blocks in a single pass and validates
+-- every top-level declaration span without allocating ASTs, so unused files and
 -- unused declarations never allocate ASTs under `--skipLibCheck` while still
 -- preserving exact TS7 hard syntax diagnostics via transparent fallback.
-indexStream :: Boolean -> Boolean -> S.Stream -> Maybe DeclIndex
+-- Pure re-export barrel files (no local declarations) return their already-parsed
+-- AST directly via `IndexedFull`, avoiding a redundant second parse.
+indexStream :: Boolean -> Boolean -> S.Stream -> IndexResult
 indexStream reservedAngles allowDefer s
-  | S.issueCode s /= 0 || S.hasEscaped s = Nothing
+  | S.issueCode s /= 0 || S.hasEscaped s = IndexFallback
   | otherwise =
       let n = S.count s
-      in if n == 0 then Nothing
+      in if n == 0 then IndexFallback
          else
            let initCur = initialDeclCursor reservedAngles allowDefer s
                hasInlineImport = S.containsAny s ["import("]
@@ -260,26 +268,36 @@ indexStream reservedAngles allowDefer s
                  in if failed res.rest || index res.rest /= hi || not (List.null h.cold.syntaxErrors) || not (List.null h.cold.issues) then
                       Nothing
                     else Just { cur: res.rest, stmts: if A.null res.node then stmts else List.Cons res.node stmts }
-               finish hasMod hasDef cur stmts decls inlineDeps =
-                 if not hasMod || List.null decls then Nothing
-                 else
-                   let declArr = A.fromFoldable (List.reverse decls)
-                       -- Standalone unmerged namespaces (e.g. `declare namespace Errors`)
-                       -- benefit from member-level `cleanNsDecls` pruning in `Demand`;
-                       -- fall back to full parsing when one is present.
-                       nonNsNames = foldl (\acc d -> if d.isNamespace then acc else Set.insert d.name acc) Set.empty declArr
-                       hasStandaloneNs = A.any (\d -> d.isNamespace && not (Set.member d.name nonNsNames)) declArr
-                   in if hasStandaloneNs then Nothing
-                      else Just
-                        { stream: s
-                        , reservedAngles
-                        , allowDefer
-                        , headerCursor: cur
-                        , headerStmts: A.concat (A.fromFoldable (List.reverse stmts))
-                        , decls: declArr
-                        , inlineDeps: A.fromFoldable (List.reverse inlineDeps)
-                        , hasDefaultDecl: hasDef
-                        }
+               flushHeader hdrLo hdrHi cur stmts =
+                 if hdrLo < 0 then Just { cur, stmts }
+                 else parseHeader hdrLo hdrHi cur stmts
+               finish hasMod hasDef hdrLo hdrHi cur0 stmts0 decls inlineDeps =
+                 if not hasMod then IndexFallback
+                 else case flushHeader hdrLo hdrHi cur0 stmts0 of
+                   Nothing -> IndexFallback
+                   Just { cur, stmts } ->
+                     if List.null decls then
+                       let rest = case cur of
+                             Cursor s' _ d emit f h -> Cursor s' n d emit f h
+                       in IndexedFull { node: A.concat (A.fromFoldable (List.reverse stmts)), rest }
+                     else
+                       let declArr = A.fromFoldable (List.reverse decls)
+                           -- Standalone unmerged namespaces (e.g. `declare namespace Errors`)
+                           -- benefit from member-level `cleanNsDecls` pruning in `Demand`;
+                           -- fall back to full parsing when one is present.
+                           nonNsNames = foldl (\acc d -> if d.isNamespace then acc else Set.insert d.name acc) Set.empty declArr
+                           hasStandaloneNs = A.any (\d -> d.isNamespace && not (Set.member d.name nonNsNames)) declArr
+                       in if hasStandaloneNs then IndexFallback
+                          else IndexedDecl
+                            { stream: s
+                            , reservedAngles
+                            , allowDefer
+                            , headerCursor: cur
+                            , headerStmts: A.concat (A.fromFoldable (List.reverse stmts))
+                            , decls: declArr
+                            , inlineDeps: A.fromFoldable (List.reverse inlineDeps)
+                            , hasDefaultDecl: hasDef
+                            }
                scanOneDecl lo k exported isDefault =
                  if k >= n || S.tokenTag s k /= 1 then Nothing
                  else
@@ -304,74 +322,64 @@ indexStream reservedAngles allowDefer s
                                   let hi = validateDecl s n k false
                                   in if hi <= lo then Nothing
                                      else Just { hi, sp: { name: nm, lo, hi, exported, isNamespace: isNs, isClass: isCls, isDefault } }
-               loop i hasMod hasDef cur stmts decls inlineDeps
-                 | i >= n = finish hasMod hasDef cur stmts decls inlineDeps
+               addHeader i hi hasDef hdrLo cur stmts decls inlineDeps =
+                 let lo' = if hdrLo < 0 then i else hdrLo
+                 in loop hi true hasDef lo' hi cur stmts decls inlineDeps
+               addDecl i lo k exported isDefault hasMod hasDef hdrLo hdrHi cur stmts decls inlineDeps =
+                 case flushHeader hdrLo hdrHi cur stmts of
+                   Nothing -> IndexFallback
+                   Just h' -> case scanOneDecl lo k exported isDefault of
+                     Nothing -> IndexFallback
+                     Just d ->
+                       let deps' = if hasInlineImport then collectInlineDeps s i d.hi inlineDeps else inlineDeps
+                       in loop d.hi (hasMod || exported) (hasDef || isDefault) (-1) (-1) h'.cur h'.stmts (Cons d.sp decls) deps'
+               loop i hasMod hasDef hdrLo hdrHi cur stmts decls inlineDeps
+                 | i >= n = finish hasMod hasDef hdrLo hdrHi cur stmts decls inlineDeps
                  | otherwise =
                      let t = S.tokenTag s i
                      in if t == 6 && S.unitAt s (S.start s i) == ';' then
-                          loop (i + 1) hasMod hasDef cur stmts decls inlineDeps
-                        else if t /= 1 then Nothing
+                          let hi' = if hdrLo < 0 then hdrHi else i + 1
+                          in loop (i + 1) hasMod hasDef hdrLo hi' cur stmts decls inlineDeps
+                        else if t /= 1 then IndexFallback
                         else case S.tokenText s i of
                           "import" ->
-                            if i + 1 < n && S.tokenTag s (i + 1) == 6 && S.unitAt s (S.start s (i + 1)) == '(' then Nothing
+                            if i + 1 < n && S.tokenTag s (i + 1) == 6 && S.unitAt s (S.start s (i + 1)) == '(' then IndexFallback
                             else case scanHeaderStmt s n (i + 1) true of
-                              Nothing -> Nothing
-                              Just hi -> case parseHeader i hi cur stmts of
-                                Nothing -> Nothing
-                                Just h' -> loop hi true hasDef h'.cur h'.stmts decls inlineDeps
+                              Nothing -> IndexFallback
+                              Just hi -> addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
                           "export" ->
-                            if i + 1 >= n then Nothing
+                            if i + 1 >= n then IndexFallback
                             else
                               let t1 = S.tokenTag s (i + 1)
                               in if t1 == 6 then
                                    let ch = S.unitAt s (S.start s (i + 1))
                                    in if ch == '{' || ch == '*' then
                                         case scanHeaderStmt s n (i + 1) false of
-                                          Nothing -> Nothing
-                                          Just hi -> case parseHeader i hi cur stmts of
-                                            Nothing -> Nothing
-                                            Just h' -> loop hi true hasDef h'.cur h'.stmts decls inlineDeps
-                                      else Nothing
-                                 else if t1 /= 1 then Nothing
+                                          Nothing -> IndexFallback
+                                          Just hi -> addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
+                                      else IndexFallback
+                                 else if t1 /= 1 then IndexFallback
                                  else case S.tokenText s (i + 1) of
-                                   "as" -> Nothing
+                                   "as" -> IndexFallback
                                    "type" | i + 2 < n && S.tokenTag s (i + 2) == 6
                                      && (let ch2 = S.unitAt s (S.start s (i + 2)) in ch2 == '{' || ch2 == '*') ->
                                        case scanHeaderStmt s n (i + 2) false of
-                                         Nothing -> Nothing
-                                         Just hi -> case parseHeader i hi cur stmts of
-                                           Nothing -> Nothing
-                                           Just h' -> loop hi true hasDef h'.cur h'.stmts decls inlineDeps
+                                         Nothing -> IndexFallback
+                                         Just hi -> addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
                                    "default" ->
-                                     if i + 2 >= n || S.tokenTag s (i + 2) /= 1 then Nothing
+                                     if i + 2 >= n || S.tokenTag s (i + 2) /= 1 then IndexFallback
                                      else
                                        let w2 = S.tokenText s (i + 2)
                                        in if w2 == "class" || w2 == "abstract" || w2 == "function" || w2 == "async" || w2 == "interface" then
-                                            case scanOneDecl i (i + 2) true true of
-                                              Nothing -> Nothing
-                                              Just d ->
-                                                let deps' = if hasInlineImport then collectInlineDeps s i d.hi inlineDeps else inlineDeps
-                                                in loop d.hi true true cur stmts (Cons d.sp decls) deps'
+                                            addDecl i i (i + 2) true true true true hdrLo hdrHi cur stmts decls inlineDeps
                                           else if i + 3 >= n || (S.tokenTag s (i + 3) == 6 && S.unitAt s (S.start s (i + 3)) == ';')
                                             || (S.hasLineBreak s (i + 3) && S.tokenTag s (i + 3) == 1 && isTopStmtWord (S.tokenText s (i + 3))) then
                                             let hi = if i + 3 < n && S.tokenTag s (i + 3) == 6 && S.unitAt s (S.start s (i + 3)) == ';' then i + 4 else i + 3
-                                            in case parseHeader i hi cur stmts of
-                                                 Nothing -> Nothing
-                                                 Just h' -> loop hi true hasDef h'.cur h'.stmts decls inlineDeps
-                                          else Nothing
-                                   _ ->
-                                     case scanOneDecl i (i + 1) true false of
-                                       Nothing -> Nothing
-                                       Just d ->
-                                         let deps' = if hasInlineImport then collectInlineDeps s i d.hi inlineDeps else inlineDeps
-                                         in loop d.hi true hasDef cur stmts (Cons d.sp decls) deps'
-                          _ ->
-                            case scanOneDecl i i false false of
-                              Nothing -> Nothing
-                              Just d ->
-                                let deps' = if hasInlineImport then collectInlineDeps s i d.hi inlineDeps else inlineDeps
-                                in loop d.hi hasMod hasDef cur stmts (Cons d.sp decls) deps'
-           in loop 0 false false initCur Nil Nil Nil
+                                            in addHeader i hi hasDef hdrLo cur stmts decls inlineDeps
+                                          else IndexFallback
+                                   _ -> addDecl i i (i + 1) true false true hasDef hdrLo hdrHi cur stmts decls inlineDeps
+                          _ -> addDecl i i i false false hasMod hasDef hdrLo hdrHi cur stmts decls inlineDeps
+           in loop 0 false false (-1) (-1) initCur Nil Nil Nil
 
 keptSpansFor
   :: forall r

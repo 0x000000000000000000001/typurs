@@ -1739,73 +1739,125 @@ buildGraph opts files = do
           keys = Demand.scanKeys prep
           needGuard = not (A.null keys.guardKeys)
           hasUmdOrGuard = not (A.null keys.umdKeys) || needGuard
-      preScans <-
-        if not hasUmdOrGuard then pure Nothing
-        else do
-          let cands = A.filter (\n -> (needGuard && Demand.needsAmbientScan n) || Demand.needsSeedMentionScan prep n) discovery.nodeArr
-              nCands = A.length cands
-          if nCands < 16 then pure Nothing
-          else do
-            let umdIdx = Names.fromKeys keys.umdKeys
-                combinedWithGuards = buildMentionIdx keys.umdKeys keys.guardKeys
-                combinedNoGuards = buildMentionIdx keys.umdKeys []
-                findPreMentions useG =
-                  if useG then findLazyMentionsWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
-                  else findLazyMentionsWith keys.umdKeys umdIdx combinedNoGuards []
-                findPreMentionsRange useG =
-                  if useG then findLazyMentionsRangeWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
-                  else findLazyMentionsRangeWith keys.umdKeys umdIdx combinedNoGuards []
-                tokenCountOf n = case discParsed n.key of
-                  Just (Source tree) -> S.count (stream tree.rest)
-                  Just (LazyDecl s _) -> S.count s
-                  Just (LazyAmbient amb) -> S.count amb.stream
-                  _ -> 0
-                tagged = map (\n -> Tuple (tokenCountOf n) n) cands
-                heavy = A.sortBy (\(Tuple a _) (Tuple b _) -> compare b a) (A.filter (\(Tuple c _) -> c >= 1000) tagged)
-                light = map (\(Tuple _ n) -> n) (A.filter (\(Tuple c _) -> c < 1000) tagged)
-                nLight = A.length light
-                mkLightChunks i acc
-                  | i >= nLight = A.fromFoldable (List.reverse acc)
-                  | otherwise = mkLightChunks (i + 4) (List.Cons { batch: A.slice i (min nLight (i + 4)) light, range: Nothing } acc)
-                mkHeavyTasks (Tuple cnt n) =
-                  let isSeed = Demand.needsSeedMentionScan prep n
-                  in if isSeed && cnt >= 16000 then
-                       let stride = max 8000 ((cnt + 7) / 8)
-                           mkSlices fromTok acc
-                             | fromTok >= cnt = A.fromFoldable (List.reverse acc)
-                             | otherwise =
-                                 let stop = min cnt (fromTok + stride)
-                                 in mkSlices stop (List.Cons { batch: [n], range: Just { fromTok, stop, first: fromTok == 0 } } acc)
-                       in mkSlices 0 List.Nil
-                     else [{ batch: [n], range: Nothing }]
-                chunks = A.concatMap mkHeavyTasks heavy <> mkLightChunks 0 List.Nil
-                scanChunk task = case task.range of
-                  Just { fromTok, stop, first } -> case A.head task.batch of
-                    Nothing -> pure []
-                    Just n ->
-                      let hasG = needGuard && mayContainAny keys.guardKeys n.key
-                          hg = first && hasG && Demand.needsAmbientScan n
-                          m = findPreMentionsRange hasG fromTok stop n.key
-                          ent = if hg then Demand.withScanMentions m (Demand.scanNode prep true false n)
-                                else Demand.scanMentions m
-                      in pure [Tuple n.key ent]
-                  Nothing -> pure (A.mapMaybe (\n ->
-                    let isSeed = Demand.needsSeedMentionScan prep n
-                        needAmb = Demand.needsAmbientScan n
-                        hg = needGuard && needAmb && mayContainAny keys.guardKeys n.key
-                    in if hg then
-                         let baseEnt = Demand.scanNode prep true false n
-                         in if isSeed then
-                              Just (Tuple n.key (Demand.withScanMentions (findPreMentions true n.key) baseEnt))
-                            else Just (Tuple n.key baseEnt)
-                       else if isSeed then
-                         let seedGuards = needGuard && not needAmb && mayContainAny keys.guardKeys n.key
-                         in Just (Tuple n.key (Demand.scanMentions (findPreMentions seedGuards n.key)))
-                       else Nothing) task.batch)
-            scannedChunks <- parTraverse scanChunk chunks
-            pure (Just (A.foldl (\m batch -> A.foldl (\m2 (Tuple k v) -> Map.insertWith Demand.mergeScanEntry k v m2) m batch) Map.empty scannedChunks))
-      tracePhase "preScans"
-      let core = Demand.analyzePreparedCoreWith findLazyMentions mayContainAny parsedOfKey narrowSourceKey materializeAmbient preScans discovery.nodeArr discovery.nodeIdx rootKeys prep
+          -- Collect LazyAmbient files reachable from unresolved ambient import
+          -- specifiers so only referenced ambient files are parsed (in parallel
+          -- alongside preScans) while unreferenced `@types/node` files never parse.
+          lazyAmbNodes = A.mapMaybe (\n -> case discParsed n.key of
+            Just (LazyAmbient amb) -> Just { node: n, amb }
+            _ -> Nothing) discovery.nodeArr
+          likelyAmbKeys =
+            if A.null lazyAmbNodes then []
+            else
+              let lazySet = A.foldl (\s x -> Set.insert x.node.key s) Set.empty lazyAmbNodes
+                  byAmbName = A.foldl (\m x ->
+                    A.foldl (\m2 nm -> Map.insertWith (<>) nm [x] m2) m x.amb.ambientNames) Map.empty lazyAmbNodes
+                  seedSpecs = A.foldl (\s n ->
+                    if Set.member n.key lazySet || n.contributor then s
+                    else A.foldl (\s2 e -> if e.target == Nothing then Set.insert e.spec s2 else s2) s n.edges)
+                    Set.empty discovery.nodeArr
+                  goAmb List.Nil _ _ acc = acc
+                  goAmb (List.Cons sp rest) seenSpecs seenKeys acc =
+                    case Map.lookup sp byAmbName of
+                      Nothing -> goAmb rest seenSpecs seenKeys acc
+                      Just hits ->
+                        let step st x =
+                              if Set.member x.node.key st.seenKeys then st
+                              else
+                                let addSp st2 sp2 =
+                                      if Set.member sp2 st2.seenSpecs then st2
+                                      else { seenSpecs: Set.insert sp2 st2.seenSpecs, q: List.Cons sp2 st2.q }
+                                    added = A.foldl addSp { seenSpecs: st.seenSpecs, q: st.q } x.amb.importedSpecs
+                                in { seenSpecs: added.seenSpecs
+                                   , q: added.q
+                                   , seenKeys: Set.insert x.node.key st.seenKeys
+                                   , acc: List.Cons (Tuple (S.count x.amb.stream) x.node.key) st.acc }
+                            next = A.foldl step { seenSpecs, q: rest, seenKeys, acc } hits
+                        in goAmb next.q next.seenSpecs next.seenKeys next.acc
+                  found = goAmb (List.fromFoldable seedSpecs) seedSpecs Set.empty List.Nil
+                  sorted = A.sortBy (\(Tuple a _) (Tuple b _) -> compare b a) (A.fromFoldable found)
+              in map (\(Tuple _ k) -> k) sorted
+          runPreMatAmb =
+            if A.null likelyAmbKeys then pure Map.empty
+            else do
+              pairs <-
+                if A.length likelyAmbKeys >= 2 then
+                  parTraverse (\k -> pure (map (Tuple k) (materializeAmbient k))) likelyAmbKeys
+                else
+                  pure (map (\k -> map (Tuple k) (materializeAmbient k)) likelyAmbKeys)
+              pure (Map.fromFoldable (A.catMaybes pairs))
+          runPreScans =
+            if not hasUmdOrGuard then pure Nothing
+            else do
+              let cands = A.filter (\n -> (needGuard && Demand.needsAmbientScan n) || Demand.needsSeedMentionScan prep n) discovery.nodeArr
+                  nCands = A.length cands
+              if nCands < 16 then pure Nothing
+              else do
+                let umdIdx = Names.fromKeys keys.umdKeys
+                    combinedWithGuards = buildMentionIdx keys.umdKeys keys.guardKeys
+                    combinedNoGuards = buildMentionIdx keys.umdKeys []
+                    findPreMentions useG =
+                      if useG then findLazyMentionsWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
+                      else findLazyMentionsWith keys.umdKeys umdIdx combinedNoGuards []
+                    findPreMentionsRange useG =
+                      if useG then findLazyMentionsRangeWith keys.umdKeys umdIdx combinedWithGuards keys.guardKeys
+                      else findLazyMentionsRangeWith keys.umdKeys umdIdx combinedNoGuards []
+                    tokenCountOf n = case discParsed n.key of
+                      Just (Source tree) -> S.count (stream tree.rest)
+                      Just (LazyDecl s _) -> S.count s
+                      Just (LazyAmbient amb) -> S.count amb.stream
+                      _ -> 0
+                    tagged = map (\n -> Tuple (tokenCountOf n) n) cands
+                    heavy = A.sortBy (\(Tuple a _) (Tuple b _) -> compare b a) (A.filter (\(Tuple c _) -> c >= 1000) tagged)
+                    light = map (\(Tuple _ n) -> n) (A.filter (\(Tuple c _) -> c < 1000) tagged)
+                    nLight = A.length light
+                    mkLightChunks i acc
+                      | i >= nLight = A.fromFoldable (List.reverse acc)
+                      | otherwise = mkLightChunks (i + 4) (List.Cons { batch: A.slice i (min nLight (i + 4)) light, range: Nothing } acc)
+                    mkHeavyTasks (Tuple cnt n) =
+                      let isSeed = Demand.needsSeedMentionScan prep n
+                      in if isSeed && cnt >= 16000 then
+                           let stride = max 8000 ((cnt + 7) / 8)
+                               mkSlices fromTok acc
+                                 | fromTok >= cnt = A.fromFoldable (List.reverse acc)
+                                 | otherwise =
+                                     let stop = min cnt (fromTok + stride)
+                                     in mkSlices stop (List.Cons { batch: [n], range: Just { fromTok, stop, first: fromTok == 0 } } acc)
+                           in mkSlices 0 List.Nil
+                         else [{ batch: [n], range: Nothing }]
+                    chunks = A.concatMap mkHeavyTasks heavy <> mkLightChunks 0 List.Nil
+                    scanChunk task = case task.range of
+                      Just { fromTok, stop, first } -> case A.head task.batch of
+                        Nothing -> pure []
+                        Just n ->
+                          let hasG = needGuard && mayContainAny keys.guardKeys n.key
+                              hg = first && hasG && Demand.needsAmbientScan n
+                              m = findPreMentionsRange hasG fromTok stop n.key
+                              ent = if hg then Demand.withScanMentions m (Demand.scanNode prep true false n)
+                                    else Demand.scanMentions m
+                          in pure [Tuple n.key ent]
+                      Nothing -> pure (A.mapMaybe (\n ->
+                        let isSeed = Demand.needsSeedMentionScan prep n
+                            needAmb = Demand.needsAmbientScan n
+                            hg = needGuard && needAmb && mayContainAny keys.guardKeys n.key
+                        in if hg then
+                             let baseEnt = Demand.scanNode prep true false n
+                             in if isSeed then
+                                  Just (Tuple n.key (Demand.withScanMentions (findPreMentions true n.key) baseEnt))
+                                else Just (Tuple n.key baseEnt)
+                           else if isSeed then
+                             let seedGuards = needGuard && not needAmb && mayContainAny keys.guardKeys n.key
+                             in Just (Tuple n.key (Demand.scanMentions (findPreMentions seedGuards n.key)))
+                           else Nothing) task.batch)
+                scannedChunks <- parTraverse scanChunk chunks
+                pure (Just (A.foldl (\m batch -> A.foldl (\m2 (Tuple k v) -> Map.insertWith Demand.mergeScanEntry k v m2) m batch) Map.empty scannedChunks))
+      Tuple preMatAmbMap preScans <-
+        if A.null likelyAmbKeys then map (Tuple Map.empty) runPreScans
+        else parBoth runPreMatAmb runPreScans
+      tracePhase ("preScans (preMatAmb=" <> show (Map.size preMatAmbMap) <> "/" <> show (A.length lazyAmbNodes) <> ")")
+      let lookupOrMatAmb k = case Map.lookup k preMatAmbMap of
+            Just v -> Just v
+            Nothing -> materializeAmbient k
+          core = Demand.analyzePreparedCoreWith findLazyMentions mayContainAny parsedOfKey narrowSourceKey lookupOrMatAmb preScans discovery.nodeArr discovery.nodeIdx rootKeys prep
           nPlans = Demand.corePlanCount core
           matAmb = Demand.coreMaterialized core
       tracePhase ("demand core (" <> show nPlans <> " plans, matAmb=" <> show (A.length matAmb) <> ")")
@@ -3723,8 +3775,12 @@ readInputWithLazy lazyOk nodeIdx parsedArr seed key file declaration emitFile de
           s = scanned.stream
       if lazyOk && declaration && not emitFile && S.issueCode s == 0 && List.null scanned.errors && not (S.hasEscaped s) then
         case DeclIndex.indexStream (reserved file) defer s of
-          Just idx -> pure (LazyDecl s idx)
-          Nothing -> parseFull scanned s
+          DeclIndex.IndexedDecl idx -> pure (LazyDecl s idx)
+          DeclIndex.IndexedFull tree -> pure (Source tree)
+          DeclIndex.IndexFallback ->
+            case DeclIndex.indexAmbientStream (reserved file) defer s of
+              Just amb -> pure (LazyAmbient amb)
+              Nothing -> parseFull scanned s
       else parseFull scanned s
   parseFull scanned s = do
       parTree <-

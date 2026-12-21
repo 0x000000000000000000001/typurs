@@ -541,7 +541,7 @@ fn hash_step_type(ty: &Purs_Typurs_Syntax::Type, depth: u8, h: &mut FxHasher) {
             len.hash(h);
             if len > 0 {
                 if let Some(slice) = fields.boxed_array_slice_now() {
-                    if len <= 16 {
+                    if len <= 32 {
                         if depth < 3 {
                             for f in slice.iter().take(4) {
                                 if let Some(r) = purust_core::Record_at_kind_name_numeric_optional_ty::borrow_from_value(f) {
@@ -823,7 +823,7 @@ fn eq_step_type(a: &Purs_Typurs_Syntax::Type, b: &Purs_Typurs_Syntax::Type, dept
                     if std::ptr::eq(s1.as_ptr(), s2.as_ptr()) {
                         return true;
                     }
-                    if l1 > 16 {
+                    if l1 > 32 {
                         return false;
                     }
                     s1.iter().zip(s2.iter()).all(|(p, q)| {
@@ -2376,16 +2376,36 @@ mod relations {
     type Key = (usize, usize, usize, usize, usize);
     type NamedKey = (usize, usize, u64, usize);
     const MAX_ENTRIES: usize = 16384;
-    const MAX_NAMED_BUCKETS: usize = 4096;
-    const MAX_NAMED_BUCKET_LEN: usize = 4;
+    const MAX_NAMED_BUCKETS: usize = 8192;
+    const MAX_NAMED_BUCKET_LEN: usize = 6;
+
+    #[inline]
+    fn is_compound(ty: &Purs_Typurs_Syntax::Type) -> bool {
+        use Purs_Typurs_Syntax::Type as T;
+        matches!(
+            ty,
+            T::TNamed(..)
+                | T::TObject(..)
+                | T::TUnion(..)
+                | T::TIntersection(..)
+                | T::TFunction(..)
+                | T::TArray(..)
+                | T::TReadonlyArray(..)
+                | T::TTuple(..)
+                | T::TConditional(..)
+                | T::TMapped(..)
+                | T::TIndexed(..)
+                | T::TKeyOf(..)
+                | T::TInstantiation(..)
+        )
+    }
 
     #[inline]
     fn named_pair_hash(
         src: &Purs_Typurs_Syntax::Type,
         dst: &Purs_Typurs_Syntax::Type,
     ) -> Option<u64> {
-        use Purs_Typurs_Syntax::Type as T;
-        if matches!(src, T::TNamed(..)) && matches!(dst, T::TNamed(..)) {
+        if is_compound(src) || is_compound(dst) {
             let mut h = FxHasher::default();
             hash_step_type(src, 0, &mut h);
             0x9e37_79b9_7f4a_7c15u64.hash(&mut h);
@@ -3006,16 +3026,36 @@ mod scoped_relations {
     type CtxKey = (usize, usize, usize, usize, usize);
     type NamedKey = (usize, usize, u64, usize);
     const MAX_BUCKETS: usize = 8192;
-    const MAX_BUCKET_LEN: usize = 4;
-    const MAX_NAMED_BUCKETS: usize = 4096;
+    const MAX_BUCKET_LEN: usize = 6;
+    const MAX_NAMED_BUCKETS: usize = 8192;
+
+    #[inline]
+    fn is_compound(ty: &Purs_Typurs_Syntax::Type) -> bool {
+        use Purs_Typurs_Syntax::Type as T;
+        matches!(
+            ty,
+            T::TNamed(..)
+                | T::TObject(..)
+                | T::TUnion(..)
+                | T::TIntersection(..)
+                | T::TFunction(..)
+                | T::TArray(..)
+                | T::TReadonlyArray(..)
+                | T::TTuple(..)
+                | T::TConditional(..)
+                | T::TMapped(..)
+                | T::TIndexed(..)
+                | T::TKeyOf(..)
+                | T::TInstantiation(..)
+        )
+    }
 
     #[inline]
     fn named_pair_hash(
         src: &Purs_Typurs_Syntax::Type,
         dst: &Purs_Typurs_Syntax::Type,
     ) -> Option<u64> {
-        use Purs_Typurs_Syntax::Type as T;
-        if matches!(src, T::TNamed(..)) && matches!(dst, T::TNamed(..)) {
+        if is_compound(src) || is_compound(dst) {
             let mut h = FxHasher::default();
             hash_step_type(src, 0, &mut h);
             0x9e37_79b9_7f4a_7c15u64.hash(&mut h);
