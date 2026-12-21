@@ -77,12 +77,12 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 Non-test source lines of code (LOC), separating the core compiler from language server (LSP), linter, and Effect-plugin code:
 
-| Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC | Revision |
-| --- | --- | ---: | ---: | ---: | --- |
-| **typurs** | PureScript (+ 6.1k Rust runtime FFI) | **56,220** *(62,296 incl. `.rs`)* | **1.0×** | 62,296 *(56,530 on Node)* | WIP `main` |
-| **TypeScript 7 (`tsgo`)** | Go | 244,211 | **~3.9×** *(~4.3× vs `.purs`)* | 316,251 | `4ba2fafe` |
-| **tsrs** (Cloudflare / Oxc) | Rust | 459,748 | **~7.4×** *(~8.2× vs `.purs`)* | 567,417 | `a65767f` |
-| **ts-rust** (`tsc-rs`) | Rust | 545,538 | **~8.8×** *(~9.7× vs `.purs`)* | 740,557 | `91f3d02` |
+| Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC |
+| --- | --- | ---: | ---: | ---: |
+| [**typurs**](src/) | PureScript (+ 6.1k Rust runtime FFI) | **56,220** *(62,296 incl. `.rs`)* | **1.0×** | 62,296 *(56,530 on Node)* |
+| [**TypeScript 7 (`tsgo`)**](https://github.com/microsoft/TypeScript) | Go | 244,211 | **~3.9×** *(~4.3× vs `.purs`)* | 316,251 |
+| [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~7.4×** *(~8.2× vs `.purs`)* | 567,417 |
+| [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~8.8×** *(~9.7× vs `.purs`)* | 740,557 |
 
 *Scope note: `tsgo`, `tsrs`, and `ts-rust` are full drop-in ports that also cover JSX/TSX, `--build`/watch mode, and legacy ES3/ES5 emit targets, while `typurs` is currently a strict ESNext WIP (98.5% standalone corpus agreement, no JSX or LSP yet). Even accounting for that remaining scope, keeping the compiler in pure PureScript yields a drastically smaller and cleaner core. On Node, typurs runs the exact same 56.2k PureScript core with only 310 lines of JS FFI.*
 
