@@ -129,22 +129,22 @@
 <text x="350" y="925.7845308493024" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">3.3%</text>
 <rect x="391" y="932.8168473297792" width="32" height="4.1831526702207995" rx="3" fill="#00705b"/>
 <text x="407" y="925.8168473297792" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">3.3%</text>
-<rect x="448" y="938" width="32" height="7.744999649208448" rx="3" fill="#a34a14"/>
-<text x="464" y="960.7449996492085" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−6.1%</text>
-<rect x="505" y="938" width="32" height="0.7288163994533915" rx="3" fill="#a34a14"/>
-<text x="521" y="953.7288163994534" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−0.6%</text>
+<rect x="448" y="938" width="32" height="7.744999649208448" rx="3" fill="#3a9a1c"/>
+<text x="464" y="960.7449996492085" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−6.1%</text>
+<rect x="505" y="938" width="32" height="0.7288163994533915" rx="3" fill="#3a9a1c"/>
+<text x="521" y="953.7288163994534" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−0.6%</text>
 <rect x="562" y="934.4075914651746" width="32" height="2.592408534825438" rx="3" fill="#00705b"/>
 <text x="578" y="927.4075914651746" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">2.1%</text>
-<rect x="619" y="938" width="32" height="1.0969960332864208" rx="3" fill="#a34a14"/>
-<text x="635" y="954.0969960332865" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−0.9%</text>
-<rect x="676" y="938" width="32" height="0.6251992607692388" rx="3" fill="#a34a14"/>
-<text x="692" y="953.6251992607693" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−0.5%</text>
-<rect x="733" y="938" width="32" height="1.2346253749175122" rx="3" fill="#a34a14"/>
-<text x="749" y="954.2346253749175" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−1.0%</text>
+<rect x="619" y="938" width="32" height="1.0969960332864208" rx="3" fill="#3a9a1c"/>
+<text x="635" y="954.0969960332865" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−0.9%</text>
+<rect x="676" y="938" width="32" height="0.6251992607692388" rx="3" fill="#3a9a1c"/>
+<text x="692" y="953.6251992607693" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−0.5%</text>
+<rect x="733" y="938" width="32" height="1.2346253749175122" rx="3" fill="#3a9a1c"/>
+<text x="749" y="954.2346253749175" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−1.0%</text>
 <rect x="790" y="934.7049744531923" width="32" height="2.295025546807666" rx="3" fill="#00705b"/>
 <text x="806" y="927.7049744531923" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#00705b">1.8%</text>
-<rect x="847" y="938" width="32" height="0.26408462813565936" rx="3" fill="#a34a14"/>
-<text x="863" y="953.2640846281356" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#a34a14">−0.2%</text>
+<rect x="847" y="938" width="32" height="0.26408462813565936" rx="3" fill="#3a9a1c"/>
+<text x="863" y="953.2640846281356" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="650" fill="#3a9a1c">−0.2%</text>
 <rect x="27" y="980" width="864" height="1" rx="0" fill="#dce4ec"/>
 <text x="27" y="1007" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#506376">Apple M4 Pro    ·    10 fresh processes per compiler per series    ·    A and B are the original runs    ·    Negative values favor TS7</text>
 </svg>

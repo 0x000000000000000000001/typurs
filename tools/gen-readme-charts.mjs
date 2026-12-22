@@ -84,11 +84,11 @@ const CHARTS = [{ id: "bench-gains", draw: highlights }, { id: "bench-ratio-ts7"
 const themes = {
   light: {
     bg: "#ffffff", ink: "#142434", dim: "#506376", line: "#dce4ec", band: "#f2f6fa",
-    gain: "#00705b", loss: "#a34a14",
+    gain: "#00705b", near: "#3a9a1c", loss: "#a34a14",
   },
   dark: {
     bg: "#0d1117", ink: "#f0f6fc", dim: "#a3b4c6", line: "#2b3847", band: "#161f2b",
-    gain: "#51dbb3", loss: "#ffb17a",
+    gain: "#51dbb3", near: "#7ae038", loss: "#ffb17a",
   },
 };
 
@@ -134,7 +134,7 @@ function highlights(mode) {
     d.samples.forEach((s, i) => {
       const x = start + i * column;
       const h = Math.abs(s.saving) * scale, gain = s.saving > 0;
-      const color = gain ? c.gain : c.loss;
+      const color = gain ? c.gain : s.ratio < 2 ? c.near : c.loss;
       rect(x - 16, gain ? y - h : y + 1, 32, h, color, 3);
       text(x, gain ? y - h - 7 : y + h + 16, percent(s.saving), 13, color, 650, "middle", true);
     });
@@ -175,7 +175,7 @@ function comparison(mode) {
           continue;
         }
         const rounded = +s.ratio.toFixed(2);
-        const color = rounded === 1 ? c.dim : rounded < 1 ? c.gain : c.loss;
+        const color = rounded < 1 ? c.gain : rounded < 2 ? c.near : c.loss;
         text(start + 83, y + 30, s.typurs.toFixed(2), 15, c.ink, 600, "end", true);
         text(start + 171, y + 30, s.tsc.toFixed(2), 15, c.dim, 500, "end", true);
         text(start + 260, y + 30, rounded.toFixed(2) + "×", 15, color, 700, "end", true);
