@@ -36,13 +36,14 @@ decoratorTypes = memberContexts <> ["ClassAccessorDecoratorTarget", "ClassAccess
 names :: Array String
 names = decoratorTypes <> [ "ClassDecoratorContext", "ClassMemberDecoratorContext", "DecoratorContext", "Date", "DateConstructor", "PropertyDescriptor", "TypedPropertyDescriptor", "PropertyDescriptorMap"
         , "PromiseWithResolvers", "SetConstructor", "MapConstructor"
+        , "ProxyConstructor", "ProxyHandler"
         , "WeakKey", "WeakSetConstructor", "WeakMapConstructor", "WeakMap", "WeakSet"
         , "Set", "ReadonlySet", "Map", "ReadonlyMap", "SetIterator", "MapIterator" ]
 
 typeArity :: String -> Int
 typeArity name
   | name == "Map" || name == "ReadonlyMap" || name == "WeakMap" = 2
-  | A.elem name ["Set", "ReadonlySet", "WeakSet", "SetIterator", "MapIterator", "PromiseWithResolvers", "TypedPropertyDescriptor", "ClassDecoratorContext"] = 1
+  | A.elem name ["Set", "ReadonlySet", "WeakSet", "SetIterator", "MapIterator", "PromiseWithResolvers", "TypedPropertyDescriptor", "ClassDecoratorContext", "ProxyHandler"] = 1
   | A.elem name decoratorTypes = 2
   | otherwise = 0
 
@@ -51,7 +52,7 @@ collection name = A.elem name ["Map", "ReadonlyMap", "WeakMap", "Set", "Readonly
 
 global :: String -> Maybe Type
 global name
-  | A.elem name ["Date", "Set", "Map", "WeakMap", "WeakSet"] = Just (ref (name <> "Constructor") [])
+  | A.elem name ["Date", "Set", "Map", "WeakMap", "WeakSet", "Proxy"] = Just (ref (name <> "Constructor") [])
   | otherwise = Nothing
 
 weakKey :: Type
@@ -65,6 +66,7 @@ weak name = name == "WeakMap" || name == "WeakSet"
 parameters :: String -> Array TypeParam
 parameters name
   | name == "ClassDecoratorContext" = [(typeParam (-1) "Class") { defaultType = decoratorClass, constraint = decoratorClass }]
+  | name == "ProxyHandler" = [(typeParam (-1) "T") { constraint = TNonPrimitive }]
   | A.elem name memberContexts =
       let bound = methodBound (TNamed (-1) "This" [])
           value = typeParam (-1) "Value"
@@ -126,6 +128,14 @@ definition name = case name of
   "MapConstructor" -> constructor "Map"
   "WeakSetConstructor" -> constructor "WeakSet"
   "WeakMapConstructor" -> constructor "WeakMap"
+  "ProxyConstructor" ->
+    let tp = (typeParam (-1) "T") { constraint = TNonPrimitive }
+        t = TNamed (-1) "T" []
+        args = [ (param false t) { name = "target" }, (param false (ref "ProxyHandler" [t])) { name = "handler" } ]
+        revocable = TObject [ field NamedKey "proxy" t, field NamedKey "revoke" (fn [] [] TVoid) ]
+    in TObject
+         [ field ConstructKey "" (TFunction [tp] args t)
+         , field MethodKey "revocable" (TFunction [tp] args revocable) ]
   "WeakKey" -> TUnion [TNonPrimitive, TSymbol]
   _ -> ref name []
   where
@@ -222,6 +232,23 @@ application name types = case types of
   [t] | name == "ClassDecoratorContext" -> classContext t
   [_] | name == "SetIterator" || name == "MapIterator" -> Iterators.application name types
   [t] | name == "TypedPropertyDescriptor" -> descriptor t
+  [t] | name == "ProxyHandler" ->
+    let optM key req opts res = (method key req opts res) { optional = true }
+        propKey = TUnion [TString, TSymbol]
+    in TObject
+         [ optM "apply" [t, TAny, TArray TAny] [] TAny
+         , optM "construct" [t, TArray TAny, ref "Function" []] [] TNonPrimitive
+         , optM "defineProperty" [t, propKey, ref "PropertyDescriptor" []] [] TBoolean
+         , optM "deleteProperty" [t, propKey] [] TBoolean
+         , optM "get" [t, propKey, TAny] [] TAny
+         , optM "getOwnPropertyDescriptor" [t, propKey] [] (TUnion [ref "PropertyDescriptor" [], TUndefined])
+         , optM "getPrototypeOf" [t] [] (TUnion [TNonPrimitive, TNull])
+         , optM "has" [t, propKey] [] TBoolean
+         , optM "isExtensible" [t] [] TBoolean
+         , optM "ownKeys" [t] [] (TArray propKey)
+         , optM "preventExtensions" [t] [] TBoolean
+         , optM "set" [t, propKey, TAny, TAny] [] TBoolean
+         , optM "setPrototypeOf" [t, TUnion [TNonPrimitive, TNull]] [] TBoolean ]
   -- Resolver callbacks are properties. Keep
   -- their parameter and the promise result tied to the same argument.
   [t] | name == "PromiseWithResolvers" ->

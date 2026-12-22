@@ -61,7 +61,7 @@ member fresh kind t name =
       v = TNamed (-1) other []
       argument n defaultType = (typeParam (-1) n) { defaultType = defaultType }
       callback arg result = TUnion [TFunction [] [param "value" arg] (input result), TNull]
-      output a b = applied kind (TUnion [a,b])
+      output a b = applied kind (applied "Awaited" (TUnion [a,b]))
   in case name of
     "then" -> Just (TFunction [argument key t, argument other TNever]
       [opt "onfulfilled" (callback t u), opt "onrejected" (callback TAny v)] (output u v))

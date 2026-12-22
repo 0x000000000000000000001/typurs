@@ -312,11 +312,11 @@ compareUnionMember :: Type -> Type -> Ordering
 compareUnionMember a b =
   let rank = case _ of
         TString -> 10
-        TNumber -> 11
-        TBigInt -> 12
-        TBoolean -> 13
-        TSymbol -> 14
-        TUnique _ _ -> 15
+        TNumber -> 10
+        TBigInt -> 10
+        TBoolean -> 10
+        TSymbol -> 10
+        TUnique _ _ -> 10
         TLiteral _ TBoolean -> 20
         TLiteral _ TNumber -> 21
         TLiteral _ TBigInt -> 22
@@ -966,7 +966,7 @@ namespaceItems context ancestor s spans snapshots visible spaces =
             inside item =
               let content = item.piece
                   text = withoutDeclare content.text
-                  prefix = if isExported exported item && private then "export " else ""
+                  prefix = if isExported exported item && (private || CU.take 7 text == "import ") then "export " else ""
               in content { text = prefix <> text, refs = A.filter (\r -> not (Set.member r names || case path of
                     Just root -> Map.member (root <> r) context.shared
                     Nothing -> false)) content.refs }

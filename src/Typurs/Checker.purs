@@ -1642,7 +1642,13 @@ statementWithInitializer initializer incoming stmt =
           cleared = invalidateReads next value
           published = publishWrite next cleared value checked
           changedReads = A.length cleared.reads /= A.length next.reads || A.length cleared.reads /= A.length published.reads
+          neverExits = case value of
+            Call _ _ _ _ | A.null checked.errors -> case resolve env.defs checked.ty of
+              TNever -> true
+              _ -> false
+            _ -> false
       in flow { env = published, writtenField = fieldWrite value checked
+              , exits = flow.exits || neverExits
               , errors = append (Optional.discarded value checked.errors <> fact.errors)
               , writes = flow.writes || writes || fact.writes || changed updated || changedReads }
     Switch subject clauses -> checkSwitch flow subject clauses
@@ -1832,9 +1838,10 @@ statementWithInitializer initializer incoming stmt =
                    else before { cold = before.cold { forInVars = foldl (flip Set.insert) before.cold.forInVars forInNames } }
           checked = block (loopEntry inLoop (map _.name (bindings target)) body) body
           outside = carryVars env checked.env false stmt
-          retained = sharedReads outside checked.env
-          writes = checked.writes || A.length retained /= A.length outside.reads
-      in flow { env = Scope.retainReads (if checked.writes then Evolving.loop outside checked.env else outside) retained
+          restored = if checked.writes then loopEntry outside (map _.name (bindings target)) body else outside
+          retained = sharedReads restored checked.env
+          writes = checked.writes || A.length retained /= A.length restored.reads
+      in flow { env = Scope.retainReads (if checked.writes then Evolving.loop restored checked.env else restored) retained
               , writes = flow.writes || writes
               , breaks = addBreaks flow (Map.delete "" checked.breaks)
               , continues = addContinues flow (Map.delete "" checked.continues)
@@ -2072,8 +2079,8 @@ publishWrite original cleared expr checked
               Scope.remember cleared path (Scope.assignedType cleared.defs declared (ok ty))
           | otherwise = cleared
     in case expr of
-      Binary _ _ "=" lhs@(Member _ _ _) _ -> publish true lhs checked.ty
-      Binary _ _ "=" lhs@(Index _ _ _) _ -> publish true lhs checked.ty
+      Binary _ _ op lhs@(Member _ _ _) _ | op == "=" || op == "??=" || op == "||=" -> publish true lhs checked.ty
+      Binary _ _ op lhs@(Index _ _ _) _ | op == "=" || op == "??=" || op == "||=" -> publish true lhs checked.ty
       _ | A.null original.reads -> cleared
       Binary _ _ op lhs _ | assignmentOperator op -> publish false lhs checked.ty
       Unary _ "delete" lhs -> publish false lhs TUndefined
@@ -2149,7 +2156,28 @@ sharedReads a b =
 
 joinContext :: Context -> Context -> Context
 joinContext left right =
-  let merge a b = (Evolving.merge a b) { assigned = a.assigned && b.assigned }
+  let isGlobalFn = case _ of
+        TNamed (-2) "Function" [] -> true
+        TNamed _ "Function" [] -> case Map.lookup "Function" left.defs of
+          Nothing -> true
+          Just (AliasBody [] _ (-2) _ _) -> true
+          _ -> false
+        _ -> false
+      isPlainFn t = case resolve left.defs t of
+        TFunction _ _ _ -> true
+        _ -> false
+      reduceEvolving ty = case ty of
+        TUnion ts | A.any isGlobalFn ts -> union (A.filter (not <<< isPlainFn) ts)
+        _ -> ty
+      merge a b =
+        let merged = Evolving.merge a b
+            evolvingScalar x = isAny x.declared && (inferred x.ty || isAny x.ty) && not x.assigned
+            rawTy = case evolvingScalar a, evolvingScalar b of
+              true, false -> union [TUndefined, b.ty]
+              false, true -> union [a.ty, TUndefined]
+              _, _ -> merged.ty
+            ty = if isAny a.declared then reduceEvolving rawTy else rawTy
+        in merged { ty = ty, assigned = a.assigned && b.assigned }
       Tuple common dirty' = case left.dirtyValues, right.dirtyValues of
         Just dsL, Just dsR ->
           let dirtyUnion = Set.union dsL dsR
@@ -2496,6 +2524,8 @@ asyncReturn env at value =
         Call pos callee@(Member _ (Identifier _ "Promise") "resolve") [] [obj@(ObjectLit _ _)]
           | not (Map.member "Promise" env.values), not (inferred env.cold.result) ->
             infer env (Call pos callee [{at: pos, ty: env.cold.result}] [obj])
+        Call _ _ _ _ | not (inferred env.cold.result) -> expression env env.cold.result value
+        New _ _ _ _ | not (inferred env.cold.result) -> expression env env.cold.result value
         _ | contextual -> check env Assignment at env.cold.result value
         _ -> infer env value
       result = Async.unwrap (resolve env.defs) union at 1058 checked.ty
@@ -2597,7 +2627,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
             _ -> case variadic of
               Just element -> p { ty = TArray element }
               _ | TFunction _ _ _ <- function ->
-                p { ty = syntheticTuple false (map (\q -> optional q.optional q.ty) (A.drop i contextual)) }
+                p { ty = parameterTuple (A.drop i contextual) }
               _ -> p
         | otherwise = case A.index contextual i of
             Just t | not t.rest -> p { ty = optional (t.optional && not p.optional) t.ty }
@@ -3060,37 +3090,60 @@ objectContext env target props =
   let defs = env.defs
       -- Select each discriminated constituent independently before
       -- intersecting, without constructing their Cartesian product.
-      hasChoice t = case resolve defs t of
+      hasUnion t = case resolve defs t of
         TUnion _ -> true
         _ -> false
       select t = case resolve defs t of
         TUnion alternatives -> unionContext env t props alternatives
         _ -> t
   in case resolve defs target of
-    TIntersection parts | A.any hasChoice parts -> TIntersection (map select parts)
+    TIntersection parts | A.any hasUnion parts -> TIntersection (map select parts)
     TUnion parts -> unionContext env target props parts
     _ -> target
 
 unionContext :: Context -> Type -> Array Property -> Array Type -> Type
-unionContext env target props ts =
+unionContext env target props rawTs =
     let defs = env.defs
+        flattenUnion depth ty
+          | depth >= 8 = [ty]
+          | otherwise = case resolve defs ty of
+              TUnion inner -> A.concatMap (flattenUnion (depth + 1)) inner
+              TIntersection parts | A.any (\p -> case resolve defs p of
+                TUnion _ -> true
+                _ -> false) parts ->
+                let expandPart acc p = case resolve defs p of
+                      TUnion arms | A.length acc * A.length arms <= 32 ->
+                        A.concatMap (\base -> map (\arm -> A.snoc base arm) arms) acc
+                      _ -> map (\base -> A.snoc base p) acc
+                    expanded = foldl expandPart [[]] parts
+                in if A.length expanded > 1 then map intersectTypes expanded else [ty]
+              _ -> [ty]
+        ts = A.concatMap (flattenUnion 0) rawTs
         candidate t = case fieldsOf defs t of
           Nothing -> false
           Just fs -> A.all (matches fs) props
+        tagFromType ty = case resolve defs ty of
+          t@(TLiteral _ _) -> Just t
+          t@(TEnumMember _ _ _ _) -> Just t
+          TString -> Just TString
+          TNumber -> Just TNumber
+          TUndefined -> Just TUndefined
+          TNull -> Just TNull
+          _ -> Nothing
+        memberPath (Identifier _ name) = map _.ty (Map.lookup name env.values)
+        memberPath (Member _ owner key) = case memberPath owner of
+          Just t -> case fieldsOf defs t >>= fieldNamed key of
+            Just f -> Just (optional f.optional f.ty)
+            Nothing -> Nothing
+          Nothing -> Nothing
+        memberPath _ = Nothing
         tag (Literal _ _ TNull) = Just TNull
         tag (Literal _ _ TUndefined) = Just TUndefined
         tag (Literal _ raw primitive) = Just (TLiteral raw primitive)
         tag (Template _ {literal: Just raw}) = Just (TLiteral raw TString)
         tag (Template _ _) = Just TString
-        tag (Identifier _ name) = case Map.lookup name env.values of
-          Just b -> case resolve defs b.ty of
-            t@(TLiteral _ _) -> Just t
-            TString -> Just TString
-            TNumber -> Just TNumber
-            TUndefined -> Just TUndefined
-            TNull -> Just TNull
-            _ -> Nothing
-          Nothing -> Nothing
+        tag (Identifier _ name) = Map.lookup name env.values >>= (tagFromType <<< _.ty)
+        tag expr@(Member _ _ _) = memberPath expr >>= tagFromType
         tag _ = Nothing
         -- A tag may represent several alternatives within one arm.
         -- Open types like string are compatible, but cannot select an arm.
@@ -3357,11 +3410,20 @@ checkReceiver env use at target receiver inherited expr =
           changes = readChanges env _.at visit props
           assertion = inferred target && not (inferred receiver)
           context = objectContext env receiver props
+          hasArgThis = case context of
+            TNamed _ _ args | not (A.null args) -> A.any (usesReceiver <<< _.ty) args
+            _ -> false
+          thisSentinel = TNamed (-1) "#outer#this" []
+          protectThis = replaceSingle "this" thisSentinel
+          restoreThis = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+          fieldContext = case context of
+            TNamed at name args | hasArgThis -> TNamed at name (map (\a -> a { ty = protectThis a.ty }) args)
+            _ -> context
           -- A non-primitive guard contributes no contextual members.
           -- Preserve it in the actual target for the assignment check.
-          fields = case fieldsOf env.defs context of
+          fields = case fieldsOf env.defs fieldContext of
             Just fs -> fs
-            Nothing | Just _ <- marker, TIntersection ts <- resolve env.defs context ->
+            Nothing | Just _ <- marker, TIntersection ts <- resolve env.defs fieldContext ->
               let objectGuard TNonPrimitive = true
                   objectGuard _ = false
               in if A.any objectGuard ts then
@@ -3406,7 +3468,11 @@ checkReceiver env use at target receiver inherited expr =
               _ -> false
           expectedType p = case ObjectKeys.contextual env.defs contextualTargets p of
               Just f ->
-                let baseTy = optional f.optional (receiverType context f.ty)
+                let rawBase = case context of
+                      TObject _ -> f.ty
+                      _ -> if hasArgThis then restoreThis (receiverType (protectThis context) f.ty)
+                           else receiverType context f.ty
+                    baseTy = optional f.optional rawBase
                 in case p.value, resolve env.defs context of
                   Arrow _ _ _ _ _ _, TIntersection parts ->
                     let fromPart t = map (\pf -> optional pf.optional pf.ty) (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)
@@ -3424,20 +3490,34 @@ checkReceiver env use at target receiver inherited expr =
                   Literal _ _ _ -> unionHint p true
                   Arrow _ _ _ _ _ _ | not (isAny context) -> unionHint p false
                   _ -> TInfer
-          unionHint p literal = case resolve env.defs context of
-            TUnion choices ->
-              let hint f = optional (literal && f.optional) f.ty
-                  fromChoice t = map hint (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)
-                  finiteHint t = case resolve env.defs t of
-                    TLiteral _ _ -> true
-                    TEnumMember _ _ _ _ -> true
-                    TUnion parts -> not (A.null parts) && A.all finiteHint parts
-                    _ -> false
-              in case A.mapMaybe fromChoice choices of
+          unionHint p literal =
+            let hint f = optional (literal && f.optional) f.ty
+                fromChoice t = map hint (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)
+                finiteHint t = case resolve env.defs t of
+                  TLiteral _ _ -> true
+                  TEnumMember _ _ _ _ -> true
+                  TUnion parts -> not (A.null parts) && A.all finiteHint parts
+                  _ -> false
+                fromChoices choices = case A.mapMaybe fromChoice choices of
+                  [] -> Nothing
+                  [h] | literal && not (finiteHint h) -> Nothing
+                  hints -> Just (union hints)
+                fromPart t = case resolve env.defs t of
+                  TUnion choices -> fromChoices choices
+                  TConditional binder probe _ yes no | not literal ->
+                    let scope = if binder == "" then Map.empty else Map.singleton binder probe
+                    in fromChoices [substitute scope yes, substitute scope no]
+                  _ -> Nothing
+            in case resolve env.defs context of
+              TUnion choices -> fromMaybe TInfer (fromChoices choices)
+              TConditional binder probe _ yes no | not literal ->
+                let scope = if binder == "" then Map.empty else Map.singleton binder probe
+                in fromMaybe TInfer (fromChoices [substitute scope yes, substitute scope no])
+              TIntersection parts -> case A.mapMaybe fromPart parts of
                 [] -> TInfer
-                [h] | literal && not (finiteHint h) -> TInfer
-                hints -> union hints
-            _ -> TInfer
+                [h] -> h
+                hs -> TIntersection hs
+              _ -> TInfer
           property p | p.accessor /= "" =
             let member = ObjectMembers.accessor members.scope infer members.pairs p
                 expected = expectedType p
@@ -3528,9 +3608,21 @@ checkReceiver env use at target receiver inherited expr =
           own = if spread then A.filter (not <<< isSpread <<< _.value) props else props
           -- A fresh spread receives the surrounding member contexts,
           -- but the assembled object owns missing and excess checks.
-          source value@(ObjectLit _ _) | not (inferred context) =
-            checkReceiver env Assignment (-1) TInfer context marker value
-          source value = infer env value
+          sourceIn ctx value | not (inferred context) = case value of
+            ObjectLit _ _ -> checkReceiver ctx Assignment (-1) TInfer context marker value
+            Conditional start cond yes no ->
+              let test = guardValue ctx start cond [Expression yes] false
+                  a = sourceIn (branchResult start test ctx cond true) yes
+                  b = sourceIn (branchResult start test ctx cond false) no
+              in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
+            Binary start _ "&&" left rhs ->
+              let test = guardValue ctx start left [Expression rhs] false
+                  l = infer ctx left
+                  r = sourceIn (branchResult start test ctx left true) rhs
+              in Optional.binary ctx start (first rhs) "&&" left l rhs r
+            _ -> infer ctx value
+          sourceIn ctx value = infer ctx value
+          source = sourceIn env
           result = if spread then objectLiteral env source property props else
             let parts = map property props
                 dupNames =
@@ -3939,6 +4031,7 @@ shortCircuit env context guard at rightAt op a b =
         _ ->
           let typed = case value of
                 ObjectLit _ _ | not (inferred target) -> check scope Assignment (first value) target value
+                New _ _ _ _ | not (inferred target) -> expression scope target value
                 _ -> infer scope value
           in case body of
             Just g -> Conditions.known scope value g.body typed
@@ -3972,10 +4065,25 @@ shortCircuit env context guard at rightAt op a b =
         TUnion members -> TUnion (map parametersOnly members)
         other -> parametersOnly other
       right = case b of
-        Arrow start ns ps ret spec body | op /= "&&" && inferred context ->
-          functionValue false next Nothing Assignment (-1) (inputHint left.ty) start ns ps ret spec body
+        Arrow start ns ps ret spec body | op /= "&&" ->
+          let hint = if inferred context then inputHint left.ty
+                     else if reach then context else TInfer
+          in functionValue false next Nothing Assignment (-1) hint start ns ps ret spec body
         _ -> operand next (if reach then context else TInfer) fallback b
-      result = Optional.binary env at rightAt op a left b right
+      rawResult = Optional.binary env at rightAt op a left b right
+      emptySubsumed fs = not (A.null fs) && A.all (\f -> f.optional || case f.kind of
+        IndexKey _ _ -> true
+        _ -> false) fs
+      result = case op, b, resolve env.defs rawResult.ty of
+        _, ObjectLit _ [], TUnion parts | (op == "||" || op == "??") && inferred context ->
+          let nonEmpty = A.filter (\p -> case resolve env.defs p of
+                TObject [] -> false
+                _ -> true) parts
+              subsumes = not (A.null nonEmpty) && A.all (\p -> case resolve env.defs p of
+                TObject fs -> emptySubsumed fs
+                _ -> false) nonEmpty
+          in if subsumes && A.length nonEmpty < A.length parts then rawResult { ty = union nonEmpty } else rawResult
+        _, _, _ -> rawResult
   -- In an OR chain the whole result can be a known callable, promise
   -- or enum member even when the first operand by itself is optional.
   in case a, guard of
@@ -4409,7 +4517,14 @@ expressionWith owner env context expr =
       let test = guardValue env at condition [Expression yes] false
           a = infer (branchResult at test env condition true) yes
           b = infer (branchResult at test env condition false) no
-      in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
+          emptySubsumed fs = not (A.null fs) && A.all (\f -> f.optional || case f.kind of
+            IndexKey _ _ -> true
+            _ -> false) fs
+          ty = case yes, no, resolve env.defs a.ty, resolve env.defs b.ty of
+            ObjectLit _ [], _, TObject [], TObject fs | emptySubsumed fs -> b.ty
+            _, ObjectLit _ [], TObject fs, TObject [] | emptySubsumed fs -> a.ty
+            _, _, _, _ -> union [a.ty, b.ty]
+      in { ty, errors: test.errors <> a.errors <> b.errors }
     Cast at value (TNamed _ "const" []) -> Assertion.constant env infer at value
     Cast at value ty ->
       let targetErrors = typeErrors env.defs ty

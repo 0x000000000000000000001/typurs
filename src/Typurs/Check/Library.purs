@@ -344,10 +344,10 @@ globalNames = case globalObject of
 
 globalObject :: Type
 globalObject =
-  let names = [ "globalThis", "window", "self", "Object", "Function", "Array", "Symbol", "Iterator", "Promise", "Intl", "Reflect", "Math", "console"
+  let names = [ "globalThis", "window", "self", "Object", "Function", "Array", "Symbol", "Iterator", "Promise", "Intl", "Reflect", "Proxy", "Math", "console"
               , "String", "Boolean", "Number", "BigInt", "RegExp", "eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"
               , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
-              , "alert", "fetch", "crypto", "localStorage", "sessionStorage", "document" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
+              , "alert", "fetch", "crypto", "localStorage", "sessionStorage", "document", "btoa", "atob" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
       memberOf key = map (\ty -> field (if key == "globalThis" then ReadonlyKey else NamedKey) key ty false) (global key)
   in TObject ([ field NamedKey "undefined" TUndefined false, field NamedKey "NaN" TNumber false
                , field NamedKey "Infinity" TNumber false ] <> Web.eventTarget <> A.mapMaybe memberOf names)
@@ -512,7 +512,26 @@ functionMember _ _ key = functionProperty key
 -- Build just the selected bind prefix instead of generating an overload
 -- for every arity. A variadic parameter can supply both bound and later
 -- arguments, so it remains on the residual function.
+isBindSignature :: Type -> Boolean
+isBindSignature (TFunction _ ps _) | Just self <- A.head ps = self.at == -4 && self.name == "thisArg"
+isBindSignature _ = false
+
 bindCall :: Int -> Type -> Maybe Type
+bindCall count (TIntersection parts)
+  | not (A.null parts)
+  , Just lastPart <- A.last parts
+  , A.all isBindSignature parts =
+    if count > 1 then bindCall count lastPart
+    else case lastPart of
+      TFunction _ ps _ | Just self <- A.head ps ->
+        let targetOf = case _ of
+              TFunction _ _ t -> Just t
+              _ -> Nothing
+            targets = A.mapMaybe targetOf parts
+        in if A.length targets == A.length parts then
+             Just (TFunction [] [self { at = -1 }] (TIntersection targets))
+           else Nothing
+      _ -> Nothing
 bindCall count (TFunction _ ps target)
   | Just self <- A.head ps, self.at == -4, self.name == "thisArg" =
     let prefix = max 0 (count - 1)
@@ -699,9 +718,27 @@ arrayMember receiver t name =
       let n = fresh t
           u = TNamed (-1) n []
       in Just (TFunction [typeParam (-1) n] [param "callbackfn" (callback u), thisArg] (TArray u))
-    "filter" -> Just (predicate array)
-    "find" -> Just (predicate (maybeType t))
-    "findLast" -> Just (predicate (maybeType t))
+    "filter" ->
+      let n = fresh t
+          s = TNamed (-1) n []
+          narrow = TFunction [ (typeParam (-1) n) { constraint = t } ]
+            [ param "predicateFn" (callback (TPredicate (-1) "value" 0 false s)), thisArg ]
+            (TArray s)
+      in Just (TIntersection [narrow, predicate array])
+    "find" ->
+      let n = fresh t
+          s = TNamed (-1) n []
+          narrow = TFunction [ (typeParam (-1) n) { constraint = t } ]
+            [ param "predicateFn" (callback (TPredicate (-1) "value" 0 false s)), thisArg ]
+            (maybeType s)
+      in Just (TIntersection [narrow, predicate (maybeType t)])
+    "findLast" ->
+      let n = fresh t
+          s = TNamed (-1) n []
+          narrow = TFunction [ (typeParam (-1) n) { constraint = t } ]
+            [ param "predicateFn" (callback (TPredicate (-1) "value" 0 false s)), thisArg ]
+            (maybeType s)
+      in Just (TIntersection [narrow, predicate (maybeType t)])
     _ | name == "findIndex" || name == "findLastIndex" ->
       Just (TFunction [] [param "callbackfn" (callback TUnknown), thisArg] TNumber)
     "some" -> Just (TFunction [] [param "callbackfn" (callback TUnknown), thisArg] TBoolean)
@@ -735,6 +772,25 @@ arrayMember receiver t name =
     _ | name == "reverse" || name == "toReversed" -> Just (fn [] [] array)
     _ | name == "sort" || name == "toSorted" -> Just (fn [] [fn [t, t] [] TNumber] array)
     "concat" -> Just (TIntersection [variadic (TReadonlyArray t) array, variadic (TUnion [t, TReadonlyArray t]) array])
+    "flat" ->
+      let flattenOne = case _ of
+            TArray u -> u
+            TReadonlyArray u -> u
+            TTuple _ xs -> TUnion (map (\s -> case s of
+              TSlot _ _ _ true inner -> inner
+              TSlot _ _ _ false inner -> inner
+              other -> other) xs)
+            other -> other
+          flatElem = case t of
+            TUnion arms -> TUnion (map flattenOne arms)
+            other -> flattenOne other
+      in Just (TIntersection
+           [ fn [] [] (TArray flatElem)
+           , fn [TNumber] [] (TArray TAny) ])
+    "flatMap" ->
+      let n = fresh t
+          u = TNamed (-1) n []
+      in Just (TFunction [typeParam (-1) n] [param "callbackfn" (callback (TUnion [u, TReadonlyArray u])), thisArg] (TArray u))
     _ | A.elem name ["indexOf", "lastIndexOf"] -> Just (fn [t] [TNumber] TNumber)
     _ | A.elem name ["push", "unshift"] -> Just (variadic t TNumber)
     _ | A.elem name ["pop", "shift"] -> Just (fn [] [] (maybeType t))

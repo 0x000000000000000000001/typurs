@@ -1,7 +1,7 @@
 PURUST ?= $(if $(wildcard ../purust/purust/bin/purust),../purust/purust/bin/purust,purust)
 SPAGO ?= spago
 
-.PHONY: all build dev typecheck portable test-portable test reference compare bench demo showcase
+.PHONY: all build build-pgo dev typecheck portable test-portable test reference compare bench demo showcase
 all: build
 
 .spago/typurs-ready: spago.yaml spago.lock
@@ -12,6 +12,9 @@ build: .spago/typurs-ready
 	mkdir -p bin
 	$(PURUST) --release --main Main -o bin/typurs.new
 	mv bin/typurs.new bin/typurs
+
+build-pgo: .spago/typurs-ready
+	PURUST="$(PURUST)" bash tools/build-pgo.sh bin/typurs
 
 dev: .spago/typurs-ready
 	mkdir -p bin
@@ -198,6 +201,7 @@ test: typecheck build
 	node test/iterator-helpers.mjs
 	node test/phase3-compatibility.mjs
 	node test/phase4-declarations.mjs
+	node test/tier1-compatibility.mjs
 	$(PURUST) --spago-test --output output/test --dev --main ScannerTest -o bin/scanner-test.new
 	mv bin/scanner-test.new bin/scanner-test
 	./bin/scanner-test
@@ -395,6 +399,8 @@ compare: build reference
 	node test/iterator-helpers.mjs tools/.cache/tsc
 	node test/phase3-compatibility.mjs tools/.cache/tsc
 	node test/phase4-declarations.mjs tools/.cache/tsc
+	node test/tier1-compatibility.mjs tools/.cache/tsc
+	node test/splitcheck.mjs
 	node test/regexp.mjs tools/.cache/tsc
 	node test/sourcemap.mjs tools/.cache/tsc
 

@@ -24,9 +24,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 ## Performance (young WIP)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=52eb8be0">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=a6b073b1">
-  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=a6b073b1">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=4a9da270">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=519bc9be">
+  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=519bc9be">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
@@ -35,9 +35,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=e8351fa7">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=49ce7f7c">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=49ce7f7c">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=ef188bcb">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=8138945b">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=8138945b">
 </picture>
 
 </details>

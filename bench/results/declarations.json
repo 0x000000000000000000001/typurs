@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
+    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
   },
   "eligible": 578,
   "tested": 578,
@@ -13,27 +13,23 @@
     "invalidReference": 0,
     "invalidDeclaration": 0,
     "markerOnly": 103,
-    "identical": 27,
-    "normalized": 80,
+    "identical": 28,
+    "normalized": 82,
     "emptyExport": 0,
-    "different": 16,
+    "different": 13,
     "failedRun": 0
   },
   "issues": [
     {
-      "name": "compiler/returnTypeInferenceNotTooBroad.ts",
+      "name": "compiler/conditionalTypeDiscriminatingLargeUnionRegularTypeFetchingSpeedReasonable.ts",
+      "category": "different"
+    },
+    {
+      "name": "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign.ts",
       "category": "different"
     },
     {
       "name": "compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix1.ts",
-      "category": "different"
-    },
-    {
-      "name": "compiler/noAsConstNameLookup.ts",
-      "category": "different"
-    },
-    {
-      "name": "conformance/types/literal/literalTypeWidening.ts",
       "category": "different"
     },
     {
@@ -53,6 +49,10 @@
       "category": "different"
     },
     {
+      "name": "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign2.ts",
+      "category": "different"
+    },
+    {
       "name": "compiler/es6ModuleVariableStatement.ts",
       "category": "different"
     },
@@ -62,18 +62,6 @@
     },
     {
       "name": "compiler/crossProductUnionIntersectionRepeatedPropDeclarationsNoOOM1.ts",
-      "category": "different"
-    },
-    {
-      "name": "compiler/switchCaseNarrowsMatchingClausesEvenWhenNonMatchingClausesExist.ts",
-      "category": "different"
-    },
-    {
-      "name": "compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignatures.ts",
-      "category": "different"
-    },
-    {
-      "name": "compiler/enumMemberReduction.ts",
       "category": "different"
     },
     {
@@ -635,13 +623,9 @@
         "status": 1,
         "diagnostics": [
           "case.ts(10,5) TS2322",
-          "case.ts(100,21) TS2538",
           "case.ts(111,5) TS2322",
-          "case.ts(128,8) TS2345",
-          "case.ts(134,8) TS2345",
           "case.ts(138,9) TS2322",
           "case.ts(139,9) TS2322",
-          "case.ts(158,51) TS2536",
           "case.ts(166,2) TS7053",
           "case.ts(166,20) TS7006",
           "case.ts(166,23) TS7006",
@@ -662,8 +646,7 @@
           "case.ts(69,3) TS2542",
           "case.ts(7,5) TS2322",
           "case.ts(70,3) TS2322",
-          "case.ts(71,3) TS2322",
-          "case.ts(90,35) TS2538"
+          "case.ts(71,3) TS2322"
         ]
       }
     },
@@ -3552,14 +3535,7 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(34,15) TS2339",
-          "case.ts(36,24) TS2345",
-          "case.ts(37,19) TS2339",
-          "case.ts(64,24) TS2345",
-          "case.ts(65,18) TS2339",
-          "case.ts(68,14) TS2339",
-          "case.ts(81,24) TS2345",
-          "case.ts(87,14) TS2339"
+          "case.ts(34,15) TS2339"
         ]
       }
     },
@@ -3847,8 +3823,6 @@
           "case.ts(150,13) TS2345",
           "case.ts(180,3) TS2322",
           "case.ts(29,3) TS2345",
-          "case.ts(77,35) TS18046",
-          "case.ts(83,36) TS18046",
           "case.ts(98,12) TS7006"
         ]
       }
@@ -3975,13 +3949,9 @@
       "actual": {
         "status": 1,
         "diagnostics": [
-          "case.ts(24,42) TS2339",
-          "case.ts(24,96) TS2339",
           "case.ts(34,43) TS2322",
           "case.ts(34,63) TS2322",
-          "case.ts(39,80) TS2536",
-          "case.ts(6,86) TS2339",
-          "case.ts(7,58) TS2536"
+          "case.ts(39,80) TS2536"
         ]
       }
     },
@@ -6727,16 +6697,12 @@
           "case.ts(24,15) TS2322",
           "case.ts(25,20) TS2322",
           "case.ts(37,19) TS2322",
-          "case.ts(39,9) TS2352",
-          "case.ts(42,9) TS2352",
           "case.ts(54,21) TS2322",
           "case.ts(54,45) TS2322",
           "case.ts(55,26) TS2322",
           "case.ts(66,17) TS2322",
           "case.ts(67,22) TS2322",
           "case.ts(79,38) TS2322",
-          "case.ts(81,9) TS2352",
-          "case.ts(83,9) TS2352",
           "case.ts(95,21) TS2322",
           "case.ts(97,41) TS2769",
           "case.ts(98,71) TS2322"
@@ -7120,7 +7086,6 @@
           "case.ts(122,97) TS2344",
           "case.ts(13,7) TS2322",
           "case.ts(21,7) TS2322",
-          "case.ts(49,7) TS2322",
           "case.ts(73,5) TS2322",
           "case.ts(77,5) TS2322",
           "case.ts(81,5) TS2322"
@@ -8467,6 +8432,7 @@
       "compiler/assertionWithNoArgument.ts",
       "compiler/contextuallyTypedParametersWithInitializers3.ts",
       "compiler/constAssertionInLoop.ts",
+      "compiler/switchCaseNarrowsMatchingClausesEvenWhenNonMatchingClausesExist.ts",
       "compiler/forLoopEndingMultilineComments.ts",
       "compiler/noCrashOnThisTypeUsage.ts",
       "conformance/es6/classDeclaration/exportDefaultClassWithStaticPropertyAssignmentsInES6.ts",
@@ -8481,7 +8447,6 @@
       "conformance/parser/ecmascript5/EnumDeclarations/parserEnum3.ts",
       "compiler/discriminantPropertyCheck.ts",
       "compiler/subclassWithPolymorphicThisIsAssignable.ts",
-      "compiler/conditionalTypeDiscriminatingLargeUnionRegularTypeFetchingSpeedReasonable.ts",
       "compiler/ambientNameRestrictions.ts",
       "compiler/conditionalEqualityTestingNullability.ts",
       "compiler/es6ModuleFunctionDeclaration.ts",
@@ -8490,11 +8455,11 @@
       "conformance/scanner/ecmascript5/scannerEnum1.ts",
       "compiler/infiniteConstraints2.ts",
       "conformance/parser/ecmascript5/InterfaceDeclarations/parserInterfaceDeclaration7.ts",
-      "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign.ts",
       "compiler/controlFlowManyConsecutiveConditionsNoTimeout.ts",
       "compiler/recursiveConditionalCrash2.ts",
       "compiler/circularMappedTypeConstraint.ts",
       "compiler/typeGuardOnContainerTypeNoHang.ts",
+      "compiler/returnTypeInferenceNotTooBroad.ts",
       "compiler/divideAndConquerIntersections.ts",
       "compiler/constraintOfRecursivelyMappedTypeWithConditionalIsResolvable.ts",
       "compiler/templateExpressionAsPossiblyDiscriminantValue.ts",
@@ -8505,9 +8470,11 @@
       "compiler/comparableRelationBidirectional.ts",
       "compiler/defaultNamedExportWithType3.ts",
       "conformance/enums/enumExportMergingES6.ts",
+      "compiler/noAsConstNameLookup.ts",
       "compiler/contextualTypeCaching.ts",
       "compiler/inferenceDoesntCompareAgainstUninstantiatedTypeParameter.ts",
       "compiler/contextualTypeBasedOnIntersectionWithAnyInTheMix2.ts",
+      "conformance/types/literal/literalTypeWidening.ts",
       "compiler/discriminatedUnionWithIndexSignature.ts",
       "compiler/unionWithIndexSignature.ts",
       "compiler/noSubtypeReduction.ts",
@@ -8520,7 +8487,6 @@
       "compiler/uniqueSymbolAssignmentOnGlobalAugmentationSuceeds.ts",
       "compiler/conditionalTypeRelaxingConstraintAssignability.ts",
       "compiler/classPropInitializationInferenceWithElementAccess.ts",
-      "compiler/varianceProblingAndZeroOrderIndexSignatureRelationsAlign2.ts",
       "compiler/es6ModuleModuleDeclaration.ts",
       "compiler/contextualSignatureConditionalTypeInstantiationUsingDefault.ts",
       "compiler/mixinOverMappedTypeNoCrash.ts",
@@ -8536,6 +8502,7 @@
       "compiler/jsdocAugmentsAliasExtends.ts",
       "compiler/subtypeReductionUnionConstraints.ts",
       "compiler/deferredConditionalTypes2.ts",
+      "compiler/performanceComparisonOfStructurallyIdenticalInterfacesWithGenericSignatures.ts",
       "compiler/expandoFunctionContextualTypesJSDocInTs.ts",
       "compiler/defaultNamedExportWithType4.ts",
       "compiler/avoidNarrowingUsingConstVariableFromBindingElementWithLiteralInitializer.ts",
@@ -8546,6 +8513,7 @@
       "compiler/indexedAccessRetainsIndexSignature.ts",
       "compiler/inferConditionalConstraintMappedMember.ts",
       "compiler/es6ModuleConstEnumDeclaration.ts",
+      "compiler/enumMemberReduction.ts",
       "compiler/crashInGetTextOfComputedPropertyName.ts",
       "compiler/unwitnessedTypeParameterVariance.ts",
       "conformance/types/literal/stringMappingReduction.ts",

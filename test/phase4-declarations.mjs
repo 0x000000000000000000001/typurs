@@ -241,7 +241,7 @@ export namespace CleanNs {
         /sur: "😃";/,
         /lone: "\\uD83D";/,
         /flat: \(-100n \| -10n \| 0n \| 2n \| 100n\)\[\];/,
-        /mix\(\): string \| number \| boolean;/,
+        /mix\(\): number \| string \| boolean;/,
         /"new"\(x: number\): number;/,
         /id<M extends string>\(v: M\): M;/,
         /destructured\(\{ a: renamed, b \}: \{ a: string; b\?: number; \}\): number;/,

@@ -195,7 +195,7 @@ try {
   const mergedTypes = readFileSync(join(cwd, 'merged.d.mts'), 'utf8');
   assert.match(mergedTypes, /Both = 3, Shift = 6/);
   assert.match(mergedTypes, /Another = 51/);
-  assert.match(mergedTypes, /privateValue: Code\.Another/);
+  assert.match(mergedTypes, /privateValue = Code\.Another/);
 
   const constants = readFileSync(new URL('./differential/enum-constants.ts', import.meta.url), 'utf8');
   run(constants, 0, 'constants');

@@ -76,7 +76,11 @@ function compare(name, args, setup) {
       rmSync(out, { recursive: true });
       mkdirSync(out);
     }
-    assert.deepEqual(portable(cwd, command), { stdout, stderr, status });
+    const t0 = Date.now();
+    const got = portable(cwd, command);
+    const ms = Date.now() - t0;
+    if (ms > 2000) process.stderr.write(`[compare-hosts] slow portable (${ms} ms): ${name}\n`);
+    assert.deepEqual(got, { stdout, stderr, status });
     if (emit) {
       const actual = outputs(out, status);
       assert.deepEqual([...actual.keys()].sort(), [...expected.keys()].sort());
@@ -98,13 +102,19 @@ function compare(name, args, setup) {
 verifyCheckout();
 for (const [dir, names] of [[local, readdirSync(local).filter(name => name.endsWith('.ts'))],
   [cases, standaloneFiles()]]) {
+  let done = 0;
   for (const name of names) {
     compare(name, ['--target', 'esnext', '--moduleDetection', 'force', 'case.ts'],
       cwd => copyFileSync(join(dir, name), join(cwd, 'case.ts')));
+    done++;
+    if (names.length > 500 && done % 500 === 0) {
+      process.stderr.write(`[compare-hosts] ${done}/${names.length} files\n`);
+    }
   }
   console.log(names.length, dir === local ? 'local cases' : 'upstream files', 'matched on both hosts');
 }
 const projects = projectCases();
+let pDone = 0;
 for (const [name, { units, config }] of projects) {
   compare(name, ['--moduleDetection', 'legacy', '--project', 'tsconfig.json'], cwd => {
     for (const unit of units) {
@@ -114,6 +124,8 @@ for (const [name, { units, config }] of projects) {
     }
     writeFileSync(join(cwd, 'tsconfig.json'), config, { flag: 'wx' });
   });
+  pDone++;
+  if (pDone % 200 === 0) process.stderr.write(`[compare-hosts] ${pDone}/${projects.size} projects\n`);
 }
 console.log(projects.size, 'upstream projects matched on both hosts');
 if (emit) {

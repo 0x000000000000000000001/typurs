@@ -25,10 +25,12 @@ names = [ "EventTarget", "Event", "EventInit", "CustomEvent", "CustomEventInit",
         , "SVGAnimatedLength", "SVGLength", "SVGAnimatedNumber"
         , "ResponseInit", "RequestRedirect", "RequestCredentials", "RequestMode"
         , "RequestInfo", "HeadersInit", "BodyInit", "JSON"
+        , "FormData", "FormDataEntryValue", "WebSocket", "CloseEvent"
         , "Blob", "File", "FileList", "BlobPart", "EndingType", "BlobPropertyBag", "FilePropertyBag"
         , "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult"
         , "TextEncoder", "TextEncoderCommon", "TextEncoderEncodeIntoResult", "TextDecoder", "TextDecoderCommon"
-        , "TextDecoderOptions", "TextDecodeOptions", "Crypto"
+        , "TextDecoderOptions", "TextDecodeOptions", "Crypto", "SubtleCrypto", "CryptoKey", "JsonWebKey"
+        , "AlgorithmIdentifier", "HashAlgorithmIdentifier", "KeyFormat", "KeyUsage"
         , "Node", "ParentNode", "ChildNode", "AnimationFrameProvider", "FrameRequestCallback", "DOMHighResTimeStamp"
         , "TimerHandler", "ResizeObserver", "ResizeObserverCallback", "ResizeObserverEntry", "ResizeObserverSize"
         , "ResizeObserverOptions", "ResizeObserverBoxOptions", "DOMRectReadOnly", "DOMRectInit" ] <> elements
@@ -143,6 +145,18 @@ global = case _ of
   "sessionStorage" -> Just (ref "Storage")
   "Crypto" -> Just (constructor "Crypto" [] [])
   "crypto" -> Just (ref "Crypto")
+  "SubtleCrypto" -> Just (constructor "SubtleCrypto" [] [])
+  "CryptoKey" -> Just (constructor "CryptoKey" [] [])
+  "FormData" -> Just (constructor "FormData" [] [ref "HTMLElement"])
+  "WebSocket" ->
+    let ws = ref "WebSocket"
+        code key = field ReadonlyKey key TNumber
+    in Just (TObject
+         [ field ClassKey "" (fn [TUnion [TString, ref "URL"]] [TUnion [TString, TArray TString]] ws)
+         , prop "prototype" ws
+         , code "CONNECTING", code "OPEN", code "CLOSING", code "CLOSED" ])
+  "btoa" -> Just (fn [TString] [] TString)
+  "atob" -> Just (fn [TString] [] TString)
   "ResizeObserver" -> Just (constructor "ResizeObserver" [ref "ResizeObserverCallback"] [])
   "ResizeObserverEntry" -> Just (constructor "ResizeObserverEntry" [] [])
   "ResizeObserverSize" -> Just (constructor "ResizeObserverSize" [] [])
@@ -237,8 +251,13 @@ mouseFields = eventFields <> modifiers <> [relatedTarget] <>
 
 definition :: String -> Type
 definition name =
-  let body = [ prop "bodyUsed" TBoolean, method "text" [] [] (promise TString)
-             , method "json" [] [] (promise TAny), method "clone" [] [] (ref name)
+  let bytes = Standard.ref "Uint8Array" [ref "ArrayBuffer"]
+      body = [ field ReadonlyKey "body" (TUnion [Standard.ref "ReadableStream" [bytes], TNull])
+             , prop "bodyUsed" TBoolean, method "text" [] [] (promise TString)
+             , method "json" [] [] (promise TAny), method "arrayBuffer" [] [] (promise (ref "ArrayBuffer"))
+             , method "blob" [] [] (promise (ref "Blob")), method "bytes" [] [] (promise bytes)
+             , method "formData" [] [] (promise (ref "FormData"))
+             , method "clone" [] [] (ref name)
              , prop "headers" (ref "Headers"), prop "url" TString ]
       strings = [ method "append" [TString, TString] [] TVoid, method "set" [TString, TString] [] TVoid
                 , method "get" [TString] [] (TUnion [TString, TNull]) ]
@@ -303,8 +322,83 @@ definition name =
           array = { at: -1, name: "array", ty: t, optional: false, rest: false, pattern: Nothing }
           chunk tail = { headAt: -1, ty: TString, tail }
           uuid = TTemplate "`${" (A.snoc (A.replicate 4 (chunk "}-${")) (chunk "}`"))
-      in TObject [ field MethodKey "getRandomValues" (TFunction [view] [array] t)
+      in TObject [ field ReadonlyKey "subtle" (ref "SubtleCrypto")
+                 , field MethodKey "getRandomValues" (TFunction [view] [array] t)
                  , method "randomUUID" [] [] uuid ]
+    "AlgorithmIdentifier" -> TUnion [TString, TObject [prop "name" TString]]
+    "HashAlgorithmIdentifier" -> ref "AlgorithmIdentifier"
+    "KeyFormat" -> choices ["jwk", "pkcs8", "raw", "spki"]
+    "KeyUsage" -> choices ["decrypt", "deriveBits", "deriveKey", "encrypt", "sign", "unwrapKey", "verify", "wrapKey"]
+    "JsonWebKey" -> TObject
+      [ opt "alg" TString, opt "crv" TString, opt "d" TString, opt "dp" TString, opt "dq" TString
+      , opt "e" TString, opt "ext" TBoolean, opt "k" TString, opt "key_ops" (TArray TString)
+      , opt "kty" TString, opt "n" TString, opt "p" TString, opt "q" TString, opt "qi" TString
+      , opt "use" TString, opt "x" TString, opt "y" TString ]
+    "CryptoKey" -> TObject
+      [ field ReadonlyKey "algorithm" (TObject [prop "name" TString])
+      , field ReadonlyKey "extractable" TBoolean
+      , field ReadonlyKey "type" (choices ["private", "public", "secret"])
+      , field ReadonlyKey "usages" (TArray (ref "KeyUsage")) ]
+    "SubtleCrypto" ->
+      let alg = ref "AlgorithmIdentifier"
+          buf = ref "BufferSource"
+          key = ref "CryptoKey"
+          usages = TReadonlyArray (ref "KeyUsage")
+          ab = promise (ref "ArrayBuffer")
+          importKey = TIntersection
+            [ fn [TLiteral "\"jwk\"" TString, ref "JsonWebKey", alg, TBoolean, usages] [] (promise key)
+            , fn [choices ["pkcs8", "raw", "spki"], buf, alg, TBoolean, usages] [] (promise key) ]
+          exportKey = TIntersection
+            [ fn [TLiteral "\"jwk\"" TString, key] [] (promise (ref "JsonWebKey"))
+            , fn [choices ["pkcs8", "raw", "spki"], key] [] ab ]
+      in TObject
+           [ method "digest" [ref "AlgorithmIdentifier", buf] [] ab
+           , method "sign" [alg, key, buf] [] ab
+           , method "verify" [alg, key, buf, buf] [] (promise TBoolean)
+           , method "encrypt" [alg, key, buf] [] ab
+           , method "decrypt" [alg, key, buf] [] ab
+           , field MethodKey "importKey" importKey
+           , field MethodKey "exportKey" exportKey
+           , method "generateKey" [alg, TBoolean, usages] [] (promise TAny)
+           , method "deriveBits" [alg, key, TNumber] [] ab
+           , method "deriveKey" [alg, key, alg, TBoolean, usages] [] (promise key)
+           , method "wrapKey" [ref "KeyFormat", key, key, alg] [] ab
+           , method "unwrapKey" [ref "KeyFormat", buf, key, alg, alg, TBoolean, usages] [] (promise key) ]
+    "FormDataEntryValue" -> TUnion [ref "File", TString]
+    "FormData" ->
+      let val = ref "FormDataEntryValue"
+          pair = syntheticTuple false [TString, val]
+          iter ty = fn [] [] (Standard.ref "ArrayIterator" [ty])
+          cb = fn [val, TString, ref "FormData"] [] TVoid
+      in TObject
+           [ method "append" [TString, TUnion [TString, ref "Blob"]] [TString] TVoid
+           , method "delete" [TString] [] TVoid
+           , method "get" [TString] [] (TUnion [val, TNull])
+           , method "getAll" [TString] [] (TArray val)
+           , method "has" [TString] [] TBoolean
+           , method "set" [TString, TUnion [TString, ref "Blob"]] [TString] TVoid
+           , method "forEach" [cb] [TAny] TVoid
+           , field MethodKey "entries" (iter pair)
+           , field MethodKey "keys" (iter TString)
+           , field MethodKey "values" (iter val)
+           , field (ComputedKey false Iterators.key) "Symbol.iterator" (iter pair) ]
+    "CloseEvent" -> TObject (eventFields <>
+      [ field ReadonlyKey "code" TNumber, field ReadonlyKey "reason" TString, field ReadonlyKey "wasClean" TBoolean ])
+    "WebSocket" ->
+      let code key = field ReadonlyKey key TNumber
+          cb ev = TUnion [fn [ref ev] [] TAny, TNull]
+      in TObject (eventTarget <>
+           [ field ReadonlyKey "binaryType" (choices ["arraybuffer", "blob"])
+           , field ReadonlyKey "bufferedAmount" TNumber
+           , field ReadonlyKey "extensions" TString
+           , field ReadonlyKey "protocol" TString
+           , field ReadonlyKey "readyState" TNumber
+           , field ReadonlyKey "url" TString
+           , prop "onclose" (cb "CloseEvent"), prop "onerror" (cb "Event")
+           , prop "onmessage" (cb "MessageEvent"), prop "onopen" (cb "Event")
+           , method "close" [] [TNumber, TString] TVoid
+           , method "send" [TUnion [TString, ref "ArrayBufferLike", ref "Blob", ref "ArrayBufferView"]] [] TVoid
+           , code "CONNECTING", code "OPEN", code "CLOSING", code "CLOSED" ])
     "Node" -> TObject node
     "ParentNode" -> TObject parentNode
     "ChildNode" -> TObject childNode
@@ -375,8 +469,8 @@ definition name =
     "RequestRedirect" -> choices ["error", "follow", "manual"]
     "RequestCredentials" -> choices ["include", "omit", "same-origin"]
     "RequestMode" -> choices ["cors", "navigate", "no-cors", "same-origin"]
-    "HeadersInit" -> TUnion [dictionary, ref "Headers", TArray (TArray TString)]
-    "BodyInit" -> TUnion [TString, ref "URLSearchParams", ref "Blob", ref "BufferSource", ref "ReadableStream"]
+    "HeadersInit" -> TUnion [dictionary, ref "Headers", TArray (syntheticTuple false [TString, TString])]
+    "BodyInit" -> TUnion [TString, ref "URLSearchParams", ref "Blob", ref "BufferSource", ref "FormData", ref "ReadableStream"]
     "RequestInit" -> TObject
       [ opt "method" TString, opt "headers" (ref "HeadersInit"), opt "body" (TUnion [ref "BodyInit", TNull])
       , opt "redirect" (ref "RequestRedirect"), opt "credentials" (ref "RequestCredentials")
@@ -387,10 +481,24 @@ definition name =
     "ResponseInit" -> TObject [opt "headers" (ref "HeadersInit"), opt "status" TNumber, opt "statusText" TString]
     "Response" -> TObject (body <> [prop "status" TNumber, prop "statusText" TString, prop "ok" TBoolean,
       prop "redirected" TBoolean, prop "type" (choices ["basic", "cors", "default", "error", "opaque", "opaqueredirect"])])
-    "Headers" -> TObject (strings <> [method "has" [TString] [] TBoolean, method "delete" [TString] [] TVoid,
-      method "getSetCookie" [] [] (TArray TString)])
-    "URLSearchParams" -> TObject (strings <> [method "has" [TString] [TString] TBoolean, method "delete" [TString] [TString] TVoid,
-      method "getAll" [TString] [] (TArray TString), prop "size" TNumber, method "sort" [] [] TVoid])
+    "Headers" ->
+      let pair = syntheticTuple false [TString, TString]
+          iter ty = fn [] [] (Standard.ref "ArrayIterator" [ty])
+          cb = fn [TString, TString, ref "Headers"] [] TVoid
+      in TObject (strings <> [method "has" [TString] [] TBoolean, method "delete" [TString] [] TVoid,
+           method "getSetCookie" [] [] (TArray TString), method "forEach" [cb] [TAny] TVoid,
+           field MethodKey "entries" (iter pair), field MethodKey "keys" (iter TString),
+           field MethodKey "values" (iter TString),
+           field (ComputedKey false Iterators.key) "Symbol.iterator" (iter pair)])
+    "URLSearchParams" ->
+      let pair = syntheticTuple false [TString, TString]
+          iter ty = fn [] [] (Standard.ref "ArrayIterator" [ty])
+          cb = fn [TString, TString, ref "URLSearchParams"] [] TVoid
+      in TObject (strings <> [method "has" [TString] [TString] TBoolean, method "delete" [TString] [TString] TVoid,
+           method "getAll" [TString] [] (TArray TString), prop "size" TNumber, method "sort" [] [] TVoid,
+           method "forEach" [cb] [TAny] TVoid, field MethodKey "entries" (iter pair),
+           field MethodKey "keys" (iter TString), field MethodKey "values" (iter TString),
+           field (ComputedKey false Iterators.key) "Symbol.iterator" (iter pair)])
     "URL" -> TObject ([prop "searchParams" (ref "URLSearchParams"), method "toJSON" [] [] TString] <>
       map (\key -> prop key TString) ["hash", "host", "hostname", "href", "origin", "password", "pathname", "port", "protocol", "search", "username"])
     "JSON" ->

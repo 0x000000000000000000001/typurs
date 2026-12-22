@@ -24,7 +24,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
 import Typurs.Check.Structural (disjointWeak)
-import Typurs.Check.Scope (Context, Scope, Typed, bind, captureParameters, classArguments, classInstance, classReference, derivedClass, defineClass, nullish, parentValue)
+import Typurs.Check.Scope (Context, Scope, Typed, bind, captureParameters, classArguments, classInstance, classReference, derivedClass, defineClass, fixedArgument, nullish, parentValue)
 import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.NameIndex as Names
@@ -397,7 +397,10 @@ checkMembers expression check outerEnv cls =
                    _ -> checked.ty
                  ambient = if (cls.ambient || m.declared) && m.readonly && implicit
                            then ambientReferenceErrors scope.defs m.value checked.ty else []
-             in { item: m { ty = if not implicit then declaredTy else if m.readonly then source else widen source }
+                 keepLiteral = m.readonly || fixedArgument scope m.value || case m.value of
+                   Cast _ _ _ -> true
+                   _ -> false
+             in { item: m { ty = if not implicit then declaredTy else if keepLiteral then source else widen source }
                 , errors: annotation <> checked.errors <> ambient }
       -- A structural comparison can read a field indirectly while
       -- inferring it. Reuse the ordinary property dependency graph.
@@ -480,8 +483,33 @@ checkMembers expression check outerEnv cls =
         TObject fs -> TObject (map (\f -> f { ty = elideInferTy f.ty }) fs)
         TNamed at n args -> TNamed at n (map (\a -> a { ty = elideInferTy a.ty }) args)
         t -> t
-      unfinishedMethod entry = entry.item.method && not entry.item.abstract && not (Shape.isConstructor entry.item) && hasBody entry.item && hasInferTy entry.item.ty
-      pass1 = map method typed.members
+      unfinishedMethod entry = entry.item.method && entry.item.accessor /= "set" && not entry.item.abstract && not (Shape.isConstructor entry.item) && hasBody entry.item && hasInferTy entry.item.ty
+      unannotatedGetter m = m.method && m.accessor == "get" && not m.abstract && hasBody m && hasInferTy m.ty
+      hasUnannotatedGetter = A.any unannotatedGetter typed.members
+      getterPass = if not hasUnannotatedGetter then [] else map (\m -> if unannotatedGetter m then method m else { item: m, errors: [] }) typed.members
+      typed1 = if not hasUnannotatedGetter then typed else cls { members = map _.item getterPass }
+      scope1 = if not hasUnannotatedGetter then scope else
+        let defined1 = defineClass captured typed1 true
+        in case expression of
+          Just { binding: Just var }
+            | var.name /= cls.name, Just classVal <- Map.lookup cls.name defined1.values ->
+              bind defined1 var.at var.storage var.name classVal.ty false
+          _ -> defined1
+      methodIn s t m = if m.method && not m.abstract && hasBody m then
+          let target = contextual m
+              checked = check (context s t m) Assignment m.at target (getterBody m)
+              implicit = case m.accessor, m.ty of
+                "set", TFunction _ [p] _ | inferred p.ty && inferred target ->
+                  [diagnostic m.at 7032 ("Property '" <> m.name <> "' implicitly has type 'any', because its set accessor lacks a parameter type annotation.")]
+                _, _ -> []
+              relocate d
+                | Shape.isConstructor m && A.elem d.code [7006, 7019, 1015, 2322]
+                , Just prop <- A.find (\f -> f.parameter >= 0 && f.at == d.at) typed.members = d { at = prop.parameter }
+                | otherwise = d
+          in { item: m { ty = checked.ty }, errors: map relocate checked.errors <> implicit <> accessorErrors m }
+        else { item: m, errors: accessorErrors m }
+      pass1 = if not hasUnannotatedGetter then map method typed.members
+              else A.zipWith (\m g -> if unannotatedGetter m then g else methodIn scope1 typed1 m) typed.members getterPass
       methods = if not (A.any unfinishedMethod pass1) then pass1 else
         let seed entry = if not (unfinishedMethod entry) then entry.item else case entry.item.ty of
               TFunction ns ps _ -> entry.item { ty = TFunction ns ps TAny }
@@ -637,7 +665,8 @@ inheritedErrors expression defs cls base =
         | not m.override = Nothing
         | inferred cls.parent = Just (diagnostic (position m) 4112 ("This member cannot have an 'override' modifier because its containing class '" <> cls.name <> "' does not extend another class."))
         | not (inferred m.indexKey) = Nothing
-        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), Nothing <- fieldNamed m.name fields =
+        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), Nothing <- fieldNamed m.name fields
+        , isNothing (Library.member (Library.reference (if m.isStatic then "Function" else "Object")) m.name) =
             Just (diagnostic (position m) 4113 ("This member cannot have an 'override' modifier because it is not declared in the base class '" <> source <> "'."))
         | otherwise = Nothing
   in requiredErrors <> A.mapMaybe checkOverride cls.members
@@ -861,8 +890,8 @@ contract env cls atBase target =
               _, _, _ -> false
             isTuple (TTuple _ _) = true
             isTuple _ = false
-        in accepts (Shape.propertyType member) || Shape.signatureOnly member &&
-             A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m && accepts m.ty) cls.members
+        in accepts (Shape.propertyType member) || accepts (receiverType (Shape.reference cls) (Shape.propertyType member)) || Shape.signatureOnly member &&
+             A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m && (accepts m.ty || accepts (receiverType (Shape.reference cls) m.ty))) cls.members
       verify acc expected =
         case findMember expected of
           Just member

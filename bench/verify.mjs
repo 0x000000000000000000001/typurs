@@ -1191,9 +1191,14 @@ assert.ok(updateText.includes('Build `' + corpus.binaries.typurs.slice(0, 8) + '
 const format = count => count.toLocaleString('en-US');
 assert.deepEqual(tableRows('| Strict ESNext |', updateText), [corpus, projects].map((r, i) =>
   `| ${i ? 'Projects' : 'Files'} | ${format(r.tested)} | ${format(r.stats.validMatch)} | ${format(r.stats.errorMatch)} | ${format(agreements(r))} (${(agreements(r) * 100 / r.tested).toFixed(1)}%) | ${r.stats.differentDiagnostics} |`));
-assert.deepEqual(tableRows('| Declaration sample |', updateText), [declarations, explicit].map(({ tested, counts: c }, i) => {
+assert.deepEqual(tableRows('| Declaration sample |', updateText), [declarations, explicit].map(({ tested, counts: c, issues }, i) => {
   const imported = c.identical + c.normalized + c.markerOnly + c.emptyExport + c.different;
-  assert.equal(c.invalidDeclaration + c.invalidReference + c.referenceRejected, 0);
+  assert.equal(c.invalidDeclaration + c.referenceRejected, 0);
+  if (c.invalidReference > 0) {
+    for (const issue of issues.filter(x => x.category === 'invalidReference')) {
+      assert.ok(results.includes('`' + issue.name + '`'), issue.name);
+    }
+  }
   return `| ${i ? 'Explicit request' : 'Standalone exports'} | ${tested} | ${c.bothRejected} | ${c.typursRejected} | ${imported} | ${c.markerOnly} | ${c.different} |`;
 }));
 const runs = ['', '-repeat'].map(suffix => {

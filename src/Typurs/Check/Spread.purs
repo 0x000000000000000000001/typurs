@@ -7,7 +7,7 @@ import Typurs.Check.Mapped as Mapped
 import Data.Array as A
 import Data.Map as Map
 import Data.Foldable (foldl)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.Operators (reaches)
 import Typurs.Check.Relation (Use(..), fieldsOf, mismatch)
 import Typurs.Check.Scope (Context, Typed)
@@ -205,8 +205,20 @@ objectFields defs ty = case apparent defs ty of
                , optional = A.length entries < A.length arms || A.any _.optional entries }
     in if A.length arms == A.length ts && A.any contributes ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
        else Nothing
+  t@(TIntersection parts) -> case fieldsOf defs t of
+    Just fs -> Just (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t))) fs)
+    Nothing ->
+      let groups = A.mapMaybe (objectFields defs) parts
+      in if A.length groups == A.length parts && not (A.null groups)
+         then Just (foldl mergeIntersectFields [] groups)
+         else Nothing
   t -> map (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t)))) (fieldsOf defs t)
   where
+  mergeIntersectFields acc fs = foldl (\prev f -> case A.findIndex (sameField f) prev of
+    Just i -> fromMaybe prev (A.modifyAt i (\existing ->
+      existing { ty = intersectTypes [existing.ty, f.ty]
+               , optional = existing.optional && f.optional }) prev)
+    Nothing -> A.snoc prev f) acc fs
   isClassType depth
     | depth > 16 = const false
     | otherwise = case _ of
@@ -306,10 +318,30 @@ objectLiteral env infer property props =
                     Just existing -> mergeIndices existing group.yes
               in foldl (add true) (before { indices = Just indices }) group.no
             combined = append state fields
+            mergeIntersectFields acc fs = foldl (\prev f -> case A.findIndex (sameField f) prev of
+              Just i -> fromMaybe prev (A.modifyAt i (\existing ->
+                existing { ty = intersectTypes [existing.ty, f.ty]
+                         , optional = existing.optional && f.optional }) prev)
+              Nothing -> A.snoc prev f) acc fs
             alternatives = case apparent defs operandType of
               TUnion ts ->
                 let arms = A.mapMaybe (objectFields defs) ts
                 in if A.length arms == A.length ts && A.all (not <<< A.null) arms then arms else [fields]
+              TIntersection parts ->
+                let combinePart acc p = case resolve defs p of
+                      TUnion ts ->
+                        let arms = A.mapMaybe (objectFields defs) ts
+                        in if A.length arms == A.length ts && A.all (not <<< A.null) arms
+                              && A.length acc * A.length arms <= 64
+                           then A.concatMap (\base -> map (\arm -> mergeIntersectFields base arm) arms) acc
+                           else case objectFields defs p of
+                             Just fs -> map (\base -> mergeIntersectFields base fs) acc
+                             Nothing -> acc
+                      _ -> case objectFields defs p of
+                        Just fs -> map (\base -> mergeIntersectFields base fs) acc
+                        Nothing -> acc
+                    expanded = foldl combinePart [[]] parts
+                in if A.length expanded > 1 then expanded else [fields]
               _ -> [fields]
             prior = if A.null state.cases then [state.fields] else state.cases
             extend fs = map (\arm -> (append (state { fields = fs }) arm).fields) alternatives

@@ -48,11 +48,111 @@ import Typurs.Parser.DeclIndex (AmbientIndex, DeclIndex)
 import Typurs.Parser.DeclIndex as DeclIndex
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
 import Typurs.System as IO
 import Typurs.Lookup as Lookup
 import Typurs.NameIndex as Names
 import Typurs.SharedMap (memoShared, newSharedMap)
+
+-- In a cyclic module graph, `shared` can still hold this module's own
+-- qualified declarations from an earlier pass (`#<key>#Name`). While
+-- checking this module's own body, redirect those self-references to
+-- the live unqualified local declarations so private class brands and
+-- generic type identities agree between local code and cyclic imports.
+selfForward :: String -> Array Stmt -> Definitions -> Definitions
+selfForward key body defs =
+  let prefix = "#" <> key <> "#"
+      collect acc = case _ of
+        Class cls | Map.member (prefix <> cls.name) defs
+          , not (A.any (\c -> c.name == cls.name) acc) ->
+            A.snoc acc { name: cls.name, params: cls.params }
+        Alias _ name params _ _ | Map.member (prefix <> name) defs
+          , not (A.any (\c -> c.name == name) acc) ->
+            A.snoc acc { name, params }
+        _ -> acc
+      candidates = foldl collect [] body
+  in if A.null candidates then defs
+     else
+       let shadowed = typeParamNames body
+           forward table item
+             | Set.member item.name shadowed = table
+             | otherwise =
+                 let args = map (\p -> { at: -1, ty: TNamed (-1) p.name [] }) item.params
+                 in Map.insert (prefix <> item.name) (AliasBody item.params (TNamed (-1) item.name args) (-1) (-1) false) table
+       in foldl forward defs candidates
+  where
+  addTps acc ps = foldl (\s p -> Set.insert p.name (walkType (walkType s p.constraint) p.defaultType)) acc ps
+  walkType acc = case _ of
+    TFunction ps qs ret -> walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret
+    TMapped m -> walkType (walkType (walkType (Set.insert m.name acc) m.keys) m.rename) m.value
+    TConditional binder probe test yes no ->
+      let s = if binder == "" then acc else Set.insert binder acc
+      in walkType (walkType (walkType (walkType s probe) test) yes) no
+    TInference _ n bound -> walkType (Set.insert n acc) bound
+    TNamed _ _ args -> foldl (\s a -> walkType s a.ty) acc args
+    TArray t -> walkType acc t
+    TReadonlyArray t -> walkType acc t
+    TSlot _ _ _ _ t -> walkType acc t
+    TTuple _ ts -> foldl walkType acc ts
+    TUnion ts -> foldl walkType acc ts
+    TIntersection ts -> foldl walkType acc ts
+    TKeyOf t -> walkType acc t
+    TIndexed _ a b -> walkType (walkType acc a) b
+    TTemplate _ ps -> foldl (\s p -> walkType s p.ty) acc ps
+    TPredicate _ _ _ _ t -> walkType acc t
+    TObject fs -> foldl (\s f -> walkType (case f.kind of
+      ComputedKey _ k -> walkType s k
+      ComputedMethod k -> walkType s k
+      IndexKey _ k -> walkType s k
+      AccessorKey a -> walkType (walkType s a.key) a.write
+      ClassProperty _ _ info -> walkType s info.write
+      _ -> s) f.ty) acc fs
+    _ -> acc
+  walkExpr acc = case _ of
+    Arrow _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
+    ClassExpr _ cls -> walkClass acc cls
+    ObjectLit _ ps -> foldl (\s p -> walkExpr (walkType s p.computed) p.value) acc ps
+    Spread _ e -> walkExpr acc e
+    ArrayLit _ es -> foldl walkExpr acc es
+    Optional e -> walkExpr acc e
+    Chain _ _ e -> walkExpr acc e
+    Member _ e _ -> walkExpr acc e
+    Index _ a b -> walkExpr (walkExpr acc a) b
+    New _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
+    Call _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
+    Unary _ _ e -> walkExpr acc e
+    Binary _ _ _ a b -> walkExpr (walkExpr acc a) b
+    Conditional _ a b c -> walkExpr (walkExpr (walkExpr acc a) b) c
+    Cast _ e ty -> walkType (walkExpr acc e) ty
+    Satisfies _ e ty -> walkType (walkExpr acc e) ty
+    _ -> acc
+  walkClass acc cls =
+    let s1 = foldl (\s m -> walkExpr (walkType s m.ty) m.value) (addTps (walkType acc cls.parent) cls.params) cls.members
+        s2 = foldl walkType s1 cls.implements
+        s3 = foldl (\s b -> foldl walkStmt s b.body) s2 cls.staticBlocks
+    in case cls.baseExpression of
+      Just e -> walkExpr s3 e
+      Nothing -> s3
+  walkStmt acc = case _ of
+    Var _ _ _ ty e -> walkExpr (walkType acc ty) e
+    Destructure _ pat ty e -> walkExpr (walkType (walkExpr acc pat) ty) e
+    Class cls -> walkClass acc cls
+    Function _ _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
+    Alias _ _ ps arg _ -> walkType (addTps acc ps) arg.ty
+    Return _ e -> walkExpr acc e
+    Expression e -> walkExpr acc e
+    Block stmts -> foldl walkStmt acc stmts
+    If cond a b -> foldl walkStmt (foldl walkStmt (walkExpr acc cond.expr) a) b
+    Loop init cond step stmts -> foldl walkStmt (walkExpr (walkExpr (foldl walkStmt acc init) cond.expr) step) stmts
+    ForEach _ _ _ e1 s1 e2 s2 -> foldl walkStmt (walkExpr (foldl walkStmt (walkExpr acc e1) s1) e2) s2
+    Switch e cs -> foldl (\s c -> foldl walkStmt (walkExpr s c.test) c.body) (walkExpr acc e) cs
+    Try a mb c -> foldl walkStmt (case mb of
+      Just k -> foldl walkStmt (walkExpr (walkType acc k.ty) k.init) k.body
+      Nothing -> acc) (a <> c)
+    Throw e -> walkExpr acc e
+    Labelled _ _ s -> walkStmt acc s
+    _ -> acc
+  typeParamNames = foldl walkStmt Set.empty
 
 -- A package source can supply bindings even when it must never be emitted.
 data ModuleInfo = Invalid | SyntaxFailure | Script | Delayed | Checked Surface BindingIndex
@@ -331,11 +431,49 @@ discover typesOnly width opts
   typeStatement (Alias _ _ _ _ _) = true
   typeStatement _ = false
   chunkSize = max 128 (width + 1)
+  skipLeadingTrivia txt =
+    let len = CU.length txt
+        go i
+          | i >= len = i
+          | otherwise = case CU.charAt i txt of
+              Just ' ' -> go (i + 1)
+              Just '\t' -> go (i + 1)
+              Just '\r' -> go (i + 1)
+              Just '\n' -> go (i + 1)
+              Just '/' -> case CU.charAt (i + 1) txt of
+                Just '/' -> skipLine (i + 2)
+                Just '*' -> skipBlock (i + 2)
+                _ -> i
+              _ -> i
+        skipLine i
+          | i >= len = len
+          | CU.charAt i txt == Just '\n' = go (i + 1)
+          | otherwise = skipLine (i + 1)
+        skipBlock i
+          | i + 1 >= len = len
+          | CU.charAt i txt == Just '*' && CU.charAt (i + 1) txt == Just '/' = go (i + 2)
+          | otherwise = skipBlock (i + 1)
+    in go 0
+  startsWithModuleDecl txt =
+    let i = skipLeadingTrivia txt
+        head6 = CU.slice i (i + 6) txt
+        nextCh = CU.charAt (i + 6) txt
+        isSpaceOrPunct = case nextCh of
+          Just ' ' -> true
+          Just '\t' -> true
+          Just '\r' -> true
+          Just '\n' -> true
+          Just '{' -> true
+          Just '*' -> true
+          Just '"' -> true
+          Just '\'' -> true
+          _ -> false
+    in (head6 == "import" || head6 == "export") && isSpaceOrPunct
   probe file = do
     source <- IO.readText file
     -- Avoid parsing roots that begin with an obvious module marker.
     -- An import expression still receives full script handling in load.
-    if source.error /= "" || A.elem (CU.take 6 source.text) ["import", "export"] then pure false
+    if source.error /= "" || startsWithModuleDecl source.text then pure false
     else do
       let tokens = S.scanProgram source.text
           parsed = parse false false false (allowDefer opts) tokens
@@ -1984,17 +2122,35 @@ buildGraph opts files = do
               Nothing -> false
             splitStar = A.partition hasStar many
             orderedKeys = if A.null splitStar.yes || A.null splitStar.no then many else splitStar.no <> splitStar.yes
+            manySet = Set.fromFoldable orderedKeys
         p1 <- loadKeys c orderedKeys
-        if hadDeferred || hadInvalid || not (Map.isEmpty p1.invalidated) || not (Set.isEmpty p1.cycles)
+        let internalCyclesOnly = Set.subset p1.cycles manySet && Map.isEmpty (Cycles.diagnose p1.inference)
+            convergeCycles rounds prev = do
+              let cleared = A.foldl (flip Map.delete) prev.graph orderedKeys
+                  nextSeed = if Map.isEmpty outerSeed then prev.graph else Map.union prev.graph outerSeed
+                  startNext = prev { graph = cleared, seed = nextSeed, deferred = Set.empty, invalidated = Map.empty, cycles = Set.empty, inference = Map.empty }
+              next <- loadKeys startNext orderedKeys
+              let cleanNext = Map.isEmpty next.invalidated && Map.isEmpty (Cycles.diagnose next.inference)
+                    && Map.size next.registry == regBefore && Map.size next.ambient == ambBefore && Map.size next.umd == umdBefore
+                    && Set.subset next.cycles manySet
+              if not cleanNext then
+                pure (next { seed = outerSeed, cycles = Set.union prev.cycles next.cycles, inference = Map.union next.inference p1.inference })
+              else if A.all (\k -> not (surfaceChanged prev.graph next.graph k)) orderedKeys then
+                pure (next { seed = outerSeed, deferred = Set.difference next.deferred manySet, cycles = Set.empty, inference = c.inference })
+              else if rounds > 1 then
+                convergeCycles (rounds - 1) next
+              else
+                pure (next { seed = outerSeed, cycles = Set.union p1.cycles next.cycles, inference = Map.union next.inference p1.inference })
+        if hadDeferred || hadInvalid || not (Map.isEmpty p1.invalidated) || not internalCyclesOnly
           || Map.size p1.registry /= regBefore || Map.size p1.ambient /= ambBefore || Map.size p1.umd /= umdBefore then
           pure p1
-        else if Set.isEmpty p1.deferred then pure p1
-        else if not (Map.isEmpty outerSeed) && A.all (\k -> not (surfaceChanged outerSeed p1.graph k)) orderedKeys then
-          let manySet = Set.fromFoldable orderedKeys
-          in pure (p1 { seed = outerSeed, deferred = Set.difference p1.deferred manySet })
+        else if Set.isEmpty p1.deferred && Set.isEmpty p1.cycles then pure p1
+        else if Set.isEmpty p1.cycles && not (Map.isEmpty outerSeed) && A.all (\k -> not (surfaceChanged outerSeed p1.graph k)) orderedKeys then
+          pure (p1 { seed = outerSeed, deferred = Set.difference p1.deferred manySet })
+        else if not (Set.isEmpty p1.cycles) then
+          convergeCycles 7 p1
         else do
-          let manySet = Set.fromFoldable orderedKeys
-              cleared = A.foldl (flip Map.delete) p1.graph orderedKeys
+          let cleared = A.foldl (flip Map.delete) p1.graph orderedKeys
               nextSeed = if Map.isEmpty outerSeed then p1.graph else Map.union p1.graph outerSeed
               start2 = p1 { graph = cleared, seed = nextSeed, deferred = Set.empty, invalidated = Map.empty }
           p2 <- loadKeys start2 orderedKeys
@@ -2002,6 +2158,7 @@ buildGraph opts files = do
       loadCyclicPar c many =
         let manyNodes = A.mapMaybe lookupNode many
             eligible = A.length manyNodes == A.length many && A.length many >= 2
+              && opts.skipLibCheck && A.all (\n -> n.external && n.declaration) manyNodes
               && Set.isEmpty c.deferred && Map.isEmpty c.invalidated && Set.isEmpty c.cycles
               && A.all (\n -> not n.contributor && not (Map.member n.key c.scripts.targets)) manyNodes
         in if not eligible then loadCyclicSeq c many
@@ -3606,8 +3763,11 @@ buildGraph opts files = do
         rootInfo <- foldEffect keyOfFile { seen: Set.empty, keys: [] } files
         let rootNodes = A.mapMaybe lookupNode rootInfo.keys
             isRootContrib n = n.contributor || Map.member n.key afterB.scripts.targets
-            leadSplit = A.span isRootContrib rootNodes
-            leadContribs = leadSplit.init
+            isHoistableDeclContrib n = isRootContrib n && n.declaration && not n.isScript && A.null n.deps
+            declContribs = A.filter isHoistableDeclContrib rootNodes
+            remaining0 = A.filter (not <<< isHoistableDeclContrib) rootNodes
+            leadSplit = A.span isRootContrib remaining0
+            leadContribs = declContribs <> leadSplit.init
             restNodes = leadSplit.rest
             allEligible = A.length rootNodes == A.length rootInfo.keys
               && A.length restNodes >= 2
@@ -3621,36 +3781,21 @@ buildGraph opts files = do
             pure afterLead
           else do
             let restKeys = map _.key restNodes
-                rootKeySet = Set.fromFoldable restKeys
-                rootDepsOf k = A.filter (\d -> Set.member d rootKeySet) (depsOf k)
-                rootSccs = Graph.stronglyConnected restKeys rootDepsOf
-                rootWaves = Graph.waves rootSccs rootDepsOf
-                pendingRootSccs = A.mapMaybe (\comp ->
-                  let todo = A.filter (\k -> not (Map.member k afterLead.graph)) comp
-                  in if A.null todo then Nothing else Just todo) rootSccs
-                rootDagEligible = A.length pendingRootSccs >= 2
-                  && A.all (\comp -> A.length comp <= 6 && A.all (\k -> A.all (\d -> Set.member d rootKeySet || Map.member d afterLead.graph || Set.member d afterLead.skipRef) (planDepsOf k)) comp) pendingRootSccs
-                runRootWave c wave =
-                  let pendingComps = A.mapMaybe (\comp ->
-                        let todo = A.filter (\k -> not (Map.member k c.graph)) comp
-                        in if A.null todo then Nothing else Just todo) wave
-                      allSingle = A.all (\todo -> A.length todo == 1) pendingComps
-                      keys = A.concat pendingComps
-                      nodes = A.mapMaybe lookupNode keys
-                      ready = allSingle && A.length nodes == A.length keys && A.length keys >= 2
-                        && Set.isEmpty c.deferred && Map.isEmpty c.invalidated && Set.isEmpty c.cycles
-                        && A.all (\n -> A.all (\d -> Map.member d c.graph) (planDepsOf n.key)) nodes
-                  in if A.null keys then pure c
-                     else if ready then do
-                       res <- loadBatchParallel true opts c nodes
-                       case res of
-                         Just ok -> pure ok
-                         Nothing -> loadKeys c keys
-                     else loadKeys c keys
-            dagRes <- if rootDagEligible then tryDagSegment rootDepsOf 200 afterLead pendingRootSccs else pure Nothing
-            case dagRes of
-              Just ok -> pure ok
-              Nothing -> foldEffect runRootWave afterLead rootWaves
+                restKeySet = Set.fromFoldable restKeys
+                extraDeps = A.filter (\k ->
+                  not (Set.member k restKeySet)
+                    && not (Map.member k afterLead.graph)
+                    && not (Set.member k afterLead.skipRef)
+                    && case lookupNode k of
+                         Just n -> not (isRootContrib n) && case demand of
+                           Just dm -> Set.member k dm.active
+                           Nothing -> true
+                         Nothing -> false) discovery.order
+                phaseCKeys = extraDeps <> restKeys
+                phaseCKeySet = Set.fromFoldable phaseCKeys
+                phaseCDepsOf k = A.filter (\d -> Set.member d phaseCKeySet) (planDepsOf k)
+                phaseCSccs = Graph.stronglyConnected phaseCKeys phaseCDepsOf
+            runSccsDag phaseCDepsOf 200 afterLead phaseCSccs
   first <- foldEffect (load opts false []) afterRoots files
   -- Rebind a cyclic import after the target has published its
   -- exports. A chain of inferred exports may need additional passes
@@ -4477,8 +4622,9 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 visible = Umd.overlay imports.cache.scripts.members umd.bindings (scopedGlobals <> extraNames) <> localImports.bindings
                 localScope = if isScript then shared else
                   let local = Script.hideNamespaces extra.local shared
-                  in if Map.isEmpty imports.cache.registry then local
-                     else Ambient.localClasses key names prunedNode imports.cache.registry local
+                      augmented = if Map.isEmpty imports.cache.registry then local
+                                  else Ambient.localClasses key names prunedNode imports.cache.registry local
+                  in selfForward key prunedNode augmented
                 interfaces = if script && not declarationFile && not (Map.isEmpty cache.seed) then
                                Script.merged key p.node imports.cache.fragments shared else localImports.localTypes
                 kinds = Map.union (Script.visible imports.cache.scripts imports.bindings) umd.kinds

@@ -6,7 +6,8 @@ import Data.Array as A
 import Data.Map as Map
 import Data.Set as Set
 import Typurs.Parser.Enum (decimal, parseNumber)
-import Data.Maybe (Maybe(..), isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Traversable (traverse)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
@@ -567,6 +568,23 @@ memberFor writing env strict at obj root name =
         TIntersection ts -> case (if name /= "" && not privateId then fieldsOfMember defs name ty else fieldsOf defs ty) of
           Just fs -> accessResolved (depth + 1) ty (TObject fs)
           _ | not privateId, Just t <- project (apparent defs) (TIntersection ts) (TLiteral (show name) TString) -> ok (memberType env obj ty t)
+          _ | depth < 64 ->
+            let useProj = name /= "" && not privateId
+                res = if useProj then \d t -> resolveMember d name t else resolve
+                app = if useProj then \d t -> apparentMember d name t else apparent
+                branch part = case readReceiverWith app res defs part of
+                  TConditional binder probe _ yes no ->
+                    let scope = if binder == "" then Map.empty else Map.singleton binder probe
+                        expanded = TUnion [substitute scope yes, substitute scope no]
+                        r = accessResolved (depth + 1) part expanded
+                    in if A.null r.errors then Just r.ty else Nothing
+                  resolvedPart ->
+                    let r = accessResolved (depth + 1) part resolvedPart
+                    in if A.null r.errors then Just r.ty else Nothing
+            in case A.mapMaybe branch ts of
+              [] -> error unit
+              [one] -> ok one
+              many -> ok (intersectTypes many)
           _ -> error unit
         TNamed _ key [] | Just (Parameter TInfer) <- Map.lookup key defs -> error unit
         _ | TEnumMember _ _ _ base <- apparentType -> case Library.member base name of
@@ -611,6 +629,21 @@ index env strict at receiver key obj ty = case widen (accessReceiver defs obj) o
   TNull -> unavailable unit
   TUndefined -> unavailable unit
   TUnion parts | A.any nullish parts -> unavailable unit
+  TUnion parts | lit@(TLiteral _ TNumber) <- apparent defs ty
+    , not (A.null parts)
+    , Just tuples <- traverse (\p -> case resolve defs p of
+        TTuple _ ts -> Just ts
+        _ -> Nothing) parts
+    , reads <- map (\ts -> tupleRead strict ts lit) tuples
+    , A.any isJust reads ->
+      ok (union (map (fromMaybe TUndefined) reads))
+  TUnion parts | not (A.null parts), iterator unit || numericKey unit || forInKey unit
+    , Just elems <- traverse (\p -> case resolve defs p of
+        TArray t -> Just t
+        TReadonlyArray t -> Just t
+        TTuple _ ts -> Just (tupleElement ts)
+        _ -> Nothing) parts ->
+      atNumber (union elems)
   TTuple _ ts | Just issue <- tupleIndexError (first key) obj ts (apparent defs ty) ->
     { ty: TUndefined, errors: [issue] }
   TTuple _ ts | Just t <- tupleRead strict ts (apparent defs ty) -> ok t

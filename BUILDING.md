@@ -119,6 +119,7 @@ examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type '
 | Command | What it exercises |
 | --- | --- |
 | `make dev` | Fast native build at `bin/typurs-dev` |
+| `make build-pgo` | Matched Fat LTO + out-of-sample PGO native release build via [tools/build-pgo.sh](tools/build-pgo.sh) and [tools/train-pgo.mjs](tools/train-pgo.mjs) (requires `llvm-tools-preview`) |
 | `make typecheck` | Independent `purs` type check of compiler sources with CoreFn output |
 | `make test-portable` | Run scanner tests and compare diagnostics, JavaScript, declarations and source maps between Node and native builds. |
 | `node --stack_size=7168 tools/compare-hosts.mjs` | After building both hosts, compare exit status and output streams on local fixtures and the two upstream corpora. Requires the pinned TypeScript checkout. |
@@ -139,6 +140,8 @@ examples/error.ts(6,38): error TS2322: Type 'string' is not assignable to type '
 | `node --experimental-vm-modules tools/credo-emit.mjs` | Parse and link the full project's emitted modules and compare imports and exported names. |
 | `node tools/credo-types.mjs` | Compare six intentional errors in a consumer of the installed Credo packages. |
 | `node tools/credo-project.mjs --bench 5` | Time five clean checks of the neighboring project per compiler. |
+| `node bench/real-projects.mjs check --projects date-fns-core,hono-core,zod-src` | Verify exact diagnostic parity (`--noEmit --incremental false --pretty false`) against TS7 on pinned pure TypeScript projects from [bench/real-projects.json](bench/real-projects.json). |
+| `node bench/real-projects.mjs bench --projects date-fns-core,hono-core,zod-src --runs 5` | Benchmark fresh-process wall-clock time and peak RSS against TS7 on pinned pure TypeScript projects. |
 | `node bench/imports.mjs --exports /path/to/old/typurs` | Measure [named import lookups](bench/README.md#export-lookups) with two native builds and TypeScript 7. |
 | `node bench/inheritance.mjs /path/to/old/typurs` | Check [inherited and merged fields](bench/README.md#inherited-and-merged-fields) at four widths with both native builds and TypeScript 7. |
 | `node bench/recursive.mjs /path/to/old/typurs` | Compare [recursive type checks](bench/README.md#recursive-type-comparisons) between native builds with identical diagnostics. |

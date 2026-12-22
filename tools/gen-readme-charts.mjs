@@ -171,7 +171,7 @@ function comparison(mode) {
         const s = row.series[i];
         const start = 340 + 283 * i;
         if (!s) {
-          text(start + 131, y + 30, "—", 16, c.dim, 500, "middle");
+          text(start + 131, y + 30, "-", 16, c.dim, 500, "middle");
           continue;
         }
         const rounded = +s.ratio.toFixed(2);

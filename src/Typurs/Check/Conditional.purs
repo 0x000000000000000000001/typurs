@@ -2,7 +2,7 @@ module Typurs.Check.Conditional (reduce, replaceInferences, pending) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (foldl)
+import Data.Foldable (foldM, foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.Mapped as Mapped
@@ -17,7 +17,7 @@ import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
 pending :: Definitions -> Type -> Boolean
 pending defs = case _ of
   TNamed _ n args -> case Map.lookup n defs of
-    Just (Parameter _) -> true
+    Just (Parameter bound) -> not (sameType bound TNever)
     _ -> A.any (pending defs <<< _.ty) args
   TTemplate _ slots -> A.any (pending defs <<< _.ty) slots
   TConditional _ _ _ _ _ -> true
@@ -110,8 +110,17 @@ inferPattern defs expand match pattern actual =
               Just values -> pairs (map _.ty ps) (A.zipWith capture ps values)
               _ -> table
           TNamed _ n ps, TNamed _ m vs | n == m -> pairs (map _.ty ps) (map _.ty vs)
+          TNamed _ n ps, TQuery at name parts
+            | TNamed _ m vs <- (queryTarget defs expand at name parts).ty
+            , n == m -> pairs (map _.ty ps) (map _.ty vs)
+          _, TUnion ss | (case pat of
+            TUnion _ -> false
+            _ -> true) -> foldl (\m s -> collect pat s m) table ss
           _, _ -> case match pat, expand src of
             TNamed _ "NoInfer" [_], _ -> foldl blocked table (inferences pat)
+            p', TUnion ss | (case p' of
+              TUnion _ -> false
+              _ -> true) -> foldl (\m s -> collect p' s m) table ss
             TArray p, TArray a -> collect p a table
             TReadonlyArray p, TArray a -> collect p a table
             TReadonlyArray p, TReadonlyArray a -> collect p a table
@@ -158,6 +167,16 @@ inferPattern defs expand match pattern actual =
                         Nothing -> m
               in foldl capture table fs
             TIntersection ps, t -> foldl (\m p -> collect p t m) table ps
+            TUnion ps, src' ->
+              let split = A.partition hasInference ps
+                  dropFixed s = A.any (\fixed -> sameType fixed s) split.no
+                  remaining = case src' of
+                    TUnion ss -> A.filter (not <<< dropFixed) ss
+                    _ -> if dropFixed src' then [] else [src']
+              in case split.yes, remaining of
+                [one], [s] -> collect one s table
+                [one], ss | not (A.null ss) -> collect one (union ss) table
+                _, _ -> table
             _, _ -> table
 
 -- Keep the generic arguments of the original reference for inference.
@@ -215,6 +234,7 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               -- occurrence for positive evidence.
               defaultChoice table p = case Map.lookup p.name table of
                 Just TInfer -> Map.insert p.name (if inferred p.constraint then TUnknown else p.constraint) table
+                Nothing -> Map.insert p.name (if inferred p.constraint then TUnknown else p.constraint) table
                 _ -> table
               choices = if A.null captures then Map.empty
                         else foldl defaultChoice (inferPattern defs expand match pat subject) captures
@@ -242,13 +262,15 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   let covers f = isNamed f && indexAccepts (expand domain) (TLiteral (show f.name) TString)
                   in A.all (\f -> not (covers f) || compatible f.ty index.ty) fields
                 _ -> true
-              matches _ = case tested, expanded of
-                TObject fields, TObject _ ->
-                  let valid = case subject, pat of
-                        TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
-                        _, _ -> true
-                  in valid && objects tested target expanded
-                _, _ -> compatible tested target
+              matches _ = case subject, target of
+                TNamed _ n _, TNamed _ m _ | n == m -> compatible subject target
+                _, _ -> case tested, expanded of
+                  TObject fields, TObject _ ->
+                    let valid = case subject, pat of
+                          TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
+                          _, _ -> true
+                    in valid && objects tested target expanded
+                  _, _ -> compatible tested target
               -- A template with a single choice per slot can be
               -- compared as a string pattern even when its parameters
               -- still matter for indexed access. A union in a slot
@@ -312,9 +334,60 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                 TNamed _ name _, TIntersection _
                   | Just (AliasBody _ _ _ _ true) <- Map.lookup name defs -> true
                 _, _ -> false
+              -- A concrete structural wrapper (tuple, object, interface)
+              -- matching an `infer` pattern unconditionally reduces when
+              -- the instantiated pattern holds with rigid type parameters.
+              openTop = case _ of
+                TNamed _ n _ -> case Map.lookup n defs of
+                  Just (Parameter _) -> true
+                  _ -> false
+                TConditional _ _ _ _ _ -> true
+                TIndexed _ _ _ -> true
+                TMapped _ -> true
+                TKeyOf _ -> true
+                TUnion parts -> A.any openTop parts
+                TTuple _ slots -> A.any (\s -> restSlot s && deferred s) slots
+                TAny -> true
+                TUnknown -> true
+                TInfer -> true
+                _ -> false
+              flattenSlots xs =
+                let step acc s = case s of
+                      TSlot _ _ false true (TTuple _ inner) -> map (acc <> _) (flattenSlots inner)
+                      TSlot _ _ _ true _ -> Nothing
+                      _ -> Just (A.snoc acc s)
+                in foldM step [] xs
+              fastRigidSlot a b = case a, b of
+                TSlot _ _ oa false ta, TSlot _ _ ob false tb -> oa == ob && sameType ta tb
+                TSlot _ _ true false _, _ -> false
+                _, TSlot _ _ true false _ -> false
+                _, _ -> sameType (slotType a) (slotType b)
+              fastRigid a b = sameType a b || case a, b of
+                _, TAny -> true
+                _, TUnknown -> true
+                TTuple { readonly: false } _, TArray TUnknown -> true
+                TTuple { readonly: false } _, TArray TAny -> true
+                TTuple _ _, TReadonlyArray TUnknown -> true
+                TTuple _ _, TReadonlyArray TAny -> true
+                TArray _, TArray TUnknown -> true
+                TArray _, TArray TAny -> true
+                TReadonlyArray _, TReadonlyArray TUnknown -> true
+                TReadonlyArray _, TReadonlyArray TAny -> true
+                TTuple ra xs, TTuple rb ys | not ra.readonly || rb.readonly ->
+                  case flattenSlots xs, flattenSlots ys of
+                    Just fxs, Just fys | A.length fxs == A.length fys ->
+                      A.all identity (A.zipWith fastRigidSlot fxs fys)
+                    _, _ -> false
+                _, _ -> false
+              rigidInferMatch _ =
+                not (A.null captures)
+                  && not (openTop t)
+                  && not (pending defs pat)
+                  && A.all (\p -> inferred p.constraint || fastRigid (pick p.name) (substitute choices p.constraint)) captures
+                  && fastRigid tested target
           in if definite && knownObject unit then positive unit
              else if deferred t || deferred expanded then
-               (if identityFilter unit then t else if fixedMatch unit then positive unit else original)
+               (if identityFilter unit then t else if fixedMatch unit || rigidInferMatch unit then positive unit else original)
              -- Reflexive named comparisons need no member expansion.
              -- A recursively constrained type can contain this very test.
              else if (case evidence, target of

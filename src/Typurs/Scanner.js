@@ -10,7 +10,10 @@ export const newBuilder = text => {
     error: 0, eof: text.length, trailing: lines.length > 1, escaped: false };
 };
 
-export const builderSource = b => b;
+export const builderSource = b => ({
+  text: b.text, lines: b.lines, tokens: [], length: 0, regexes: [], marked: 0,
+  error: 0, eof: b.eof, trailing: b.trailing, escaped: false,
+});
 const gap = (s, at) => newline.test(s.text.slice(s.tokens[s.length - 1]?.end ?? 0, at));
 export const pushToken = b => start => end => tag => {
   b.tokens.push({ start, end, tag, lineBreak: gap(b, start) });

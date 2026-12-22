@@ -138,15 +138,17 @@ members cls static inherited =
         | m.accessor == "set" && hasGet m = Nothing
         | otherwise =
             let readonly = m.readonly || (m.accessor == "get" && not (hasSet m))
-                -- A protected override still descends from the original
-                -- declaration when comparing the subclass structurally.
-                origin = if m.access /= "protected" then cls.name else case fieldNamed m.name inherited of
-                  Just {kind: ClassProperty owner "protected" _} -> owner
-                  _ -> cls.name
+                -- A protected override (including one widened to public) still
+                -- descends from the original declaration when comparing the
+                -- subclass structurally against its base class.
+                protectedOrigin = if m.access == "private" then Nothing else case fieldNamed m.name inherited of
+                  Just {kind: ClassProperty owner "protected" _} -> Just owner
+                  _ -> Nothing
+                origin = fromMaybe cls.name protectedOrigin
                 kind
                   | not (inferred m.indexKey) = IndexKey m.readonly m.indexKey
                   | TQuery _ _ _ <- m.computed = ComputedKey readonly m.computed
-                  | m.access == "public" && m.method && m.accessor == "" = MethodKey
+                  | m.access == "public" && m.method && m.accessor == "" && isNothing protectedOrigin = MethodKey
                   | otherwise = case instanceMember cls.name readonly m of
                       ClassProperty _ visibility info | m.accessor == "get"
                         , Just setter <- findSetter m ->

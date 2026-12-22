@@ -181,7 +181,12 @@ resultEvidence defs names result expected =
             matches _ = false
             merge x y = union [x, y]
         in if A.any matches arms then foldl (Map.unionWith merge) Map.empty (map collect arms)
-           else collect context
+           else
+             let resolvedArms = map (\a -> case a of
+                   TNamed _ _ _ -> resolve defs a
+                   _ -> a) arms
+             in if A.any matches resolvedArms then foldl (Map.unionWith merge) Map.empty (map collect resolvedArms)
+                else collect context
       _ -> collect context
 
 inferFrom :: Definitions -> Array TypeParam -> Type -> Type -> Candidates -> Candidates
@@ -549,7 +554,14 @@ inferAt defs names projection = go false 0 []
         -- naked variable. For a union of values and containers, infer
         -- from the containers first, then check every original arm
         -- against the resulting parameter at applicability.
-        TUnion parts, _ | not contra, Nothing <- projection
+        TUnion rawParts, _ | not contra, Nothing <- projection
+          , parts <- if A.any naked rawParts || A.any (\arm -> case arm of
+              TNamed _ n args -> not (A.null args) && Map.member n defs
+              _ -> false) rawParts
+            then A.concatMap (\arm -> case arm of
+              TNamed _ _ _ | not (naked arm), TUnion expanded <- inferencePattern defs arm -> expanded
+              _ -> [arm]) rawParts
+            else rawParts
           , { yes: [free], no: others } <- A.partition naked parts ->
             let incoming = case actual of
                   TUnion sources -> sources
@@ -572,10 +584,12 @@ inferAt defs names projection = go false 0 []
                 { yes: matched, no: other } ->
                   let evidence = foldl (\acc t -> step arm t acc) table matched
                   in case free of
-                    TNamed _ n [] | not (A.null other), not (Map.member n table.outputs)
-                      , Just nested <- Map.lookup n evidence.outputs
-                      , Just common <- commonType defs (A.cons nested other) ->
-                        evidence { outputs = Map.insert n common evidence.outputs }
+                    TNamed _ n [] | not (A.null other), not (Map.member n table.outputs) ->
+                      case Map.lookup n evidence.outputs of
+                        Just nested -> case commonType defs (A.cons nested other) of
+                          Just common -> evidence { outputs = Map.insert n common evidence.outputs }
+                          Nothing -> evidence
+                        Nothing -> foldl (\acc t -> step free t acc) evidence other
                     _ -> evidence
               _ -> structural contra (depth + 1) active pattern actual table
         -- For X | Y there is no unique inference target. Both free
@@ -603,6 +617,8 @@ inferAt defs names projection = go false 0 []
             let pair = { pattern: x, actual: y }
             in if A.elem pair active then table
                else structural contra (depth + 1) (A.cons pair active) pattern actual table
+        TNamed _ "Awaited" [arg], _ | not (Map.member "Awaited" defs) ->
+          go contra (depth + 1) active arg.ty actual table
         -- Matching constructors expose their type arguments directly.
         -- Expanding both definitions here can generate an unbounded series
         -- of larger structures in a type like Tree<Tree<T>>.
@@ -662,6 +678,8 @@ inferAt defs names projection = go false 0 []
       TReadonlyArray _, TArray _ -> true
       TReadonlyArray _, TReadonlyArray _ -> true
       TReadonlyArray _, TTuple _ _ -> true
+      TFunction _ _ _, TFunction _ _ _ -> true
+      TUnion ps, _ -> A.any (\p -> shapeMatches p source) ps
       TObject ps, src@(TObject fields) ->
         let mbIdx = if A.length fields >= 8 && A.length ps >= 2 then Just (reuseTypeValue src buildFieldIndex) else Nothing
             discriminantOk p f = case resolve defs p.ty of
@@ -740,7 +758,10 @@ inferAt defs names projection = go false 0 []
       TUnion ps, _ | nonNull <- A.filter (not <<< nullish) ps, not (A.null nonNull) ->
         let open arm = A.any (\param -> usesOwner param.name "" arm) names
             targets = A.filter open nonNull
-            matchOne acc src = foldl (\m p -> step p src m) acc (A.filter (\p -> shapeMatches p src) targets)
+            matchOne acc src =
+              let specific = A.filter (\p -> not (naked p) && shapeMatches p src) targets
+                  chosen = if A.null specific then A.filter (\p -> shapeMatches p src) targets else specific
+              in foldl (\m p -> step p src m) acc chosen
         in case resolve defs actual of
           TUnion sources -> foldl matchOne table sources
           _ -> matchOne table actual
@@ -770,6 +791,8 @@ inferAt defs names projection = go false 0 []
       TReadonlyArray p, TReadonlyArray a -> step p a table
       TReadonlyArray p, TTuple _ ts -> step p (union ts) table
       TArray p, TTuple _ ts -> step p (union ts) table
+      TArray _, TIntersection parts -> foldl (\m part -> step pattern part m) table parts
+      TReadonlyArray _, TIntersection parts -> foldl (\m part -> step pattern part m) table parts
       -- A numeric index signature observes the elements of an
       -- array-like argument. Named members are still checked against
       -- the instantiated parameter by the ordinary structural relation.
@@ -1377,6 +1400,12 @@ inferArguments seed expected resultType defs evaluate names params args =
         [] -> false
         values -> A.all simple values
       literalReturns _ = false
+      objectReturns (Arrow _ _ _ TInfer _ body) = case A.concatMap returns body of
+        [] -> false
+        values -> A.any (case _ of
+          ObjectLit _ _ -> true
+          _ -> false) values
+      objectReturns _ = false
       -- Primitive constraints keep fresh literals narrow while
       -- inferring a union from the elements of a single array argument.
       narrowElement (TNamed _ n []) = case A.find (\p -> p.name == n) names of
@@ -1397,6 +1426,24 @@ inferArguments seed expected resultType defs evaluate names params args =
           _ -> false
         _ -> false
       narrowSlot ty = narrowElement ty
+      tupleSlotHint ts count pos =
+        let prefix = A.takeWhile (not <<< restSlot) ts
+            start = A.length prefix
+            suffix = A.drop (start + 1) ts
+            boundary = count - A.length suffix
+            middle = case A.index ts start of
+              Just s@(TSlot _ _ _ true (TArray _)) -> Just (slotType s)
+              Just s@(TSlot _ _ _ true (TReadonlyArray _)) -> Just (slotType s)
+              _ -> Nothing
+        in if pos < start then map slotType (A.index prefix pos)
+           else if pos >= boundary && not (A.any restSlot suffix) then map slotType (A.index suffix (pos - boundary))
+           else middle
+      tupleConstraint t = case resolve defs t of
+        TTuple _ ts -> Just ts
+        TUnion arms -> A.findMap (\arm -> case resolve defs arm of
+          TTuple _ ts -> Just ts
+          _ -> Nothing) arms
+        _ -> Nothing
       narrowArray (TUnion ts) = A.any narrowArray ts
       narrowArray (TArray t) = narrowElement t
       narrowArray (TReadonlyArray t) = narrowElement t
@@ -1509,19 +1556,27 @@ inferArguments seed expected resultType defs evaluate names params args =
             _ -> tuple)
         -- A fresh tuple contributes each key before dependent bounds
         -- such as keyof T[K] are resolved. Leave unconstrained slots open.
-        ArrayLit _ xs, Just p | TTuple _ ts <- resolve defs p.ty, not (A.any restSlot ts) ->
-          let context position slot = case A.index xs position of
-                Just value | narrowElement (slotType slot) -> hint (slotType slot) value
+        ArrayLit _ xs, Just p | not (A.any isSpread xs), TTuple _ ts <- resolve defs p.ty ->
+          let context pos x = case tupleSlotHint ts (A.length xs) pos of
+                Just slotTy | narrowElement slotTy -> hint slotTy x
                 _ -> TInfer
           in if A.any dependent xs then
                let evalSlot pos x =
                      if dependent x then { ty: TInfer, errors: [] }
-                     else case A.index ts pos of
-                       Just slot | narrowElement (slotType slot) -> evaluate (hint (slotType slot) x) x
+                     else case tupleSlotHint ts (A.length xs) pos of
+                       Just slotTy | narrowElement slotTy -> evaluate (hint slotTy x) x
                        _ -> evaluate TInfer x
                    parts = A.mapWithIndex evalSlot xs
                in Just { ty: syntheticTuple false (map _.ty parts), errors: [] }
-             else Just (evaluate (syntheticTuple false (A.mapWithIndex context ts)) arg)
+             else Just (evaluate (syntheticTuple false (A.mapWithIndex context xs)) arg)
+        ArrayLit _ xs, Just p | not (A.any isSpread xs), not (dependent arg)
+          , TNamed _ n [] <- p.ty, not (constParam p.ty)
+          , Just v <- A.find (\item -> item.name == n) names, not (inferred v.constraint)
+          , Just ts <- tupleConstraint v.constraint ->
+          let context pos x = case tupleSlotHint ts (A.length xs) pos of
+                Just slotTy | narrowElement slotTy -> hint slotTy x
+                _ -> TInfer
+          in Just (evaluate (syntheticTuple false (A.mapWithIndex context xs)) arg)
         ArrayLit _ _, Just p | Just (TTuple _ ts) <- Generators.iterableHint defs p.ty
           , not (A.any restSlot ts) ->
           Just (evaluate (TReadonlyArray (syntheticTuple false (map (const TInfer) ts))) arg)
@@ -1602,10 +1657,17 @@ inferArguments seed expected resultType defs evaluate names params args =
       needsInputs (Arrow _ _ _ _ _ _) = true
       needsInputs obj@(ObjectLit _ _) = dependent obj
       needsInputs _ = false
-      fallback allowLiterals p scope = case Map.lookup p.name resultHints of
+      fallback allowLiterals allowObjects p scope = case Map.lookup p.name resultHints of
         Just t ->
           let bound = substitute scope p.constraint
               viable fn = inferred bound || assignable defs fn bound
+              hasObjectShape ty = case resolve defs ty of
+                TObject _ -> true
+                TUnion parts -> A.any hasObjectShape parts
+                _ -> false
+              objectShape ty = case resolve defs ty of
+                TUnion parts -> A.any hasObjectShape parts
+                _ -> false
               input ty = case shape ty of
                 fn@(TFunction ns ps _) | viable fn -> Just (TFunction ns ps TInfer)
                 tuple@(TTuple _ _) | viable tuple -> Just tuple
@@ -1618,6 +1680,7 @@ inferArguments seed expected resultType defs evaluate names params args =
                 _ -> Nothing
           in case resolve defs t of
             literals | allowLiterals, literalHint literals, viable literals -> Just literals
+            objChoice | allowObjects, objectShape objChoice, viable objChoice -> Just objChoice
             TUnion choices -> case A.mapMaybe input choices of
               [one] -> Just one
               _ -> Nothing
@@ -1626,11 +1689,12 @@ inferArguments seed expected resultType defs evaluate names params args =
       resultInputs = signatureInputs defs names resultType expected
       contexts arg evidence =
         let allowLiterals = literalReturns arg
+            allowObjects = objectReturns arg
             candidates = Map.union (preferred defs names evidence) resultInputs
             candidate p t = if inferred p.constraint then widenFor defs evidence p.name t else t
             lookup p = case Map.lookup p.name candidates of
               Just t -> candidate p t
-              Nothing -> fromMaybe TInfer (fallback allowLiterals p candidates)
+              Nothing -> fromMaybe TInfer (fallback allowLiterals allowObjects p candidates)
             table = instantiate names (map lookup names)
             -- Unsolved inputs default to their constraint or unknown,
             -- while unsolved outputs remain open for return inference.
@@ -1645,7 +1709,7 @@ inferArguments seed expected resultType defs evaluate names params args =
                     -- still contributes its own return type.
                     Nothing | Just t <- Map.lookup p.name resultHints, not (isAny t)
                       , inferred p.constraint || assignable defs t (substitute scope p.constraint) -> t
-                    Nothing | Just t <- fallback allowLiterals p scope -> t
+                    Nothing | Just t <- fallback allowLiterals allowObjects p scope -> t
                     Nothing | not (inferred p.defaultType) -> substitute scope p.defaultType
                     Nothing | not (inferred p.constraint) -> substitute (Map.union scope (map widen candidates)) p.constraint
                     Nothing -> TUnknown
@@ -1734,7 +1798,10 @@ inferArguments seed expected resultType defs evaluate names params args =
                 evalElem x = evaluate (if dependent x then itemHint x else TInfer) x
                 parts = map evalElem xs
             in { ty: TArray (union (map _.ty parts)), errors: A.concatMap _.errors parts }
-        Just (Just _) | ArrayLit _ _ <- arg, not (dependent arg)
+        Just (Just r) | ArrayLit _ _ <- arg, not (dependent arg)
+          , (case r.ty of
+              TTuple _ _ -> false
+              _ -> true)
           , written@(TNamed _ _ []) <- expectedAt Map.empty params i, not (constParam written)
           , bound <- boundFor (contexts arg evidence).inputs written
           , TTuple _ slots' <- resolve defs bound, not (A.any restSlot slots') ->
@@ -1846,9 +1913,13 @@ arrayCall functions =
             TUnion _ -> receiver "find" a.ty
             TBoolean -> receiver "every" a.ty
             _ -> Nothing
-        TIntersection [_, TFunction [] [p, _] TBoolean]
+        TIntersection [_, TFunction [] [p, _] result]
           | Library.isPredicate p, TFunction [] [_, _, a] _ <- p.ty ->
-              receiver "every" a.ty
+              case result of
+                TArray _ -> receiver "filter" a.ty
+                TUnion _ -> receiver "find" a.ty
+                TBoolean -> receiver "every" a.ty
+                _ -> Nothing
         TIntersection [TFunction [] [p] _, _, _]
           | p.at == -1, p.name == "callbackfn", TFunction [] [_, _, _, a] _ <- p.ty ->
               receiver "reduce" a.ty

@@ -22,12 +22,17 @@ owner name = CU.take 5 name == "Intl." && A.elem (CU.drop 5 name)
   [ "DateTimeFormat", "DateTimeFormatConstructor", "DateTimeFormatOptions", "DateTimeFormatPart"
   , "DateTimeRangeFormatPart", "DateTimeFormatPartTypes", "ResolvedDateTimeFormatOptions"
   , "NumberFormat", "NumberFormatConstructor", "NumberFormatOptions", "NumberFormatPart"
-  , "NumberRangeFormatPart", "NumberFormatPartTypes", "ResolvedNumberFormatOptions" ]
+  , "NumberRangeFormatPart", "NumberFormatPartTypes", "ResolvedNumberFormatOptions"
+  , "RelativeTimeFormat", "RelativeTimeFormatConstructor", "RelativeTimeFormatOptions"
+  , "RelativeTimeFormatUnit", "RelativeTimeFormatUnitSingular", "RelativeTimeFormatNumeric"
+  , "RelativeTimeFormatStyle", "RelativeTimeFormatLocaleMatcher", "RelativeTimeFormatPart"
+  , "ResolvedRelativeTimeFormatOptions" ]
 
 global :: Type
 global = TObject
   [ field NamedKey "DateTimeFormat" (named "DateTimeFormatConstructor")
   , field NamedKey "NumberFormat" (named "NumberFormatConstructor")
+  , field NamedKey "RelativeTimeFormat" (named "RelativeTimeFormatConstructor")
   , method "getCanonicalLocales" [] [locales] (TArray TString) ]
 
 options :: Boolean -> Boolean -> Type
@@ -116,4 +121,37 @@ definition = case _ of
   "Intl.NumberFormatPartTypes" -> choice
     [ "literal","nan","infinity","percent","integer","group","decimal","fraction","plusSign","minusSign"
     , "percentSign","currency","compact","exponentInteger","exponentMinusSign","exponentSeparator","unit","unknown" ]
+  "Intl.RelativeTimeFormatLocaleMatcher" -> choice ["lookup","best fit"]
+  "Intl.RelativeTimeFormatNumeric" -> choice ["always","auto"]
+  "Intl.RelativeTimeFormatStyle" -> choice ["long","short","narrow"]
+  "Intl.RelativeTimeFormatUnitSingular" -> choice ["year","quarter","month","week","day","hour","minute","second"]
+  "Intl.RelativeTimeFormatUnit" -> choice
+    [ "year","years","quarter","quarters","month","months","week","weeks"
+    , "day","days","hour","hours","minute","minutes","second","seconds" ]
+  "Intl.RelativeTimeFormatOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "localeMatcher" (named "RelativeTimeFormatLocaleMatcher")
+         , opt "numeric" (named "RelativeTimeFormatNumeric")
+         , opt "style" (named "RelativeTimeFormatStyle") ]
+  "Intl.ResolvedRelativeTimeFormatOptions" -> TObject
+    [ field NamedKey "locale" TString
+    , field NamedKey "style" (named "RelativeTimeFormatStyle")
+    , field NamedKey "numeric" (named "RelativeTimeFormatNumeric")
+    , field NamedKey "numberingSystem" TString ]
+  "Intl.RelativeTimeFormatPart" -> TUnion
+    [ TObject [field NamedKey "type" (TLiteral (show "literal") TString), field NamedKey "value" TString]
+    , TObject [field NamedKey "type" (named "NumberFormatPartTypes"), field NamedKey "value" TString, field NamedKey "unit" (named "RelativeTimeFormatUnitSingular")] ]
+  "Intl.RelativeTimeFormatConstructor" ->
+    let opts = named "RelativeTimeFormatOptions"
+        inst = named "RelativeTimeFormat"
+        sig = fn [] [locales, opts] inst
+    in TObject
+         [ field ClassKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
+  "Intl.RelativeTimeFormat" -> TObject
+    [ method "format" [TNumber, named "RelativeTimeFormatUnit"] [] TString
+    , method "formatToParts" [TNumber, named "RelativeTimeFormatUnit"] [] (TArray (named "RelativeTimeFormatPart"))
+    , method "resolvedOptions" [] [] (named "ResolvedRelativeTimeFormatOptions") ]
   _ -> TUnknown

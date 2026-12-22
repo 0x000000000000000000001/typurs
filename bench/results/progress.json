@@ -7,12 +7,12 @@
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
+    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
   },
-  "gained": 310,
+  "gained": 313,
   "lost": 0,
   "transitions": {
-    "differentDiagnostics -> agreement": 310
+    "differentDiagnostics -> agreement": 313
   },
   "improvements": [
     "compiler/abstractPropertyInConstructor.ts",
@@ -40,6 +40,7 @@
     "compiler/coAndContraVariantInferences6.ts",
     "compiler/computedEnumMemberKeyNoCrash1.ts",
     "compiler/conditionalReturnExpression.ts",
+    "compiler/conditionalTypeDoesntSpinForever.ts",
     "compiler/conflictingTypeAnnotatedVar.ts",
     "compiler/consistentAliasVsNonAliasRecordBehavior.ts",
     "compiler/contextualTupleTypeParameterReadonly.ts",
@@ -150,6 +151,7 @@
     "compiler/promiseChaining2.ts",
     "compiler/propertiesAndIndexers.ts",
     "compiler/propertiesAndIndexersForNumericNames.ts",
+    "compiler/quickinfoTypeAtReturnPositionsInaccurate.ts",
     "compiler/recursiveBaseCheck2.ts",
     "compiler/recursiveBaseConstructorCreation3.ts",
     "compiler/recursiveTypeRelations.ts",
@@ -318,6 +320,7 @@
     "conformance/types/typeRelationships/bestCommonType/bestCommonTypeOfConditionalExpressions.ts",
     "conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts",
     "conformance/types/typeRelationships/comparable/switchCaseWithIntersectionTypes01.ts",
+    "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts",
     "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithObjectMembers5.ts",
     "conformance/types/typeRelationships/typeInference/genericCallWithFunctionTypedArguments.ts",
     "conformance/types/typeRelationships/typeInference/genericCallWithObjectTypeArgsAndIndexersErrors.ts",
@@ -332,44 +335,23 @@
   "diagnostics": {
     "missing": {
       "previous": 706,
-      "current": 255,
-      "added": 4,
-      "removed": 455
+      "current": 250,
+      "added": 0,
+      "removed": 456
     },
     "extra": {
       "previous": 891,
-      "current": 303,
-      "added": 22,
-      "removed": 610
+      "current": 245,
+      "added": 17,
+      "removed": 663
     },
-    "newlyMissing": [
-      {
-        "name": "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts",
-        "message": "case.ts(12,7) TS2420",
-        "count": 1
-      },
-      {
-        "name": "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts",
-        "message": "case.ts(33,11) TS2420",
-        "count": 1
-      },
-      {
-        "name": "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts",
-        "message": "case.ts(37,11) TS2420",
-        "count": 1
-      },
-      {
-        "name": "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts",
-        "message": "case.ts(41,11) TS2420",
-        "count": 1
-      }
-    ]
+    "newlyMissing": []
   },
   "rejectedDifferences": {
-    "missingOnly": 8,
-    "extraOnly": 10,
-    "locationsOnly": 0,
-    "mixed": 58
+    "missingOnly": 10,
+    "extraOnly": 8,
+    "locationsOnly": 1,
+    "mixed": 54
   },
   "emission": {
     "fixed": [],

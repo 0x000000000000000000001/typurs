@@ -547,6 +547,9 @@ knownMember expand apparent owner key = case key of
       {kind: IndexKey _ domain, ty, optional: opt} | Just indexed <- includes 0 domain ->
         Just { ty: optional opt ty, indexed }
       _ -> Nothing) fs
+    TIntersection parts -> case A.mapMaybe (\p -> knownMember expand apparent (expand p) key) parts of
+      [] -> Nothing
+      xs -> Just { ty: intersectTypes (map _.ty xs), indexed: A.all _.indexed xs }
     _ -> Nothing
   includes depth domain
     | depth >= 32 = Nothing

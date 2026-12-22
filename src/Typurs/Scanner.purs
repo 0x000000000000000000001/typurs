@@ -180,7 +180,7 @@ tokenize s b i depth outer recover errors
                 let rest = recoverQuote s c j errors
                 in tokenize s (pushToken b i rest.at 3) rest.at depth outer recover rest.errors
          else if digit c then
-           let n = numeric s i
+           let n = numeric s b i
            in case n.errors of
              Nil -> tokenize s (pushToken b i n.at 2) n.at depth outer recover errors
              _ | recover -> tokenize s (pushToken b i n.at 2) n.at depth outer recover (n.errors <> errors)
@@ -225,7 +225,7 @@ tokenize s b i depth outer recover errors
                 let j = regexEnd s (i + 1) false
                 in if j < 0 then { stream: freezeBuilder (stopBuilder b i 1161), errors } else tokenize s (pushToken (pushRegex b) i j 5) j depth outer recover errors
               else if c == '.' && digit next then
-                let n = numeric s i
+                let n = numeric s b i
                 in case n.errors of
                   Nil -> tokenize s (pushToken b i n.at 2) n.at depth outer recover errors
                   _ | recover -> tokenize s (pushToken b i n.at 2) n.at depth outer recover (n.errors <> errors)
@@ -470,8 +470,8 @@ digits s i radix begin errors =
        digits s (i + 1) radix begin (report s i 6188 errors)
      else digits s (i + 1) radix begin errors
 
-numeric :: Stream -> Int -> LiteralEnd
-numeric s i =
+numeric :: Stream -> Builder -> Int -> LiteralEnd
+numeric s b i =
   let first = unitAt s i
       next = unitAt s (i + 1)
       radix = if first /= '0' then 10
@@ -544,8 +544,8 @@ numeric s i =
 
   boundary at errors
     | digit (unitAt s at) || adjacentName at || unitAt s at == '.' && digit (unitAt s (at + 1)) =
-        let previous = count s - 1
-            comma = case lexeme s previous of
+        let previous = builderCount b - 1
+            comma = case builderLexeme b previous of
               "=" -> true
               "," -> true
               "[" -> true

@@ -14,26 +14,40 @@ checkScanner();
 assert.equal(resolvePath('a')('../'), '');
 assert.equal(resolvePath('a')('../../b'), join('..', 'b'));
 
-// A retained prefix can be extended in two directions. Neither the
-// tokens nor the sparse regular expression indices may leak across forks.
-const raw = scanner.fromText('a\r😀\r\nb\u2028c\u2029');
-const first = scanner.appendToken(raw)(0)(1)(1);
-const left = scanner.appendToken(scanner.markRegex(first))(2)(4)(2);
-const right = scanner.markRegex(scanner.appendToken(first)(6)(7)(3));
+// Verify UTF-16 line positions, regex markers, and builder snapshots on the portable host.
+const rawBuilder = scanner.newBuilder('a\r😀\r\nb\u2028c\u2029');
+const raw = scanner.builderSource(rawBuilder);
 assert.equal(scanner.count(raw), 0);
-assert.equal(scanner.tokenText(first)(1), '');
-assert.equal(scanner.regexAt(first)(0), -1);
+assert.equal(scanner.positionAt(raw)(10), '5,1');
+assert.equal(scanner.codePoint(raw)(3), -1);
+
+const b1 = scanner.newBuilder('a\r😀\r\nb\u2028c\u2029');
+scanner.pushToken(b1)(0)(1)(1);
+scanner.pushRegex(b1);
+scanner.pushToken(b1)(2)(4)(2);
+const left = scanner.freezeBuilder(b1);
+
+const b2 = scanner.newBuilder('a\r😀\r\nb\u2028c\u2029');
+scanner.pushToken(b2)(0)(1)(1);
+scanner.pushToken(b2)(6)(7)(3);
+scanner.pushRegex(b2);
+const right = scanner.freezeBuilder(b2);
+
+const bStop = scanner.newBuilder('a\r😀\r\nb\u2028c\u2029');
+scanner.pushToken(bStop)(0)(1)(1);
+scanner.stopBuilder(bStop)(2)(1002);
+const stopped = scanner.freezeBuilder(bStop);
+
+assert.equal(scanner.tokenText(left)(2), '');
+assert.equal(scanner.regexAt(raw)(0), -1);
 assert.equal(scanner.regexAt(left)(0), 1);
 assert.equal(scanner.regexAt(right)(0), 2);
 assert.equal(scanner.tokenText(left)(1), '😀');
 assert.equal(scanner.tokenText(right)(1), 'b');
 assert.equal(scanner.positionAt(left)(4), '2,3');
 assert.equal(scanner.positionAt(right)(6), '3,1');
-assert.equal(scanner.positionAt(raw)(10), '5,1');
-assert.equal(scanner.codePoint(raw)(3), -1);
-const stopped = scanner.stopAt(first)(2)(1002);
 assert.equal(scanner.start(stopped)(1), 2);
-assert.equal(scanner.issueCode(first), 0);
+assert.equal(scanner.issueCode(left), 0);
 assert.equal(scanner.issueCode(stopped), 1002);
 const index = offsets(['__proto__', 'x', '😀', 'x']);
 assert.deepEqual(['__proto__', 'x', '😀', 'missing'].map(position(index)), [0, 3, 2, -1]);

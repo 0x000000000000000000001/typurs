@@ -8,7 +8,7 @@ import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Data.Foldable (foldl)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Typurs.Check.Bindings (namedFieldErrors, fieldLabel, sameDeclarationType)
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Qualified as Qualified
@@ -125,11 +125,12 @@ constrainMapped step = case _ of
   other -> other
 
 argumentErrors :: Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
-argumentErrors = checkArguments Nothing
+argumentErrors = checkArguments []
 
 -- The true arm can use the tested constraint on the exact expression it
 -- tested. T[K] and T[L] are distinct even when both keys extend keyof T.
-type Evidence = Maybe { probe :: Type, bound :: Type }
+type Fact = { probe :: Type, bound :: Type }
+type Evidence = Array Fact
 
 sameProbe :: Type -> Type -> Boolean
 sameProbe left right = case left, right of
@@ -140,18 +141,18 @@ sameProbe left right = case left, right of
 
 -- A fresh binder shadows the tested type or its constraint.
 unbind :: Array String -> Evidence -> Evidence
-unbind names proof@(Just fact) | not (A.null names) =
+unbind names proof | not (A.null names) && not (A.null proof) =
   let shadow name = if A.elem name names then Just TUnknown else Nothing
       mentions (TObject fields) = A.any (\f -> not (isNamed f) || mentions f.ty) fields
       mentions t = needsSubstitution shadow t
-  in if mentions fact.probe || mentions fact.bound then Nothing else proof
+  in A.filter (\fact -> not (mentions fact.probe || mentions fact.bound)) proof
 unbind _ proof = proof
 
 -- An extends test supplies an upper bound only for the exact expression
 -- tested, and only while its binders are still in scope.
 established :: Evidence -> Definitions -> Type -> Type -> Boolean
-established (Just fact) defs t bound = sameProbe fact.probe t && assignable defs fact.bound bound
-established Nothing _ _ _ = false
+established proof defs t bound =
+  A.any (\fact -> sameProbe fact.probe t && assignable defs fact.bound bound) proof
 
 checkArguments :: Evidence -> Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
 checkArguments proof defs params args =
@@ -563,7 +564,19 @@ indexedErrors defs at base key =
   -- Projection through a mapped type can replace the mapped variable
   -- with its original keyof domain. Check all surviving branches of
   -- the value template, without expanding an arbitrary conditional alias.
-  domain (TKeyOf owner) = sameType owner base
+  sameAlias d a b
+    | sameType a b = true
+    | d >= 8 = false
+    | otherwise = case a, b of
+        TNamed _ x [], TNamed _ y [] ->
+          let follow n = case Map.lookup n defs of
+                Just (AliasBody [] (TNamed at next []) _ _ _) | at /= -2 -> next
+                _ -> n
+              x' = follow x
+              y' = follow y
+          in x' == y' || ((x' /= x || y' /= y) && sameAlias (d + 1) (TNamed (-1) x' []) (TNamed (-1) y' []))
+        _, _ -> false
+  domain (TKeyOf owner) = sameAlias 0 owner base
   domain _ = false
   subset TNever = true
   subset (TConditional "" _ test yes no) = A.null (inferences test) && subset yes && subset no
@@ -574,12 +587,16 @@ indexedErrors defs at base key =
     | domain k = true
     | otherwise = case apparent defs k of
         TNever -> true
+        TKeyOf owner | TMapped m <- resolve defs owner, Mapped.filtersKeys m
+          , not (isAny m.keys), not (sameType m.keys TUnknown) ->
+            isKeyOf defs base m.keys || filtered (depth + 1) m.keys
         TConditional binder input test yes no | binder /= "" ->
-          kept binder yes && kept binder no && not (A.any (\p -> p.name == binder) (inferences test)) &&
+          (kept binder yes && kept binder no && not (A.any (\p -> p.name == binder) (inferences test)) &&
             (isKeyOf defs base input || filtered (depth + 1) input ||
               (case no of
                 TNever -> domain test
-                _ -> false))
+                _ -> false)))
+          || (A.null (inferences test) && filtered (depth + 1) yes && filtered (depth + 1) no)
         TConditional _ input (TInference _ name _) yes TNever ->
           kept name yes && (isKeyOf defs base input || filtered (depth + 1) input)
         TIntersection parts -> A.any (\part -> isKeyOf defs base part || filtered (depth + 1) part) parts
@@ -588,6 +605,7 @@ indexedErrors defs at base key =
           , bound <- constraintSource defs t, not (sameProbe t bound) ->
           filtered (depth + 1) bound
         TUnion parts -> A.all (filtered (depth + 1)) parts
+        lit@(TLiteral _ _) | depth > 0 -> A.null (check lit)
         _ -> false
   -- Extra properties can appear on a generic subtype. A numeric
   -- sequence index or an explicit index signature bounds every read.
@@ -774,7 +792,7 @@ complexKeyErrors context site =
     Method -> []
 
 objectMemberErrors :: Definitions -> KeyContext -> Array Field -> Array Diagnostic
-objectMemberErrors = validateMembers Nothing
+objectMemberErrors = validateMembers []
 
 validateMembers :: Evidence -> Definitions -> KeyContext -> Array Field -> Array Diagnostic
 validateMembers proof defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
@@ -831,8 +849,13 @@ trueBranch defs (TTuple {readonly: false} [probe@(TNamed _ _ [])])
     (TTuple {readonly: false} [bound]) names = case bound of
   TSlot _ _ _ _ _ -> parameters defs names
   _ -> trueBranch defs probe bound names
-trueBranch defs probe bound names = parameters narrowed names
+trueBranch defs probe bound names = parameters narrowed (map withImplied names)
   where
+  withImplied p =
+    if not (inferred p.constraint) then p
+    else case impliedInferenceConstraint defs bound p.name of
+      Just c -> p { constraint = c }
+      Nothing -> p
   narrowed = case probe of
     TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
       let tested = if inferred prior then bound else TIntersection [prior, bound]
@@ -987,11 +1010,11 @@ missingType defs at name =
 -- result does. In the positive branch the tested expression itself
 -- satisfies the bound, including an indexed read narrowed by Extract.
 conditionalSignature :: Definitions -> Boolean -> Type -> Boolean
-conditionalSignature defs construct ty = case resolve defs ty of
+conditionalSignature defs construct ty = case apparent defs ty of
   TConditional binder probe bound yes no | not (hasInference bound) ->
     let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
         positive = subst yes
-        callable t = case signatureResult construct false (apparent defs) (constraintSource defs t) of
+        callable t = sameType t TNever || case signatureResult construct false (apparent defs) (constraintSource defs t) of
           Just _ -> true
           Nothing -> false
     in (callable positive || sameProbe positive probe && callable (subst bound)) && callable (subst no)
@@ -1015,7 +1038,7 @@ checkInstantiation defs value args =
   in { ty, errors: issues }
 
 typeErrors :: Definitions -> Type -> Array Diagnostic
-typeErrors defs ty = validateType Nothing defs ty
+typeErrors defs ty = validateType [] defs ty
 
 validateType :: Evidence -> Definitions -> Type -> Array Diagnostic
 validateType proof defs ty = case ty of
@@ -1065,14 +1088,14 @@ validateType proof defs ty = case ty of
                 [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []
                   Nothing | conditionalSignature defs true arg.ty -> []
+                  Nothing | A.any (\fact -> sameProbe fact.probe arg.ty && isJust (instanceResult (apparent defs) fact.bound)) proof -> []
                   Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint 'abstract new (...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
             | name == "ReturnType" || name == "Parameters" -> case args of
                 [arg] -> case functionResult (apparent defs) (constraintSource defs arg.ty) of
                   Just _ -> []
                   Nothing | conditionalSignature defs false arg.ty -> []
-                  Nothing | Just fact <- proof, sameProbe fact.probe arg.ty
-                    , Just _ <- functionResult (apparent defs) fact.bound -> []
+                  Nothing | A.any (\fact -> sameProbe fact.probe arg.ty && isJust (functionResult (apparent defs) fact.bound)) proof -> []
                   Nothing -> [diagnostic arg.at 2344 ("Type '" <> describeType arg.ty <> "' does not satisfy the constraint '(...args: any) => any'.")]
                 _ -> arity [typeParam (-1) "T"]
             | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
@@ -1093,6 +1116,7 @@ validateType proof defs ty = case ty of
             | TypedArrays.generic name -> arity [TypedArrays.parameter name]
             | Iterators.generic name -> arity (Iterators.parameters name)
             | Library.owner name -> arity []
+            | CU.take 11 name == "globalThis.", Library.owner (CU.drop 11 name) -> arity []
             | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> arity [typeParam (-1) "T"]
             | otherwise -> case qualified defs name of
                 Just _ -> arity []
@@ -1133,15 +1157,19 @@ validateType proof defs ty = case ty of
             in if Map.any changed defs then Map.insert fresh (Parameter prior) (map preserve defs) else defs
           _ -> defs
         inner = trueBranch distributed probe bound names
-        fact = case probe of
+        newFact = case probe of
           TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> Nothing
           _ | A.null names -> Just { probe, bound }
-          _ -> Nothing
+          _ -> Just { probe, bound: Conditional.replaceInferences (\at n _ -> TNamed at n []) bound }
+        keptProof = unbind (map _.name names) proof
+        yesProof = case newFact of
+          Just f -> A.cons f keptProof
+          Nothing -> keptProof
         inferConflicts =
           let clash p = A.any (\q -> q.name == p.name && not (sameDeclarationType defs p.constraint q.constraint)) names
           in A.mapMaybe (\p -> if clash p then Just (diagnostic (p.at + 1) 2838 ("All declarations of '" <> p.name <> "' must have identical constraints.")) else Nothing) names
     in inspect probe <> inspect pattern <> inferConflicts
-       <> validateType fact inner yes <> validateType proof distributed no
+       <> validateType yesProof inner yes <> validateType proof distributed no
   TInference at _ _ -> [diagnostic at 1338 "'infer' declarations are only permitted in the 'extends' clause of a conditional type."]
   TMapped m ->
     let inner = Map.insert m.name (Parameter m.keys) defs
@@ -1185,8 +1213,8 @@ validateType proof defs ty = case ty of
           TTuple _ slots -> Just (tupleElement slots)
           _ -> Nothing
         evidence = case m.keys of
-          TKeyOf owner | not renamed, Nothing <- outer, Just bound <- element owner ->
-            Just { probe: TIndexed m.at owner (TNamed m.at m.name []), bound }
+          TKeyOf owner | not renamed, Just bound <- element owner ->
+            A.cons { probe: TIndexed m.at owner (TNamed m.at m.name []), bound } outer
           _ -> outer
         valueScope = case m.keys of
           TKeyOf owner | not renamed, Just _ <- element owner ->
@@ -1196,12 +1224,12 @@ validateType proof defs ty = case ty of
     in inspect m.keys <> errors <> validateType outer inner m.rename <> validateType evidence valueScope m.value
   TKeyOf t -> inspect t
   TIndexed at base key ->
-    let access = case proof of
+    let proven fact = case fact.bound of
           -- K extends keyof T proves precisely the read T[K] in this arm.
-          Just fact | TKeyOf owner <- fact.bound, sameProbe owner base, sameProbe fact.probe key -> []
-          Just fact | sameProbe fact.probe key, A.null (indexedErrors defs at base fact.bound) -> []
-          Just fact | sameProbe fact.probe base, A.null (indexedErrors defs at fact.bound key) -> []
-          _ -> indexedErrors defs at base key
+          TKeyOf owner | sameProbe owner base && sameProbe fact.probe key -> true
+          _ -> (sameProbe fact.probe key && A.null (indexedErrors defs at base fact.bound))
+            || (sameProbe fact.probe base && A.null (indexedErrors defs at fact.bound key))
+        access = if A.any proven proof then [] else indexedErrors defs at base key
     in inspect base <> inspect key <> access
   TTemplate _ ps ->
     -- Count choices before building strings. Saturation prevents integer
@@ -1266,9 +1294,8 @@ validateType proof defs ty = case ty of
   TFunction names ps result ->
     let add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
         local = foldl add (parameters defs names) ps
-        nested = case proof of
-          Nothing -> typeErrors local
-          _ -> validateType (unbind (map _.name names) proof) local
+        nested = if A.null proof then typeErrors local
+                 else validateType (unbind (map _.name names) proof) local
         argument p =
           let rest = if not p.rest then [] else
                 let invalid = diagnostic p.at 2370 "A rest parameter must be of an array type."

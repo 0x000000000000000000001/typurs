@@ -148,7 +148,9 @@ try {
   `);
   run(cli, ['--declaration', '--outDir', 'native', 'wide.mts']);
   const wide = readFileSync(join(cwd, 'native', 'wide.d.mts'), 'utf8');
-  assert.ok(wide.includes(['A', 'B', ...literals].join(' | ')), wide);
+  const match = wide.match(/Generator<([^,]+),/);
+  assert.ok(match, wide);
+  assert.deepEqual(match[1].split(' | ').toSorted(), ['A', 'B', ...literals].toSorted(), wide);
   assert.equal(wide.match(/"v0"/g).length, 1);
   check(`
     ${aliases}

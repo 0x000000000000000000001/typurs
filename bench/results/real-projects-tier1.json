@@ -1,0 +1,144 @@
+{
+  "command": "bench",
+  "flags": [
+    "--noEmit",
+    "--incremental",
+    "false",
+    "--pretty",
+    "false"
+  ],
+  "binaries": {
+    "tsc": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/tools/.cache/tsc",
+      "sha256": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55"
+    },
+    "typurs": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
+      "sha256": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
+    }
+  },
+  "projects": [
+    {
+      "name": "date-fns-core",
+      "tier": 1,
+      "commit": "717ce0a807ea4c6b540d015b5c408723175b2838",
+      "results": {
+        "tsc": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 128.01,
+          "samplesWallMs": [
+            126.11,
+            132.7,
+            128.01,
+            120.22,
+            128.24
+          ],
+          "medianPeakRssMiB": 170.17,
+          "medianInstructions": 5882487809
+        },
+        "typurs": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 215.92,
+          "samplesWallMs": [
+            214.44,
+            216.15,
+            215.04,
+            215.92,
+            217.26
+          ],
+          "medianPeakRssMiB": 406.98,
+          "medianInstructions": 8075435006
+        }
+      },
+      "exactDiagnosticParity": true
+    },
+    {
+      "name": "hono-core",
+      "tier": 1,
+      "commit": "dfacf89663445b3196219d95311831afb00a6700",
+      "results": {
+        "tsc": {
+          "status": 2,
+          "diagnosticCount": 3,
+          "sampleDiagnostics": [
+            "src/context.ts(639,27) TS2345",
+            "src/context.ts(657,27) TS2345",
+            "src/context.ts(692,25) TS2345"
+          ],
+          "medianWallMs": 86.5,
+          "samplesWallMs": [
+            89.3,
+            86.5,
+            83.16,
+            85.3,
+            86.75
+          ],
+          "medianPeakRssMiB": 141.69,
+          "medianInstructions": 3696166946
+        },
+        "typurs": {
+          "status": 2,
+          "diagnosticCount": 3,
+          "sampleDiagnostics": [
+            "src/context.ts(639,27) TS2345",
+            "src/context.ts(657,27) TS2345",
+            "src/context.ts(692,25) TS2345"
+          ],
+          "medianWallMs": 467.48,
+          "samplesWallMs": [
+            494.94,
+            466.54,
+            467.48,
+            465.17,
+            468.27
+          ],
+          "medianPeakRssMiB": 301.34,
+          "medianInstructions": 8791659785
+        }
+      },
+      "exactDiagnosticParity": true
+    },
+    {
+      "name": "zod-src",
+      "tier": 1,
+      "commit": "e30870369d5b8f31ff4d0130d4439fd997deb523",
+      "results": {
+        "tsc": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 77.77,
+          "samplesWallMs": [
+            78.89,
+            77.77,
+            76.28,
+            77.79,
+            75.87
+          ],
+          "medianPeakRssMiB": 100.63,
+          "medianInstructions": 2243315419
+        },
+        "typurs": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 984.93,
+          "samplesWallMs": [
+            1014.41,
+            1000.55,
+            980.16,
+            973.76,
+            984.93
+          ],
+          "medianPeakRssMiB": 475.78,
+          "medianInstructions": 15168508032
+        }
+      },
+      "exactDiagnosticParity": true
+    }
+  ]
+}

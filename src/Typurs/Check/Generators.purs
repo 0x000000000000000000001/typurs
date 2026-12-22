@@ -136,11 +136,14 @@ protocol defs async annotation at ty =
         in { types: { yielded: common left.yielded right.yielded, returned: common left.returned right.returned
                     , input: union [left.input, right.input] }
            , errors: acc.errors <> part.errors }
+      paramSequence = case ty of
+        TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> true
+        _ -> false
   in case widen (apparent defs ty) of
     TAny -> Just (valid (unknown { input = TAny }))
-    TArray t -> builtin t
-    TReadonlyArray t -> builtin t
-    TTuple _ ts -> builtin (tupleElement ts)
+    TArray t -> builtin (if paramSequence then TIndexed (-1) ty TNumber else t)
+    TReadonlyArray t -> builtin (if paramSequence then TIndexed (-1) ty TNumber else t)
+    TTuple _ ts -> builtin (if paramSequence then TIndexed (-1) ty TNumber else tupleElement ts)
     TString -> builtin TString
     TObject fs -> fields fs
     TUnion ts ->
