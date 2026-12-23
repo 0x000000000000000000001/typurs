@@ -14,7 +14,7 @@
     },
     "typurs": {
       "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
-      "sha256": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
+      "sha256": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
     }
   },
   "projects": [
@@ -27,31 +27,31 @@
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 128.01,
+          "medianWallMs": 121.61,
           "samplesWallMs": [
-            126.11,
-            132.7,
-            128.01,
-            120.22,
-            128.24
+            121.21,
+            121.61,
+            123.03,
+            120.36,
+            139.28
           ],
-          "medianPeakRssMiB": 170.17,
-          "medianInstructions": 5882487809
+          "medianPeakRssMiB": 170.19,
+          "medianInstructions": 6020721175
         },
         "typurs": {
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 215.92,
+          "medianWallMs": 183.17,
           "samplesWallMs": [
-            214.44,
-            216.15,
-            215.04,
-            215.92,
-            217.26
+            182.48,
+            186.78,
+            183.17,
+            184.94,
+            182.64
           ],
-          "medianPeakRssMiB": 406.98,
-          "medianInstructions": 8075435006
+          "medianPeakRssMiB": 497.48,
+          "medianInstructions": 8425322800
         }
       },
       "exactDiagnosticParity": true
@@ -69,16 +69,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 86.5,
+          "medianWallMs": 86.52,
           "samplesWallMs": [
-            89.3,
-            86.5,
-            83.16,
-            85.3,
-            86.75
+            86.53,
+            86.52,
+            85.93,
+            84.78,
+            87.3
           ],
-          "medianPeakRssMiB": 141.69,
-          "medianInstructions": 3696166946
+          "medianPeakRssMiB": 141.23,
+          "medianInstructions": 3688323920
         },
         "typurs": {
           "status": 2,
@@ -88,16 +88,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 467.48,
+          "medianWallMs": 449.4,
           "samplesWallMs": [
-            494.94,
-            466.54,
-            467.48,
-            465.17,
-            468.27
+            449.4,
+            448.61,
+            446.78,
+            456.28,
+            449.63
           ],
-          "medianPeakRssMiB": 301.34,
-          "medianInstructions": 8791659785
+          "medianPeakRssMiB": 399.2,
+          "medianInstructions": 9007268436
         }
       },
       "exactDiagnosticParity": true
@@ -111,31 +111,31 @@
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 77.77,
+          "medianWallMs": 77.7,
           "samplesWallMs": [
-            78.89,
-            77.77,
-            76.28,
-            77.79,
-            75.87
+            77.7,
+            77.63,
+            78.36,
+            79.26,
+            77.11
           ],
-          "medianPeakRssMiB": 100.63,
-          "medianInstructions": 2243315419
+          "medianPeakRssMiB": 100.89,
+          "medianInstructions": 2270592572
         },
         "typurs": {
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 984.93,
+          "medianWallMs": 1020.54,
           "samplesWallMs": [
-            1014.41,
-            1000.55,
-            980.16,
-            973.76,
-            984.93
+            1020.54,
+            1017.64,
+            1032.68,
+            1022.78,
+            1020
           ],
-          "medianPeakRssMiB": 475.78,
-          "medianInstructions": 15168508032
+          "medianPeakRssMiB": 640.09,
+          "medianInstructions": 15876114614
         }
       },
       "exactDiagnosticParity": true

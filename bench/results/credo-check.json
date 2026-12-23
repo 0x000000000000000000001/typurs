@@ -3,7 +3,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
+    "typurs": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
   },
   "sources": {
     "examples/web/src/Web/Http.ts": "14d763720af4264f975b4e400796d58ce78c4ca55e68f5aaa367375304fc9d3a",
@@ -39,27 +39,27 @@
     "GOMAXPROCS": null
   },
   "tsc": {
-    "medianMs": 84.035417,
-    "minMs": 82.644334,
-    "maxMs": 86.686583,
+    "medianMs": 81.302,
+    "minMs": 78.693917,
+    "maxMs": 84.225583,
     "samplesMs": [
-      86.686583,
-      86.137416,
-      82.644334,
-      84.035417,
-      83.904875
+      80.102,
+      81.302,
+      84.225583,
+      82.957625,
+      78.693917
     ]
   },
   "typurs": {
-    "medianMs": 89.389417,
-    "minMs": 83.381584,
-    "maxMs": 90.331208,
+    "medianMs": 89.734,
+    "minMs": 88.82525,
+    "maxMs": 90.225666,
     "samplesMs": [
-      90.331208,
-      86.378167,
-      83.381584,
-      89.389417,
-      89.473875
+      89.734,
+      90.058334,
+      90.225666,
+      88.927875,
+      88.82525
     ]
   }
 }

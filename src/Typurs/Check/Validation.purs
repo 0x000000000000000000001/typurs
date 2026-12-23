@@ -578,10 +578,6 @@ indexedErrors defs at base key =
         _, _ -> false
   domain (TKeyOf owner) = sameAlias 0 owner base
   domain _ = false
-  subset TNever = true
-  subset (TConditional "" _ test yes no) = A.null (inferences test) && subset yes && subset no
-  subset (TUnion parts) = A.all subset parts
-  subset t = domain t
   filtered depth k
     | depth >= 32 = false
     | domain k = true

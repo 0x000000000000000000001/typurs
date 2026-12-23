@@ -31,6 +31,7 @@ test-portable: portable build
 	node test/portable.mjs
 
 test: typecheck build
+	node tools/check-conventions.mjs
 	node test/run.mjs
 	node test/checker.mjs
 	node test/project.mjs

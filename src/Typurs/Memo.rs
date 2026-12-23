@@ -43,6 +43,65 @@ impl Hasher for FxHasher {
 type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
 type DynRc = Rc<dyn Any + 'static>;
 
+struct InlineVTable {
+    type_id: fn() -> std::any::TypeId,
+    clone_fn: unsafe fn(*const u8, *mut u8),
+    drop_fn: unsafe fn(*mut u8),
+}
+
+// Stores any T: Clone + 'static up to WORDS * 8 bytes (align <= 8) inline with
+// zero heap allocation; falls back to Rc<dyn Any> only for larger types.
+enum InlineAny<const WORDS: usize> {
+    Inline { buf: std::mem::MaybeUninit<[u64; WORDS]>, vtable: &'static InlineVTable },
+    Boxed(DynRc),
+}
+unsafe impl<const WORDS: usize> Send for InlineAny<WORDS> {}
+unsafe impl<const WORDS: usize> Sync for InlineAny<WORDS> {}
+
+impl<const WORDS: usize> InlineAny<WORDS> {
+    #[inline(always)]
+    fn new<T: Clone + 'static>(val: T) -> Self {
+        if std::mem::size_of::<T>() <= WORDS * 8 && std::mem::align_of::<T>() <= 8 {
+            unsafe fn clone_t<T: Clone>(s: *const u8, d: *mut u8) { std::ptr::write(d as *mut T, (&*(s as *const T)).clone()); }
+            unsafe fn drop_t<T>(p: *mut u8) { std::ptr::drop_in_place(p as *mut T); }
+            let vtable = const { &InlineVTable { type_id: std::any::TypeId::of::<T>, clone_fn: clone_t::<T>, drop_fn: drop_t::<T> } };
+            let mut buf = std::mem::MaybeUninit::<[u64; WORDS]>::uninit();
+            unsafe { std::ptr::write(buf.as_mut_ptr() as *mut T, val); }
+            Self::Inline { buf, vtable }
+        } else {
+            Self::Boxed(Rc::new(val))
+        }
+    }
+    #[inline(always)]
+    fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        match self {
+            Self::Inline { buf, vtable } => ((vtable.type_id)() == std::any::TypeId::of::<T>()).then(|| unsafe { &*(buf.as_ptr() as *const T) }),
+            Self::Boxed(rc) => rc.downcast_ref::<T>(),
+        }
+    }
+}
+impl<const WORDS: usize> Clone for InlineAny<WORDS> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Inline { buf, vtable } => {
+                let mut out = std::mem::MaybeUninit::<[u64; WORDS]>::uninit();
+                unsafe { (vtable.clone_fn)(buf.as_ptr() as *const u8, out.as_mut_ptr() as *mut u8); }
+                Self::Inline { buf: out, vtable }
+            }
+            Self::Boxed(rc) => Self::Boxed(rc.clone()),
+        }
+    }
+}
+impl<const WORDS: usize> Drop for InlineAny<WORDS> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Self::Inline { buf, vtable } = self { unsafe { (vtable.drop_fn)(buf.as_mut_ptr() as *mut u8); } }
+    }
+}
+
+type DynVal = InlineAny<3>;
+
 #[inline(always)]
 fn deref_addr<T: Deref>(p: &T) -> usize {
     (&**p) as *const T::Target as *const () as usize
@@ -51,30 +110,22 @@ fn deref_addr<T: Deref>(p: &T) -> usize {
 #[derive(Clone)]
 struct Stored {
     addr: usize,
-    val: DynRc,
+    val: InlineAny<2>,
 }
 
 impl Stored {
     #[inline(always)]
-    fn new<T: Deref + 'static>(p: T) -> Self {
+    fn new<T: Deref + Clone + 'static>(p: T) -> Self {
         let addr = deref_addr(&p);
-        Self { addr, val: Rc::new(p) }
+        Self { addr, val: InlineAny::new(p) }
     }
-
     #[inline(always)]
     fn get<T: Clone + 'static>(&self) -> T {
         self.val.downcast_ref::<T>().expect("memo type match").clone()
     }
-
     #[inline(always)]
     fn matches<T: Deref + 'static>(&self, target: &T, eq_fn: &impl Fn(&T, &T) -> bool) -> bool {
-        if self.addr == deref_addr(target) {
-            return true;
-        }
-        match self.val.downcast_ref::<T>() {
-            Some(entry_t) => eq_fn(entry_t, target),
-            None => false,
-        }
+        self.addr == deref_addr(target) || self.val.downcast_ref::<T>().is_some_and(|e| eq_fn(e, target))
     }
 }
 
@@ -622,7 +673,7 @@ mod context_obs {
 }
 
 mod memo_store {
-    use super::{context_obs, deref_addr, DynRc, FastMap, Stored};
+    use super::{context_obs, deref_addr, DynVal, FastMap, Stored};
     use std::cell::RefCell;
     use std::ops::Deref;
     use std::rc::Rc;
@@ -652,7 +703,7 @@ mod memo_store {
 
     pub struct TypeValEntry {
         pub _input: Stored,
-        pub value: DynRc,
+        pub value: DynVal,
     }
 
     pub struct CmpEntry {
@@ -726,7 +777,7 @@ mod memo_store {
         pub defs_ptr: usize,
         pub site: usize,
         pub _defs: Option<Stored>,
-        pub map: FastMap<String, DynRc>,
+        pub map: FastMap<String, DynVal>,
     }
 
     #[derive(Default)]
@@ -1037,15 +1088,14 @@ mod verify {
 }
 
 mod scoped_type_memo {
-    use super::{deref_addr, DynRc, FastMap, Stored};
+    use super::{deref_addr, DynVal, FastMap, Stored};
     use std::cell::RefCell;
     use std::ops::Deref;
-    use std::rc::Rc;
 
     const MAX_ENTRIES: usize = 16384;
 
     struct Frame {
-        map: FastMap<usize, (Stored, DynRc)>,
+        map: FastMap<usize, (Stored, DynVal)>,
     }
 
     thread_local! {
@@ -1107,7 +1157,7 @@ mod scoped_type_memo {
         }
         let input_keep = Stored::new(input.clone());
         let value = compute(ctx, input);
-        let boxed: DynRc = Rc::new(value.clone());
+        let boxed = DynVal::new(value.clone());
         STACK.with(|cell| {
             let mut stack = cell.borrow_mut();
             if let Some(frame) = stack.last_mut() {
@@ -1266,7 +1316,7 @@ pub fn reuseTypeValue<T: Deref + Clone + 'static, R: Clone + 'static>(
     }
     let input_keep = Stored::new(input.clone());
     let value = compute(input);
-    let boxed: DynRc = Rc::new(value.clone());
+    let boxed = DynVal::new(value.clone());
     memo_store::with_mut(cur_epoch, |m| {
         if m.type_values.len() >= 4096 {
             m.type_values.clear();
@@ -1303,7 +1353,7 @@ pub fn reuseMapKeyValue<D: Deref + Clone + 'static, R: Clone + 'static>(
     }
     let defs_keep = Stored::new(defs.clone());
     let value = compute(defs, name);
-    let boxed: DynRc = Rc::new(value.clone());
+    let boxed = DynVal::new(value.clone());
     let name_owned = name.to_owned();
     memo_store::with_mut(cur_epoch, |m| {
         let slot_idx = m
@@ -1853,9 +1903,6 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
     let mut bframe = context_obs::BothFrame::arm(is_sub);
     memo_stats::inc(&memo_stats::REL_MISS);
 
-    let defs_keep = Stored::new(defs);
-    let src_keep = Stored::new(src.clone());
-    let dst_keep = Stored::new(dst.clone());
     let value = eval();
     bframe.disarm();
     memo_store::with_mut_and_ctx(cur_epoch, |m, ctx| {
@@ -1863,80 +1910,33 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
         if is_sub && used_assumption {
             return;
         }
+        let defs_keep = Stored::new(defs);
+        let src_keep = Stored::new(src.clone());
+        let dst_keep = Stored::new(dst.clone());
         let can_shared = is_canonical_direct && obs.is_context_free() && depth <= 16;
         let can_rel_ctx = depth <= 16 && if is_canonical_direct { !obs.near_limit } else { obs.is_context_free() };
         if can_shared {
             if is_cmp_pair {
                 let nh = *named_hash.get_or_insert_with(|| pair_hash(cur_epoch, &src, &dst, hash_ty));
-                push_bounded(
-                    &mut m.shared_named_ctx,
-                    (defs_ptr, mode_bits, nh),
-                    memo_store::SharedCtxEntry {
-                        _defs: defs_keep.clone(),
-                        src: src_keep.clone(),
-                        dst: dst_keep.clone(),
-                        obs: obs.clone(),
-                        cond_depth: 0,
-                        depth,
-                        value,
-                    },
-                    8192,
-                    3072,
-                    6,
-                    |&(d, _, _)| d == defs_ptr,
-                );
+                let entry = memo_store::SharedCtxEntry {
+                    _defs: defs_keep.clone(), src: src_keep.clone(), dst: dst_keep.clone(),
+                    obs: obs.clone(), cond_depth: 0, depth, value,
+                };
+                push_bounded(&mut m.shared_named_ctx, (defs_ptr, mode_bits, nh), entry, 8192, 3072, 6, |&(d, _, _)| d == defs_ptr);
             }
-            insert_bounded(
-                &mut m.shared_ctx_free,
-                ctx_key,
-                memo_store::SharedCtxEntry {
-                    _defs: defs_keep,
-                    src: src_keep,
-                    dst: dst_keep,
-                    obs,
-                    cond_depth: 0,
-                    depth,
-                    value,
-                },
-                16384,
-                12288,
-                |&(d, _, _, _)| d == defs_ptr,
-            );
+            let entry = memo_store::SharedCtxEntry { _defs: defs_keep, src: src_keep, dst: dst_keep, obs, cond_depth: 0, depth, value };
+            insert_bounded(&mut m.shared_ctx_free, ctx_key, entry, 16384, 12288, |&(d, _, _, _)| d == defs_ptr);
         } else if can_rel_ctx {
             if is_cmp_pair {
                 let nh = *named_hash.get_or_insert_with(|| pair_hash(cur_epoch, &src, &dst, hash_ty));
-                push_bounded(
-                    &mut m.rel_named_ctx,
-                    (defs_ptr, mode_bits, nh),
-                    memo_store::RelCtxEntry {
-                        _defs: defs_keep.clone(),
-                        src: src_keep.clone(),
-                        dst: dst_keep.clone(),
-                        obs: obs.clone(),
-                        depth,
-                        value,
-                    },
-                    8192,
-                    3072,
-                    6,
-                    |&(d, _, _)| d == defs_ptr,
-                );
+                let entry = memo_store::RelCtxEntry {
+                    _defs: defs_keep.clone(), src: src_keep.clone(), dst: dst_keep.clone(),
+                    obs: obs.clone(), depth, value,
+                };
+                push_bounded(&mut m.rel_named_ctx, (defs_ptr, mode_bits, nh), entry, 8192, 3072, 6, |&(d, _, _)| d == defs_ptr);
             }
-            insert_bounded(
-                &mut m.rel_ctx_free,
-                ctx_key,
-                memo_store::RelCtxEntry {
-                    _defs: defs_keep,
-                    src: src_keep,
-                    dst: dst_keep,
-                    obs,
-                    depth,
-                    value,
-                },
-                16384,
-                12288,
-                |&(d, _, _, _)| d == defs_ptr,
-            );
+            let entry = memo_store::RelCtxEntry { _defs: defs_keep, src: src_keep, dst: dst_keep, obs, depth, value };
+            insert_bounded(&mut m.rel_ctx_free, ctx_key, entry, 16384, 12288, |&(d, _, _, _)| d == defs_ptr);
         } else if !is_sub || value {
             insert_bounded(
                 &mut m.rel_map,
@@ -2094,9 +2094,6 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
     let mut bframe = context_obs::BothFrame::arm(is_sub);
     memo_stats::inc(&memo_stats::SREL_MISS);
 
-    let defs_keep = Stored::new(defs);
-    let src_keep = Stored::new(src.clone());
-    let dst_keep = Stored::new(dst.clone());
     let (path_keep, eval_path) = if is_sub { (path, Vec::new()) } else { (path.clone(), path) };
     let value = eval(eval_path);
     bframe.disarm();
@@ -2105,6 +2102,9 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
         if is_sub && used_assumption {
             return;
         }
+        let defs_keep = Stored::new(defs);
+        let src_keep = Stored::new(src.clone());
+        let dst_keep = Stored::new(dst.clone());
         let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
         if can_ctx {
             if is_cmp_pair {

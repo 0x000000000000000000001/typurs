@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
+    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
   },
   "mode": "Strict ESNext, bundler, legacy detection, normalized multi-file projects",
   "inputs": "85fc6d6efbe9edc75f2c2396bf2a6688d296a545be5dfc170614c74477f601f3",
@@ -24,10 +24,10 @@
     "invalidReference": 8,
     "invalidDeclaration": 0,
     "markerOnly": 13,
-    "identical": 86,
-    "normalized": 127,
+    "identical": 91,
+    "normalized": 131,
     "emptyExport": 0,
-    "different": 29
+    "different": 20
   },
   "issues": [
     {
@@ -118,27 +118,11 @@
       ]
     },
     {
-      "name": "compiler/allowSyntheticDefaultImportsCanPaintCrossModuleDeclaration.ts",
+      "name": "compiler/declarationEmitAliasInlineing.ts",
       "category": "different",
       "files": [
-        "file2.d.ts"
-      ]
-    },
-    {
-      "name": "compiler/declarationEmitDefaultExportWithStaticAssignment.ts",
-      "category": "different",
-      "files": [
-        "index1.d.ts",
-        "index2.d.ts",
-        "index3.d.ts",
-        "index4.d.ts"
-      ]
-    },
-    {
-      "name": "compiler/declarationEmitCrossFileCopiedGeneratedImportType.ts",
-      "category": "different",
-      "files": [
-        "projD/index.d.ts"
+        "a.d.ts",
+        "aExp.d.ts"
       ]
     },
     {
@@ -237,13 +221,6 @@
       }
     },
     {
-      "name": "conformance/es6/modules/defaultExportInAwaitExpression02.ts",
-      "category": "different",
-      "files": [
-        "a.d.ts"
-      ]
-    },
-    {
       "name": "compiler/privacyFunctionParameterDeclFile.ts",
       "category": "different",
       "files": [
@@ -258,13 +235,6 @@
       ]
     },
     {
-      "name": "compiler/declarationEmitTopLevelNodeFromCrossFile2.ts",
-      "category": "different",
-      "files": [
-        "a.d.ts"
-      ]
-    },
-    {
       "name": "compiler/declarationEmitTypeofRest.ts",
       "category": "different",
       "files": [
@@ -273,31 +243,10 @@
       ]
     },
     {
-      "name": "compiler/declarationEmitComputedNameConstEnumAlias.ts",
-      "category": "different",
-      "files": [
-        "index.d.ts"
-      ]
-    },
-    {
       "name": "compiler/declarationEmitInlinedDistributiveConditional.ts",
       "category": "different",
       "files": [
         "api.d.ts"
-      ]
-    },
-    {
-      "name": "compiler/importElisionExportNonExportAndDefault.ts",
-      "category": "different",
-      "files": [
-        "MyComponent.d.ts"
-      ]
-    },
-    {
-      "name": "conformance/es6/modules/defaultExportInAwaitExpression01.ts",
-      "category": "different",
-      "files": [
-        "a.d.ts"
       ]
     },
     {
@@ -338,13 +287,6 @@
       ]
     },
     {
-      "name": "compiler/declarationsForInferredTypeFromOtherFile.ts",
-      "category": "different",
-      "files": [
-        "file3.d.ts"
-      ]
-    },
-    {
       "name": "compiler/commonjsExportDestructuringImportedValue.ts",
       "category": "different",
       "files": [
@@ -367,13 +309,6 @@
       "files": [
         "decl.d.ts",
         "main.d.ts"
-      ]
-    },
-    {
-      "name": "compiler/jsdocCommentDefaultExport.ts",
-      "category": "different",
-      "files": [
-        "exportDefaultObject.d.ts"
       ]
     },
     {

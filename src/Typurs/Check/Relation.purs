@@ -6,7 +6,6 @@ import Data.Map as Map
 import Data.Set as Set
 import Data.Traversable (traverse)
 import Data.Maybe (Maybe(..), isJust, isNothing)
-import Data.String (Pattern(..), split)
 import Data.String.Common (joinWith)
 import Typurs.Check.Complexity as Complexity
 import Typurs.Check.Library as Library
@@ -14,7 +13,7 @@ import Typurs.Check.Mapped as Mapped
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Types
-import Typurs.Syntax (Diagnostic, Field, FieldKind(..), Type(..))
+import Typurs.Syntax (Diagnostic, Field, Type(..))
 
 data Use = Assignment | Argument | Satisfaction
 

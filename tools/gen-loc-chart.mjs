@@ -10,7 +10,7 @@ const OUT_DIR = join(ROOT, "docs/assets");
 mkdirSync(OUT_DIR, { recursive: true });
 
 const ROWS = [
-  { label: "typurs (PureScript)", coreLoc: 62296, bold: true },
+  { label: "typurs (PureScript)", coreLoc: 66704, bold: true },
   { label: "TypeScript 7 (Go)", coreLoc: 244211, bold: false },
   { label: "tsrs (Rust)", coreLoc: 459748, bold: false },
   { label: "ts-rust (Rust)", coreLoc: 545538, bold: false },

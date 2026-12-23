@@ -25,6 +25,7 @@ import { enumSources, enumTree } from '../tools/enum-sources.mjs';
 import { revision, verifyCheckout } from '../tools/reference.mjs';
 import { projectCases } from '../tools/corpus-projects.mjs';
 import { cases, standaloneFiles } from '../tools/corpus-inputs.mjs';
+import { checkConventions } from '../tools/check-conventions.mjs';
 
 const read = file => readFileSync(new URL(file, import.meta.url));
 const json = file => JSON.parse(read('./results/' + file + '.json'));
@@ -166,6 +167,7 @@ for (const report of [priorProject, credo]) {
     isDeepStrictEqual(diagnostics.typurs, diagnostics.tsc));
 }
 if (process.argv.includes('--local')) {
+  checkConventions();
   assert.equal(sha256(read('../bin/typurs')), corpus.binaries.typurs);
   assert.equal(sha256(read('../bin/typurs-' + previous.binaries.typurs.slice(0, 8))), previous.binaries.typurs);
   assert.equal(sha256(read('../bin/typurs-' + priorCorpus.binaries.typurs.slice(0, 8))), priorCorpus.binaries.typurs);

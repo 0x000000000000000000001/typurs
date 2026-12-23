@@ -1,4 +1,6 @@
 // UTF-16 storage only. Lexical decisions (including token tags) live in PureScript.
+use std::any::Any;
+use std::ops::Range;
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -17,15 +19,48 @@ struct Span {
 const SPARSE_UTF8_LIMIT: usize = 1024;
 const BLOCK_HAS_NON_ASCII: u32 = 0x8000_0000;
 
-#[derive(Clone)]
+struct SharedStr {
+    ptr: *const u8,
+    len: usize,
+    owner: Box<dyn Any + 'static>,
+}
+
+// SAFETY: `owner` lives behind a heap `Box` whose pointee address does not move
+// when `SharedStr` is moved; `ptr..ptr+len` is an immutable UTF-8 slice owned by `owner`.
+unsafe impl Send for SharedStr {}
+unsafe impl Sync for SharedStr {}
+
+impl SharedStr {
+    #[inline(always)]
+    fn new<S: AsRef<str> + 'static>(s: S) -> Self {
+        let boxed = Box::new(s);
+        let slice: &str = (*boxed).as_ref();
+        let (ptr, len) = (slice.as_ptr(), slice.len());
+        Self { ptr, len, owner: boxed }
+    }
+
+    #[inline(always)]
+    fn owner_ref(&self) -> &dyn Any {
+        &*self.owner
+    }
+}
+
+impl std::ops::Deref for SharedStr {
+    type Target = str;
+    #[inline(always)]
+    fn deref(&self) -> &str {
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(self.ptr, self.len)) }
+    }
+}
+
 enum Storage {
     // Pure ASCII: every UTF-8 byte equals its UTF-16 code unit (< 0x80).
-    Ascii(String),
+    Ascii(SharedStr),
     // Mostly-ASCII BMP source (all chars < 0xD800, so 1 char == 1 UTF-16 CU):
     // 64-CU block table gives O(1) byte offsets on all-ASCII blocks, falling
     // back to `non_ascii` only inside sparse blocks with a non-ASCII unit.
     SparseUtf8 {
-        text: String,
+        text: SharedStr,
         len: u32,
         block_extra: Vec<u32>,
         non_ascii: Vec<(u32, u32)>,
@@ -284,13 +319,15 @@ pub fn shareStream(s: &Stream) -> Stream {
     }
 }
 
-pub fn newBuilder(src: Result<&str, Vec<u16>>) -> Builder {
+pub fn newBuilder<S: AsRef<str> + 'static>(src: Result<S, Vec<u16>>) -> Builder {
     let (storage, len) = match src {
-        Ok(raw) => {
+        Ok(raw_src) => {
+            let shared = SharedStr::new(raw_src);
+            let raw: &str = &shared;
             let bytes = raw.as_bytes();
             let n = bytes.len();
             if bytes.is_ascii() {
-                (Storage::Ascii(raw.to_owned()), n as u32)
+                (Storage::Ascii(shared), n as u32)
             } else {
                 let start_na = bytes.iter().position(|&b| b >= 0x80).unwrap_or(n);
                 let prefix_blocks = (start_na >> 6) + 1;
@@ -329,7 +366,7 @@ pub fn newBuilder(src: Result<&str, Vec<u16>>) -> Builder {
                     }
                     (
                         Storage::SparseUtf8 {
-                            text: raw.to_owned(),
+                            text: shared,
                             len: cu,
                             block_extra,
                             non_ascii,
@@ -491,17 +528,17 @@ pub fn builderTag(b: &Builder, i: i32) -> u8 {
 }
 
 #[inline]
-pub fn builderTokenText(b: &Builder, i: i32) -> Result<&str, &[u16]> {
-    if i < 0 {
-        return Ok("");
-    }
+pub fn builderTokenText(b: &Builder, i: i32) -> Result<(&dyn Any, Range<usize>), &[u16]> {
     let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
+    if i < 0 {
+        return Err(&[]);
+    }
     let Some(span) = inner.tokens.get(i as usize) else {
-        return Ok("");
+        return Err(&[]);
     };
     match &*inner.storage {
         Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
-            Ok(&text[span.byte_start as usize..span.byte_end as usize])
+            Ok((text.owner_ref(), span.byte_start as usize..span.byte_end as usize))
         }
         Storage::Utf16(units) => Err(&units[span.start as usize..span.end as usize]),
     }
@@ -587,12 +624,12 @@ pub fn codePoint(s: &Stream, i: usize) -> i32 {
 }
 
 #[inline]
-pub fn slice(s: &Stream, lo: i32, hi: i32) -> Result<&str, &[u16]> {
+pub fn slice(s: &Stream, lo: i32, hi: i32) -> Result<(&dyn Any, Range<usize>), &[u16]> {
     let len = s.storage.len();
     let a = (lo.max(0) as usize).min(len);
     let b = (hi.max(0) as usize).clamp(a, len);
     match &*s.storage {
-        Storage::Ascii(text) => Ok(&text[a..b]),
+        Storage::Ascii(text) => Ok((text.owner_ref(), a..b)),
         Storage::SparseUtf8 {
             text,
             block_extra,
@@ -601,20 +638,20 @@ pub fn slice(s: &Stream, lo: i32, hi: i32) -> Result<&str, &[u16]> {
         } => {
             let ba = sparse_byte_offset_fast(block_extra, non_ascii, a);
             let bb = sparse_byte_offset_fast(block_extra, non_ascii, b);
-            Ok(&text[ba..bb])
+            Ok((text.owner_ref(), ba..bb))
         }
         Storage::Utf16(units) => Err(&units[a..b]),
     }
 }
 
 #[inline(always)]
-pub fn tokenText(s: &Stream, i: usize) -> Result<&str, &[u16]> {
+pub fn tokenText(s: &Stream, i: usize) -> Result<(&dyn Any, Range<usize>), &[u16]> {
     let Some(span) = s.tokens.get(i) else {
-        return Ok("");
+        return Err(&[]);
     };
     match &*s.storage {
         Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
-            Ok(&text[span.byte_start as usize..span.byte_end as usize])
+            Ok((text.owner_ref(), span.byte_start as usize..span.byte_end as usize))
         }
         Storage::Utf16(units) => Err(&units[span.start as usize..span.end as usize]),
     }

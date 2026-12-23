@@ -3,37 +3,31 @@
   "tested": 4923,
   "previous": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "daa48db5fd0269dadd677bf46248426467fc175787a1a73b1e8c7fcb1d65cfc4"
+    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
+    "typurs": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
   },
-  "gained": 3,
+  "gained": 0,
   "lost": 0,
-  "transitions": {
-    "differentDiagnostics -> agreement": 3
-  },
-  "improvements": [
-    "compiler/conditionalTypeDoesntSpinForever.ts",
-    "compiler/quickinfoTypeAtReturnPositionsInaccurate.ts",
-    "conformance/types/typeRelationships/subtypesAndSuperTypes/subtypingWithNumericIndexer5.ts"
-  ],
+  "transitions": {},
+  "improvements": [],
   "regressions": [],
   "newFalseAccepts": [],
   "missedErrors": {},
   "diagnostics": {
     "missing": {
-      "previous": 255,
+      "previous": 250,
       "current": 250,
       "added": 0,
-      "removed": 5
+      "removed": 0
     },
     "extra": {
-      "previous": 303,
+      "previous": 245,
       "current": 245,
       "added": 0,
-      "removed": 58
+      "removed": 0
     },
     "newlyMissing": []
   },
