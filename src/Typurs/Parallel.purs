@@ -1,9 +1,9 @@
 module Typurs.Parallel
-  ( Output, Batch, Task, Prefetch, tryParallel, delayEffect, parTraverse, parBoth, parExplore, parDag, parDagFork, withPrefetch, prefetchSubmit, prefetchAwait, parallelism, traceWorkers, tracePhase, traceSpan
+  ( Output, Batch, Task, Prefetch, delayEffect, parTraverse, parBoth, parExplore, parDag, parDagFork, withPrefetch, prefetchSubmit, prefetchAwait, parallelism, traceWorkers, tracePhase, traceSpan
   , module Typurs.Memo
   ) where
 
-import Prelude (Unit)
+import Prelude (Unit, unit)
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Typurs.Directives (Reference)
@@ -23,10 +23,6 @@ foreign import parallelism :: Effect Int
 foreign import traceWorkers :: Int -> Effect Unit
 foreign import tracePhase :: String -> Effect Unit
 foreign import traceSpan :: forall a. String -> Effect a -> Effect a
-
--- Only options, root paths and completed outputs leave their owning thread. The empty
--- result requests a serial retry if the transport cannot run all batches.
-foreign import tryParallel :: (Task -> Effect Batch) -> Array Task -> Effect (Array Batch)
 
 -- Defer a pure thunk into Effect so strict evaluation never runs it before
 -- parBoth or parTraverse dispatches it to a worker thread.
@@ -73,7 +69,17 @@ foreign import parDag :: forall a b.
 -- into the same worker pool while immediately unblocking its DAG dependents.
 -- Side tasks are given heaviest-first; when a node unlocks no dependents, the
 -- completing worker stays warm on side task 0 while idle workers steal the rest.
-foreign import parDagFork :: forall a b c.
+foreign import parDagForkImpl :: forall a b c t.
+  Array a ->
+  Array (Array Int) ->
+  Array Int ->
+  (a -> Array b -> Effect b) ->
+  (b -> Array t) ->
+  (t -> c) ->
+  (b -> Array c -> b) ->
+  Effect (Array b)
+
+parDagFork :: forall a b c.
   Array a ->
   Array (Array Int) ->
   Array Int ->
@@ -81,6 +87,8 @@ foreign import parDagFork :: forall a b c.
   (b -> Array (Unit -> c)) ->
   (b -> Array c -> b) ->
   Effect (Array b)
+parDagFork items deps priorities run forkOf mergeOf =
+  parDagForkImpl items deps priorities run forkOf (\f -> f unit) mergeOf
 
 -- Scoped asynchronous key-indexed prefetch pool. Submitted keys are computed
 -- on idle worker threads; `prefetchAwait` retrieves the completed value

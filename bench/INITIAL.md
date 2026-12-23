@@ -46,7 +46,7 @@ output tree and executes all 10,000 exported results under Node. Different
 algorithms and coverage still prevent conclusions about equivalent work
 on arbitrary TypeScript projects.
 
-The local `altbak.pub/README.md` tracks PureScript compilation and runtime
+The local `polypurs/README.md` tracks PureScript compilation and runtime
 benchmarks. Its b8x build measures 2,711 PureScript modules. It has no
 TypeScript compilation baseline, so the reference here is the pinned native
 TypeScript executable run alongside Typurs.

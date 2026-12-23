@@ -1,4 +1,3 @@
-use purust_core::{PursString, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,39 +35,39 @@ impl Hasher for FastHasher {
     }
 }
 
-type FastMap = HashMap<PursString, Value, BuildHasherDefault<FastHasher>>;
+type FastMap<V> = HashMap<String, V, BuildHasherDefault<FastHasher>>;
 
-struct InFlightSlot {
-    val: Mutex<Option<Value>>,
+struct InFlightSlot<V> {
+    val: Mutex<Option<V>>,
     cond: Condvar,
 }
 
-type InFlightMap = HashMap<PursString, Option<Arc<InFlightSlot>>, BuildHasherDefault<FastHasher>>;
+type InFlightMap<V> = HashMap<String, Option<Arc<InFlightSlot<V>>>, BuildHasherDefault<FastHasher>>;
 
-struct LiveShard {
-    map: RwLock<FastMap>,
-    in_flight: Mutex<InFlightMap>,
+struct LiveShard<V> {
+    map: RwLock<FastMap<V>>,
+    in_flight: Mutex<InFlightMap<V>>,
 }
 
 const SHARDS: usize = 16;
 
 #[inline]
-fn shard_index(key: &PursString) -> usize {
+fn shard_index(key: &str) -> usize {
     let mut h = FastHasher::default();
     key.hash(&mut h);
     (h.finish() as usize) & (SHARDS - 1)
 }
 
-enum SharedMapInner {
-    Live(Box<[LiveShard; SHARDS]>),
+enum SharedMapInner<V> {
+    Live(Box<[LiveShard<V>; SHARDS]>),
     Frozen {
-        shards: Box<[FastMap; SHARDS]>,
+        shards: Box<[FastMap<V>; SHARDS]>,
         has_overflow: AtomicBool,
-        overflow: RwLock<FastMap>,
+        overflow: RwLock<FastMap<V>>,
     },
 }
 
-impl SharedMapInner {
+impl<V: Clone> SharedMapInner<V> {
     fn new() -> Self {
         Self::Live(Box::new(std::array::from_fn(|_| LiveShard {
             map: RwLock::new(FastMap::default()),
@@ -77,7 +76,7 @@ impl SharedMapInner {
     }
 
     #[inline]
-    fn get(&self, key: &PursString) -> Option<Value> {
+    fn get(&self, key: &str) -> Option<V> {
         match self {
             Self::Frozen { shards, has_overflow, overflow } => {
                 if let Some(v) = shards[shard_index(key)].get(key) {
@@ -95,7 +94,7 @@ impl SharedMapInner {
         }
     }
 
-    fn begin_or_wait(&self, key: &PursString) -> Option<Value> {
+    fn begin_or_wait(&self, key: &str) -> Option<V> {
         if let Some(v) = self.get(key) {
             return Some(v);
         }
@@ -119,7 +118,7 @@ impl SharedMapInner {
                             .clone();
                         Some(slot)
                     } else {
-                        fl.insert(key.clone(), None);
+                        fl.insert(key.to_owned(), None);
                         None
                     }
                 };
@@ -136,7 +135,7 @@ impl SharedMapInner {
         }
     }
 
-    fn insert_if_absent(&self, key: PursString, val: Value) -> Value {
+    fn insert_if_absent(&self, key: String, val: V) -> V {
         match self {
             Self::Frozen { has_overflow, overflow, .. } => {
                 let mut g = overflow.write().unwrap();
@@ -152,7 +151,7 @@ impl SharedMapInner {
         }
     }
 
-    fn finish(&self, key: PursString, val: Value) -> Value {
+    fn finish(&self, key: String, val: V) -> V {
         match self {
             Self::Frozen { has_overflow, overflow, .. } => {
                 let mut g = overflow.write().unwrap();
@@ -180,7 +179,7 @@ impl SharedMapInner {
     fn snapshot(&self) -> Self {
         match self {
             Self::Live(shards) => {
-                let frozen_shards: Box<[FastMap; SHARDS]> = Box::new(std::array::from_fn(|i| {
+                let frozen_shards: Box<[FastMap<V>; SHARDS]> = Box::new(std::array::from_fn(|i| {
                     shards[i].map.read().unwrap().clone()
                 }));
                 Self::Frozen {
@@ -207,49 +206,48 @@ impl SharedMapInner {
     }
 }
 
-pub struct SharedMap(SharedMapInner);
+pub struct SharedMap<V>(SharedMapInner<V>);
 
-pub struct LookupHit {
-    pub found: bool,
-    pub value: Value,
-}
-
-pub fn newSharedMap() -> SharedMap {
+pub fn newSharedMap<V: Clone>() -> SharedMap<V> {
     SharedMap(SharedMapInner::new())
 }
 
 #[inline]
-pub fn lookupShared(map: &SharedMap, key: &PursString) -> LookupHit {
+pub fn lookupSharedImpl<V: Clone, R>(
+    nothing: R,
+    just: impl Fn(V) -> R,
+    map: &SharedMap<V>,
+    key: &str,
+) -> R {
     match map.0.get(key) {
-        Some(value) => LookupHit { found: true, value },
-        None => LookupHit {
-            found: false,
-            value: Value::Unit,
-        },
+        Some(value) => just(value),
+        None => nothing,
     }
 }
 
 #[inline]
-pub fn beginShared(map: &SharedMap, key: &PursString) -> LookupHit {
+pub fn beginSharedImpl<V: Clone, R>(
+    nothing: R,
+    just: impl Fn(V) -> R,
+    map: &SharedMap<V>,
+    key: &str,
+) -> R {
     match map.0.begin_or_wait(key) {
-        Some(value) => LookupHit { found: true, value },
-        None => LookupHit {
-            found: false,
-            value: Value::Unit,
-        },
+        Some(value) => just(value),
+        None => nothing,
     }
 }
 
 #[inline]
-pub fn insertShared(map: &SharedMap, key: PursString, val: Value) -> Value {
+pub fn insertShared<V: Clone>(map: &SharedMap<V>, key: String, val: V) -> V {
     map.0.insert_if_absent(key, val)
 }
 
 #[inline]
-pub fn finishShared(map: &SharedMap, key: PursString, val: Value) -> Value {
+pub fn finishShared<V: Clone>(map: &SharedMap<V>, key: String, val: V) -> V {
     map.0.finish(key, val)
 }
 
-pub fn freezeShared(map: &SharedMap) -> SharedMap {
+pub fn freezeShared<V: Clone>(map: &SharedMap<V>) -> SharedMap<V> {
     SharedMap(map.0.snapshot())
 }

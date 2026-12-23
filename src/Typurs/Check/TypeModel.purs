@@ -1342,7 +1342,7 @@ usesReceiver ty = case ty of
   TNamed _ name [] -> name == "this"
   TNamed _ _ [a] -> usesReceiver a.ty
   TNamed _ _ [a, b] -> usesReceiver a.ty || usesReceiver b.ty
-  TNamed _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TNamed _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TArray t -> usesReceiver t
   TReadonlyArray t -> usesReceiver t
   TKeyOf owner -> usesReceiver owner
@@ -1353,23 +1353,23 @@ usesReceiver ty = case ty of
   TFunction [] [] result -> usesReceiver result
   TFunction [] [p] result -> usesReceiver result || usesReceiver p.ty
   TFunction [] [p1, p2] result -> usesReceiver result || usesReceiver p1.ty || usesReceiver p2.ty
-  TFunction _ _ _ -> reuseTypeFlag ty usesReceiverWalk
+  TFunction _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TUnion [] -> false
   TUnion [a] -> usesReceiver a
   TUnion [a, b] -> usesReceiver a || usesReceiver b
   TUnion [a, b, c] -> usesReceiver a || usesReceiver b || usesReceiver c
-  TUnion _ -> reuseTypeFlag ty usesReceiverWalk
+  TUnion _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TIntersection [] -> false
   TIntersection [a] -> usesReceiver a
   TIntersection [a, b] -> usesReceiver a || usesReceiver b
-  TIntersection _ -> reuseTypeFlag ty usesReceiverWalk
+  TIntersection _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TTuple _ [] -> false
   TTuple _ [a] -> usesReceiver a
   TTuple _ [a, b] -> usesReceiver a || usesReceiver b
-  TTuple _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TConditional _ _ _ _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TTemplate _ _ -> reuseTypeFlag ty usesReceiverWalk
-  TMapped _ -> reuseTypeFlag ty usesReceiverWalk
+  TTuple _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
+  TTemplate _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
+  TMapped _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> usesReceiver inner
   _ -> false
 
@@ -1424,27 +1424,27 @@ hasInference :: Type -> Boolean
 hasInference ty = case ty of
   TInference _ _ _ -> true
   TNamed _ _ [] -> false
-  TNamed _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TNamed _ _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TInstantiation _ [] -> false
-  TInstantiation _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TInstantiation _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TTemplate _ [] -> false
-  TTemplate _ _ -> reuseTypeFlag ty hasInferenceWalk
-  TArray _ -> reuseTypeFlag ty hasInferenceWalk
-  TReadonlyArray _ -> reuseTypeFlag ty hasInferenceWalk
-  TSlot _ _ _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TTemplate _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TArray _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TReadonlyArray _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TTuple _ [] -> false
-  TTuple _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TTuple _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TUnion [] -> false
-  TUnion _ -> reuseTypeFlag ty hasInferenceWalk
+  TUnion _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TIntersection [] -> false
-  TIntersection _ -> reuseTypeFlag ty hasInferenceWalk
-  TFunction _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TIntersection _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TFunction _ _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   TObject [] -> false
-  TObject _ -> reuseTypeFlag ty hasInferenceWalk
-  TKeyOf _ -> reuseTypeFlag ty hasInferenceWalk
-  TIndexed _ _ _ -> reuseTypeFlag ty hasInferenceWalk
-  TMapped _ -> reuseTypeFlag ty hasInferenceWalk
-  TConditional _ _ _ _ _ -> reuseTypeFlag ty hasInferenceWalk
+  TObject _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TKeyOf _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TIndexed _ _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TMapped _ -> reuseTypeFlag 3 ty hasInferenceWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 3 ty hasInferenceWalk
   _ -> false
 
 hasInferenceWalk :: Type -> Boolean

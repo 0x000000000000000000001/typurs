@@ -6,7 +6,6 @@ export const tracePhase = label => () => {
   if (process.env.TYPURS_TRACE_PHASES === "1") process.stderr.write(`[phase] ${label}\n`);
 };
 export const traceSpan = _label => eff => eff;
-export const tryParallel = _run => _batches => () => [];
 export const delayEffect = f => () => f(undefined);
 export const parTraverse = f => xs => () => xs.map(x => f(x)());
 export const parBothImpl = mk => effA => effB => () => {
@@ -74,7 +73,7 @@ export const parDag = items => deps => _priorities => run => () => {
   }
   return out;
 };
-export const parDagFork = items => deps => _priorities => run => forkOf => mergeOf => () => {
+export const parDagForkImpl = items => deps => _priorities => run => forkOf => runTask => mergeOf => () => {
   const n = items.length;
   if (n === 0) return [];
   const indeg = new Int32Array(n);
@@ -102,7 +101,7 @@ export const parDagFork = items => deps => _priorities => run => forkOf => merge
     const tasks = forkOf(val);
     if (tasks.length > 0) {
       const svals = new Array(tasks.length);
-      for (let t = 0; t < tasks.length; t++) svals[t] = tasks[t]();
+      for (let t = 0; t < tasks.length; t++) svals[t] = runTask(tasks[t]);
       sideAll[i] = svals;
     }
     const nexts = dependents[i];

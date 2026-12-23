@@ -41,7 +41,7 @@ import Typurs.ModuleResolution (resolveImport, javascriptName, isDeclaration, is
 import Typurs.Package (Mode(..))
 import Typurs.Parser.Modules (attributes, hasAttributes, resolutionMode, typePhase)
 import Typurs.Options (Options)
-import Typurs.Parallel (Batch, Output, Task, delayEffect, parBoth, parDag, parDagFork, parExplore, parTraverse, parallelism, prefetchAwait, prefetchSubmit, traceWorkers, tracePhase, traceSpan, tryParallel, withPrefetch, clearResolutions, reportVerified)
+import Typurs.Parallel (Batch, Output, Task, delayEffect, parBoth, parDag, parDagFork, parExplore, parTraverse, parallelism, prefetchAwait, prefetchSubmit, traceWorkers, tracePhase, traceSpan, withPrefetch, clearResolutions, reportVerified)
 import Typurs.Parser (parse, parseRange, parseWithEnums)
 import Typurs.Parser.Cursor (AttributeConstraint, Cursor(..), Dependency, History, Namespace(..), Parsed, history, staticDependency, stream)
 import Typurs.Parser.DeclIndex (AmbientIndex, DeclIndex)
@@ -729,21 +729,12 @@ discoverReachable opts initialLookup owner files = do
   let assembled = assembleRawResults explored
       rawResults = assembled.files
       rawIdx = assembled.idx
-      nRaw = A.length rawResults
       resolveOneIdx r =
         { targetIdx: map (\t -> fromMaybe (-1) (Names.lookup t.depPath rawIdx)) r.targets
         , augIdx: map (\dp -> fromMaybe (-1) (Names.lookup dp rawIdx)) r.augPaths
         }
-  idxByFile <-
-    if nRaw >= 64 then do
-      let mkBatches i acc
-            | i >= nRaw = A.fromFoldable (List.reverse acc)
-            | otherwise = mkBatches (i + 64) (List.Cons (A.slice i (min nRaw (i + 64)) rawResults) acc)
-          batches = mkBatches 0 List.Nil
-      resolvedBatches <- parTraverse (\b -> pure (map resolveOneIdx b)) batches
-      pure (A.concat resolvedBatches)
-    else pure (map resolveOneIdx rawResults)
-  let initFrontier = A.mapMaybe (\s -> Names.lookup s.path rawIdx) initialSeeds
+      idxByFile = map resolveOneIdx rawResults
+      initFrontier = A.mapMaybe (\s -> Names.lookup s.path rawIdx) initialSeeds
       bfs = walkDiscoveredOrder rawResults idxByFile initialLookup.ids.seed initFrontier
   tracePhase ("disc-walk (" <> show (A.length bfs.orderRIdx) <> ")")
   let nOrd = A.length bfs.orderRIdx
@@ -2286,16 +2277,8 @@ buildGraph opts files = do
                      Just n, Just (LazyDecl _ idx) | opts.skipLibCheck && n.external && n.declaration ->
                        StubPhase.lazyReadsPhaseBShared (Map.lookup k c.plans) idx
                      _, _ -> true
-               readsSharedList <-
-                 if A.length many >= 32 then do
-                   let nM = A.length many
-                       mkRs i acc
-                         | i >= nM = A.fromFoldable (List.reverse acc)
-                         | otherwise = mkRs (i + 16) (List.Cons (A.slice i (min nM (i + 16)) many) acc)
-                   parts <- parTraverse (\ch -> pure (A.filter readsSharedOf ch)) (mkRs 0 List.Nil)
-                   pure (A.concat parts)
-                 else pure (A.filter readsSharedOf many)
-               let readsSharedSet = Set.fromFoldable readsSharedList
+                   readsSharedList = A.filter readsSharedOf many
+                   readsSharedSet = Set.fromFoldable readsSharedList
                    needsR2 k =
                      let myW = fromMaybe 0 (Map.lookup k waveOf)
                      in Set.member k readsSharedSet
@@ -2307,15 +2290,7 @@ buildGraph opts files = do
                      if publicSurfaceChanged prevG currG k then Just (Tuple k true)
                      else if surfaceChanged prevG currG k then Just (Tuple k false)
                      else Nothing
-                   findDiffInfo prevG currG touched =
-                     let nT = A.length touched
-                     in if nT < 16 then pure (A.mapMaybe (classifyDiff prevG currG) touched)
-                        else do
-                          let mkCh i acc
-                                | i >= nT = A.fromFoldable (List.reverse acc)
-                                | otherwise = mkCh (i + 16) (List.Cons (A.slice i (min nT (i + 16)) touched) acc)
-                          parts <- parTraverse (\ch -> pure (A.mapMaybe (classifyDiff prevG currG) ch)) (mkCh 0 List.Nil)
-                          pure (A.concat parts)
+                   findDiffInfo prevG currG touched = A.mapMaybe (classifyDiff prevG currG) touched
                r1 <- traceSpan ("cyc-R1(" <> show (A.length many) <> "," <> show (A.length batchNodes) <> "w)") (runWaves base1 outerSeed batchNodes)
                case r1 of
                  Nothing -> loadCyclicSeq c many
@@ -2329,7 +2304,7 @@ buildGraph opts files = do
                      Nothing -> loadCyclicSeq c many
                      Just c2 -> do
                        let converge firstWave rounds prev curr touched = do
-                             diffPairs <- findDiffInfo prev.graph curr.graph touched
+                             let diffPairs = findDiffInfo prev.graph curr.graph touched
                              if A.null diffPairs then
                                pure (Just (curr { seed = outerSeed, block = outerBlock, deferred = Set.empty }))
                              else if rounds <= 0 then pure Nothing
@@ -3635,16 +3610,8 @@ buildGraph opts files = do
             runPreMatPhaseB = do
               matEntries <-
                 if A.null phaseBLazyTasks then pure []
-                else traceSpan ("preMat(" <> show (A.length phaseBLazyTasks) <> ")") do
-                  let nT = A.length phaseBLazyTasks
-                  if nT >= 32 then do
-                    let stride = max 16 ((nT + 7) / 8)
-                        mkCh i acc
-                          | i >= nT = A.fromFoldable (List.reverse acc)
-                          | otherwise = mkCh (i + stride) (List.Cons (A.slice i (min nT (i + stride)) phaseBLazyTasks) acc)
-                    parts <- parTraverse (\ch -> pure (map (\t -> Tuple t.slotIdx (Source (DeclIndex.materialize t.declIdx t.mbKeep))) ch)) (mkCh 0 List.Nil)
-                    pure (A.concat parts)
-                  else pure (map (\t -> Tuple t.slotIdx (Source (DeclIndex.materialize t.declIdx t.mbKeep))) phaseBLazyTasks)
+                else traceSpan ("preMat(" <> show (A.length phaseBLazyTasks) <> ")")
+                  (delayEffect \_ -> map (\t -> Tuple t.slotIdx (Source (DeclIndex.materialize t.declIdx t.mbKeep))) phaseBLazyTasks)
               let updatedParsed =
                     if A.null matEntries then Nothing
                     else Just (ST.run do
@@ -3953,7 +3920,7 @@ compileProjectKeep opts = do
     -- Keep replicated work bounded by the size of one normal group.
     -- An un-preloaded declaration root is an ambient script whose globals
     -- always force a serial retry; skip spawning threads immediately.
-    results <- if hasDecl || A.length scripts > width then pure [] else tryParallel checkBatch batches
+    results <- if hasDecl || A.length scripts > width then pure [] else parTraverse checkBatch batches
     if A.length results /= A.length batches || A.any A.null results then retry
     else do
       merged <- foldM merge (Just Map.empty) (map entries results)

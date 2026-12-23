@@ -289,7 +289,7 @@ in typurs differ from the TypeScript standard library. The synthetic reports
 also include timings with TypeScript's default libraries. The [method](README.md)
 explains the workloads and their limits.
 
-The local `altbak.pub/README.md` tracks PureScript compilation and runtime
+The local `polypurs/README.md` tracks PureScript compilation and runtime
 benchmarks. Its b8x build measures 2,711 PureScript modules. It has no
 TypeScript compilation baseline, so the comparison uses the pinned native
 TypeScript executable alongside typurs.

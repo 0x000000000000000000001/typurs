@@ -32,7 +32,7 @@ whether the code would be natural to write with an ideal compiler.
 Inspect generated code and profile on the target before optimizing. For
 toolchain changes, isolate a small example independent of TypeScript, test
 variants and fallback paths, and check semantics and repeated timings.
-Use the documented altbak.pub baselines where applicable. Keep workload
+Use the documented polypurs baselines where applicable. Keep workload
 selection, compiler flags, dependencies and outputs comparable. Never
 specialize an optimization to a benchmark. Record the actual revisions
 used and make the scope of each result clear.

@@ -153,76 +153,78 @@ toLowerFast s = if hasUpper s then toLower s else s
 dirEntries :: Cache -> String -> Effect DirState
 dirEntries cache dir = do
   hit <- beginShared cache.dirs dir
-  if hit.found then pure hit.value
-  else do
-    skipMissing <- case splitNormalized dir of
-      Just { dir: parent, leaf } -> do
-        pHit <- lookupShared cache.dirs parent
-        if pHit.found then case pHit.value of
-          DirMissing -> pure true
-          DirOk listing -> case Names.lookup leaf listing.exact of
-            Just 1 -> pure true
-            Just _ -> pure false
-            Nothing -> pure (not (hasCaseInsensitive leaf listing))
-          DirOther -> pure false
-        else pure false
-      Nothing -> pure false
-    val <-
-      if skipMissing then pure DirMissing
-      else do
-        res <- IO.readDir dir
-        if res.status == 1 then pure DirMissing
-        else if res.status /= 0 then pure DirOther
-        else
-          let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
-              lower =
-                if A.any hasUpper res.names then
-                  Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names))
-                else Nothing
-          in pure (DirOk { exact, lower, names: res.names })
-    finishShared cache.dirs dir val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      skipMissing <- case splitNormalized dir of
+        Just { dir: parent, leaf } -> do
+          pHit <- lookupShared cache.dirs parent
+          case pHit of
+            Just DirMissing -> pure true
+            Just (DirOk listing) -> case Names.lookup leaf listing.exact of
+              Just 1 -> pure true
+              Just _ -> pure false
+              Nothing -> pure (not (hasCaseInsensitive leaf listing))
+            Just DirOther -> pure false
+            Nothing -> pure false
+        Nothing -> pure false
+      val <-
+        if skipMissing then pure DirMissing
+        else do
+          res <- IO.readDir dir
+          if res.status == 1 then pure DirMissing
+          else if res.status /= 0 then pure DirOther
+          else
+            let exact = Names.fromPairs (A.zipWith Tuple res.names res.kinds)
+                lower =
+                  if A.any hasUpper res.names then
+                    Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) res.names))
+                  else Nothing
+            in pure (DirOk { exact, lower, names: res.names })
+      finishShared cache.dirs dir val
 
 canonicalDir :: Cache -> String -> Effect String
 canonicalDir cache dir = do
   hit <- beginShared cache.paths dir
-  if hit.found then pure hit.value
-  else do
-    val <- if dir == "/" then pure "/"
-      else case splitNormalized dir of
-        Just { dir: parent, leaf } | not (directProbeOnly parent leaf) -> do
-          cached <- lookupShared cache.dirs parent
-          if cached.found then case cached.value of
-            DirOk listing | Names.lookup leaf listing.exact == Just 2 -> do
-              canonParent <- canonicalDir cache parent
-              pure (joinChild canonParent leaf)
-            _ -> IO.canonical dir
-          else IO.canonical dir
-        _ -> IO.canonical dir
-    finishShared cache.paths dir val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      val <- if dir == "/" then pure "/"
+        else case splitNormalized dir of
+          Just { dir: parent, leaf } | not (directProbeOnly parent leaf) -> do
+            cached <- lookupShared cache.dirs parent
+            case cached of
+              Just (DirOk listing) | Names.lookup leaf listing.exact == Just 2 -> do
+                canonParent <- canonicalDir cache parent
+                pure (joinChild canonParent leaf)
+              _ -> IO.canonical dir
+          _ -> IO.canonical dir
+      finishShared cache.paths dir val
 
 canonical :: Cache -> String -> Effect String
 canonical cache file = do
   hit <- beginShared cache.paths file
-  if hit.found then pure hit.value
-  else do
-    val <- if file == "/" then pure "/"
-      else case splitNormalized file of
-        Nothing -> IO.canonical file
-        Just { dir, leaf }
-          | directProbeOnly dir leaf -> IO.canonical file
-          | otherwise -> do
-              ds <- dirEntries cache dir
-              case ds of
-                DirOk listing -> case Names.lookup leaf listing.exact of
-                  Just 1 -> do
-                    canonDir <- canonicalDir cache dir
-                    pure (joinChild canonDir leaf)
-                  Just 2 -> do
-                    canonDir <- canonicalDir cache dir
-                    pure (joinChild canonDir leaf)
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      val <- if file == "/" then pure "/"
+        else case splitNormalized file of
+          Nothing -> IO.canonical file
+          Just { dir, leaf }
+            | directProbeOnly dir leaf -> IO.canonical file
+            | otherwise -> do
+                ds <- dirEntries cache dir
+                case ds of
+                  DirOk listing -> case Names.lookup leaf listing.exact of
+                    Just 1 -> do
+                      canonDir <- canonicalDir cache dir
+                      pure (joinChild canonDir leaf)
+                    Just 2 -> do
+                      canonDir <- canonicalDir cache dir
+                      pure (joinChild canonDir leaf)
+                    _ -> IO.canonical file
                   _ -> IO.canonical file
-                _ -> IO.canonical file
-    finishShared cache.paths file val
+      finishShared cache.paths file val
 
 hasCaseInsensitive :: String -> DirListing -> Boolean
 hasCaseInsensitive leaf listing = case listing.lower of
@@ -232,10 +234,11 @@ hasCaseInsensitive leaf listing = case listing.lower of
 memoExists :: Cache -> String -> Effect Boolean
 memoExists cache file = do
   hit <- beginShared cache.exists file
-  if hit.found then pure hit.value
-  else do
-    val <- IO.fileExists file
-    finishShared cache.exists file val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      val <- IO.fileExists file
+      finishShared cache.exists file val
 
 checkDirState :: Cache -> String -> String -> DirState -> Effect Boolean
 checkDirState cache file leaf = case _ of
@@ -255,8 +258,9 @@ fileExists cache file = case splitNormalized file of
   Just { dir, leaf }
     | directProbeOnly dir leaf -> do
         cached <- lookupShared cache.dirs dir
-        if cached.found then checkDirState cache file leaf cached.value
-        else memoExists cache file
+        case cached of
+          Just st -> checkDirState cache file leaf st
+          Nothing -> memoExists cache file
     | otherwise -> do
         ds <- dirEntries cache dir
         checkDirState cache file leaf ds
@@ -278,8 +282,9 @@ firstExisting cache paths = go 0 "" DirOther
             if ok then pure (Just file) else go (i + 1) lastDir lastState
         | directProbeOnly dir leaf -> do
             cached <- lookupShared cache.dirs dir
-            ok <- if cached.found then checkDirState cache file leaf cached.value
-                  else memoExists cache file
+            ok <- case cached of
+              Just st -> checkDirState cache file leaf st
+              Nothing -> memoExists cache file
             if ok then pure (Just file) else go (i + 1) lastDir lastState
         | otherwise -> do
             ds <- dirEntries cache dir
@@ -329,43 +334,46 @@ moduleId cache path = case Names.lookup path cache.ids.seed of
   Just k -> pure k
   Nothing -> do
     hit <- beginShared cache.ids.table path
-    if hit.found then pure hit.value
-    else do
-      n <- Ref.modify (_ + 1) cache.ids.next
-      finishShared cache.ids.table path (formatModuleId (n - 1) path)
+    case hit of
+      Just value -> pure value
+      Nothing -> do
+        n <- Ref.modify (_ + 1) cache.ids.next
+        finishShared cache.ids.table path (formatModuleId (n - 1) path)
 
 rawPackage :: Cache -> String -> Effect RawPackage
 rawPackage cache dir = do
   rawHit <- beginShared cache.rawPackages dir
-  if rawHit.found then pure rawHit.value
-  else do
-    exists <- fileExists cache (dir <> "/package.json")
-    v <- if not exists then pure MissingPackage
-         else parsePackage dir
-    finishShared cache.rawPackages dir v
+  case rawHit of
+    Just value -> pure value
+    Nothing -> do
+      exists <- fileExists cache (dir <> "/package.json")
+      v <- if not exists then pure MissingPackage
+           else parsePackage dir
+      finishShared cache.rawPackages dir v
 
 packageInfo :: Cache -> Mode -> String -> String -> Effect Package
 packageInfo cache mode dir path = do
   let req = request mode dir path
   hit <- beginShared cache.packages req
-  if hit.found then pure hit.value
-  else do
-    raw <- rawPackage cache dir
-    finishShared cache.packages req (resolvePackage false mode raw path)
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      raw <- rawPackage cache dir
+      finishShared cache.packages req (resolvePackage false mode raw path)
 
 locate :: Cache -> String -> Effect Location
 locate cache file = do
   hit <- beginShared cache.locations file
-  if hit.found then pure hit.value
-  else do
-    val <- case splitNormalized file of
-      Just { dir, leaf } -> do
-        cached <- lookupShared cache.dirs dir
-        if cached.found then case cached.value of
-          DirMissing -> pure { path: file, base: dir, directory: false }
-          DirOk listing | not (Names.member leaf listing.exact) && not (hasCaseInsensitive leaf listing) ->
-            pure { path: file, base: dir, directory: false }
-          _ -> Project.locate file
-        else Project.locate file
-      Nothing -> Project.locate file
-    finishShared cache.locations file val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      val <- case splitNormalized file of
+        Just { dir, leaf } -> do
+          cached <- lookupShared cache.dirs dir
+          case cached of
+            Just DirMissing -> pure { path: file, base: dir, directory: false }
+            Just (DirOk listing) | not (Names.member leaf listing.exact) && not (hasCaseInsensitive leaf listing) ->
+              pure { path: file, base: dir, directory: false }
+            _ -> Project.locate file
+        Nothing -> Project.locate file
+      finishShared cache.locations file val

@@ -899,7 +899,7 @@ The report includes commands' options, input and binary hashes, machine,
 raw milliseconds, medians and ranges. Generate the single-file source for profiling
 with `node bench/workload.mjs 1000`, adding `--minimal` or `--negative` as
 needed. The workload probes a small subset of checking. It cannot establish
-a speedup on full TypeScript projects. The local `../altbak.pub/README.md`
+a speedup on full TypeScript projects. The local `../polypurs/README.md`
 has no TypeScript compilation baseline. Its b8x table times PureScript builds
 through purust and Cargo, which measure a different operation.
 

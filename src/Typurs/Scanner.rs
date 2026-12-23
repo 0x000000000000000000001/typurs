@@ -1,5 +1,4 @@
 // UTF-16 storage only. Lexical decisions (including token tags) live in PureScript.
-use purust_core::{PursString, Value};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -11,62 +10,33 @@ struct Span {
     tag: u8,
     line_break: bool,
     // Non-zero ASCII byte for 1-code-unit ASCII tokens (covers all 1-char
-    // punctuation and 1-char ASCII identifiers/digits) in existing 2B padding.
+    // punctuation and 1-char ASCII identifiers/digits).
     single_ascii: u8,
 }
 
-const SPARSE_UTF16_LIMIT: usize = 1024;
+const SPARSE_UTF8_LIMIT: usize = 1024;
 const BLOCK_HAS_NON_ASCII: u32 = 0x8000_0000;
 
 #[derive(Clone)]
 enum Storage {
     // Pure ASCII: every UTF-8 byte equals its UTF-16 code unit (< 0x80).
-    // Slicing reuses PursString inline/shared storage with zero Vec<u16> copy.
-    // `bytes_ptr` caches `text.as_str().as_ptr()` for non-inline heap/static
-    // strings (`len > 15`) so hot character reads avoid PursString tag dispatch.
-    Ascii {
-        text: PursString,
-        bytes_ptr: *const u8,
-        len: usize,
-    },
-    // Mostly-ASCII source with a small number of non-ASCII code units:
-    // PursString encodes each UTF-16 code unit as one Rust scalar (shifting
-    // >= 0xD800 past the surrogate hole). A 64-CU block table gives O(1)
-    // byte offsets on all-ASCII blocks, falling back to `non_ascii` only
-    // inside the sparse blocks that actually contain a non-ASCII unit.
-    SparseUtf16 {
-        text: PursString,
-        bytes_ptr: *const u8,
-        bytes_len: usize,
+    Ascii(String),
+    // Mostly-ASCII BMP source (all chars < 0xD800, so 1 char == 1 UTF-16 CU):
+    // 64-CU block table gives O(1) byte offsets on all-ASCII blocks, falling
+    // back to `non_ascii` only inside sparse blocks with a non-ASCII unit.
+    SparseUtf8 {
+        text: String,
         len: u32,
         block_extra: Vec<u32>,
         non_ascii: Vec<(u32, u32)>,
     },
-    Utf16(PursString, Vec<u16>),
+    // Dense non-ASCII, astral emoji, or unpaired/split surrogates (lossless UTF-16).
+    Utf16(Vec<u16>),
 }
 
-// SAFETY: `bytes_ptr` is either null or points into the immutable heap/static
-// backing buffer owned by `text: PursString` (non-inline, `bytes_len > 15`),
-// which never reallocates or moves for the lifetime of `Storage`.
-unsafe impl Send for Storage {}
-unsafe impl Sync for Storage {}
-
-#[inline(always)]
-fn stable_bytes_ptr(text: &PursString) -> (*const u8, usize) {
-    let bytes = text.as_str().as_bytes();
-    let len = bytes.len();
-    // PursString inline storage holds up to 15 bytes; only cache heap/static buffers.
-    let ptr = if len > 15 { bytes.as_ptr() } else { std::ptr::null() };
-    (ptr, len)
-}
-
-#[inline(always)]
-fn cached_bytes<'a>(text: &'a PursString, bytes_ptr: *const u8, bytes_len: usize) -> &'a [u8] {
-    if !bytes_ptr.is_null() {
-        unsafe { std::slice::from_raw_parts(bytes_ptr, bytes_len) }
-    } else {
-        text.as_str().as_bytes()
-    }
+#[inline]
+fn line_end(c: u16) -> bool {
+    matches!(c, 10 | 13 | 0x2028 | 0x2029)
 }
 
 #[cold]
@@ -107,66 +77,6 @@ fn sparse_byte_offset_fast(block_extra: &[u32], non_ascii: &[(u32, u32)], cu: us
     }
 }
 
-impl Storage {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        match self {
-            Storage::Ascii { len, .. } => *len,
-            Storage::SparseUtf16 { len, .. } => *len as usize,
-            Storage::Utf16(_, units) => units.len(),
-        }
-    }
-
-    #[inline(always)]
-    fn byte_offset(&self, cu: u32) -> u32 {
-        match self {
-            Storage::Ascii { .. } => cu,
-            Storage::SparseUtf16 {
-                block_extra,
-                non_ascii,
-                ..
-            } => sparse_byte_offset_fast(block_extra, non_ascii, cu as usize) as u32,
-            Storage::Utf16(_, _) => cu,
-        }
-    }
-
-    #[inline(always)]
-    fn has_line_end(&self, lo: usize, hi: usize) -> bool {
-        if lo >= hi {
-            return false;
-        }
-        match self {
-            Storage::Ascii { text, bytes_ptr, len } => {
-                let slice = &cached_bytes(text, *bytes_ptr, *len)[lo..hi];
-                if slice.len() == 1 {
-                    let b = slice[0];
-                    b == b'\n' || b == b'\r'
-                } else {
-                    slice.iter().any(|&b| b == b'\n' || b == b'\r')
-                }
-            }
-            Storage::SparseUtf16 {
-                text,
-                bytes_ptr,
-                bytes_len,
-                block_extra,
-                non_ascii,
-                ..
-            } => {
-                let ba = sparse_byte_offset_fast(block_extra, non_ascii, lo);
-                let bb = sparse_byte_offset_fast(block_extra, non_ascii, hi);
-                let slice = &cached_bytes(text, *bytes_ptr, *bytes_len)[ba..bb];
-                if bb - ba == hi - lo {
-                    slice.iter().any(|&b| b == b'\n' || b == b'\r')
-                } else {
-                    has_line_end_utf8(slice)
-                }
-            }
-            Storage::Utf16(_, units) => units[lo..hi].iter().copied().any(line_end),
-        }
-    }
-}
-
 #[cold]
 #[inline(never)]
 fn has_line_end_utf8(slice: &[u8]) -> bool {
@@ -186,6 +96,63 @@ fn has_line_end_utf8(slice: &[u8]) -> bool {
         k += 1;
     }
     false
+}
+
+impl Storage {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        match self {
+            Storage::Ascii(text) => text.len(),
+            Storage::SparseUtf8 { len, .. } => *len as usize,
+            Storage::Utf16(units) => units.len(),
+        }
+    }
+
+    #[inline(always)]
+    fn byte_offset(&self, cu: u32) -> u32 {
+        match self {
+            Storage::Ascii(_) | Storage::Utf16(_) => cu,
+            Storage::SparseUtf8 {
+                block_extra,
+                non_ascii,
+                ..
+            } => sparse_byte_offset_fast(block_extra, non_ascii, cu as usize) as u32,
+        }
+    }
+
+    #[inline(always)]
+    fn has_line_end(&self, lo: usize, hi: usize) -> bool {
+        if lo >= hi {
+            return false;
+        }
+        match self {
+            Storage::Ascii(text) => {
+                let slice = &text.as_bytes()[lo..hi];
+                if slice.len() == 1 {
+                    let b = slice[0];
+                    b == b'\n' || b == b'\r'
+                } else {
+                    slice.iter().any(|&b| b == b'\n' || b == b'\r')
+                }
+            }
+            Storage::SparseUtf8 {
+                text,
+                block_extra,
+                non_ascii,
+                ..
+            } => {
+                let ba = sparse_byte_offset_fast(block_extra, non_ascii, lo);
+                let bb = sparse_byte_offset_fast(block_extra, non_ascii, hi);
+                let slice = &text.as_bytes()[ba..bb];
+                if bb - ba == hi - lo {
+                    slice.iter().any(|&b| b == b'\n' || b == b'\r')
+                } else {
+                    has_line_end_utf8(slice)
+                }
+            }
+            Storage::Utf16(units) => units[lo..hi].iter().copied().any(line_end),
+        }
+    }
 }
 
 pub struct StreamInner {
@@ -229,8 +196,8 @@ unsafe impl Sync for Builder {}
 #[inline(never)]
 fn compute_lines(storage: &Storage) -> Vec<u32> {
     match storage {
-        Storage::Ascii { text, bytes_ptr, len } => {
-            let bytes = cached_bytes(text, *bytes_ptr, *len);
+        Storage::Ascii(text) => {
+            let bytes = text.as_bytes();
             let n = bytes.len();
             let mut lines = Vec::with_capacity((n >> 5).max(8));
             lines.push(0);
@@ -244,9 +211,8 @@ fn compute_lines(storage: &Storage) -> Vec<u32> {
             }
             lines
         }
-        Storage::SparseUtf16 { text, bytes_ptr, bytes_len, .. } => {
-            let raw = text.as_str();
-            let bytes = cached_bytes(text, *bytes_ptr, *bytes_len);
+        Storage::SparseUtf8 { text, .. } => {
+            let bytes = text.as_bytes();
             let n = bytes.len();
             let mut lines = Vec::with_capacity((n >> 5).max(8));
             lines.push(0);
@@ -261,7 +227,7 @@ fn compute_lines(storage: &Storage) -> Vec<u32> {
                     byte_i += 1;
                     cu += 1;
                 } else {
-                    let ch = unsafe { raw.get_unchecked(byte_i..) }.chars().next().unwrap();
+                    let ch = text[byte_i..].chars().next().unwrap();
                     if ch == '\u{2028}' || ch == '\u{2029}' {
                         lines.push(cu + 1);
                     }
@@ -271,7 +237,7 @@ fn compute_lines(storage: &Storage) -> Vec<u32> {
             }
             lines
         }
-        Storage::Utf16(_, units) => {
+        Storage::Utf16(units) => {
             let mut lines = Vec::with_capacity((units.len() >> 5).max(8));
             lines.push(0);
             for (i, &c) in units.iter().enumerate() {
@@ -318,78 +284,68 @@ pub fn shareStream(s: &Stream) -> Stream {
     }
 }
 
-#[inline]
-fn line_end(c: u16) -> bool {
-    matches!(c, 10 | 13 | 0x2028 | 0x2029)
-}
-
-pub fn newBuilder(text: PursString) -> Builder {
-    let raw = text.as_str();
-    let bytes = raw.as_bytes();
-    let n = bytes.len();
-    let (storage, len) = if bytes.is_ascii() {
-        let len = n as u32;
-        let (bytes_ptr, bytes_len) = stable_bytes_ptr(&text);
-        (
-            Storage::Ascii {
-                text,
-                bytes_ptr,
-                len: bytes_len,
-            },
-            len,
-        )
-    } else {
-        let start_na = bytes.iter().position(|&b| b >= 0x80).unwrap_or(n);
-        let prefix_blocks = (start_na >> 6) + 1;
-        let mut block_extra: Vec<u32> = Vec::with_capacity((n >> 6) + 2);
-        block_extra.resize(prefix_blocks, 0);
-        let mut non_ascii: Vec<(u32, u32)> = Vec::new();
-        let mut byte_i = start_na;
-        let mut cu = start_na as u32;
-        let mut cum_extra = 0u32;
-        let mut too_dense = false;
-        while byte_i < n {
-            if byte_i > start_na && (cu & 63) == 0 {
-                block_extra.push(cum_extra);
-            }
-            let b = bytes[byte_i];
-            if b < 0x80 {
-                byte_i += 1;
-                cu += 1;
+pub fn newBuilder(src: Result<&str, Vec<u16>>) -> Builder {
+    let (storage, len) = match src {
+        Ok(raw) => {
+            let bytes = raw.as_bytes();
+            let n = bytes.len();
+            if bytes.is_ascii() {
+                (Storage::Ascii(raw.to_owned()), n as u32)
             } else {
-                let ch = unsafe { raw.get_unchecked(byte_i..) }.chars().next().unwrap();
-                let ch_len = ch.len_utf8();
-                cum_extra += (ch_len - 1) as u32;
-                if non_ascii.len() >= SPARSE_UTF16_LIMIT {
-                    too_dense = true;
-                    break;
+                let start_na = bytes.iter().position(|&b| b >= 0x80).unwrap_or(n);
+                let prefix_blocks = (start_na >> 6) + 1;
+                let mut block_extra: Vec<u32> = Vec::with_capacity((n >> 6) + 2);
+                block_extra.resize(prefix_blocks, 0);
+                let mut non_ascii: Vec<(u32, u32)> = Vec::new();
+                let mut byte_i = start_na;
+                let mut cu = start_na as u32;
+                let mut cum_extra = 0u32;
+                let mut too_dense = false;
+                while byte_i < n {
+                    if byte_i > start_na && (cu & 63) == 0 {
+                        block_extra.push(cum_extra);
+                    }
+                    let b = bytes[byte_i];
+                    if b < 0x80 {
+                        byte_i += 1;
+                        cu += 1;
+                    } else {
+                        let ch = raw[byte_i..].chars().next().unwrap();
+                        let ch_len = ch.len_utf8();
+                        cum_extra += (ch_len - 1) as u32;
+                        if non_ascii.len() >= SPARSE_UTF8_LIMIT {
+                            too_dense = true;
+                            break;
+                        }
+                        *block_extra.last_mut().unwrap() |= BLOCK_HAS_NON_ASCII;
+                        non_ascii.push((cu, cum_extra));
+                        byte_i += ch_len;
+                        cu += 1;
+                    }
                 }
-                *block_extra.last_mut().unwrap() |= BLOCK_HAS_NON_ASCII;
-                non_ascii.push((cu, cum_extra));
-                byte_i += ch_len;
-                cu += 1;
+                if !too_dense {
+                    if (cu & 63) == 0 {
+                        block_extra.push(cum_extra);
+                    }
+                    (
+                        Storage::SparseUtf8 {
+                            text: raw.to_owned(),
+                            len: cu,
+                            block_extra,
+                            non_ascii,
+                        },
+                        cu,
+                    )
+                } else {
+                    let units: Vec<u16> = raw.encode_utf16().collect();
+                    let ulen = units.len() as u32;
+                    (Storage::Utf16(units), ulen)
+                }
             }
         }
-        if !too_dense {
-            if (cu & 63) == 0 {
-                block_extra.push(cum_extra);
-            }
-            let (bytes_ptr, bytes_len) = stable_bytes_ptr(&text);
-            (
-                Storage::SparseUtf16 {
-                    text,
-                    bytes_ptr,
-                    bytes_len,
-                    len: cu,
-                    block_extra,
-                    non_ascii,
-                },
-                cu,
-            )
-        } else {
-            let units = purust_core::purust_string_to_utf16(raw);
-            let len = units.len() as u32;
-            (Storage::Utf16(text, units), len)
+        Err(units) => {
+            let ulen = units.len() as u32;
+            (Storage::Utf16(units), ulen)
         }
     };
     let eof_byte = storage.byte_offset(len);
@@ -438,31 +394,22 @@ pub fn pushToken(b: Rc<Builder>, start: u32, end: u32, tag: u8) -> Rc<Builder> {
     let prev_end = out.prev_end;
     let line_break = start > prev_end && out.storage.has_line_end(prev_end as usize, start as usize);
     let (byte_start, byte_end, single_ascii) = match &*out.storage {
-        Storage::Ascii { text, bytes_ptr, len } => {
-            let sa = if end == start + 1 {
-                cached_bytes(text, *bytes_ptr, *len)[start as usize]
-            } else {
-                0
-            };
+        Storage::Ascii(text) => {
+            let sa = if end == start + 1 { text.as_bytes()[start as usize] } else { 0 };
             (start, end, sa)
         }
-        Storage::SparseUtf16 {
-            text,
-            bytes_ptr,
-            bytes_len,
-            ..
-        } => {
+        Storage::SparseUtf8 { text, .. } => {
             let bs = out.storage.byte_offset(start);
             let be = out.storage.byte_offset(end);
             let sa = if be == bs + 1 {
-                let ch = cached_bytes(text, *bytes_ptr, *bytes_len)[bs as usize];
+                let ch = text.as_bytes()[bs as usize];
                 if ch < 0x80 { ch } else { 0 }
             } else {
                 0
             };
             (bs, be, sa)
         }
-        Storage::Utf16(_, units) => {
+        Storage::Utf16(units) => {
             let sa = if end == start + 1 {
                 let u = units[start as usize];
                 if u > 0 && u < 0x80 { u as u8 } else { 0 }
@@ -544,99 +491,62 @@ pub fn builderTag(b: &Builder, i: i32) -> u8 {
 }
 
 #[inline]
-pub fn builderTokenText(b: &Builder, i: i32) -> PursString {
+pub fn builderTokenText(b: &Builder, i: i32) -> Result<&str, &[u16]> {
     if i < 0 {
-        return PursString::EMPTY;
+        return Ok("");
     }
     let inner = unsafe { (*b.inner.get()).as_ref().expect("active scanner builder") };
     let Some(span) = inner.tokens.get(i as usize) else {
-        return PursString::EMPTY;
+        return Ok("");
     };
     match &*inner.storage {
-        Storage::Ascii { text, .. } | Storage::SparseUtf16 { text, .. } => {
-            text.slice_bytes(span.byte_start as usize, span.byte_end as usize)
+        Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
+            Ok(&text[span.byte_start as usize..span.byte_end as usize])
         }
-        Storage::Utf16(_, units) => token_text_utf16(units, span.start as usize, span.end as usize),
+        Storage::Utf16(units) => Err(&units[span.start as usize..span.end as usize]),
     }
 }
 
 #[cold]
 #[inline(never)]
-fn unit_at_sparse_slow(text: &PursString, non_ascii: &[(u32, u32)], i: usize) -> char {
+fn unit_at_sparse_slow(text: &str, non_ascii: &[(u32, u32)], i: usize) -> u16 {
     let b = sparse_byte_offset(non_ascii, i);
-    let raw = text.as_str();
-    let byte = raw.as_bytes()[b];
+    let byte = text.as_bytes()[b];
     if byte < 0x80 {
-        byte as char
+        byte as u16
     } else {
-        unsafe { raw.get_unchecked(b..) }.chars().next().unwrap()
+        text[b..].chars().next().unwrap() as u16
     }
-}
-
-#[cold]
-#[inline(never)]
-fn unit_at_utf16(units: &[u16], i: usize) -> char {
-    purust_core::purust_char_from_code_unit(units.get(i).copied().unwrap_or(0))
 }
 
 #[inline(always)]
-pub fn unitAt(s: &Stream, i: usize) -> char {
+pub fn unitAt(s: &Stream, i: usize) -> u16 {
     match &*s.storage {
-        Storage::Ascii { text, bytes_ptr, len } => {
-            cached_bytes(text, *bytes_ptr, *len).get(i).copied().unwrap_or(0) as char
-        }
-        Storage::SparseUtf16 {
+        Storage::Ascii(text) => text.as_bytes().get(i).copied().unwrap_or(0) as u16,
+        Storage::SparseUtf8 {
             text,
-            bytes_ptr,
-            bytes_len,
             len,
             block_extra,
             non_ascii,
         } => {
             if i >= *len as usize {
-                '\0'
+                0
             } else {
                 let entry = block_extra[i >> 6];
                 if (entry & BLOCK_HAS_NON_ASCII) == 0 {
-                    cached_bytes(text, *bytes_ptr, *bytes_len)[i + (entry as usize)] as char
+                    text.as_bytes()[i + (entry as usize)] as u16
                 } else {
                     unit_at_sparse_slow(text, non_ascii, i)
                 }
             }
         }
-        Storage::Utf16(_, units) => unit_at_utf16(units, i),
+        Storage::Utf16(units) => units.get(i).copied().unwrap_or(0),
     }
 }
 
 #[inline(always)]
 pub fn size(s: &Stream) -> usize {
     s.storage.len()
-}
-
-#[cold]
-#[inline(never)]
-fn code_point_sparse_slow(text: &PursString, non_ascii: &[(u32, u32)], i: usize) -> i32 {
-    let b = sparse_byte_offset(non_ascii, i);
-    let tail = unsafe { text.as_str().get_unchecked(b..) };
-    let first = tail.as_bytes()[0];
-    if first < 0x80 {
-        return first as i32;
-    }
-    let mut chars = tail.chars();
-    let u0 = purust_core::purust_char_to_code_unit(chars.next().unwrap());
-    if (0xD800..=0xDBFF).contains(&u0) {
-        if let Some(c1) = chars.next() {
-            let u1 = purust_core::purust_char_to_code_unit(c1);
-            if (0xDC00..=0xDFFF).contains(&u1) {
-                return 0x10000 + (((u0 as i32 - 0xD800) << 10) | (u1 as i32 - 0xDC00));
-            }
-        }
-        -1
-    } else if (0xDC00..=0xDFFF).contains(&u0) {
-        -1
-    } else {
-        u0 as i32
-    }
 }
 
 #[cold]
@@ -654,13 +564,9 @@ fn code_point_utf16(units: &[u16], i: usize) -> i32 {
 #[inline(always)]
 pub fn codePoint(s: &Stream, i: usize) -> i32 {
     match &*s.storage {
-        Storage::Ascii { text, bytes_ptr, len } => {
-            cached_bytes(text, *bytes_ptr, *len).get(i).map_or(-1, |&b| b as i32)
-        }
-        Storage::SparseUtf16 {
+        Storage::Ascii(text) => text.as_bytes().get(i).map_or(-1, |&b| b as i32),
+        Storage::SparseUtf8 {
             text,
-            bytes_ptr,
-            bytes_len,
             len,
             block_extra,
             non_ascii,
@@ -670,67 +576,47 @@ pub fn codePoint(s: &Stream, i: usize) -> i32 {
             } else {
                 let entry = block_extra[i >> 6];
                 if (entry & BLOCK_HAS_NON_ASCII) == 0 {
-                    cached_bytes(text, *bytes_ptr, *bytes_len)[i + (entry as usize)] as i32
+                    text.as_bytes()[i + (entry as usize)] as i32
                 } else {
-                    code_point_sparse_slow(text, non_ascii, i)
+                    unit_at_sparse_slow(text, non_ascii, i) as i32
                 }
             }
         }
-        Storage::Utf16(_, units) => code_point_utf16(units, i),
+        Storage::Utf16(units) => code_point_utf16(units, i),
     }
 }
 
 #[inline]
-pub fn slice(s: &Stream, lo: i32, hi: i32) -> PursString {
+pub fn slice(s: &Stream, lo: i32, hi: i32) -> Result<&str, &[u16]> {
     let len = s.storage.len();
     let a = (lo.max(0) as usize).min(len);
     let b = (hi.max(0) as usize).clamp(a, len);
     match &*s.storage {
-        Storage::Ascii { text, .. } => text.slice_bytes(a, b),
-        Storage::SparseUtf16 {
+        Storage::Ascii(text) => Ok(&text[a..b]),
+        Storage::SparseUtf8 {
             text,
-            len,
             block_extra,
             non_ascii,
             ..
         } => {
-            if a == 0 && b == *len as usize {
-                text.clone()
-            } else {
-                let ba = sparse_byte_offset_fast(block_extra, non_ascii, a);
-                let bb = sparse_byte_offset_fast(block_extra, non_ascii, b);
-                text.slice_bytes(ba, bb)
-            }
+            let ba = sparse_byte_offset_fast(block_extra, non_ascii, a);
+            let bb = sparse_byte_offset_fast(block_extra, non_ascii, b);
+            Ok(&text[ba..bb])
         }
-        // Preserve split surrogate pairs and unpaired units exactly.
-        Storage::Utf16(text, units) => {
-            if a == 0 && b == units.len() {
-                text.clone()
-            } else {
-                PursString::from_utf16(&units[a..b])
-            }
-        }
+        Storage::Utf16(units) => Err(&units[a..b]),
     }
 }
 
-#[cold]
-#[inline(never)]
-fn token_text_utf16(units: &[u16], a: usize, b: usize) -> PursString {
-    PursString::from_utf16(&units[a..b])
-}
-
 #[inline(always)]
-pub fn tokenText(s: &Stream, i: usize) -> PursString {
-    // Indices past the current end can become valid as scanning proceeds.
-    // Once appended, a token's span never changes, even across snapshots.
+pub fn tokenText(s: &Stream, i: usize) -> Result<&str, &[u16]> {
     let Some(span) = s.tokens.get(i) else {
-        return PursString::EMPTY;
+        return Ok("");
     };
     match &*s.storage {
-        Storage::Ascii { text, .. } | Storage::SparseUtf16 { text, .. } => {
-            text.slice_bytes(span.byte_start as usize, span.byte_end as usize)
+        Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
+            Ok(&text[span.byte_start as usize..span.byte_end as usize])
         }
-        Storage::Utf16(_, units) => token_text_utf16(units, span.start as usize, span.end as usize),
+        Storage::Utf16(units) => Err(&units[span.start as usize..span.end as usize]),
     }
 }
 
@@ -750,9 +636,8 @@ fn bytes_eq_short(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[inline(always)]
-pub fn tokenEquals(s: &Stream, i: usize, expected: &PursString) -> bool {
-    let exp = expected.as_str();
-    let exp_b = exp.as_bytes();
+pub fn tokenEquals(s: &Stream, i: usize, expected: &str) -> bool {
+    let exp_b = expected.as_bytes();
     let Some(span) = s.tokens.get(i) else {
         return exp_b.is_empty();
     };
@@ -763,38 +648,36 @@ pub fn tokenEquals(s: &Stream, i: usize, expected: &PursString) -> bool {
         return false;
     }
     match &*s.storage {
-        Storage::Ascii { text, bytes_ptr, len } => {
-            let a = span.byte_start as usize;
-            let b = span.byte_end as usize;
-            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *len)[a..b], exp_b)
+        Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
+            bytes_eq_short(&text.as_bytes()[span.byte_start as usize..span.byte_end as usize], exp_b)
         }
-        Storage::SparseUtf16 { text, bytes_ptr, bytes_len, .. } => {
-            let a = span.byte_start as usize;
-            let b = span.byte_end as usize;
-            bytes_eq_short(&cached_bytes(text, *bytes_ptr, *bytes_len)[a..b], exp_b)
-        }
-        Storage::Utf16(_, units) => {
-            token_text_utf16(units, span.start as usize, span.end as usize).as_str() == exp
+        Storage::Utf16(units) => {
+            units[span.start as usize..span.end as usize]
+                .iter()
+                .copied()
+                .eq(expected.encode_utf16())
         }
     }
 }
 
-pub fn containsAny(s: &Stream, needles: Value) -> bool {
-    let arr = needles.unwrap_array();
-    if arr.is_empty() {
+pub fn containsAny(s: &Stream, needles: Vec<String>) -> bool {
+    if needles.is_empty() {
         return false;
     }
-    let text = match &*s.storage {
-        Storage::Ascii { text: t, .. }
-        | Storage::SparseUtf16 { text: t, .. }
-        | Storage::Utf16(t, _) => t.as_str(),
-    };
-    for item in arr.iter() {
-        if text.contains(item.unwrap_string_ref()) {
-            return true;
+    match &*s.storage {
+        Storage::Ascii(text) | Storage::SparseUtf8 { text, .. } => {
+            needles.iter().any(|n| text.contains(n.as_str()))
+        }
+        Storage::Utf16(units) => {
+            for needle in &needles {
+                let pat: Vec<u16> = needle.encode_utf16().collect();
+                if pat.is_empty() || units.windows(pat.len()).any(|w| w == pat.as_slice()) {
+                    return true;
+                }
+            }
+            false
         }
     }
-    false
 }
 
 #[inline(always)]

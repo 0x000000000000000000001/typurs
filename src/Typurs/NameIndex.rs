@@ -1,4 +1,3 @@
-use purust_core::{PursString, Value};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -38,18 +37,17 @@ type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 // No iteration order is observable. A missing key is outside the valid
 // range of indices for a PureScript array.
-pub struct Offsets(FastMap<PursString, usize>);
+pub struct Offsets(FastMap<String, usize>);
 
-pub fn offsets(keys: Value) -> Offsets {
-    let names = keys.unwrap_array();
-    let mut positions = FastMap::with_capacity_and_hasher(names.len(), Default::default());
-    for (i, name) in names.iter().enumerate() {
-        positions.insert(name.unwrap_purs_string(), i);
+pub fn offsets(keys: Vec<String>) -> Offsets {
+    let mut positions = FastMap::with_capacity_and_hasher(keys.len(), Default::default());
+    for (i, name) in keys.into_iter().enumerate() {
+        positions.insert(name, i);
     }
     Offsets(positions)
 }
 
 #[inline]
-pub fn position(table: &Offsets, key: &PursString) -> i64 {
+pub fn position(table: &Offsets, key: &str) -> i64 {
     table.0.get(key).map_or(-1, |i| *i as i64)
 }

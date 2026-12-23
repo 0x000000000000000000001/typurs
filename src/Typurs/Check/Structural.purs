@@ -619,7 +619,7 @@ expanding defs path src dst
                 _, _, _, _ -> grewL && (grewR || sameType right b)
           in check 0 false false
         else if allAnyArgs b && noNeverArgs a then
-          let paramAllowsWrap idx = case reuseMapKeyValue defs n computeDeclaredVariances of
+          let paramAllowsWrap idx = case reuseMapKeyValue 2 defs n computeDeclaredVariances of
                 Just vs -> case A.index vs idx of
                   Just VCov -> true
                   Just VBivar -> true
@@ -1448,7 +1448,7 @@ objectUsesReceiver _ = false
 -- declared by a base. Other constituents keep their nominal references.
 instantiateReceiver :: Resolver -> Definitions -> Type -> Type -> Type
 instantiateReceiver resolve defs owner raw = case owner, raw of
-  TNamed _ _ _, TObject _ | reuseTypeFlag raw objectUsesReceiver -> bindFields owner raw
+  TNamed _ _ _, TObject _ | reuseTypeFlag 4 raw objectUsesReceiver -> bindFields owner raw
   _, TIntersection ts -> case receiverParts resolve defs owner 0 ts of
     Just updated -> TIntersection updated
     Nothing -> raw
@@ -1496,7 +1496,7 @@ receiverParts resolve defs owner depth parts
     Just part ->
       let update replacement = visit (index + 1) (A.updateAt index replacement (fromMaybe parts changed))
       in case resolve defs part of
-        obj@(TObject _) | reuseTypeFlag obj objectUsesReceiver -> update (bindFields owner obj)
+        obj@(TObject _) | reuseTypeFlag 4 obj objectUsesReceiver -> update (bindFields owner obj)
         TIntersection nested | Just fields <- receiverParts resolve defs owner (depth + 1) nested ->
           update (TIntersection fields)
         _ -> visit (index + 1) changed
@@ -2340,7 +2340,7 @@ compareAsCore projection resolve defs depth path mode src dst
                      case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
                        Just ka, Just va, Just kb, Just vb -> check kb.ty ka.ty && check va.ty vb.ty
                        _, _, _, _ -> false
-                   else case reuseMapKeyValue defs x computeDeclaredVariances of
+                   else case reuseMapKeyValue 2 defs x computeDeclaredVariances of
                      Just vs ->
                        let nVs = A.length vs
                            maybeCallback d t

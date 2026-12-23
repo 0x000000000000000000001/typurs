@@ -56,16 +56,17 @@ containingDirectory cache file
 scope :: Lookup.Cache -> String -> Effect (Maybe String)
 scope cache dir = do
   hit <- beginShared cache.scopes dir
-  if hit.found then pure hit.value
-  else do
-    let up = resolvePath dir ".."
-    val <- if U.takeRight 13 dir == "/node_modules" then pure Nothing
-      else do
-        exists <- Lookup.fileExists cache (dir <> "/package.json")
-        if exists then pure (Just dir)
-        else if U.length up >= U.length dir then pure Nothing
-        else scope cache up
-    finishShared cache.scopes dir val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      let up = resolvePath dir ".."
+      val <- if U.takeRight 13 dir == "/node_modules" then pure Nothing
+        else do
+          exists <- Lookup.fileExists cache (dir <> "/package.json")
+          if exists then pure (Just dir)
+          else if U.length up >= U.length dir then pure Nothing
+          else scope cache up
+      finishShared cache.scopes dir val
 
 -- .mts and .cts take priority over the nearest package's type. The caller
 -- chooses the path spelling for package references and relative imports.
@@ -192,18 +193,19 @@ packageAt cache mode typed root subpath = do
 nextNodeModulesDir :: Lookup.Cache -> String -> Effect (Maybe String)
 nextNodeModulesDir cache dir = do
   hit <- beginShared cache.nmDirs dir
-  if hit.found then pure hit.value
-  else do
-    let up = resolvePath dir ".."
-        ascendUp = if U.length up < U.length dir then nextNodeModulesDir cache up else pure Nothing
-    val <-
-      if U.takeRight 13 dir == "/node_modules" then ascendUp
-      else do
-        ds <- Lookup.dirEntries cache (resolvePath dir "node_modules")
-        case ds of
-          Lookup.DirMissing -> ascendUp
-          _ -> pure (Just dir)
-    finishShared cache.nmDirs dir val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      let up = resolvePath dir ".."
+          ascendUp = if U.length up < U.length dir then nextNodeModulesDir cache up else pure Nothing
+      val <-
+        if U.takeRight 13 dir == "/node_modules" then ascendUp
+        else do
+          ds <- Lookup.dirEntries cache (resolvePath dir "node_modules")
+          case ds of
+            Lookup.DirMissing -> ascendUp
+            _ -> pure (Just dir)
+      finishShared cache.nmDirs dir val
 
 -- Search all ancestors for types before falling back to untyped JS. At
 -- each level, try the package's own declarations before its @types peer.
@@ -224,13 +226,14 @@ packagesAt cache mode start specifier = case unit of
           Just nmDir -> do
             let key = Lookup.request mode nmDir specifier
             hit <- beginShared cache.pkgFiles key
-            if hit.found then pure hit.value
-            else do
-              found <- ascend true nmDir
-              val <- case found of
-                Just _ -> pure found
-                Nothing -> ascend false nmDir
-              finishShared cache.pkgFiles key val
+            case hit of
+              Just value -> pure value
+              Nothing -> do
+                found <- ascend true nmDir
+                val <- case found of
+                  Just _ -> pure found
+                  Nothing -> ascend false nmDir
+                finishShared cache.pkgFiles key val
   where
   invalid part = part == "" || part == "." || part == ".." || part == "node_modules"
   parts = split (Pattern "/") specifier
@@ -308,8 +311,9 @@ resolveImport cache opts mode parent name =
   else do
       let mapKey = Lookup.request mode "" name
       mapHit <- beginShared cache.mappings mapKey
-      mapped <- if mapHit.found then pure mapHit.value
-        else do
+      mapped <- case mapHit of
+        Just value -> pure value
+        Nothing -> do
           val <- try (Paths.candidates opts.mappings name) 0
           finishShared cache.mappings mapKey val
       case mapped of
@@ -370,10 +374,11 @@ resolveFile :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Ma
 resolveFile cache opts mode parent specifier = do
   let key = Lookup.request mode (IO.relativeTo parent ".") specifier
   hit <- beginShared cache.files key
-  if hit.found then pure hit.value
-  else do
-    val <- resolveUncached cache opts mode parent specifier
-    finishShared cache.files key val
+  case hit of
+    Just value -> pure value
+    Nothing -> do
+      val <- resolveUncached cache opts mode parent specifier
+      finishShared cache.files key val
 
 resolveUncached :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
 resolveUncached cache opts mode parent specifier
