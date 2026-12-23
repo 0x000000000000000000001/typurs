@@ -6,7 +6,7 @@ module Typurs.Memo
   , sameTypeRef
   , reuseTypeFlag
   , reuseTypeValue
-  , reuseMapKeyValue
+  , reuseMapKeyObserved
   , withTypeMemo
   , memoTypeInScope
   , markAssumed
@@ -46,8 +46,17 @@ foreign import reuseTypeFlag :: Int -> Syntax.Type -> (Syntax.Type -> Boolean) -
 -- Memoize a pure derived value of one immutable Type root by pointer identity.
 foreign import reuseTypeValue :: forall a. Syntax.Type -> (Syntax.Type -> a) -> a
 
--- Memoize a pure derived value keyed by an immutable Map root pointer and a String key.
-foreign import reuseMapKeyValue :: forall d a. Int -> Map.Map String d -> String -> (Map.Map String d -> String -> a) -> a
+-- Memoize a pure derived value keyed by a String key and observed entries of
+-- an immutable Map, reusing cached results across scopes whose relevant keys
+-- keep pointer-identical bindings.
+foreign import reuseMapKeyObserved
+  :: forall d r
+   . Int
+  -> Map.Map String d
+  -> String
+  -> (Map.Map String d -> Map.Map String d -> r -> Boolean)
+  -> (Map.Map String d -> String -> r)
+  -> r
 
 -- Run a pure computation with a fresh, stack-scoped pointer memo table for
 -- Syntax.Type. The table is popped and freed immediately on return.

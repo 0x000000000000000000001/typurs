@@ -9,10 +9,10 @@ import Data.String.CodeUnits as CU
 import Data.Traversable (traverse)
 import Effect (Effect)
 import Typurs.Options (Options, options, help, moduleErrors)
-import Typurs.Project (loadProject, locate, resolvePath)
+import Typurs.Project (DirSnapshot, loadProjectWithDirs, locate, resolvePath)
 import Typurs.SourceMap as SourceMap
 import Typurs.Directives (declarationText)
-import Typurs.Compiler (compileWith)
+import Typurs.Compiler (compileWithDirs)
 import Typurs.Parallel (parTraverse)
 import Typurs.ModuleResolution (isDeclaration)
 import Typurs.System as IO
@@ -30,13 +30,14 @@ main = do
       failUsage "TS5112: tsconfig.json is present but will not be loaded if files are specified on commandline. Use '--ignoreConfig' to skip this error."
     else if found then project opts "."
     else if A.null opts.files then IO.stdout help
-    else run [] opts
+    else run [] [] opts
 
 project :: Options -> String -> Effect Unit
 project opts path = do
-  cfg <- loadProject opts.clearPaths opts.clearBaseUrl path
+  loaded <- loadProjectWithDirs opts.clearPaths opts.clearBaseUrl path
+  let cfg = loaded.project
   if cfg.error /= "" then failUsage cfg.error
-  else run cfg.issues (opts
+  else run loaded.dirs cfg.issues (opts
     { files = cfg.files
     , configFile = cfg.configFile
     , mappings = cfg.mappings
@@ -67,8 +68,8 @@ failUsage message = do
   IO.stderr ("error " <> message)
   IO.exitStatus 1
 
-run :: Array { file :: String, errors :: Array String } -> Options -> Effect Unit
-run configIssues opts = do
+run :: Array DirSnapshot -> Array { file :: String, errors :: Array String } -> Options -> Effect Unit
+run preDirs configIssues opts = do
   let incompatible = moduleErrors opts
   if not (A.null incompatible) then do
     for_ configIssues \d -> for_ d.errors IO.stderr
@@ -80,10 +81,10 @@ run configIssues opts = do
   else if opts.allowImportingTsExtensions && not opts.noEmit && not opts.emitDeclarationOnly then do
     IO.stderr "error TS5096: Option 'allowImportingTsExtensions' can only be used when one of 'noEmit', 'emitDeclarationOnly', or 'rewriteRelativeImportExtensions' is set."
     IO.exitStatus 2
-  else compileAndEmit configIssues opts
+  else compileAndEmit preDirs configIssues opts
 
-compileAndEmit :: Array { file :: String, errors :: Array String } -> Options -> Effect Unit
-compileAndEmit configIssues opts = compileWith opts \results -> do
+compileAndEmit :: Array DirSnapshot -> Array { file :: String, errors :: Array String } -> Options -> Effect Unit
+compileAndEmit preDirs configIssues opts = compileWithDirs preDirs opts \results -> do
   if A.null configIssues then for_ results \r -> for_ r.output.errors IO.stderr
   else do
     let report r = { file: r.output.file, errors: r.output.errors }

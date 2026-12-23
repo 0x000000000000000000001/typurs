@@ -19,29 +19,36 @@ letters = map (\original -> { original, folded: toLower (CP.singleton original) 
 
 distance :: Int -> Array Letter -> Array Letter -> Int
 distance limit word candidate =
-  let n = A.length candidate
-      columns = A.mapWithIndex (\i letter -> { j: i + 1, letter }) candidate
-      row prev ch
-        | prev.best > limit = prev
-        | otherwise =
-            let start = prev.start + 10
-                cell acc col =
-                  let above = fromMaybe (limit + 1) (A.index prev.costs col.j)
-                      replace = if ch.folded == col.letter.folded then 1 else 20
-                      cost = if ch.original == col.letter.original then acc.diagonal
-                             else min (acc.diagonal + replace) (10 + min above acc.left)
-                  in { row: Cons cost acc.row, diagonal: above, left: cost, best: min cost acc.best }
-                done = A.foldl cell { row: Cons start Nil, diagonal: prev.start, left: start, best: start } columns
-            in { costs: A.fromFoldable (List.reverse done.row), start, best: done.best }
-      initial = { costs: map (_ * 10) (A.range 0 n), start: 0, best: 0 }
-      result = A.foldl row initial word
-  in fromMaybe (limit + 1) (A.index result.costs n)
+  let m = A.length word
+      n = A.length candidate
+      lenDiff = if m >= n then m - n else n - m
+  in if lenDiff * 10 > limit then limit + 1
+     else
+       let row prev ch
+             | prev.best > limit = prev
+             | otherwise =
+                 let start = prev.start + 10
+                     loop j accRow diagonal left best
+                       | j >= n = { costs: A.fromFoldable (List.reverse accRow), start, best }
+                       | otherwise = case A.index candidate j of
+                           Nothing -> { costs: A.fromFoldable (List.reverse accRow), start, best }
+                           Just letter ->
+                             let above = fromMaybe (limit + 1) (A.index prev.costs (j + 1))
+                                 cost = if ch.original == letter.original then diagonal
+                                        else
+                                          let replace = if ch.folded == letter.folded then 1 else 20
+                                          in min (diagonal + replace) (10 + min above left)
+                             in loop (j + 1) (Cons cost accRow) above cost (min cost best)
+                 in loop 0 (Cons start Nil) prev.start start start
+           initial = { costs: map (_ * 10) (A.range 0 n), start: 0, best: 0 }
+           result = A.foldl row initial word
+       in fromMaybe (limit + 1) (A.index result.costs n)
 
 -- The native TS7 checker screens candidates by their UTF-8 byte length
 -- against the number of code points in the input. The edit distance
 -- itself treats both strings as sequences of code points.
 utf8Length :: String -> Int
-utf8Length = A.foldl width 0 <<< CP.toCodePointArray
+utf8Length s = A.foldl width 0 (CP.toCodePointArray s)
   where
   width total point
     | point <= CP.codePointFromChar '\x7f' = total + 1
@@ -64,13 +71,21 @@ suggest name candidates =
       n = A.length word
       delta = max 2 (n * 34 / 100)
       consider best candidate
-        | candidate == "" || candidate == name || CU.length candidate > n + delta = best
+        | candidate == "" || candidate == name = best
         | otherwise =
-            let size = utf8Length candidate
-            in if size > n + delta || n > size + delta ||
-                  (size < 3 && toLower candidate /= toLower name) then best
+            let cuLen = CU.length candidate
+            in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
                else
-                 let score = distance best.score word (letters candidate)
-                 in if score < best.score || (score == best.score && best.name == Nothing)
-                    then { score, name: Just candidate } else best
+                 let candWord = letters candidate
+                     m = A.length candWord
+                     lenDiff = if n >= m then n - m else m - n
+                 in if lenDiff * 10 > best.score then best
+                    else
+                      let size = utf8Length candidate
+                      in if size > n + delta || n > size + delta ||
+                            (size < 3 && toLower candidate /= toLower name) then best
+                         else
+                           let score = distance best.score word candWord
+                           in if score < best.score || (score == best.score && best.name == Nothing)
+                              then { score, name: Just candidate } else best
   in (A.foldl consider { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name

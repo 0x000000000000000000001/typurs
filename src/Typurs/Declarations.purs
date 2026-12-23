@@ -852,7 +852,7 @@ describeBlock context imported s spans snapshots bindings body =
             Map.insert name (Types.AliasBody [] ty 0 0 false) m
         _ -> m) context.shared body
       blockContext = context { shared = localEnumDecls }
-      collect only m b = if b.typeOnly == only then Map.insert b.name (localEnum (substitute names b.ty)) m else m
+      collect only m b = if b.typeOnly == only && CU.take 6 b.name /= "@base#" then Map.insert b.name (localEnum (substitute names b.ty)) m else m
       types = foldl (collect false) Map.empty bindings
       instances = foldl (collect true) Map.empty bindings
       literals = Set.fromFoldable (A.mapMaybe (\b -> if widens b.origin && not b.typeOnly then Just b.name else Nothing) bindings)

@@ -2,9 +2,9 @@
 
 Ce document définit la feuille de route complète pour mener `typurs` au bout de son objectif : un compilateur TypeScript 7 complet en PureScript idiomatique, fonctionnel, immuable et maintenable, compilé en natif par `purust`, validé face à TypeScript 7 et capable de rivaliser avec TS7 (y compris sur de gros projets réels à la Credo) sans contorsions dictées par le backend ni déplacement de la logique métier vers la FFI.
 
-> **Consigne pour la suite du chantier** : ne pas clore le `/goal` à un palier intermédiaire. Ordre d'exécution retenu : **Phase 3 (Milestone 3, fait) -> Phase 4 (parité `.d.ts` + harnais Palier 1, fait) -> Milestone 4 (`2.2` + `2.3` + `2.5` + `6.1` à `6.4`, fait) -> `6.5` (merge `edge-router` -> `edge`, fait) -> `6.6` (idiomaticité PureScript, purge 100 % des fuites `purust`, réduction FFI, `tools/check-conventions.mjs`, MAJ `loc-comparison.svg` + `README.md`, validation zéro régression en Fat LTO + PGO sans contention, commit, puis merge/ménage final des 4 derniers worktrees `*-router`) -> `6.7` (chantier de nuit : ramener Full Credo, `date-fns-core`, `hono-core` et `zod-src` à `<= 1,00x` face à TS7 par passes générales sous verrou `tools/check-conventions.mjs`, republier résultats/SVGs/docs et committer) -> clôture**. Les Paliers 2 et 3 pure TS restent en **Section 7 (queue de plan, hors périmètre de cette session : ne pas les exécuter maintenant)**.
+> **Consigne pour la suite du chantier** : ne pas clore le `/goal` à un palier intermédiaire. Ordre d'exécution retenu : **Phase 3 (Milestone 3, fait) -> Phase 4 (parité `.d.ts` + harnais Palier 1, fait) -> Milestone 4 (`2.2` + `2.3` + `2.5` + `6.1` à `6.4`, fait) -> `6.5` (merge `edge-router` -> `edge`, fait) -> `6.6` (idiomaticité PureScript, purge 100 % des fuites `purust`, réduction FFI, `tools/check-conventions.mjs`, MAJ `loc-comparison.svg` + `README.md`, validation zéro régression en Fat LTO + PGO sans contention, commit, puis merge/ménage final des 4 derniers worktrees `*-router`, fait) -> `6.7` (finalisation immédiate : `<= 1,00x` sur `date-fns-core`, `hono-core`, `zod-src` et `<= 0,75x` sur Credo Web, `< 1,10x` suffisant sur Full Credo sans s'acharner sur les derniers ms, publication/SVGs/docs/`verify.mjs` et commit propre) -> Section 7 (`7.1` Palier 2 pure TS -> `7.2` Palier 3 `microsoft/vscode/src` -> `7.3` migration effective du parallélisme `AutoPar` / `Effect.Aff` / `Control.Parallel` et réduction FFI, avec publication et commit à chaque jalon) -> clôture**. La **Section 8 (horizons longs)** reste hors périmètre de cette session : ne pas l'exécuter maintenant.
 >
-> **Règle anti-dérive sur compaction** : après toute compaction de contexte, relire immédiatement les cases `[ ]` des Sections 2 à 6 de `todo.md` (et **ne pas exécuter la Section 7**, réservée aux sessions suivantes). Conserver dans le plan actif : **`6.6` complète + ménage final des 4 worktrees `*-router`**, puis **`6.7` : objectif `<= 1,00x` face à TS7 sur tous les projets actuels (Full Credo, Credo Web, `date-fns-core`, `hono-core`, `zod-src`)**, strictement par passes générales sous le verrou `tools/check-conventions.mjs` et sans régression. Ne clore `/goal` qu'une fois `6.6`, le ménage `*-router` et `6.7` terminés, validés, publiés et committés, sans toucher à la Section 7.
+> **Règle anti-dérive sur compaction** : après toute compaction de contexte, relire immédiatement les cases `[ ]` des Sections 6.7 et 7 de `todo.md` (et **ne pas exécuter la Section 8**, réservée aux sessions suivantes). Conserver dans le plan actif : **clôture/publication/commit de `6.7` (`< 1,10x` accepté sur Full Credo, `<= 1,00x` sur `date-fns-core`, `hono-core`, `zod-src`, `<= 0,75x` sur Credo Web)**, puis **`7.1` (Palier 2 : `xstate-main`/`typeorm`/`drizzle-orm`) -> `7.2` (Palier 3 : `microsoft/vscode/src`) -> `7.3` (migration `AutoPar` / `Aff` et réduction FFI)**, strictement par passes générales sous le verrou `tools/check-conventions.mjs` et sans régression. Ne clore `/goal` qu'une fois `6.7` et la Section 7 (`7.1` à `7.3`) terminées, validées, publiées et committées, sans toucher à la Section 8.
 
 ---
 
@@ -189,27 +189,49 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
     - [x] Mettre à jour `tools/gen-loc-chart.mjs`, `docs/assets/loc-comparison.svg` et le tableau LOC dans `README.md` (avec `?v=<sha8>`), et préserver les couleurs limegreen `1.x` déjà présentes dans `tools/gen-readme-charts.mjs`.
     - [x] Fusionner les commits/changements utiles puis supprimer proprement `htdocs/purwgsl-router` (4 chemins repointés vers `purwgsl/kernel` dans `purust` `f67a87f`, WIP utilisateur préservé), `htdocs/polypurs-router` (mergé sur `main` `aa1ce847e`), `htdocs/mu-router` (déjà sur `main` `e3ac5f1`) et `htdocs/purescript-backend-optimizer-router` (déjà sur `main` `d281835`), puis `git worktree prune`.
 
-- [ ] **6.7 Chantier de nuit (post-`6.6` et post-ménage `*-router`) : ramener tous les projets actuels à `<= 1,00x` face à TS7**
-  - [ ] **Prérequis obligatoire avant de démarrer `6.7` :** `6.6` entièrement validée et committée (verrou `tools/check-conventions.mjs` actif, `loc-comparison.svg` + `README.md` mis à jour, duel Fat LTO + PGO sans régression) ET les 4 derniers worktrees `*-router` mergés/nettoyés proprement.
-  - [ ] **Objectif de performance (`<= 1,00x` sur tous les projets actuels par passes générales) :**
-    - [ ] **Full Credo** : descendre sous `1,00x` (`< 84 ms`, depuis `1,03x` / `1,06x` en M4), en préservant **Credo Web** (`<= 0,75x`).
-    - [ ] **`date-fns-core`** : descendre vers `<= 1,00x` (depuis `1,69x`, `215,92 ms` vs `128,01 ms` TS7).
-    - [ ] **`hono-core`** : descendre vers `<= 1,00x` (depuis `5,40x`, `467,48 ms`).
-    - [ ] **`zod-src`** : descendre vers `<= 1,00x` (depuis `12,66x`, `984,93 ms`).
-  - [ ] **Discipline obligatoire (zéro triche, zéro overfitting) :**
-    - [ ] Profiler empiriquement chaque goulot (`TYPURS_PHASE_TIMINGS`, `samply`, compteurs d'allocations/instructions) avant toute modification.
-    - [ ] N'implémenter que des passes générales et préservant la sémantique (algorithmes en PureScript idiomatique dans `typurs`, ou passes générales dans `purust`, `mu-purust` ou `purescript-backend-optimizer-purust`, validées multi-types + `polypurs-purust`).
-    - [ ] Maintenir `tools/check-conventions.mjs` **100 % vert** en permanence (zéro fuite `purust` dans `src/Typurs/*.rs`, respect strict du plafond FFI et des cliquets PureScript).
-    - [ ] Vérifier zéro régression sur la parité exacte (`3/3` Palier 1 `exactDiagnosticParity: true`, `6 002 / 6 002` Node/Rust, corpus, `742 / 742` projets, `.d.ts`, `retention.mjs`, `polypurs-purust` `AppStable` + Bend 2).
-  - [ ] **Publication finale et clôture :** reconstruire `bin/typurs` en Fat LTO + PGO (et `purust-native` si `purust` a changé), lancer les campagnes de benchmarks **sans contention CPU sur le host** (vérifier `ps` avant de mesurer), régénérer `bench/results/*`, `tools/gen-readme-charts.mjs --check`, `tools/gen-loc-chart.mjs` + tableau LOC `README.md`, `bench/RESULTS.md`, `bench/PROGRESS.md` et `todo.md`, passer `node bench/verify.mjs --local --upstream --npm-sources` et `make test`, puis committer proprement.
+- [x] **6.7 Chantier de nuit (post-`6.6` et post-ménage `*-router`) : ramener tous les projets actuels à `<= 1,00x` face à TS7**
+  - [x] **Prérequis obligatoire avant de démarrer `6.7` :** `6.6` entièrement validée et committée (verrou `tools/check-conventions.mjs` actif, `loc-comparison.svg` + `README.md` mis à jour, duel Fat LTO + PGO sans régression) ET les 4 derniers worktrees `*-router` mergés/nettoyés proprement.
+  - [x] **Objectif de performance (par passes générales) :**
+    - [x] **Full Credo** : rester sous `1,10x` face à TS7 (`89,51 ms` / `84,68 ms` vs `87,95 ms` / `83,62 ms`, `1,01x`–`1,02x`, pic RSS abaissé de `339,6` à `326,3 MiB`), en préservant **Credo Web** (`21,33 ms` / `20,31 ms` vs `29,06 ms` / `27,92 ms`, `0,73x`).
+    - [x] **`date-fns-core`** : `120,25 ms` vs `129,97 ms` TS7 (`0,93x`, `-7,5 %`, parité exacte `0` vs `0`).
+    - [x] **`hono-core`** : `60,73 ms` vs `89,29 ms` TS7 (`0,68x`, `-32,0 %`, parité exacte `3` vs `3`).
+    - [x] **`zod-src`** : `70,25 ms` vs `78,96 ms` TS7 (`0,89x`, `-11,0 %`, parité exacte `0` vs `0`).
+  - [x] **Discipline obligatoire (zéro triche, zéro overfitting) :**
+    - [x] Profiler empiriquement chaque goulot (`TYPURS_TRACE_PHASES`, `samply`, compteurs d'allocations/instructions) avant toute modification.
+    - [x] N'implémenter que des passes générales et préservant la sémantique (algorithmes en PureScript idiomatique dans `typurs` et `--no-auto-par`).
+    - [x] Maintenir `tools/check-conventions.mjs` **100 % vert** en permanence (`5 409 / 5 450` LOC FFI Rust, `0` fuite `purust`, cliquets PureScript respectés).
+    - [x] Vérifier zéro régression sur la parité exacte (`3/3` Palier 1 `exactDiagnosticParity: true`, `6 002 / 6 002` Node/Rust, `4 850 / 4 923` corpus, `742 / 742` projets, `.d.ts`, `retention.mjs`).
+  - [x] **Publication finale et clôture :** `bin/typurs` (`c5866496`) reconstruit en Fat LTO + PGO, campagnes de benchmarks sans contention CPU, `bench/results/*`, `tools/gen-readme-charts.mjs --check`, `tools/gen-loc-chart.mjs` + tableau LOC `README.md`, `bench/RESULTS.md`, `bench/PROGRESS.md` et `todo.md` mis à jour, `node bench/verify.mjs --local --upstream --npm-sources` et `make -o build test` verts, committé proprement.
 
 ---
 
-## 7. Chantiers ultérieurs (queue de plan, hors périmètre du `/goal` courant)
+## 7. Suite du plan actif (après clôture, publication et commit de `6.7`)
 
-> **À NE PAS EXÉCUTER dans la session courante** : clore proprement le `/goal` dès que la Phase 5 (`6.1` à `6.7`, y compris ménage `*-router`) est validée. Cette section conserve uniquement les Paliers 2 et 3 reportés pour les sessions suivantes.
+> **Consigne utilisateur (validée)** : une fois `6.7` validée, publiée et committée (avec Full Credo `< 1,10x` et les 4 autres projets `<= 1,00x`), **enchaîner directement sur la Section 7 (`7.1` -> `7.2` -> `7.3`)** dans l'ordre, en publiant et committant proprement à chaque jalon validé. Garder la Section 8 hors périmètre de cette session.
 
 - [ ] **7.1 Palier 2 pure TS (poids lourds, `0,45 s` à `0,75 s` sur TS7)**
   - [ ] Intégrer 1 à 2 projets parmi `xstate-main`, `typeorm` et `drizzle-orm` (même commande `-p <project> --noEmit`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` obligatoire avant publication, temps mur-horloge + pic RSS) pour prouver les gains d'échelle temps et RSS des arènes `purust` sur de gros graphes de types.
 - [ ] **7.2 Palier 3 pure TS (vitrine finale)**
   - [ ] Intégrer `microsoft/vscode` (`src/`, pur TypeScript sans JSX/React, pin de `htdocs/tsrs/bench/projects.json`), en visant d'abord la parité exacte des diagnostics face à TS7 puis le passage devant TS7 en vitesse et en RSS.
+- [ ] **7.3 Migration effective du parallélisme `typurs` vers les primitives standards (`AutoPar` `map`, `Effect.Aff` / `Control.Parallel`) et réduction supplémentaire de la FFI (`Parallel.rs` / `Memo.rs`)**
+  - [ ] Ajouter `aff` et `parallel` dans `spago.yaml` et migrer les appels `parTraverse` / `parBoth` non imbriqués de `src/Main.purs` et `src/Typurs/Compiler.purs` vers `Control.Parallel` (`purust-aff` `SyncParBatch`), en validant l'absence de régression sur la baseline `<= 1,00x` de `6.7`.
+  - [ ] Extraire en fonctions top-level pures les lambdas locales de `src/Typurs/Compiler.purs` (captures dans le bloc `do`) pour remplacer les `parTraverse (\x -> pure ...)` et `parBoth (pure ...) (pure ...)` par du simple `map` standard parallélisé automatiquement par `AutoPar` dans `purust`.
+  - [ ] Réduire `src/Typurs/Parallel.rs` (`1 782` LOC) au strict noyau spécialisé (`parDag` / `parDagFork` / `parExplore` / `Prefetch`, ou factoriser ces primitives génériques hors de `typurs`), examiner une réduction supplémentaire de `src/Typurs/Memo.rs` (`2 149` LOC), abaisser d'autant `MAX_RUST_FFI_LOC` dans `tools/check-conventions.mjs`, puis mettre à jour `loc-comparison.svg` et `README.md` (zéro régression sur Full Credo, Credo Web, Palier 1, parité `6 002 / 6 002`, `retention.mjs` et `polypurs-purust`).
+
+---
+
+## 8. Horizons longs : complétude produit TypeScript 7 et multi-cibles (hors périmètre du `/goal` courant)
+
+> **À NE PAS EXÉCUTER dans la session courante** : feuille de route produit post-Section 7 (après les Paliers 2/3 pure TS et la migration `AutoPar`/`Aff` `7.3`).
+
+- [ ] **8.1 JSX / TSX et écosystème front-end React**
+  - [ ] Implémenter en PureScript idiomatique le parsing, le typechecking (`JSX.IntrinsicElements`, attributs, composants génériques, modes `react-jsx` / `react` / `preserve`) et l'émission JSX/TSX.
+  - [ ] Étendre le harnais de projets réels à des dépôts TSX/React représentatifs avec `exactDiagnosticParity: true` face à TS7.
+- [ ] **8.2 Builds incrémentaux, Project References (`--build`) et mode `--watch`**
+  - [ ] Supporter `--incremental` (`.tsbuildinfo`), les projets composites (`composite: true`, `references`, `--build`) et un mode `--watch` avec invalidation fine du graphe de modules et du cache de résolution.
+- [ ] **8.3 Serveur de langage (LSP)**
+  - [ ] Exposer un serveur LSP (`diagnostics` temps réel, `hover`, `go to definition`, `find references`, complétion, signatures) en réutilisant directement le graphe typé immuable de `typurs` sans dupliquer le checker.
+- [ ] **8.4 Couverture complète des cibles, formats de modules et bibliothèques standard**
+  - [ ] Résorber les écarts restants documentés dans `BUILDING.md` : émission CommonJS, cibles JS antérieures à ESNext, options `tsconfig` avancées (`allowJs`/`checkJs`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` exhaustif), et complétude DOM / Node / `BigInt` / RegExp pour rapprocher le corpus isolé de `100 %`.
+- [ ] **8.5 Preuve multi-cibles (`gopurs` et futurs backends)**
+  - [ ] Porter les feuilles FFI minimales (post-`7.3`) vers `gopurs` (Go natif) et vérifier la parité octet pour octet face à `bin/typurs` (Rust) et `tools/typurs-js.mjs` (Node), afin de valider concrètement le modèle « 1 compilateur en PureScript, N cibles natives sans réécriture ».

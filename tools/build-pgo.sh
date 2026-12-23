@@ -36,7 +36,7 @@ trap 'rm -rf "$PGO_DIR"' EXIT
 
 echo "=== [1/4] Building instrumented binary (matched Fat LTO profile) ==="
 PURUST_RELEASE_LTO=fat PURUST_PGO_GENERATE="$PGO_DIR" \
-  "$PURUST" --release --main Main -o "$PGO_DIR/typurs-pgo-gen"
+  "$PURUST" --release --no-auto-par --main Main -o "$PGO_DIR/typurs-pgo-gen"
 
 echo "=== [2/4] Running out-of-sample PGO training workload ==="
 PGO_BIN="$PGO_DIR/typurs-pgo-gen" PGO_PROF_DIR="$PGO_DIR" \
@@ -49,6 +49,6 @@ echo "=== [4/4] Building final Fat LTO + PGO release binary ==="
 mkdir -p "$(dirname "$OUT_BIN")"
 TMP_OUT="${OUT_BIN}.new"
 PURUST_RELEASE_LTO=fat PURUST_PGO_USE="$PGO_DIR/merged.profdata" \
-  "$PURUST" --release --main Main -o "$TMP_OUT"
+  "$PURUST" --release --no-auto-par --main Main -o "$TMP_OUT"
 mv -f "$TMP_OUT" "$OUT_BIN"
 echo "=== Built $OUT_BIN ($(du -h "$OUT_BIN" | awk '{print $1}')) ==="

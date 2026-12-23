@@ -75,6 +75,7 @@ foreign import parDagForkImpl :: forall a b c t.
   Array Int ->
   (a -> Array b -> Effect b) ->
   (b -> Array t) ->
+  (t -> Int) ->
   (t -> c) ->
   (b -> Array c -> b) ->
   Effect (Array b)
@@ -84,11 +85,11 @@ parDagFork :: forall a b c.
   Array (Array Int) ->
   Array Int ->
   (a -> Array b -> Effect b) ->
-  (b -> Array (Unit -> c)) ->
+  (b -> Array { weight :: Int, run :: Unit -> c }) ->
   (b -> Array c -> b) ->
   Effect (Array b)
 parDagFork items deps priorities run forkOf mergeOf =
-  parDagForkImpl items deps priorities run forkOf (\f -> f unit) mergeOf
+  parDagForkImpl items deps priorities run forkOf _.weight (\x -> x.run unit) mergeOf
 
 -- Scoped asynchronous key-indexed prefetch pool. Submitted keys are computed
 -- on idle worker threads; `prefetchAwait` retrieves the completed value

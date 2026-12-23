@@ -353,6 +353,12 @@ variadicSource _ _ source = source
 inferAt :: Definitions -> Array TypeParam -> Maybe String -> Type -> Type -> Candidates -> Candidates
 inferAt defs names projection = go false 0 []
   where
+  mentionsParam =
+    if A.null names then const false
+    else if A.length names == 1 then case A.head names of
+      Just p -> mayReferTo (_ == p.name)
+      Nothing -> const false
+    else mayReferTo (\n -> A.any (\p -> p.name == n) names)
   capture contra name actual table =
     if contra then
       let narrower old = assignable defs actual old && not (assignable defs old actual)
@@ -408,6 +414,7 @@ inferAt defs names projection = go false 0 []
 
   go contra depth active pattern actual table
     | depth > 64 = table
+    | depth <= 8 && not (mentionsParam pattern) = table
     | otherwise = case pattern, actual of
         -- A parameter behind the intrinsic still participates in
         -- contextual checking after the other candidates are collected.

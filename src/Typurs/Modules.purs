@@ -103,7 +103,8 @@ namespaceType b = b.typeOnly && (CU.charAt 0 b.name /= Just '@' || ordinary b.na
   where
   ordinary name = CU.take 11 name /= "@namespace#" && CU.take 10 name /= "@implicit#" &&
     CU.take 11 name /= "@aliasType#" && CU.take 12 name /= "@aliasValue#" &&
-    CU.take 12 name /= "@importOnly#" && CU.take 12 name /= "@exportOnly#"
+    CU.take 12 name /= "@importOnly#" && CU.take 12 name /= "@exportOnly#" &&
+    CU.take 6 name /= "@base#"
 
 -- An export assignment is the CommonJS module itself. A default import
 -- and an import assignment access that symbol, including its type space.
@@ -326,11 +327,12 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
       -- Export lists may select a declaration repeatedly, also through
       -- aliases. Capture its lexical references once per declaration.
       sources = if noSpecs then Set.empty else Set.fromFoldable (map _.source specs)
+      isBaseMarker b = b.typeOnly && CU.take 6 b.name == "@base#"
       qualifyLocal b =
         if valuesOnly then
           if not b.typeOnly && (visible b || (not noSpecs && Set.member b.name sources) || (not noQueries && Set.member b.name queries))
           then exported b else b
-        else if namespaceType b || visible b || (not noSpecs && Set.member b.name sources) || (not noQueries && Set.member b.name queries)
+        else if namespaceType b || isBaseMarker b || visible b || (not noSpecs && Set.member b.name sources) || (not noQueries && Set.member b.name queries)
           then exported b else b
       captured = map qualifyLocal locals
       qualifyOuter b =
@@ -423,6 +425,10 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
       allOrigins = if noSpecs then direct else Map.union direct (namedOrigins file declared localIndex edges specs)
       queryDefs = if noQueries then [] else
         map (query identity) globalValues <> map (query imported) importedValues <> map (query identity) (selected captured) <> map (query imported) typeValues
+      baseDef b =
+        let raw = CU.drop 6 b.name
+            target = fromMaybe (private raw) (Names.lookup raw localNames)
+        in b { name = "@base#" <> target }
   in publishStars
      { shorthand: false
      , public: if valuesOnly
@@ -430,7 +436,7 @@ publishScopeBody valuesOnly keepPrivate directPeers body linked targetFile globa
                     <> (if noSpecs then [] else A.filter (not <<< _.typeOnly) (A.concatMap select specs))
                else map (publish identity) (A.filter visible captured) <> (if noSpecs then [] else A.concatMap select specs)
      , definitions: if valuesOnly then [] else
-         queryDefs <> A.mapMaybe retained importedAliases <> map (hidden identity) (A.filter namespaceType captured)
+         queryDefs <> A.mapMaybe retained importedAliases <> map (hidden identity) (A.filter namespaceType captured) <> map baseDef (A.filter isBaseMarker captured)
      , origins: allOrigins
      , locals: [], renamed: Map.empty
      } edges

@@ -5,7 +5,7 @@ export const typePtrHash = _ty => 0;
 export const hashStr = _s => 0;
 export const reuseTypeFlag = _site => input => compute => compute(input);
 export const reuseTypeValue = input => compute => compute(input);
-export const reuseMapKeyValue = _site => defs => key => compute => compute(defs)(key);
+export const reuseMapKeyObserved = _site => defs => key => _same => compute => compute(defs)(key);
 const typeMemoStack = [];
 export const withTypeMemo = body => {
   typeMemoStack.push(new Map());

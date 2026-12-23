@@ -3,6 +3,7 @@ module Typurs.Parser.DeclIndex
   , DeclIndex
   , AmbientIndex
   , IndexResult(..)
+  , alwaysNeededGlobals
   , indexStream
   , indexAmbientStream
   , materialize
@@ -11,7 +12,7 @@ module Typurs.Parser.DeclIndex
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (foldl)
+import Data.Foldable (any, foldl)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
@@ -23,7 +24,7 @@ import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
 import Typurs.Parser (initialDeclCursor, parse, parseRangeInto)
 import Typurs.Parser.Cursor (Cursor(..), Dependency, Parsed, failed, history, index)
-import Typurs.Parser.DeclValidate (validateAmbientModule, validateDecl)
+import Typurs.Parser.DeclValidate (validateAmbientModuleWithGlobals, validateDecl, validateGlobalBlock, validateScriptDecl)
 import Typurs.Scanner as S
 import Typurs.Syntax (Stmt)
 
@@ -43,7 +44,20 @@ type AmbientIndex =
   , allowDefer :: Boolean
   , ambientNames :: Array String
   , importedSpecs :: Array String
+  , lazyGlobals :: Array String
   }
+
+alwaysNeededGlobals :: Set.Set String
+alwaysNeededGlobals = Set.fromFoldable
+  [ "Array", "ReadonlyArray", "String", "Number", "Boolean", "BigInt", "Symbol", "SymbolConstructor"
+  , "Object", "Function", "CallableFunction", "NewableFunction", "Promise", "PromiseLike", "RegExp"
+  , "IArguments", "TemplateStringsArray", "Generator", "AsyncGenerator"
+  , "Iterator", "AsyncIterator", "Iterable", "AsyncIterable"
+  , "IterableIterator", "AsyncIterableIterator", "Disposable", "AsyncDisposable"
+  , "Window", "GlobalThis", "PropertyKey", "ThisType", "Awaited", "Reflect"
+  , "Partial", "Required", "Readonly", "Record", "Pick", "Omit", "Exclude", "Extract"
+  , "NonNullable", "Parameters", "ConstructorParameters", "ReturnType", "InstanceType"
+  , "Uppercase", "Lowercase", "Capitalize", "Uncapitalize", "NoInfer", "ArrayLike" ]
 
 type DeclIndex =
   { stream :: S.Stream
@@ -173,15 +187,16 @@ scanHeaderStmt s n start rejectDepth0EqBeforeFrom = go start 0 0 0 0 false
              if tpl <= 0 then Nothing else go (i + 1) braces parens brackets (tpl - 1) seenFrom
            else go (i + 1) braces parens brackets tpl seenFrom
 
--- Fast zero-AST indexer for pure ambient module declaration files
--- (e.g. `@types/node/*.d.ts` consisting solely of `declare module "spec" { ... }`
--- blocks without `global {`, wildcards, or relative imports).
-indexAmbientStream :: Boolean -> Boolean -> S.Stream -> Maybe AmbientIndex
-indexAmbientStream reservedAngles allowDefer s
+-- Fast zero-AST indexer for external ambient declaration scripts:
+-- pure `declare module "spec" { ... }` files as well as `.d.ts` ambient scripts
+-- combining `declare module "spec" { ... global { ... } }` and/or clean
+-- top-level global declarations (e.g. `@types/node/*.d.ts`).
+indexAmbientStream :: Boolean -> Boolean -> Boolean -> S.Stream -> Maybe AmbientIndex
+indexAmbientStream scriptOk reservedAngles allowDefer s
   | S.issueCode s /= 0 || S.hasEscaped s = Nothing
   | otherwise =
       if n < 5 then Nothing
-      else loop 0 Nil Set.empty
+      else loop 0 Nil Set.empty []
   where
   n = S.count s
   isRelative spec =
@@ -216,28 +231,153 @@ indexAmbientStream reservedAngles allowDefer s
               Just acc' -> go (k + 4) acc'
           else go (k + 1) acc
       | otherwise = go (k + 1) acc
-  loop i names specs
+  addGlobalName nm st =
+    let s1 = Set.insert nm st.keys
+        s2 = if CU.length nm > 11 && CU.takeRight 11 nm == "Constructor"
+             then Set.insert (CU.dropRight 11 nm) s1 else s1
+    in { keys: s2, raw: Set.insert nm st.raw }
+  extractNsMembers nsName lo hi keys0 = go lo keys0
+    where
+    prefix = "@nsm#" <> nsName <> "."
+    eatList k ks
+      | k >= hi = Nothing
+      | S.isToken s k "}" = Just { next: if k + 1 < hi && S.isToken s (k + 1) ";" then k + 2 else k + 1, keys: ks }
+      | S.isToken s k "," = eatList (k + 1) ks
+      | otherwise =
+          let p0 = if S.isToken s k "type" && k + 1 < hi && not (S.isToken s (k + 1) "as" || S.isToken s (k + 1) "," || S.isToken s (k + 1) "}")
+                   then k + 1 else k
+          in if p0 >= hi then Nothing
+             else if p0 + 2 < hi && S.isToken s (p0 + 1) "as" then
+               let alias = S.tokenText s (p0 + 2)
+                   nm = if S.tokenTag s (p0 + 2) == 3 then unquote alias else alias
+               in eatList (p0 + 3) (Set.insert (prefix <> nm) ks)
+             else
+               let raw = S.tokenText s p0
+                   nm = if S.tokenTag s p0 == 3 then unquote raw else raw
+               in eatList (p0 + 1) (Set.insert (prefix <> nm) ks)
+    go k ks
+      | k >= hi = Just ks
+      | S.isToken s k ";" = go (k + 1) ks
+      | S.isToken s k "export" && k + 1 < hi && S.isToken s (k + 1) "{" =
+          case eatList (k + 2) ks of
+            Nothing -> Nothing
+            Just r -> go r.next r.keys
+      | S.isToken s k "export" && k + 2 < hi && S.isToken s (k + 1) "type" && S.isToken s (k + 2) "{" =
+          case eatList (k + 3) ks of
+            Nothing -> Nothing
+            Just r -> go r.next r.keys
+      | otherwise =
+          let k0 = if S.isToken s k "export" then k + 1 else k
+              nxt = validateScriptDecl s hi k0
+          in if nxt <= k0 then Nothing
+             else
+               let k1 = if S.isToken s k0 "declare" then k0 + 1 else k0
+                   w = S.tokenText s k1
+                   nmIdx = if (w == "abstract" && S.isToken s (k1 + 1) "class") || (w == "async" && S.isToken s (k1 + 1) "function")
+                           then k1 + 2 else k1 + 1
+               in if nmIdx >= nxt then Nothing
+                  else go nxt (Set.insert (prefix <> S.tokenText s nmIdx) ks)
+  extractGlobalSpan lo hi st0 = go lo st0
+    where
+    go k st
+      | k >= hi = Just st
+      | S.isToken s k ";" = go (k + 1) st
+      | S.isToken s k "global" && k + 1 < hi && S.isToken s (k + 1) "{" =
+          let nxt = validateGlobalBlock s hi k
+          in if nxt <= k then Nothing
+             else case extractGlobalSpan (k + 2) (nxt - 1) st of
+               Nothing -> Nothing
+               Just st' -> go nxt st'
+      | S.isToken s k "declare" && k + 2 < hi && S.isToken s (k + 1) "global" && S.isToken s (k + 2) "{" =
+          let nxt = validateGlobalBlock s hi k
+          in if nxt <= k then Nothing
+             else case extractGlobalSpan (k + 3) (nxt - 1) st of
+               Nothing -> Nothing
+               Just st' -> go nxt st'
+      | otherwise =
+          let nxt = validateScriptDecl s hi k
+          in if nxt <= k then Nothing
+             else
+               let k1 = if S.isToken s k "declare" then k + 1 else k
+                   w = S.tokenText s k1
+               in if w == "namespace" || w == "module" then
+                    let nsName = S.tokenText s (k1 + 1)
+                        st1 = { keys: Set.insert ("@ns#" <> nsName) st.keys, raw: Set.insert nsName st.raw }
+                    in if k1 + 2 < nxt && S.isToken s (k1 + 2) "." && k1 + 3 < nxt then
+                         let child = S.tokenText s (k1 + 3)
+                         in go nxt (st1 { keys = Set.insert ("@nsm#" <> nsName <> "." <> child) st1.keys })
+                       else if k1 + 2 < nxt && S.isToken s (k1 + 2) "{" then
+                         case extractNsMembers nsName (k1 + 3) (nxt - 1) st1.keys of
+                           Nothing -> Nothing
+                           Just ks' -> go nxt (st1 { keys = ks' })
+                       else Nothing
+                  else
+                    let nmIdx = if (w == "abstract" && S.isToken s (k1 + 1) "class") || (w == "async" && S.isToken s (k1 + 1) "function")
+                                then k1 + 2 else k1 + 1
+                    in if nmIdx >= nxt then Nothing
+                       else go nxt (addGlobalName (S.tokenText s nmIdx) st)
+  extractAllGlobals spans =
+    let step mb sp = case mb of
+          Nothing -> Nothing
+          Just st -> extractGlobalSpan sp.lo sp.hi st
+    in case foldl step (Just { keys: Set.empty, raw: Set.empty }) spans of
+         Nothing -> Nothing
+         Just st
+           | Set.isEmpty st.keys -> Nothing
+           | any (\nm -> Set.member nm alwaysNeededGlobals) st.raw -> Nothing
+           | otherwise -> Just (Set.toUnfoldable st.keys :: Array String)
+  loop i names specs gSpans
     | i >= n =
-        if List.null names then Nothing
-        else Just
-          { stream: s
-          , reservedAngles
-          , allowDefer
-          , ambientNames: A.fromFoldable (List.reverse names)
-          , importedSpecs: Set.toUnfoldable specs :: Array String
-          }
-    | S.isToken s i ";" = loop (i + 1) names specs
+        if List.null names && A.null gSpans then Nothing
+        else if A.null gSpans then
+          Just
+            { stream: s
+            , reservedAngles
+            , allowDefer
+            , ambientNames: A.fromFoldable (List.reverse names)
+            , importedSpecs: Set.toUnfoldable specs :: Array String
+            , lazyGlobals: []
+            }
+        else if not scriptOk then Nothing
+        else case extractAllGlobals gSpans of
+          Nothing -> Nothing
+          Just gs ->
+            Just
+              { stream: s
+              , reservedAngles
+              , allowDefer
+              , ambientNames: A.fromFoldable (List.reverse names)
+              , importedSpecs: Set.toUnfoldable specs :: Array String
+              , lazyGlobals: gs
+              }
+    | S.isToken s i ";" = loop (i + 1) names specs gSpans
     | i + 3 < n && S.tokenTag s i == 1 && S.isToken s i "declare"
         && S.tokenTag s (i + 1) == 1 && S.isToken s (i + 1) "module"
         && S.tokenTag s (i + 2) == 3 && S.isToken s (i + 3) "{" =
         let modSpec = unquote (S.tokenText s (i + 2))
         in if modSpec == "" || contains (Pattern "*") modSpec || isRelative modSpec then Nothing
            else
-             let hi = validateAmbientModule s n i
-             in if hi <= i then Nothing
-                else case collectSpecs (i + 4) (hi - 1) specs of
+             let res = validateAmbientModuleWithGlobals s n i
+             in if res.hi <= i then Nothing
+                else if not scriptOk && not (A.null res.globalSpans) then Nothing
+                else case collectSpecs (i + 4) (res.hi - 1) specs of
                   Nothing -> Nothing
-                  Just specs' -> loop hi (Cons modSpec names) specs'
+                  Just specs' -> loop res.hi (Cons modSpec names) specs' (gSpans <> res.globalSpans)
+    | scriptOk && ((S.isToken s i "global" && i + 1 < n && S.isToken s (i + 1) "{")
+        || (S.isToken s i "declare" && i + 2 < n && S.isToken s (i + 1) "global" && S.isToken s (i + 2) "{")) =
+        let hi = validateGlobalBlock s n i
+            bodyLo = if S.isToken s i "declare" then i + 3 else i + 2
+        in if hi <= i then Nothing
+           else case collectSpecs bodyLo (hi - 1) specs of
+             Nothing -> Nothing
+             Just specs' -> loop hi names specs' (A.snoc gSpans { lo: bodyLo, hi: hi - 1 })
+    | scriptOk && (S.tokenTag s i == 1 || S.tokenTag s i == 10)
+        && not (S.isToken s i "import" || S.isToken s i "export") =
+        let hi = validateScriptDecl s n i
+        in if hi <= i then Nothing
+           else case collectSpecs i hi specs of
+             Nothing -> Nothing
+             Just specs' -> loop hi names specs' (A.snoc gSpans { lo: i, hi })
     | otherwise = Nothing
 
 data IndexResult

@@ -229,9 +229,11 @@ mergeVariant a { surface: b } =
       updates = Map.union fromB.updates fromA.updates
       aPub = if Set.isEmpty fromA.dropped then a.public else A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name fromA.dropped)) a.public
       bPub = if Set.isEmpty fromB.dropped then b.public else A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name fromB.dropped)) b.public
-      defs = if Map.isEmpty updates then defs0 else map (\d -> case Map.lookup d.name updates of
-        Just ty -> d { ty = ty }
-        Nothing -> d) defs0
+      defs = if Map.isEmpty updates then defs0 else A.mapMaybe (\d ->
+        if CU.take 6 d.name == "@base#" && Map.member (CU.drop 6 d.name) updates then Nothing
+        else Just (case Map.lookup d.name updates of
+          Just ty -> d { ty = ty }
+          Nothing -> d)) defs0
   in { shorthand: false, public: joined aPub bPub, definitions: defs
      , origins: Map.union a.origins b.origins, locals: a.locals <> b.locals
      , renamed: Map.union a.renamed b.renamed }
@@ -352,15 +354,17 @@ applyRoutes routes surface
           TFunction _ _ (TNamed _ name _) -> key == name
           _ -> false) fields
         _ -> false
-      extendType b = case Map.lookup b.name routes.additions of
-        Just additions | b.isInterface || A.any (classValue b.name) surface.public -> b { ty = foldl (\ty item -> mergeFields ty item.ty) b.ty additions }
-        _ -> b
+      extendType b
+        | CU.take 6 b.name == "@base#" && Map.member (CU.drop 6 b.name) routes.additions = Nothing
+        | otherwise = Just (case Map.lookup b.name routes.additions of
+            Just additions | b.isInterface || A.any (classValue b.name) surface.public -> b { ty = foldl (\ty item -> mergeFields ty item.ty) b.ty additions }
+            _ -> b)
       extendNamespace b = case Map.lookup b.name surface.origins of
         Just origin | TNamed _ "@namespace" _ <- b.ty, Just entries <- Map.lookup origin.id routes.enums ->
           map (\item -> item { name = b.name }) entries
         _ -> [b]
   in surface
-      { definitions = if Map.isEmpty routes.additions then surface.definitions else map extendType surface.definitions
+      { definitions = if Map.isEmpty routes.additions then surface.definitions else A.mapMaybe extendType surface.definitions
       , public = if Map.isEmpty routes.enums then surface.public else A.concatMap extendNamespace surface.public }
 
 mergeFields :: Type -> Type -> Type

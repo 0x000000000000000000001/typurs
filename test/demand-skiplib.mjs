@@ -995,6 +995,135 @@ try {
     'src/main.ts': 'import { makeService } from "amb:used";\nexport const n: number = makeService().fetch(1).id;\n',
   }, 2, ['TS1110']);
 
+  // Lazy ambient modules containing global {} blocks + guarded inline import(...) edges
+  // and clean top-level script declarations in external .d.ts packages.
+  const lazyGlobalBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        types: ['fake-glob'],
+      },
+      include: ['src/**/*.ts'],
+    }, null, 2),
+    'node_modules/@types/fake-glob/index.d.ts': [
+      '/// <reference path="proc.d.ts" />',
+      '/// <reference path="fs.d.ts" />',
+      '/// <reference path="script.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-glob/fs.d.ts': [
+      'declare module "glob:fs" {',
+      '  export function readText(path: string): string;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-glob/proc.d.ts': [
+      'declare module "glob:proc" {',
+      '  interface Builtins {',
+      '    fs: typeof import("glob:fs");',
+      '  }',
+      '  interface FakeProc {',
+      '    pid: number;',
+      '    getBuiltin<K extends keyof Builtins>(name: K): Builtins[K];',
+      '  }',
+      '  global {',
+      '    var fakeProc: FakeProc;',
+      '  }',
+      '  export const pid: number;',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/fake-glob/script.d.ts': [
+      'declare var fakeEnv: { name: string; active: boolean; limit: number };',
+      'interface FakeTag { kind: "ok" | "err"; code: number }',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('lazy-ambient-global-unguarded-use', {
+    ...lazyGlobalBase,
+    'src/main.ts': [
+      'export const okPid: number = fakeProc.pid;',
+      'export const okEnv: string = fakeEnv.name;',
+      'export const okTag: FakeTag = { kind: "ok", code: 1 };',
+      'export const badPid: string = fakeProc.pid;',
+      'export const badFlag: number = fakeEnv.active;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322', 'TS2322']);
+  checkDifferential('lazy-ambient-global-dynamic-guard-fires', {
+    ...lazyGlobalBase,
+    'src/main.ts': [
+      'const fsMod = fakeProc.getBuiltin("fs");',
+      'export const okText: string = fsMod.readText("a.txt");',
+      'export const badText: number = fsMod.readText("a.txt");',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322']);
+
+  // Deferred post-nonG pure ambient module: `worker.d.ts` (extAmbientPost) imports
+  // `helper-pkg` (non-contributor .d.ts in ambSkipPreSet) which imports `"core:buf"`
+  // (extAmbientMain), while global scripts reference both `helper-pkg` and `"core:worker"`.
+  const postAmbBase = {
+    'tsconfig.json': JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        types: ['post-amb'],
+      },
+      include: ['src/**/*.ts'],
+    }, null, 2),
+    'node_modules/helper-pkg/package.json': JSON.stringify({ name: 'helper-pkg', version: '1.0.0', types: './index.d.ts' }),
+    'node_modules/helper-pkg/index.d.ts': [
+      'import { Buf } from "core:buf";',
+      'export interface MsgEvent { payload: Buf; label: string; ok: boolean; count: number; }',
+      'export interface FetchRes { status: number; body: Buf; }',
+    ].join('\n') + '\n',
+    'node_modules/@types/post-amb/index.d.ts': [
+      '/// <reference path="buf.d.ts" />',
+      '/// <reference path="worker.d.ts" />',
+      '/// <reference path="globals-a.d.ts" />',
+      '/// <reference path="globals-b.d.ts" />',
+    ].join('\n') + '\n',
+    'node_modules/@types/post-amb/buf.d.ts': [
+      'declare module "core:buf" {',
+      '  export interface Buf { byteLength: number; encoding: string; }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/post-amb/worker.d.ts': [
+      'declare module "core:worker" {',
+      '  import { MsgEvent } from "helper-pkg";',
+      '  export interface WorkerPort { last: MsgEvent; active: boolean; }',
+      '}',
+    ].join('\n') + '\n',
+    'node_modules/@types/post-amb/globals-a.d.ts': [
+      'import { FetchRes } from "helper-pkg";',
+      'declare global {',
+      '  var globalFetch: () => FetchRes;',
+      '}',
+      'export {};',
+    ].join('\n') + '\n',
+    'node_modules/@types/post-amb/globals-b.d.ts': [
+      'import { WorkerPort } from "core:worker";',
+      'declare global {',
+      '  var globalPort: WorkerPort;',
+      '}',
+      'export {};',
+    ].join('\n') + '\n',
+  };
+  checkDifferential('post-nong-deferred-ambient', {
+    ...postAmbBase,
+    'src/main.ts': [
+      'import type { WorkerPort } from "core:worker";',
+      'export const okLen: number = globalFetch().body.byteLength;',
+      'export const okEnc: string = globalPort.last.payload.encoding;',
+      'export const okFlag: boolean = globalPort.active && globalPort.last.ok;',
+      'export const okPort: WorkerPort = globalPort;',
+      'export const badLen: string = globalFetch().body.byteLength;',
+      'export const badCount: boolean = globalPort.last.count;',
+    ].join('\n') + '\n',
+  }, 2, ['TS2322', 'TS2322']);
+
   console.log('Demand skipLibCheck and parallel ambient DAG tests passed');
 } finally {
   rmSync(root, { recursive: true, force: true });

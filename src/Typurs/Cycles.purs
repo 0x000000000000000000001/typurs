@@ -1,4 +1,4 @@
-module Typurs.Cycles (Graph, Node, gather, diagnose, Problems, same, samePublic) where
+module Typurs.Cycles (Graph, Node, gather, diagnose, Problems, same, samePublic, diffSurface) where
 
 import Prelude
 import Data.Array as A
@@ -347,25 +347,41 @@ same a b =
 -- is unchanged. Importers that do not inspect `cache.shared` definitions
 -- cannot observe changes limited to `surface.definitions`.
 samePublic :: Surface -> Surface -> Boolean
-samePublic a b =
-  a.shorthand == b.shorthand
-    && sameBindings a.public b.public
-    && sameOrigins a.origins b.origins
-    && a.renamed == b.renamed
-    && (not (Map.member "=" a.origins) || sameBindings a.definitions b.definitions)
+samePublic a b = diffSurface a b < 2
+
+-- Single-pass surface comparison avoiding redundant traversal of `public`:
+-- 0 = unchanged, 1 = private definitions changed only, 2 = public surface changed.
+diffSurface :: Surface -> Surface -> Int
+diffSurface a b =
+  if not (a.shorthand == b.shorthand
+      && a.renamed == b.renamed
+      && samePublicBindings a.public b.public
+      && sameOrigins a.origins b.origins) then 2
+  else if sameDefBindings a.definitions b.definitions then 0
+  else if Map.member "=" a.origins then 2
+  else 1
   where
-  matches x y =
+  matchesPub x y =
     x.name == y.name
       && x.typeOnly == y.typeOnly
       && x.isInterface == y.isInterface
       && A.length x.params == A.length y.params
       && (sameTypeRef x.ty y.ty || sameType x.ty y.ty)
-  sameBindings xs ys =
+  samePublicBindings xs ys =
     let n = A.length xs
         go i
           | i >= n = true
           | otherwise = case A.index xs i, A.index ys i of
-              Just x, Just y -> matches x y && go (i + 1)
+              Just x, Just y -> matchesPub x y && go (i + 1)
+              _, _ -> false
+    in n == A.length ys && go 0
+  matchesDef x y = x.name == y.name && x.typeOnly == y.typeOnly && (sameTypeRef x.ty y.ty || sameType x.ty y.ty)
+  sameDefBindings xs ys =
+    let n = A.length xs
+        go i
+          | i >= n = true
+          | otherwise = case A.index xs i, A.index ys i of
+              Just x, Just y -> matchesDef x y && go (i + 1)
               _, _ -> false
     in n == A.length ys && go 0
   sameAuto a1 a2 = case a1, a2 of
@@ -381,7 +397,7 @@ samePublic a b =
       && o1.restricted == o2.restricted
       && o1.importedOnly == o2.importedOnly
       && sameAuto o1.implicit o2.implicit
-      && sameBindings o1.members o2.members
+      && samePublicBindings o1.members o2.members
   sameOrigins m1 m2 =
     Map.size m1 == Map.size m2
       && (let ks = Map.toUnfoldable m1 :: Array (Tuple String Origin)

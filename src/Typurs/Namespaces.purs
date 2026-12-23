@@ -1,4 +1,4 @@
-module Typurs.Namespaces (Checked, CheckedDeferred, check, checkWithGlobals, checkWithGlobalsDeferred, augmentations, interfaces) where
+module Typurs.Namespaces (Checked, CheckedDeferred, check, checkWithGlobals, checkWithGlobalsDeferred, checkWithGlobalsStep, augmentations, interfaces) where
 
 import Prelude
 import Data.Array as A
@@ -14,7 +14,8 @@ import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Scope (Correlations, Globals)
-import Typurs.Checker (Binding, Pass(..), PendingBody, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesDeferred)
+import Typurs.Check.Classes (CheckStep(..), mapStep, runCheckStepSeq)
+import Typurs.Checker (Binding, Pass(..), PendingBody, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesStep)
 import Typurs.Check.Library as Library
 import Typurs.Check.Types (diagnostic, Definition(..), Definitions, inferred, isNamed, isClassKey, queryKey, unknownName)
 import Typurs.Modules (NamespaceTypes, bindingIndex, exposeNested, exposeNestedValues, exposeScope, lookupBindings, namespaces, namespaceMarker)
@@ -59,18 +60,31 @@ checkWithGlobals source interfacesByName signatures globals members pass shared 
   checkIn (emptyPrefix shared) source members "" (if source == "" then [] else imports) interfacesByName signatures globals Nothing pass shared queries strict imports
 
 checkWithGlobalsDeferred :: Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
-checkWithGlobalsDeferred allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations =
+checkWithGlobalsDeferred = checkWithGlobalsDeferredWith false
+
+checkWithGlobalsDeferredWith :: Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkWithGlobalsDeferredWith provisional allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations =
+  let canDefer = allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
+        Check -> true
+        _ -> false)
+  in if canDefer then
+       checkInDeferredWith provisional true (emptyPrefix shared) source members "" [] interfacesByName signatures globals Nothing pass shared queries strict imports body declarations
+     else
+       let result = checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports body declarations
+       in { bindings: result.bindings, diagnostics: result.diagnostics, pending: [], finalize: \_ -> result.diagnostics
+          , members: result.members, snapshots: result.snapshots, correlations: result.correlations }
+
+checkWithGlobalsStep :: Boolean -> Boolean -> Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckStep CheckedDeferred
+checkWithGlobalsStep provisional useFork allowDefer deferSink source interfacesByName signatures globals members pass shared queries strict imports body declarations =
   case declarations of
-    Nil | allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
+    Nil | useFork && allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
             Check -> true
             _ -> false) ->
-      let result = bodyWithTypesDeferred true false (emptyPrefix shared) globals interfacesByName signatures Nothing pass Map.empty shared queries strict imports body
-      in { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize
-         , members: result.members, snapshots: result.bases, correlations: result.correlations }
-    _ ->
-      let result = checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports body declarations
-      in { bindings: result.bindings, diagnostics: result.diagnostics, pending: [], finalize: \_ -> result.diagnostics
-         , members: result.members, snapshots: result.snapshots, correlations: result.correlations }
+      mapStep (\result ->
+        { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize
+        , members: result.members, snapshots: result.bases, correlations: result.correlations })
+        (bodyWithTypesStep provisional true true deferSink false (emptyPrefix shared) globals interfacesByName signatures Nothing pass Map.empty shared queries strict imports body)
+    _ -> CheckDone (checkWithGlobalsDeferredWith provisional allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations)
 
 -- With skipLibCheck, independent ambient declarations only export their
 -- own signatures. Their types remain symbolic until the linker qualifies
@@ -111,10 +125,18 @@ independentSpaces = go Set.empty
     | otherwise = false
 
 checkIn :: ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
-checkIn inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
+checkIn inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations =
+  let res = checkInDeferred false inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations
+  in { bindings: res.bindings, diagnostics: res.diagnostics, members: res.members, snapshots: res.snapshots, correlations: res.correlations }
+
+checkInDeferred :: Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkInDeferred allowDefer = checkInDeferredWith false allowDefer
+
+checkInDeferredWith :: Boolean -> Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkInDeferredWith provisional allowDefer inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
   Nil ->
-    let result = bodyWithTypes (source /= "") inherited globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body
-    in { bindings: result.bindings, diagnostics: result.diagnostics, members: result.members, snapshots: result.bases, correlations: result.correlations }
+    let result = runCheckStepSeq (bodyWithTypesStep provisional false allowDefer false (source /= "") inherited globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body)
+    in { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize, members: result.members, snapshots: result.bases, correlations: result.correlations }
   _ ->
     let -- All descendant imports are appended to this array. Only
         -- declaration passes may use the shared type map.
@@ -232,7 +254,10 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                 if prelimValuesOnly then ForwardValues
                 else if preliminary && not needsValues then Forward
                 else pass
-              joined = checkIn seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
+              canDeferChild = allowDefer && not preliminary && A.length group.parts == 1 && (case childPass of
+                Check -> true
+                _ -> false)
+              joined = checkInDeferred canDeferChild seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -314,7 +339,8 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                     changed = Set.fromFoldable (map _.name values)
                     keep b = b.typeOnly || not (Set.member b.name changed)
                 in joined { bindings = A.filter keep joined.bindings <> values
-                          , diagnostics = A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues }
+                          , diagnostics = A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues
+                          , pending = [], finalize = \_ -> A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues }
               snapshot table part =
                 if part.ambient then table else case A.find (\p -> p.part.at == part.at) fragments of
                   Just entry -> Map.insert part.at entry.inner.bindings (Map.union entry.inner.bases table)
@@ -370,12 +396,19 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
                       | otherwise = A.snoc acc d
                 in foldl step [] xs
               diagChunk = dedup2300 (conflicts <> checked.diagnostics) <> A.concatMap validate specs
+              specDiags = A.concatMap validate specs
+              childFin =
+                if A.null checked.pending then { count: 0, run: \_ -> diagChunk }
+                else { count: A.length checked.pending
+                     , run: \cs -> dedup2300 (conflicts <> checked.finalize cs) <> specDiags }
           in { locals: Cons localChunk acc.locals
              , diagnostics: if A.null diagChunk then acc.diagnostics else Cons diagChunk acc.diagnostics
+             , pending: if A.null checked.pending then acc.pending else Cons checked.pending acc.pending
+             , finalizers: Cons childFin acc.finalizers
              , members: Map.insert n.name types acc.members
              , snapshots: Map.union snapshots acc.snapshots
              , values: Map.insert n.name { fields, active } acc.values }
-        empty = { locals: Nil, diagnostics: Nil, members: Map.empty, values: Map.empty, snapshots: Map.empty }
+        empty = { locals: Nil, diagnostics: Nil, pending: Nil, finalizers: Nil, members: Map.empty, values: Map.empty, snapshots: Map.empty }
         flattenChunks :: forall a. List (Array a) -> Array a
         flattenChunks Nil = []
         flattenChunks (Cons one Nil) = one
@@ -419,7 +452,7 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
         visible = if shallow || noSingleParentInteraction || not runtime && all (\e -> A.null e.item.body && List.null e.item.children) entries then imports <> forward.bindings else
           let first = foldl (visit true (imports <> forward.bindings)) empty entries
               firstLocals = flattenChunks first.locals
-              parent = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body
+              parent = runCheckStepSeq (bodyWithTypesStep provisional false true false (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body)
               combineParent b
                 | not b.typeOnly && Map.member b.name grouped
                 , Just old <- A.find (\v -> not v.typeOnly && v.name == b.name) previous =
@@ -430,8 +463,21 @@ checkIn inherited source members prefix previous interfacesByName signatures glo
         scopes = foldl (visit false visible) empty entries
         scopeLocals = flattenChunks scopes.locals
         scopeDiagnostics = flattenChunks scopes.diagnostics
-        final = bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing pass (withPeers scopes.values) shared queries strict (imports <> scopeLocals) body
-    in { diagnostics: scopeDiagnostics <> final.diagnostics, bindings: final.bindings <> scopeLocals
+        scopePending = flattenChunks scopes.pending
+        scopeFinalizers = A.fromFoldable (List.reverse scopes.finalizers)
+        final = runCheckStepSeq (bodyWithTypesStep provisional false allowDefer false (source /= "") seed globals interfacesByName signatures enclosing pass (withPeers scopes.values) shared queries strict (imports <> scopeLocals) body)
+        allPending = scopePending <> final.pending
+        finalizeAll chunks =
+          let step acc f =
+                let slice = if f.count == 0 then [] else A.slice acc.off (acc.off + f.count) chunks
+                in { off: acc.off + f.count, diags: Cons (f.run slice) acc.diags }
+              done = foldl step { off: 0, diags: Nil } scopeFinalizers
+              finalSlice = if A.null final.pending then [] else A.drop done.off chunks
+              finalDiags = if A.null final.pending then final.diagnostics else final.finalize finalSlice
+          in flattenChunks done.diags <> finalDiags
+    in { diagnostics: scopeDiagnostics <> final.diagnostics, pending: allPending
+       , finalize: if A.null allPending then \_ -> scopeDiagnostics <> final.diagnostics else finalizeAll
+       , bindings: final.bindings <> scopeLocals
        , members: Map.union final.members scopes.members, snapshots: Map.union final.bases scopes.snapshots, correlations: final.correlations }
 
   where

@@ -20,7 +20,7 @@ export const resolvePath = base => name => {
 // Match the native ordering of UTF-8 filenames, including astral characters.
 const sorted = files => files.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
 export const enumerate = roots => accept => () => {
-  const files = [], pending = [...roots], seen = new Set();
+  const files = [], dirs = [], pending = [...roots], seen = new Set();
   try {
     while (pending.length) {
       const dir = pending.pop();
@@ -32,13 +32,18 @@ export const enumerate = roots => accept => () => {
         if (error.code === 'ENOENT') continue;
         throw error;
       }
+      const names = [], kinds = [];
       for (const entry of entries) {
-        const directory = entry.isDirectory();
-        if (!directory && !entry.isFile()) continue;
+        const kind = entry.isSymbolicLink() ? 3 : entry.isFile() ? 1 : entry.isDirectory() ? 2 : 3;
+        names.push(entry.name);
+        kinds.push(kind);
+        if (kind !== 1 && kind !== 2) continue;
+        const directory = kind === 2;
         const file = path.join(dir, entry.name);
         if (accept(file)(directory)) (directory ? pending : files).push(file);
       }
+      dirs.push({ dir, names, kinds });
     }
-    return { files: sorted(files), error: '' };
-  } catch (error) { return { files: sorted(files), error: error.message }; }
+    return { files: sorted(files), dirs, error: '' };
+  } catch (error) { return { files: sorted(files), dirs, error: error.message }; }
 };

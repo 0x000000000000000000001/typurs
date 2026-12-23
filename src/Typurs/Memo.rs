@@ -73,6 +73,8 @@ impl<const WORDS: usize> InlineAny<WORDS> {
         }
     }
     #[inline(always)]
+    fn is_inline(&self) -> bool { matches!(self, Self::Inline { .. }) }
+    #[inline(always)]
     fn downcast_ref<T: 'static>(&self) -> Option<&T> {
         match self {
             Self::Inline { buf, vtable } => ((vtable.type_id)() == std::any::TypeId::of::<T>()).then(|| unsafe { &*(buf.as_ptr() as *const T) }),
@@ -678,6 +680,13 @@ mod memo_store {
     use std::ops::Deref;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{OnceLock, RwLock};
+    pub struct SharedMapKeyObs { pub epoch: usize, pub slots: [FastMap<String, Vec<MapKeyObsEntry>>; 4] }
+    static SHARED_MKO: OnceLock<RwLock<SharedMapKeyObs>> = OnceLock::new();
+    #[inline]
+    pub fn shared_mko() -> &'static RwLock<SharedMapKeyObs> {
+        SHARED_MKO.get_or_init(|| RwLock::new(SharedMapKeyObs { epoch: 0, slots: Default::default() }))
+    }
 
     pub static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
@@ -772,12 +781,9 @@ mod memo_store {
         pub value: bool,
     }
 
-    #[derive(Default)]
-    pub struct MapKeySlot {
-        pub defs_ptr: usize,
-        pub site: usize,
-        pub _defs: Option<Stored>,
-        pub map: FastMap<String, DynVal>,
+    pub struct MapKeyObsEntry {
+        pub ptrs: Vec<(usize, Stored)>,
+        pub value: DynVal,
     }
 
     #[derive(Default)]
@@ -793,8 +799,7 @@ mod memo_store {
         pub member_resolutions: FastMap<(usize, u64, usize), Vec<MemResEntry>>,
         pub type_flags: FastMap<(usize, usize), TypeFlagEntry>,
         pub type_values: FastMap<usize, TypeValEntry>,
-        pub map_key_slots: [MapKeySlot; 4],
-        pub map_key_next: usize,
+        pub map_key_obs: [FastMap<String, Vec<MapKeyObsEntry>>; 4],
         pub comparisons: FastMap<(usize, u64, u64, usize), Vec<CmpEntry>>,
         pub expansions: FastMap<(usize, u64), Vec<ExpEntry>>,
         pub steps: FastMap<(usize, bool, u64, usize), Vec<StepEntry>>,
@@ -820,13 +825,7 @@ mod memo_store {
             self.member_resolutions.clear();
             self.type_flags.clear();
             self.type_values.clear();
-            for slot in &mut self.map_key_slots {
-                slot.defs_ptr = 0;
-                slot.site = 0;
-                slot._defs = None;
-                slot.map.clear();
-            }
-            self.map_key_next = 0;
+            for map in &mut self.map_key_obs { map.clear(); }
             self.comparisons.clear();
             self.expansions.clear();
             self.steps.clear();
@@ -843,9 +842,7 @@ mod memo_store {
             self.member_resolutions.shrink_to_fit();
             self.type_flags.shrink_to_fit();
             self.type_values.shrink_to_fit();
-            for slot in &mut self.map_key_slots {
-                slot.map.shrink_to_fit();
-            }
+            for map in &mut self.map_key_obs { map.shrink_to_fit(); }
             self.comparisons.shrink_to_fit();
             self.expansions.shrink_to_fit();
             self.steps.shrink_to_fit();
@@ -1034,6 +1031,9 @@ mod memo_store {
 
     pub fn clear() {
         let next = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if let Some(lock) = SHARED_MKO.get() {
+            if let Ok(mut g) = lock.write() { g.epoch = next; for m in &mut g.slots { m.clear(); m.shrink_to_fit(); } }
+        }
         TLS.with(|tls| {
             *tls.overlay.borrow_mut() = None;
             if let Some(c) = tls.step_hashes.borrow_mut().as_mut() {
@@ -1195,187 +1195,120 @@ fn pair_hash<T: Deref + Clone + 'static>(
 
 pub struct MemoSnapshot(Option<Rc<memo_store::ThreadMemo>>);
 
-#[inline(always)]
-pub fn sameTypeRef<T: Deref>(a: &T, b: &T) -> bool {
-    deref_addr(a) == deref_addr(b)
-}
-
-#[inline(always)]
-pub fn typePtrHash<T: Deref>(ty: &T) -> i64 {
-    let p = deref_addr(ty);
-    ((p ^ (p >> 32)) as i32) as i64
-}
-
-#[inline(always)]
-pub fn hashStr(s: &str) -> i64 {
-    let mut h = FxHasher::default();
-    s.hash(&mut h);
-    let v = h.finish();
-    ((v ^ (v >> 32)) as i32) as i64
-}
-
-#[inline(always)]
-pub fn markAssumed(flag: bool) -> bool {
-    if flag {
-        context_obs::mark_assumed();
-    }
-    flag
-}
-
-#[inline(always)]
-pub fn markAliasCheck(name: &str, hit: bool) -> bool {
-    context_obs::record_alias(name, hit);
-    hit
-}
-
-#[inline(always)]
-pub fn markNearLimit(flag: bool) -> bool {
-    if flag {
-        context_obs::record_near_limit();
-    }
-    flag
-}
-
-pub fn clearResolutions() {
-    memo_store::clear();
-    verify::report();
-    context_obs::clear();
-}
-
-pub fn reportVerified() {
-    verify::report();
-    memo_stats::report();
-}
-
-pub fn captureMemoSnapshot(_tag: i64) -> MemoSnapshot {
-    if !cache_enabled() {
-        return MemoSnapshot(None);
-    }
-    MemoSnapshot(memo_store::take_snapshot())
-}
-
+#[inline(always)] pub fn sameTypeRef<T: Deref>(a: &T, b: &T) -> bool { deref_addr(a) == deref_addr(b) }
+#[inline(always)] pub fn typePtrHash<T: Deref>(ty: &T) -> i64 { let p = deref_addr(ty); ((p ^ (p >> 32)) as i32) as i64 }
+#[inline(always)] pub fn hashStr(s: &str) -> i64 { let mut h = FxHasher::default(); s.hash(&mut h); let v = h.finish(); ((v ^ (v >> 32)) as i32) as i64 }
+#[inline(always)] pub fn markAssumed(flag: bool) -> bool { if flag { context_obs::mark_assumed(); } flag }
+#[inline(always)] pub fn markAliasCheck(name: &str, hit: bool) -> bool { context_obs::record_alias(name, hit); hit }
+#[inline(always)] pub fn markNearLimit(flag: bool) -> bool { if flag { context_obs::record_near_limit(); } flag }
+pub fn clearResolutions() { memo_store::clear(); verify::report(); context_obs::clear(); }
+pub fn reportVerified() { verify::report(); memo_stats::report(); }
+pub fn captureMemoSnapshot(_tag: i64) -> MemoSnapshot { if !cache_enabled() { return MemoSnapshot(None); } MemoSnapshot(memo_store::take_snapshot()) }
 pub fn withMemoSnapshot<R>(snap: &MemoSnapshot, body: impl Fn() -> R) -> R {
-    if let Some(rc) = &snap.0 {
-        let _guard = memo_store::OverlayGuard::enter(rc.clone());
-        return body();
-    }
+    if let Some(rc) = &snap.0 { let _guard = memo_store::OverlayGuard::enter(rc.clone()); return body(); }
     body()
 }
-
-pub fn withTypeMemo<R>(body: impl Fn() -> R) -> R {
-    scoped_type_memo::with_scope(body)
-}
-
-pub fn memoTypeInScope<S, T: Deref + Clone + 'static, R: Clone + 'static>(
-    ctx: S,
-    input: T,
-    compute: impl Fn(S, T) -> R,
-) -> R {
+pub fn withTypeMemo<R>(body: impl Fn() -> R) -> R { scoped_type_memo::with_scope(body) }
+pub fn memoTypeInScope<S, T: Deref + Clone + 'static, R: Clone + 'static>(ctx: S, input: T, compute: impl Fn(S, T) -> R) -> R {
     scoped_type_memo::get(ctx, input, compute)
 }
-
-pub fn reuseTypeFlag<T: Deref + Clone + 'static>(
-    site: i64,
-    input: T,
-    compute: impl Fn(T) -> bool,
-) -> bool {
-    if !cache_enabled() {
-        return compute(input);
-    }
-    let key = (deref_addr(&input), site as usize);
-    let cur_epoch = memo_store::cur_epoch();
-    if let Some(v) = memo_store::with_read(cur_epoch, |m| m.type_flags.get(&key).map(|e| e.value)) {
-        return v;
-    }
-    let input_keep = Stored::new(input.clone());
-    let value = compute(input);
+pub fn reuseTypeFlag<T: Deref + Clone + 'static>(site: i64, input: T, compute: impl Fn(T) -> bool) -> bool {
+    if !cache_enabled() { return compute(input); }
+    let (key, cur_epoch) = ((deref_addr(&input), site as usize), memo_store::cur_epoch());
+    if let Some(v) = memo_store::with_read(cur_epoch, |m| m.type_flags.get(&key).map(|e| e.value)) { return v; }
+    let (input_keep, value) = (Stored::new(input.clone()), compute(input));
     memo_store::with_mut(cur_epoch, |m| {
-        if m.type_flags.len() >= 16384 {
-            m.type_flags.clear();
-        }
+        if m.type_flags.len() >= 16384 { m.type_flags.clear(); }
         m.type_flags.insert(key, memo_store::TypeFlagEntry { _input: input_keep, value });
     });
     value
 }
-
-pub fn reuseTypeValue<T: Deref + Clone + 'static, R: Clone + 'static>(
-    input: T,
-    compute: impl Fn(T) -> R,
-) -> R {
-    if !cache_enabled() {
-        return compute(input);
-    }
-    let key = deref_addr(&input);
-    let cur_epoch = memo_store::cur_epoch();
-    if let Some(v) = memo_store::with_read(cur_epoch, |m| {
-        m.type_values
-            .get(&key)
-            .map(|e| e.value.downcast_ref::<R>().expect("type value memo").clone())
-    }) {
-        return v;
-    }
-    let input_keep = Stored::new(input.clone());
-    let value = compute(input);
+pub fn reuseTypeValue<T: Deref + Clone + 'static, R: Clone + 'static>(input: T, compute: impl Fn(T) -> R) -> R {
+    if !cache_enabled() { return compute(input); }
+    let (key, cur_epoch) = (deref_addr(&input), memo_store::cur_epoch());
+    if let Some(v) = memo_store::with_read(cur_epoch, |m| m.type_values.get(&key).map(|e| e.value.downcast_ref::<R>().expect("type value memo").clone())) { return v; }
+    let (input_keep, value) = (Stored::new(input.clone()), compute(input));
     let boxed = DynVal::new(value.clone());
     memo_store::with_mut(cur_epoch, |m| {
-        if m.type_values.len() >= 4096 {
-            m.type_values.clear();
-        }
+        if m.type_values.len() >= 4096 { m.type_values.clear(); }
         m.type_values.insert(key, memo_store::TypeValEntry { _input: input_keep, value: boxed });
     });
     value
 }
-
-pub fn reuseMapKeyValue<D: Deref + Clone + 'static, R: Clone + 'static>(
-    site: i64,
-    defs: D,
-    name: &str,
-    compute: impl Fn(D, &str) -> R,
-) -> R {
-    if !cache_enabled() {
-        return compute(defs, name);
+fn mko_insert(map: &mut FastMap<String, Vec<memo_store::MapKeyObsEntry>>, name: &str, base_ptr: Option<usize>, defs_ptr: usize, defs_keep: Stored, boxed: DynVal) {
+    if map.len() >= 4096 { map.clear(); }
+    let bucket = map.entry(name.to_owned()).or_default();
+    if let Some(bp) = base_ptr {
+        if let Some(e) = bucket.iter_mut().rev().find(|e| e.ptrs[0].0 == bp) {
+            if e.ptrs.len() >= 256 { e.ptrs.swap_remove(1); }
+            e.ptrs.push((defs_ptr, defs_keep));
+            return;
+        }
     }
-    let defs_ptr = deref_addr(&defs);
-    let site_u = site as usize;
-    let cur_epoch = memo_store::cur_epoch();
+    if bucket.len() >= 32 { bucket.remove(0); }
+    bucket.push(memo_store::MapKeyObsEntry { ptrs: vec![(defs_ptr, defs_keep)], value: boxed });
+}
+pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
+    site: i64, defs: D, name: &str, same_deps: impl Fn(&D, &D, R) -> bool, compute: impl Fn(D, &str) -> R,
+) -> R {
+    if !cache_enabled() { return compute(defs, name); }
+    let (defs_ptr, slot_idx, cur_epoch) = (deref_addr(&defs), (site as usize) & 3, memo_store::cur_epoch());
     if let Some(v) = memo_store::with_read(cur_epoch, |m| {
-        for slot in &m.map_key_slots {
-            if slot.defs_ptr == defs_ptr && slot.site == site_u {
-                return slot
-                    .map
-                    .get(name)
-                    .map(|val| val.downcast_ref::<R>().expect("map key memo").clone());
+        m.map_key_obs[slot_idx].get(name)?.iter().rev()
+            .find(|e| e.ptrs.iter().rev().any(|(p, _)| *p == defs_ptr))
+            .map(|e| e.value.downcast_ref::<R>().expect("map key memo").clone())
+    }) { return v; }
+    let mut cands: Vec<(usize, D, R)> = Vec::new();
+    let mut shared_hit: Option<(usize, R)> = None;
+    if let Ok(g) = memo_store::shared_mko().read() {
+        if g.epoch == cur_epoch {
+            if let Some(bucket) = g.slots[slot_idx].get(name) {
+                for e in bucket.iter().rev() {
+                    let val = e.value.downcast_ref::<R>().expect("map key memo").clone();
+                    if e.ptrs.iter().rev().any(|(p, _)| *p == defs_ptr) { shared_hit = Some((e.ptrs[0].0, val)); break; }
+                    cands.push((e.ptrs[0].0, e.ptrs[0].1.get::<D>(), val));
+                }
             }
         }
-        None
-    }) {
-        return v;
     }
-    let defs_keep = Stored::new(defs.clone());
-    let value = compute(defs, name);
-    let boxed = DynVal::new(value.clone());
-    let name_owned = name.to_owned();
-    memo_store::with_mut(cur_epoch, |m| {
-        let slot_idx = m
-            .map_key_slots
-            .iter()
-            .position(|s| s.defs_ptr == defs_ptr && s.site == site_u)
-            .unwrap_or_else(|| {
-                let i = m.map_key_next & 3;
-                m.map_key_next = m.map_key_next.wrapping_add(1);
-                let slot = &mut m.map_key_slots[i];
-                slot.defs_ptr = defs_ptr;
-                slot.site = site_u;
-                slot._defs = Some(defs_keep);
-                slot.map.clear();
-                i
-            });
-        let slot = &mut m.map_key_slots[slot_idx];
-        if slot.map.len() >= 4096 {
-            slot.map.clear();
+    if let Some((bp, val)) = shared_hit {
+        let (defs_keep, boxed) = (Stored::new(defs), DynVal::new(val.clone()));
+        memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(bp), defs_ptr, defs_keep, boxed));
+        return val;
+    }
+    memo_store::with_read(cur_epoch, |m| {
+        if let Some(bucket) = m.map_key_obs[slot_idx].get(name) {
+            for e in bucket.iter().rev() {
+                let bp = e.ptrs[0].0;
+                if !cands.iter().any(|(p, _, _)| *p == bp) {
+                    cands.push((bp, e.ptrs[0].1.get::<D>(), e.value.downcast_ref::<R>().expect("map key memo").clone()));
+                }
+            }
         }
-        slot.map.insert(name_owned, boxed);
+        None::<()>
     });
+    for (base_ptr, prev_defs, cached_val) in cands {
+        if same_deps(&prev_defs, &defs, cached_val.clone()) {
+            let (defs_keep, boxed) = (Stored::new(defs), DynVal::new(cached_val.clone()));
+            if defs_keep.val.is_inline() && boxed.is_inline() {
+                if let Ok(mut g) = memo_store::shared_mko().write() {
+                    if g.epoch != cur_epoch { g.epoch = cur_epoch; for m in &mut g.slots { m.clear(); } }
+                    mko_insert(&mut g.slots[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep.clone(), boxed.clone());
+                }
+            }
+            memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep, boxed));
+            return cached_val;
+        }
+    }
+    let (defs_keep, value) = (Stored::new(defs.clone()), compute(defs, name));
+    let boxed = DynVal::new(value.clone());
+    if defs_keep.val.is_inline() && boxed.is_inline() {
+        if let Ok(mut g) = memo_store::shared_mko().write() {
+            if g.epoch != cur_epoch { g.epoch = cur_epoch; for m in &mut g.slots { m.clear(); } }
+            mko_insert(&mut g.slots[slot_idx], name, None, defs_ptr, defs_keep.clone(), boxed.clone());
+        }
+    }
+    memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, None, defs_ptr, defs_keep, boxed));
     value
 }
 

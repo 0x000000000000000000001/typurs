@@ -1,8 +1,9 @@
-module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState(..), create, freeze, freezeTables, withSeedIds, freezeWithIds, fork, mergeInto, memo, request, canonical, dirEntries, listingHasPackage, fileExists, firstExisting, dirHasPackage, formatModuleId, moduleId, rawPackage, packageInfo, locate) where
+module Typurs.Lookup (Cache, Table, IdTable, Location, DirListing, DirState(..), create, seedDirs, freeze, freezeTables, withSeedIds, freezeWithIds, fork, mergeInto, memo, request, canonical, dirEntries, listingHasPackage, fileExists, firstExisting, dirHasPackage, formatModuleId, moduleId, rawPackage, packageInfo, locate) where
 
 import Prelude
 import Data.Array as A
 import Data.Char (toCharCode)
+import Data.Foldable (for_)
 import Data.Maybe (Maybe(..))
 import Data.String (Pattern(..), toLower)
 import Data.String.CodeUnits as CU
@@ -149,6 +150,19 @@ hasUpper s = go 0
 
 toLowerFast :: String -> String
 toLowerFast s = if hasUpper s then toLower s else s
+
+seedDirs :: Cache -> Array Project.DirSnapshot -> Effect Unit
+seedDirs cache snapshots = for_ snapshots \s -> do
+  hit <- beginShared cache.dirs s.dir
+  case hit of
+    Just _ -> pure unit
+    Nothing ->
+      let exact = Names.fromPairs (A.zipWith Tuple s.names s.kinds)
+          lower =
+            if A.any hasUpper s.names then
+              Just (Names.fromPairs (map (\nm -> Tuple (toLowerFast nm) unit) s.names))
+            else Nothing
+      in void (finishShared cache.dirs s.dir (DirOk { exact, lower, names: s.names }))
 
 dirEntries :: Cache -> String -> Effect DirState
 dirEntries cache dir = do

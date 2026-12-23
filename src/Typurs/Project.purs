@@ -1,4 +1,4 @@
-module Typurs.Project (Project, loadProject, locate, resolvePath) where
+module Typurs.Project (Project, DirSnapshot, loadProject, loadProjectWithDirs, locate, resolvePath) where
 
 import Prelude
 import Typurs.Project.Paths as Paths
@@ -7,6 +7,8 @@ import Data.Array as A
 import Data.Foldable (any, foldM)
 import Data.Maybe (Maybe(..))
 import Data.Map as Map
+import Data.Set as Set
+import Data.List as List
 import Data.String.CodeUnits as U
 import Effect (Effect)
 import Effect.Ref as Ref
@@ -26,10 +28,12 @@ type Project =
   , error :: String
   }
 
+type DirSnapshot = { dir :: String, names :: Array String, kinds :: Array Int }
+
 foreign import locate :: String -> Effect { path :: String, base :: String, directory :: Boolean }
 foreign import resolvePath :: String -> String -> String
 foreign import enumerate :: Array String -> (String -> Boolean -> Boolean) ->
-  Effect { files :: Array String, error :: String }
+  Effect { files :: Array String, dirs :: Array DirSnapshot, error :: String }
 
 failure :: String -> Project
 failure error =
@@ -42,21 +46,26 @@ failure error =
   }
 
 loadProject :: Boolean -> Boolean -> String -> Effect Project
-loadProject clearPaths clearBaseUrl path = do
+loadProject clearPaths clearBaseUrl path =
+  map _.project (loadProjectWithDirs clearPaths clearBaseUrl path)
+
+loadProjectWithDirs :: Boolean -> Boolean -> String -> Effect { project :: Project, dirs :: Array DirSnapshot }
+loadProjectWithDirs clearPaths clearBaseUrl path = do
   loc <- locate path
   let file = if loc.directory then resolvePath loc.base "tsconfig.json" else loc.path
+      fail msg = pure { project: failure msg, dirs: [] }
   input <- IO.readText file
-  if input.error /= "" then pure (failure (if loc.directory
+  if input.error /= "" then fail (if loc.directory
     then "TS5057: Cannot find a tsconfig.json file at the specified directory: '" <> path <> "'."
-    else "TS5058: The specified path does not exist: '" <> path <> "'."))
+    else "TS5058: The specified path does not exist: '" <> path <> "'.")
   else do
     cache <- Ref.new Map.empty
     cfg <- expand cache loc.base [] file loc.base input.text
-    if cfg.error /= "" then pure (failure cfg.error)
+    if cfg.error /= "" then fail cfg.error
     else if cfg.hasFiles && A.null cfg.files && A.null cfg.parseIssues then
-      pure (failure ("TS18002: The 'files' list in config file '" <> file <> "' is empty."))
+      fail ("TS18002: The 'files' list in config file '" <> file <> "' is empty.")
     else if any (suffix "/**") cfg.include then
-      pure (failure "TS5010: File specification cannot end in a recursive directory wildcard ('**').")
+      fail "TS5010: File specification cannot end in a recursive directory wildcard ('**')."
     else discover file loc.base (cfg
       { mappings = if clearPaths then [] else cfg.mappings
       , baseUrl = if clearBaseUrl then "" else cfg.baseUrl })
@@ -121,7 +130,14 @@ supported :: String -> Boolean
 supported name =
   suffix ".ts" name || suffix ".mts" name || suffix ".cts" name
 
-discover :: String -> String -> Config -> Effect Project
+dedup :: Array String -> Array String
+dedup xs =
+  let step acc x =
+        if Set.member x acc.seen then acc
+        else { seen: Set.insert x acc.seen, rev: List.Cons x acc.rev }
+  in A.fromFoldable (List.reverse (A.foldl step { seen: Set.empty, rev: List.Nil } xs).rev)
+
+discover :: String -> String -> Config -> Effect { project :: Project, dirs :: Array DirSnapshot }
 discover file base cfg = do
   let resolve = resolvePath base
       entries = Paths.usable cfg.mappings
@@ -133,39 +149,42 @@ discover file base cfg = do
       specs = if cfg.hasFiles || cfg.hasInclude then cfg.include else [ "**/*" ]
       includes = map (Glob.compile <<< resolve) specs
       excludes = map (Glob.compile <<< resolve) cfg.exclude
-      roots = A.nub (map Glob.root includes)
+      roots = dedup (map Glob.root includes)
       accept path directory =
-        let parts = Glob.segments path
-        in (directory || source path) &&
-           not (Glob.hidden parts || (outDir /= "" && Glob.within outDir path)) &&
-           not (any (\g -> Glob.matches g parts) excludes) &&
-           any (\g -> Glob.allows directory g parts) includes
+        (directory || source path) &&
+          not (Glob.hiddenPath path || (outDir /= "" && Glob.within outDir path)) &&
+          not (any (\g -> Glob.matchesPath g path) excludes) &&
+          any (\g -> Glob.allowsPath directory g path) includes
   found <- enumerate roots accept
   -- Explicit files are additive and take precedence over exclusions.
-  let files = A.nub (map resolve cfg.files <> found.files)
+  let files = dedup (map resolve cfg.files <> found.files)
       invalid = A.find (not <<< supported) files
       noInputs = "No inputs were found in config file '" <> file <> "'."
       emptyIssue = { site: { file: "", index: 0, position: "" }, code: 18003, message: noInputs }
       parsed = if A.null files && not cfg.hasFiles then A.snoc cfg.parseIssues emptyIssue else cfg.parseIssues
       issues = Paths.render file cfg.optionSite parsed optionIssues
-  if found.error /= "" then pure (failure ("Cannot enumerate project files: " <> found.error))
-  else if A.null files && A.null cfg.parseIssues then pure (failure ("TS18003: " <> noInputs))
+      fail msg = pure { project: failure msg, dirs: [] }
+  if found.error /= "" then fail ("Cannot enumerate project files: " <> found.error)
+  else if A.null files && A.null cfg.parseIssues then fail ("TS18003: " <> noInputs)
   else case invalid of
-    Just name -> pure (failure ("Unsupported project source file '" <> name <> "'."))
+    Just name -> fail ("Unsupported project source file '" <> name <> "'.")
     Nothing -> pure
-      { files, outDir, rootDir, mappings, issues, rootDirs: cfg.rootDirs
-      , typePackages: cfg.typePackages, typeRoots: cfg.typeRoots, configFile: file
-      , moduleKind: cfg.moduleKind, moduleResolution: cfg.moduleResolution, moduleDetection: cfg.moduleDetection, skipLibCheck: cfg.skipLibCheck
-      , noEmit: cfg.noEmit, noEmitOnError: cfg.noEmitOnError
-      -- Invalid effective options block semantic diagnostics in TS7. Parse
-      -- errors like TS5024 alone still permit normal checking. Both kinds
-      -- produce a failing exit status and respect noEmitOnError.
-      , noCheck: cfg.noCheck || not (A.null optionIssues)
-      , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly
-      , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess
-      , target: cfg.target
-      , experimentalDecorators: cfg.experimentalDecorators
-      , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess
-      , allowImportingTsExtensions: cfg.allowImportingTsExtensions
-      , sourceMap: cfg.sourceMap, error: ""
+      { dirs: found.dirs
+      , project:
+          { files, outDir, rootDir, mappings, issues, rootDirs: cfg.rootDirs
+          , typePackages: cfg.typePackages, typeRoots: cfg.typeRoots, configFile: file
+          , moduleKind: cfg.moduleKind, moduleResolution: cfg.moduleResolution, moduleDetection: cfg.moduleDetection, skipLibCheck: cfg.skipLibCheck
+          , noEmit: cfg.noEmit, noEmitOnError: cfg.noEmitOnError
+          -- Invalid effective options block semantic diagnostics in TS7. Parse
+          -- errors like TS5024 alone still permit normal checking. Both kinds
+          -- produce a failing exit status and respect noEmitOnError.
+          , noCheck: cfg.noCheck || not (A.null optionIssues)
+          , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly
+          , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess
+          , target: cfg.target
+          , experimentalDecorators: cfg.experimentalDecorators
+          , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess
+          , allowImportingTsExtensions: cfg.allowImportingTsExtensions
+          , sourceMap: cfg.sourceMap, error: ""
+          }
       }

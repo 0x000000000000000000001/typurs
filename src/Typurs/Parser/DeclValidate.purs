@@ -2,9 +2,13 @@ module Typurs.Parser.DeclValidate
   ( validateDecl
   , validateType
   , validateAmbientModule
+  , validateAmbientModuleWithGlobals
+  , validateGlobalBlock
+  , validateScriptDecl
   ) where
 
 import Prelude
+import Data.Array as A
 import Typurs.Scanner as S
 
 -- Zero-allocation recursive-descent syntax validator for clean external `.d.ts`
@@ -194,10 +198,44 @@ vSpecList s n pos allowType allowString = go pos
 -- the `"declare"` token `k`. Returns the exact end token index `hi` (past `}`),
 -- or `-1` on any syntax error, `global {`, wildcard, or unsupported construct.
 validateAmbientModule :: S.Stream -> Int -> Int -> Int
-validateAmbientModule s n k
+validateAmbientModule s n k =
+  let res = validateAmbientModuleWithGlobals s n k
+  in if res.hi <= k || not (A.null res.globalSpans) then -1 else res.hi
+
+validateGlobalBlock :: S.Stream -> Int -> Int -> Int
+validateGlobalBlock s n k =
+  let p = if isIdentTok s n k "declare" then k + 1 else k
+  in if isIdentTok s n p "global" && isP s n (p + 1) "{" then vGlobalBody s n 1 (p + 2) else -1
+
+validateScriptDecl :: S.Stream -> Int -> Int -> Int
+validateScriptDecl s n k = vDecl s n 0 k false
+
+vGlobalBody :: S.Stream -> Int -> Int -> Int -> Int
+vGlobalBody s n d p
+  | d >= maxDepth || p >= n = -1
+  | isP s n p "}" = p + 1
+  | isP s n p ";" = vGlobalBody s n d (p + 1)
+  | not (isId s n p) = -1
+  | otherwise =
+      let w = S.tokenText s p
+      in if w == "global" && isP s n (p + 1) "{" then
+           let nxt = vGlobalBody s n (d + 1) (p + 2)
+           in if nxt < 0 then -1 else vGlobalBody s n d nxt
+         else if w == "declare" && isIdentTok s n (p + 1) "global" && isP s n (p + 2) "{" then
+           let nxt = vGlobalBody s n (d + 1) (p + 3)
+           in if nxt < 0 then -1 else vGlobalBody s n d nxt
+         else if w == "import" || w == "export" then -1
+         else if w == "declare" && isIdentTok s n (p + 1) "module" && p + 2 < n && S.tokenTag s (p + 2) == 3 then -1
+         else if w == "module" && p + 1 < n && S.tokenTag s (p + 1) == 3 then -1
+         else
+           let nxt = vDecl s n d p true
+           in if nxt < 0 then -1 else vGlobalBody s n d nxt
+
+validateAmbientModuleWithGlobals :: S.Stream -> Int -> Int -> { hi :: Int, globalSpans :: Array { lo :: Int, hi :: Int } }
+validateAmbientModuleWithGlobals s n k
   | k + 3 >= n || not (isIdentTok s n k "declare") || not (isIdentTok s n (k + 1) "module")
-      || S.tokenTag s (k + 2) /= 3 || not (isP s n (k + 3) "{") = -1
-  | otherwise = loop (k + 4)
+      || S.tokenTag s (k + 2) /= 3 || not (isP s n (k + 3) "{") = { hi: -1, globalSpans: [] }
+  | otherwise = loop (k + 4) []
   where
   vFromSpec pos =
     if pos < n && S.tokenTag s pos == 3 then
@@ -264,6 +302,7 @@ validateAmbientModule s n k
         in if afterList < 0 then -1
            else if isIdentTok s n afterList "from" then vFromSpec (afterList + 1)
            else eatSemi s n afterList
+    | isIdentTok s n p0 "import" = vImportStmt (p0 + 1)
     | isIdentTok s n p0 "type" && (isP s n (p0 + 1) "{" || isP s n (p0 + 1) "*") =
         vExportStmt (p0 + 1)
     | isIdentTok s n p0 "as" = -1
@@ -278,26 +317,36 @@ validateAmbientModule s n k
                   eatSemi s n (p1 + 1)
                 else -1
     | otherwise = vDecl s n 1 p0 true
-  loop p
-    | p >= n = -1
-    | isP s n p "}" = p + 1
-    | isP s n p ";" = loop (p + 1)
-    | not (isId s n p) = -1
+  loop p gSpans
+    | p >= n = { hi: -1, globalSpans: [] }
+    | isP s n p "}" = { hi: p + 1, globalSpans: gSpans }
+    | isP s n p ";" = loop (p + 1) gSpans
+    | not (isId s n p) = { hi: -1, globalSpans: [] }
     | otherwise =
         let w = S.tokenText s p
-        in if w == "global" then -1
+        in if w == "global" && isP s n (p + 1) "{" then
+             let nextP = vGlobalBody s n 1 (p + 2)
+             in if nextP < 0 then { hi: -1, globalSpans: [] }
+                else loop nextP (A.snoc gSpans { lo: p + 2, hi: nextP - 1 })
+           else if w == "declare" && isIdentTok s n (p + 1) "global" && isP s n (p + 2) "{" then
+             let nextP = vGlobalBody s n 1 (p + 3)
+             in if nextP < 0 then { hi: -1, globalSpans: [] }
+                else loop nextP (A.snoc gSpans { lo: p + 3, hi: nextP - 1 })
+           else if w == "global" || (w == "declare" && isIdentTok s n (p + 1) "global") then
+             { hi: -1, globalSpans: [] }
            else if w == "import" then
              let nextP = vImportStmt (p + 1)
-             in if nextP < 0 then -1 else loop nextP
+             in if nextP < 0 then { hi: -1, globalSpans: [] } else loop nextP gSpans
            else if w == "export" then
              let nextP = vExportStmt (p + 1)
-             in if nextP < 0 then -1 else loop nextP
-           else if w == "declare" && isIdentTok s n (p + 1) "global" then -1
-           else if w == "declare" && isIdentTok s n (p + 1) "module" && p + 2 < n && S.tokenTag s (p + 2) == 3 then -1
-           else if w == "module" && p + 1 < n && S.tokenTag s (p + 1) == 3 then -1
+             in if nextP < 0 then { hi: -1, globalSpans: [] } else loop nextP gSpans
+           else if w == "declare" && isIdentTok s n (p + 1) "module" && p + 2 < n && S.tokenTag s (p + 2) == 3 then
+             { hi: -1, globalSpans: [] }
+           else if w == "module" && p + 1 < n && S.tokenTag s (p + 1) == 3 then
+             { hi: -1, globalSpans: [] }
            else
              let nextP = vDecl s n 1 p true
-             in if nextP < 0 then -1 else loop nextP
+             in if nextP < 0 then { hi: -1, globalSpans: [] } else loop nextP gSpans
 
 vDecl :: S.Stream -> Int -> Int -> Int -> Boolean -> Int
 vDecl s n d k inNs

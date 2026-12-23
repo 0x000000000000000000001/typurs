@@ -1,4 +1,4 @@
-module Typurs.Checker (Binding, Pass(..), PendingBody, DeferredBodyResult, signatureNames, defaultName, checker, checkerDeferred, checkModule, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesDeferred) where
+module Typurs.Checker (Binding, Pass(..), PendingBody, DeferredBodyResult, signatureNames, defaultName, checker, checkerDeferred, checkModule, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesDeferred, bodyWithTypesStep) where
 
 import Prelude hiding (bind)
 import Typurs.Check.Implicit as Implicit
@@ -24,7 +24,7 @@ import Typurs.Check.Conditions as Conditions
 import Typurs.Check.Library as Library
 import Typurs.Check.LoopInference as LoopInference
 import Typurs.Check.ClassShape as Shape
-import Typurs.Check.Classes (checkClass, prepareBase, classExpression, construct)
+import Typurs.Check.Classes (CheckStep(..), mapStep, bindStep, runCheckStepSeq, checkClass, checkClassDeferred, checkClassStep, prepareBase, classExpression, construct)
 import Typurs.Check.Defaults as Defaults
 import Typurs.Check.Destructure (destructure, contextualParameter, assignment, shorthand, related)
 import Typurs.Check.Interpolation as Interpolation
@@ -48,7 +48,7 @@ import Typurs.Check.Validation (ambientReferenceErrors, varianceErrors, aliasCyc
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
-import Typurs.References (assignments, plainAssignments, lastWrites, namespaceSites, sameReference, laterConstants, forwardReferences, forwardOrder)
+import Typurs.References (assignments, plainAssignments, lastWrites, namespaceSites, sameReference, laterConstants, forwardReferences, forwardOrder, referencedTop)
 import Typurs.Syntax as Syntax
 import Typurs.Syntax (LiteralOrigin(..), definite, isUpdate, syntheticTuple, Field, FieldKind(..), ReturnSpec, CaseClause, CatchClause, TypeParam, Diagnostic, Expr(..), Param, Property, Type(..), Stmt(..))
 
@@ -273,6 +273,12 @@ bodyWithTypesDeferred :: Boolean -> Boolean -> ImportPrefix -> Scope.Globals -> 
   Map.Map String { fields :: Array Field, active :: Boolean } ->
   Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> DeferredBodyResult
 bodyWithTypesDeferred allowDefer script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
+  runCheckStepSeq (bodyWithTypesStep false false allowDefer false script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements)
+
+bodyWithTypesStep :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> ImportPrefix -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
+  Map.Map String { fields :: Array Field, active :: Boolean } ->
+  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
+bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
   let plan = case pass of
         Check -> Nothing
         _ -> signatureInputs statements
@@ -291,7 +297,7 @@ bodyWithTypesDeferred allowDefer script prefix globals interfaces signatures out
         let skipInst = case pass of
               ForwardValues -> true
               _ -> false
-        in { diagnostics: [], pending: [], finalize: \_ -> [], bindings: signatureBindings skipInst queries statements, members: Map.empty
+        in CheckDone { diagnostics: [], pending: [], finalize: \_ -> [], bindings: signatureBindings skipInst queries statements, members: Map.empty
            , correlations: Map.empty, bases: Map.empty }
     _ ->
       let -- A repeated local type can also merge with an entry in
@@ -309,12 +315,12 @@ bodyWithTypesDeferred allowDefer script prefix globals interfaces signatures out
             Check -> imports
             _ -> declarationInputs isolated queries namespaces statements
               (if seed.count == 0 then imports else seed.rest <> A.drop seed.count imports)
-      in scopedBindingsDeferred allowDefer script seed.types globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements
+      in scopedBindingsStep provisional useFork allowDefer deferSink script seed.types globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements
 
-scopedBindingsDeferred :: Boolean -> Boolean -> Definitions -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
+scopedBindingsStep :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Definitions -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> DeferredBodyResult
-scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements =
+  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
+scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements =
   let level = case outer of
         Just _ -> -1
         Nothing -> 0
@@ -334,7 +340,11 @@ scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatur
       skipInst = case pass of
         ForwardValues -> true
         _ -> false
-      hoisted = Scope.hoistWith skipInst (lexical { level = 0, defs = roots }) statements
+      checkPass = case pass of
+        Check -> true
+        _ -> false
+      lazyHoist = allowDefer && checkPass && not script && Map.isEmpty namespaces && Map.isEmpty signatures && Map.isEmpty interfaces
+      hoisted = Scope.hoistWithLazy skipInst lazyHoist (lexical { level = 0, defs = roots }) statements
       namespaceFields name env = case Map.lookup name namespaces of
         Just { fields, active: true } -> case Map.lookup name env.values of
           Just old | Nothing <- outer, Map.member ("@namespace#" <> name) shared ->
@@ -346,9 +356,6 @@ scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatur
           _ -> bind env 0 "namespace" name (TObject fields) true
         _ -> env
       augmentedScope = foldl (flip namespaceFields) hoisted.env (Map.keys namespaces)
-      checkPass = case pass of
-        Check -> true
-        _ -> false
       scope = Scope.bindAliases checkPass statements (hoisted { env = augmentedScope })
       -- The public binding retains this file's own fragment. Inside a
       -- script, reads use the complete interface assembled across files.
@@ -433,22 +440,28 @@ scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatur
         Var _ _ _ _ _ -> acc { flow = run acc.flow stmt }
         Destructure _ _ _ _ -> acc { flow = run acc.flow stmt }
         _ -> acc
-      checkedRes = case pass of
-        Forward -> { flow: startFlow start [], pending: [], finalize: \_ -> [] }
-        ForwardValues -> { flow: startFlow start [], pending: [], finalize: \_ -> [] }
+      checkedStep = case pass of
+        Forward -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [] }
+        ForwardValues -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [] }
         Declarations ->
           let fl = (foldl bindDeclaration { flow: startFlow start [], rebound: Set.empty } statements).flow
-          in { flow: fl, pending: [], finalize: \_ -> [] }
+          in CheckDone { flow: fl, pending: [], finalize: \_ -> [] }
         Check ->
-          let active = trackWrites start statements
-              seeded = seedQueries active statements
-              canDefer = allowDefer && not script && Map.isEmpty namespaces && Map.isEmpty signatures && Map.isEmpty interfaces && case outer of
-                Nothing -> true
-                Just _ -> false
-              reusable = if Map.isEmpty namespaces && Map.isEmpty signatures then seeded.initializers else Map.empty
-              initFlow = startFlow seeded.env (scope.errors <> classCycles active statements)
-          in if canDefer then checkListDeferred true reusable run initFlow statements
-             else { flow: checkListFast reusable run initFlow statements, pending: [], finalize: \_ -> [] }
+          let canDefer = allowDefer && not script && Map.isEmpty namespaces && Map.isEmpty signatures && Map.isEmpty interfaces
+              skipAux = provisional && canDefer
+              active = if skipAux then start else trackWrites start statements
+          in if canDefer then
+               bindStep (if skipAux then CheckDone { env: active, initializers: Map.empty } else seedQueriesStep useFork active statements) \seeded ->
+                 let reusable = if Map.isEmpty namespaces && Map.isEmpty signatures then seeded.initializers else Map.empty
+                     initFlow = startFlow seeded.env (if skipAux then [] else scope.errors <> classCycles active statements)
+                 in checkListStep provisional useFork true (deferSink && not provisional && not script && Map.isEmpty namespaces) reusable run initFlow statements
+             else
+               let seeded = if skipAux then { env: active, initializers: Map.empty } else seedQueries active statements
+                   reusable = if Map.isEmpty namespaces && Map.isEmpty signatures then seeded.initializers else Map.empty
+                   initFlow = startFlow seeded.env (if skipAux then [] else scope.errors <> classCycles active statements)
+               in CheckDone { flow: checkListFast reusable run initFlow statements, pending: [], finalize: \_ -> [] }
+  in mapStep (\checkedRes ->
+    let
       result = checkedRes.flow
       -- Export lists expose the declaration-site type. Element evidence
       -- belongs to local flow and to expressions evaluated in that flow.
@@ -490,7 +503,7 @@ scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatur
               [ctor, ctor { typeOnly = true, params = cls.params, ty = instanceTy }]
         Var _ _ name _ _ -> A.fromFoldable (value name)
         Function _ name _ _ _ spec _ | not spec.overload -> A.fromFoldable (value name)
-        Class cls -> A.catMaybes [alias cls.at cls.name, value cls.name]
+        Class cls -> A.catMaybes [alias cls.at cls.name, if Map.member cls.name interfaces then Nothing else alias cls.at ("@base#" <> cls.name), value cls.name]
         ImportAlias a -> A.catMaybes [alias a.at a.name, value a.name]
         Alias at name _ _ _ -> A.fromFoldable (alias at name)
         _ -> []
@@ -537,12 +550,12 @@ scopedBindingsDeferred allowDefer script initialDefs globals interfaces signatur
       facets acc _ = acc
       aliases = foldl collect { bindings: [], members: Map.empty } scope.aliases
       spaces = if Map.member "default" result.env.values then foldl facets aliases statements else aliases
-  in { diagnostics: if A.null checkedRes.pending then ordered result.errors else []
-     , pending: checkedRes.pending
-     , finalize: checkedRes.finalize
-     , members: spaces.members, correlations: result.env.cold.correlations
-     , bases: foldl base Map.empty statements
-     , bindings: locals <> A.concatMap extra (Map.toUnfoldable namespaces) <> spaces.bindings }
+      in { diagnostics: if A.null checkedRes.pending then ordered result.errors else []
+         , pending: checkedRes.pending
+         , finalize: checkedRes.finalize
+         , members: spaces.members, correlations: result.env.cold.correlations
+         , bases: foldl base Map.empty statements
+         , bindings: locals <> A.concatMap extra (Map.toUnfoldable namespaces) <> spaces.bindings }) checkedStep
   where
   augment fields ty = case ty of
     TObject fs -> TObject (fields <> fs)
@@ -713,6 +726,10 @@ checkListFast initializers ordinary start statements =
 -- seeded. The original assignment state and shadowing stay intact.
 checkListDeferred :: Boolean -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
 checkListDeferred allowDefer initializers ordinary start statements =
+  runCheckStepSeq (checkListStep false false allowDefer false initializers ordinary start statements)
+
+checkListStep :: Boolean -> Boolean -> Boolean -> Boolean -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> CheckStep { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
+checkListStep provisional useFork allowDefer deferSink initializers ordinary start statements =
   let atFnLevel = start.env.level == start.env.cold.fnLevel
       deferTop = allowDefer && atFnLevel && start.env.fn == 0 && start.env.level == 0
         && (case start.env.cold.cycle of
@@ -723,6 +740,26 @@ checkListDeferred allowDefer initializers ordinary start statements =
              Just _ -> false)
       expandoSites = if deferTop then Expando.allAssignments statements else []
       noExpandos = A.null expandoSites
+      deferSinkSet =
+        if not (deferSink && deferTop && noExpandos && not provisional) then Set.empty
+        else
+          let uniqueBinding name at = case Map.lookup name start.env.values of
+                Just b -> b.at == at && A.null b.repeated
+                Nothing -> true
+              addCand s = case _ of
+                Var at "const" name TInfer value@(Arrow _ _ ps result spec _)
+                  | not (Map.member at initializers)
+                  , inferred result && not spec.generator && simpleParams ps && A.null (Expando.exprSites value)
+                  , not (Set.member name start.env.cold.queries) && uniqueBinding name at ->
+                    Set.insert name s
+                Function at name _ ps result spec _
+                  | not spec.overload && inferred result && not spec.signature.generator && simpleParams ps
+                  , not (Set.member name start.env.cold.queries) && uniqueBinding name at ->
+                    Set.insert name s
+                _ -> s
+              cands = foldl addCand Set.empty statements
+          in if Set.isEmpty cands then Set.empty
+             else Set.difference cands (referencedTop cands statements)
       -- A callable's body may observe properties assigned later in the
       -- enclosing block. Use the same assignment rules in a temporary
       -- environment so that ordinary reads keep their original ordering.
@@ -772,7 +809,7 @@ checkListDeferred allowDefer initializers ordinary start statements =
           _ -> visit allowCache flow stmt
       bodyWeight stmts = goStmts 0 stmts
         where
-        cap = 64
+        cap = 512
         goStmts a xs = A.foldl (\acc s -> if acc >= cap then cap else goStmt (acc + 1) s) a xs
         goStmt a = case _ of
           Var _ _ _ _ e -> goExpr a e
@@ -797,23 +834,54 @@ checkListDeferred allowDefer initializers ordinary start statements =
         goExpr a e
           | a >= cap = cap
           | otherwise = case e of
-              Call _ fn _ args -> A.foldl goExpr (goExpr (a + 2) fn) args
-              New _ fn _ args -> A.foldl goExpr (goExpr (a + 3) fn) args
+              Call _ fn _ args -> A.foldl goExpr (goExpr (a + 3) fn) args
+              New _ fn _ args -> A.foldl goExpr (goExpr (a + 4) fn) args
               Arrow _ _ _ _ _ b -> goStmts (a + 2) b
               ObjectLit _ props -> A.foldl (\acc p -> goExpr (acc + 1) p.value) a props
               ArrayLit _ elems -> A.foldl goExpr a elems
-              Member _ obj _ -> goExpr a obj
+              Member _ obj _ -> goExpr (a + 1) obj
               Index _ obj k -> goExpr (goExpr a obj) k
               Optional x -> goExpr a x
               Chain _ _ x -> goExpr a x
-              Spread _ x -> goExpr a x
-              Unary _ _ x -> goExpr a x
+              Spread _ x -> goExpr (a + 2) x
+              Unary _ op x -> goExpr (if op == "await" then a + 2 else a) x
               Binary _ _ _ l r -> goExpr (goExpr a l) r
               Conditional _ c t f -> goExpr (goExpr (goExpr a c) t) f
               Cast _ x _ -> goExpr a x
               Satisfies _ x _ -> goExpr a x
               _ -> a
-      simpleParams ps = A.all (\p -> not (inferred p.ty) && not (Defaults.defaulted p)) ps
+      typeWeight root = goT 0 root
+        where
+        cap = 48
+        goT a t
+          | a >= cap = cap
+          | otherwise = case t of
+              TConditional _ c e y n -> goT (goT (goT (goT (a + 6) c) e) y) n
+              TMapped m -> goT (goT (a + 6) m.keys) m.value
+              TObject fs -> A.foldl (\acc f -> if acc >= cap then cap else goT (acc + 1) f.ty) (a + 1) fs
+              TIntersection xs -> A.foldl goT (a + 1) xs
+              TUnion xs -> A.foldl goT (a + 1) xs
+              TFunction _ ps r -> A.foldl (\acc p -> if acc >= cap then cap else goT (acc + 1) p.ty) (goT (a + 2) r) ps
+              TNamed _ _ args -> A.foldl (\acc arg -> if acc >= cap then cap else goT (acc + 1) arg.ty) (a + 1) args
+              TIndexed _ o k -> goT (goT (a + 2) o) k
+              TArray x -> goT (a + 1) x
+              TReadonlyArray x -> goT (a + 1) x
+              TTuple _ xs -> A.foldl goT (a + 1) xs
+              _ -> a + 1
+      simpleParam p = not (inferred p.ty) && case p.pattern of
+        Nothing -> true
+        Just (Binary _ _ "=" (Identifier _ _) _) -> true
+        Just (Binary _ _ "=" _ _) -> false
+        Just _ -> true
+      simpleParams ps = A.all simpleParam ps
+      publicParams ps = map adjust ps
+        where
+        required q = not q.optional && not q.rest
+        adjust p = case p.pattern of
+          Just (Binary _ _ "=" (Identifier _ _) _) ->
+            let trailing = not (A.any (\q -> q.at > p.at && required q) ps)
+            in p { pattern = Nothing, ty = optional (not trailing) p.ty, optional = trailing }
+          _ -> p
       safeAnnotatedFn env ann = case ann of
         TFunction _ _ _ -> true
         TNamed pos _ _ -> case resolve env.defs ann of
@@ -821,6 +889,9 @@ checkListDeferred allowDefer initializers ordinary start statements =
           TObject _ -> not (A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) (Scope.checkNames env env.defs (\defs -> typeErrors defs ann)))
           _ -> false
         _ -> false
+      applyFinal mbDefs ctx = case mbDefs of
+        Just fDefs -> ctx { defs = fDefs }
+        Nothing -> ctx
       runDeferred acc stmt =
         let flow = acc.flow
             ordinaryRun _ = acc { flow = run true flow stmt }
@@ -828,9 +899,59 @@ checkListDeferred allowDefer initializers ordinary start statements =
                 Just _ -> true
                 Nothing -> false) then ordinaryRun unit
            else case stmt of
+             Alias at name names { ty } true ->
+               if provisional then { flow, pending: acc.pending }
+               else
+                 let env = flow.env
+                     thunk = { weight: max 2 (typeWeight ty)
+                             , run: \mbDefs ->
+                                 let e = applyFinal mbDefs env
+                                     checked = declarationParameters e.defs name names
+                                     local = e { defs = parameters e.defs checked.params }
+                                 in checked.errors <> varianceErrors e.defs true name checked.params ty <> interfaceErrors local at name ty }
+                 in { flow, pending: A.snoc acc.pending thunk }
+             Alias at name names annotation@{ ty } false ->
+               let env = flow.env
+                   lookup root = case Map.lookup root env.values of
+                     Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- Map.lookup (queryKey root) env.defs
+                       , b.at == site -> Just shape
+                     Just b | not (inferred b.ty) -> Just b.ty
+                     _ -> Nothing
+                   next = if Set.isEmpty env.cold.queries then env else case Map.lookup name env.defs of
+                     Just (AliasBody ps body pos level false) | pos == at ->
+                       env { defs = Map.insert name (AliasBody ps (captureQueries lookup body) pos level false) env.defs }
+                     _ -> env
+               in if provisional then { flow: flow { env = next }, pending: acc.pending }
+                  else
+                    let thunk = { weight: max 2 (typeWeight ty)
+                                , run: \mbDefs ->
+                                    let e = applyFinal mbDefs env
+                                        defs = parameters e.defs names
+                                        cycle = case Map.lookup name e.defs of
+                                          Just (AliasBody _ _ _ level _) | level < 0 -> []
+                                          _ -> aliasCycles defs at name annotation
+                                        validation = case ty of
+                                          TNamed pos owner args | not (A.null cycle) ->
+                                            let conditional a = case a.ty of
+                                                  TConditional _ _ _ _ _ -> true
+                                                  _ -> false
+                                                recover a = if conditional a then a { ty = TAny } else a
+                                                body = TNamed pos owner (map recover args)
+                                            in if A.any conditional args then Map.insert name (AliasBody names body at e.level false) defs else defs
+                                          _ -> defs
+                                    in parameterErrors e.defs names <> varianceErrors e.defs false name names ty <> cycle <> Scope.checkNames e validation (\scope -> typeErrors scope ty) }
+                    in { flow: flow { env = next }, pending: A.snoc acc.pending thunk }
+             Class cls ->
+               let env = flow.env
+                   checked = declarationParameters env.defs cls.name cls.params
+                   result = checkClassDeferred check staticBlock env (cls { params = checked.params })
+                   nextFlow = flow { errors = flow.errors <> checked.errors <> result.errors
+                                   , env = result.env
+                                   , writes = flow.writes || not (A.null cls.staticBlocks) }
+               in { flow: nextFlow, pending: acc.pending <> result.pending }
              Var at "const" name TInfer value@(Arrow aStart ns ps result spec body)
                | not (Map.member at initializers)
-               , not (inferred result) && not (tupleHint result) && not spec.generator
+               , ((not (inferred result) && not (tupleHint result)) || Set.member name deferSinkSet) && not spec.generator
                , simpleParams ps && A.null (Expando.exprSites value) ->
                  let env = flow.env
                      closure = if spec.ownsNewTarget
@@ -838,103 +959,170 @@ checkListDeferred allowDefer initializers ordinary start statements =
                                else bind env at "const" name (Scope.provisional spec ns ps result) false
                      outer = let closed = Scope.closureScope closure aStart
                              in closed { cold = closed.cold { sameFlowFns = Set.empty } }
-                     ty = (Scope.captureParameters outer ns).leave ns ps result
+                     ty = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
                      nextFlow = statementWithInitializer (Just (ok ty)) flow stmt
-                     thunk = { weight: 1 + bodyWeight body
-                             , run: \_ -> (functionValue false closure (Recursion.enter spec.self (Just { at, name })) Assignment at TInfer aStart ns ps result spec body).errors }
-                 in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+                 in if provisional then { flow: nextFlow, pending: acc.pending }
+                    else
+                      let thunk = { weight: (if inferred result then 7 else 1) + bodyWeight body
+                                  , run: \mbDefs -> (functionValue false (applyFinal mbDefs closure) (Recursion.enter spec.self (Just { at, name })) Assignment at TInfer aStart ns ps result spec body).errors }
+                      in { flow: nextFlow, pending: A.snoc acc.pending thunk }
              Var at "const" _ ann value@(Arrow _ _ _ _ _ body)
                | not (inferred ann) && fixedBinding flow.env "const" ann value
                , safeAnnotatedFn flow.env ann && A.null (Expando.exprSites value) ->
                  let env = flow.env
                      nextFlow = statementWithInitializer (Just (ok ann)) flow stmt
-                     thunk = { weight: 1 + bodyWeight body
-                             , run: \_ -> (check (env { initializing = at }) Assignment at ann value).errors }
-                 in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+                 in if provisional then { flow: nextFlow, pending: acc.pending }
+                    else
+                      let thunk = { weight: 1 + bodyWeight body
+                                  , run: \mbDefs -> (check ((applyFinal mbDefs env) { initializing = at }) Assignment at ann value).errors }
+                      in { flow: nextFlow, pending: A.snoc acc.pending thunk }
              Function at name ns ps result spec body
-               | not spec.overload && not (inferred result) && not (tupleHint result)
+               | not spec.overload
+               , Just published <- Map.lookup name flow.env.values
+               , published.storage == "function" && published.at /= at && A.elem at published.repeated ->
+                 if provisional then { flow, pending: acc.pending }
+                 else
+                   let env = flow.env
+                       info = spec.signature { dynamicThis = true }
+                       outer = Scope.closureScope env (-1)
+                       thunk = { weight: 1 + bodyWeight body
+                               , run: \mbDefs ->
+                                   let e = applyFinal mbDefs env
+                                       o = applyFinal mbDefs outer
+                                       fn = signature Nothing Assignment true o Nothing at info ns ps result body TInfer
+                                       errs = Overloads.implementation (expandRest e.defs) e.defs at (A.cons published.at published.repeated) published.declared fn.ty
+                                   in fn.errors <> errs }
+                   in { flow, pending: A.snoc acc.pending thunk }
+             Function at name ns ps result spec body
+               | not spec.overload && ((not (inferred result) && not (tupleHint result)) || Set.member name deferSinkSet)
                , not spec.signature.generator && simpleParams ps ->
                  let env = flow.env
                      info = spec.signature { dynamicThis = true }
                      outer = Scope.closureScope env (-1)
                  in case Map.lookup name env.values of
-                   Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
-                     let thunk = { weight: 1 + bodyWeight body
-                                 , run: \_ ->
-                                     let fn = signature Nothing Assignment true outer Nothing at info ns ps result body TInfer
-                                         errs = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
-                                     in fn.errors <> errs }
-                     in { flow, pending: A.snoc acc.pending thunk }
                    Just b | b.at == at, TObject fields <- b.ty, A.any isCall fields -> ordinaryRun unit
                    _ ->
-                     let ty = (Scope.captureParameters outer ns).leave ns ps result
+                     let ty = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
                          nextFlow = flow { env = bind env at "function" name ty true }
-                         thunk = { weight: 1 + bodyWeight body
-                                 , run: \_ -> (signature Nothing Assignment true outer (Recursion.enter (Just { at, name }) Nothing) at info ns ps result body TInfer).errors }
-                     in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+                     in if provisional then { flow: nextFlow, pending: acc.pending }
+                        else
+                          let thunk = { weight: 1 + bodyWeight body
+                                      , run: \mbDefs -> (signature Nothing Assignment true (applyFinal mbDefs outer) (Recursion.enter (Just { at, name }) Nothing) at info ns ps result body TInfer).errors }
+                          in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+             Var _ storage _ ann _
+               | provisional && not (inferred ann) && storage /= "ambient-fn" ->
+                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending }
+             Var _ "const" _ TInfer (Cast _ _ ann)
+               | provisional && not (inferred ann) ->
+                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending }
+             Expression _ | provisional -> { flow, pending: acc.pending }
+             If _ _ _ | provisional -> { flow, pending: acc.pending }
+             Loop _ _ _ _ | provisional -> { flow, pending: acc.pending }
+             Switch _ _ | provisional -> { flow, pending: acc.pending }
+             Try _ _ _ | provisional -> { flow, pending: acc.pending }
+             ForEach _ _ _ _ _ _ _ | provisional -> { flow, pending: acc.pending }
+             Throw _ | provisional -> { flow, pending: acc.pending }
              _ -> ordinaryRun unit
-      pass1 = if deferTop && noExpandos
-              then foldl runDeferred { flow: start, pending: [] } statements
-              else { flow: foldl (run true) start statements, pending: [] }
-      checked0 = pass1.flow
-      -- A pre-declaration read of a const/let whose inferred type includes
-      -- undefined (such as 'any') reports TS2448, not also TS2454.
-      filterSpurious2454 env errs =
-        let tdzReads = Set.fromFoldable (A.mapMaybe (\d -> if d.code == 2448 then Just d.at else Nothing) errs)
-            dropSpurious2454 d
-              | d.code == 2454 && Set.member d.at tdzReads =
-                  case A.find (\e -> e.code == 2448 && e.at == d.at) errs of
-                    Just _ ->
-                      let nameAt = case A.find (\b -> b.at > d.at && (b.storage == "const" || b.storage == "let")
-                            && assignable env.defs TUndefined b.declared
-                            && A.any (\e -> e.code == 2448 && e.at == d.at && contains (Pattern ("'" <> b.name <> "'")) e.message) errs)
-                            (A.mapMaybe (\(Tuple k v) -> Just { name: k, at: v.at, storage: v.storage, declared: v.declared }) (Map.toUnfoldable env.values)) of
-                            Just _ -> false
-                            Nothing -> true
-                      in nameAt
-                    Nothing -> true
-              | otherwise = true
-        in if Set.isEmpty tdzReads then errs else A.filter dropSpurious2454 errs
-      checked = checked0 { errors = filterSpurious2454 checked0.env checked0.errors }
-      candidate acc at name ty
-        | not (inferred ty) = acc
-        | otherwise = case Map.lookup name checked.env.values of
-            Just b | b.at == at && not (inferred b.declared) && not (isAny b.declared) -> Set.insert name acc
-            _ -> acc
-      names = foldl (Scope.foldVars candidate) Set.empty statements
-      seed acc site = case Map.lookup site.name acc.env.values, Map.lookup site.name checked.env.values of
-        Just prior, Just final | prior.storage == "var" && inferred prior.ty && prior.at == final.at && site.at < prior.at ->
-          let declared = final.declared
-          in { changed: true, env: put acc.env site.name (prior { ty = declared, declared = declared }) }
-        _, _ -> acc
-      -- Inspect one statement at a time: its own lexical declarations
-      -- shadow uses inside it, not declarations in the preceding statement.
-      scan acc stmt = foldl seed acc (namespaceSites names [stmt])
-      finalizeDeferred chunks =
-        ordered (filterSpurious2454 checked0.env (checked0.errors <> A.concat chunks))
-  in if not atFnLevel || Set.isEmpty names then
-       if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
-       else { flow: checked0, pending: pass1.pending, finalize: finalizeDeferred }
-     else
-       let prior = foldl scan { env: start.env, changed: false } statements
-       in if prior.changed then
-            let rerun = foldl (run false) (start { env = prior.env }) statements
-            in { flow: rerun, pending: [], finalize: \_ -> ordered rerun.errors }
-          else if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
-          else { flow: checked0, pending: pass1.pending, finalize: finalizeDeferred }
+      runDeferredLoop i acc = case A.index statements i of
+        Nothing -> CheckDone acc
+        Just stmt ->
+          let flow = acc.flow
+          in if useFork && not flow.exits && (case flow.writtenField of
+                  Just _ -> false
+                  Nothing -> true) then
+               case stmt of
+                 Class cls ->
+                   let env = flow.env
+                       checked = declarationParameters env.defs cls.name cls.params
+                   in bindStep (checkClassStep provisional check staticBlock env (cls { params = checked.params })) \result ->
+                        let nextFlow = flow { errors = flow.errors <> checked.errors <> result.errors
+                                            , env = result.env
+                                            , writes = flow.writes || not (A.null cls.staticBlocks) }
+                        in runDeferredLoop (i + 1) { flow: nextFlow, pending: acc.pending <> result.pending }
+                 _ -> runDeferredLoop (i + 1) (runDeferred acc stmt)
+             else runDeferredLoop (i + 1) (runDeferred acc stmt)
+      pass1Step = if deferTop && noExpandos
+                  then if useFork then runDeferredLoop 0 { flow: start, pending: [] }
+                       else CheckDone (foldl runDeferred { flow: start, pending: [] } statements)
+                  else CheckDone { flow: foldl (run true) start statements, pending: [] }
+      finishPass1 pass1 =
+        let checked0 = pass1.flow
+            -- A pre-declaration read of a const/let whose inferred type includes
+            -- undefined (such as 'any') reports TS2448, not also TS2454.
+            filterSpurious2454 env errs =
+              let tdzReads = Set.fromFoldable (A.mapMaybe (\d -> if d.code == 2448 then Just d.at else Nothing) errs)
+                  dropSpurious2454 d
+                    | d.code == 2454 && Set.member d.at tdzReads =
+                        case A.find (\e -> e.code == 2448 && e.at == d.at) errs of
+                          Just _ ->
+                            let nameAt = case A.find (\b -> b.at > d.at && (b.storage == "const" || b.storage == "let")
+                                  && assignable env.defs TUndefined b.declared
+                                  && A.any (\e -> e.code == 2448 && e.at == d.at && contains (Pattern ("'" <> b.name <> "'")) e.message) errs)
+                                  (A.mapMaybe (\(Tuple k v) -> Just { name: k, at: v.at, storage: v.storage, declared: v.declared }) (Map.toUnfoldable env.values)) of
+                                  Just _ -> false
+                                  Nothing -> true
+                            in nameAt
+                          Nothing -> true
+                    | otherwise = true
+              in if Set.isEmpty tdzReads then errs else A.filter dropSpurious2454 errs
+            checked = checked0 { errors = filterSpurious2454 checked0.env checked0.errors }
+            candidate acc at name ty
+              | not (inferred ty) = acc
+              | otherwise = case Map.lookup name checked.env.values of
+                  Just b | b.at == at && not (inferred b.declared) && not (isAny b.declared) -> Set.insert name acc
+                  _ -> acc
+            names = foldl (Scope.foldVars candidate) Set.empty statements
+            seed acc site = case Map.lookup site.name acc.env.values, Map.lookup site.name checked.env.values of
+              Just prior, Just final | prior.storage == "var" && inferred prior.ty && prior.at == final.at && site.at < prior.at ->
+                let declared = final.declared
+                in { changed: true, env: put acc.env site.name (prior { ty = declared, declared = declared }) }
+              _, _ -> acc
+            -- Inspect one statement at a time: its own lexical declarations
+            -- shadow uses inside it, not declarations in the preceding statement.
+            scan acc stmt = foldl seed acc (namespaceSites names [stmt])
+            mbFinalDefs =
+              if (Set.isEmpty checked0.env.cold.queries || not checked0.writes)
+                 && not checked0.exits
+                 && not (A.any (\d -> d.code == 2300 || d.code == 2428) start.errors)
+              then Just checked0.env.defs
+              else Nothing
+            boundPending = map (\p -> { weight: p.weight, run: \_ -> p.run mbFinalDefs }) pass1.pending
+            finalizeDeferred chunks =
+              ordered (filterSpurious2454 checked0.env (checked0.errors <> A.concat chunks))
+        in if not atFnLevel || Set.isEmpty names then
+             if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
+             else { flow: checked0, pending: boundPending, finalize: finalizeDeferred }
+           else
+             let prior = foldl scan { env: start.env, changed: false } statements
+             in if prior.changed then
+                  let rerun = foldl (run false) (start { env = prior.env }) statements
+                  in { flow: rerun, pending: [], finalize: \_ -> ordered rerun.errors }
+                else if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
+                else { flow: checked0, pending: boundPending, finalize: finalizeDeferred }
+  in mapStep finishPass1 pass1Step
 
 -- A call or type query can precede its factory declaration. Publish
 -- hoisted functions, queried types and captured constants. A constant's
 -- declared type is visible inside a closure, but its value remains
 -- uninitialized in the declaring scope until the normal checking pass.
 seedQueries :: Context -> Array Stmt -> { env :: Context, initializers :: Map.Map Int Typed }
-seedQueries env statements =
-  if Set.isEmpty env.cold.queries && Set.isEmpty forward then { env, initializers: Map.empty }
+seedQueries env statements = runCheckStepSeq (seedQueriesStep false env statements)
+
+seedQueriesStep :: Boolean -> Context -> Array Stmt -> CheckStep { env :: Context, initializers :: Map.Map Int Typed }
+seedQueriesStep useFork env statements =
+  if Set.isEmpty activeQueries && Set.isEmpty forward then CheckDone { env, initializers: Map.empty }
+  else if Set.isEmpty activeQueries && Set.isEmpty captures then
+    let seedOrder = forwardOrder forward statements
+        prov = foldl inferFunctionOnly env seedOrder
+        retain values name = case Map.lookup name prov.values of
+          Just binding | binding.storage == "function" -> Map.insert name binding values
+          _ -> values
+    in CheckDone { env: env { values = foldl retain env.values forward, dirtyValues = Nothing }, initializers: Map.empty }
   else case A.findLastIndex queried statements of
-      Nothing -> { env, initializers: Map.empty }
+      Nothing -> CheckDone { env, initializers: Map.empty }
       Just i ->
         let prefix = A.take (i + 1) statements
-            roots = Set.union env.cold.queries forward
+            roots = Set.union activeQueries forward
             seedOrder = forwardOrder roots statements
             stmtAt = case _ of
               Var at _ _ _ _ -> Just at
@@ -992,11 +1180,12 @@ seedQueries env statements =
             otherVarNames = foldl (\acc s -> case s of
               Var _ _ nm _ _ | not (Set.member nm seedNames) -> Set.insert nm acc
               _ -> acc) Set.empty prefix
+            allWrites _ = if i + 1 == A.length statements then prefixWrites else assignments statements
             canCacheBlock = canSeedDirectly
               && case env.cold.cycle, env.cold.generator of
                    Nothing, Nothing -> true
                    _, _ -> false
-              && Set.isEmpty (assignments statements)
+              && Set.isEmpty (allWrites unit)
               && not (A.any (\s -> case Expando.assignment s of
                    Just _ -> true
                    Nothing -> false) statements)
@@ -1009,44 +1198,153 @@ seedQueries env statements =
                 Arrow _ _ _ _ spec _ | spec.ownsNewTarget -> Nothing
                 _ -> Just { at, name, value }
               _ -> Nothing
-            runSeeded acc stmt = case cacheableVar stmt of
-              Just v | canCacheBlock ->
-                let typed = checkVarInitializer acc.scope acc.scope v.at "const" v.name TInfer true v.value
-                    next = statementWithInitializer (Just typed) (startFlow acc.scope []) stmt
-                in { scope: next.env, initializers: Map.insert v.at typed acc.initializers }
-              _ ->
-                { scope: (statement (startFlow acc.scope []) stmt).env, initializers: acc.initializers }
+            simpleSeedParam p = not (inferred p.ty) && case p.pattern of
+              Nothing -> true
+              Just (Binary _ _ "=" (Identifier _ _) _) -> true
+              Just (Binary _ _ "=" _ _) -> false
+              Just _ -> true
+            publicSeedParams ps = map adjust ps
+              where
+              required q = not q.optional && not q.rest
+              adjust p = case p.pattern of
+                Just (Binary _ _ "=" (Identifier _ _) _) ->
+                  let trailing = not (A.any (\q -> q.at > p.at && required q) ps)
+                  in p { pattern = Nothing, ty = optional (not trailing) p.ty, optional = trailing }
+                _ -> p
+            fastSeedScope scope = case _ of
+              Var at "const" name TInfer value@(Arrow aStart ns ps result spec _)
+                | not (inferred result) && not (tupleHint result) && not spec.generator
+                , A.all simpleSeedParam ps && A.null (Expando.exprSites value) ->
+                  let closure = if spec.ownsNewTarget
+                                then bind scope at "function" name (Scope.provisional spec ns ps result) true
+                                else bind scope at "const" name (Scope.provisional spec ns ps result) false
+                      outer = let closed = Scope.closureScope closure aStart
+                              in closed { cold = closed.cold { sameFlowFns = Set.empty } }
+                      ty = Scope.captureParametersLeave outer ns ns (publicSeedParams ps) result
+                  in Just (statementWithInitializer (Just (ok ty)) (startFlow scope []) (Var at "const" name TInfer value)).env
+              Function at name ns ps result spec _
+                | not spec.overload && not (inferred result) && not (tupleHint result)
+                , not spec.signature.generator && A.all simpleSeedParam ps ->
+                  case Map.lookup name scope.values of
+                    Just b | b.at == at, TObject fields <- b.ty, A.any isCall fields -> Nothing
+                    _ ->
+                      let outer = Scope.closureScope scope (-1)
+                          ty = Scope.captureParametersLeave outer ns ns (publicSeedParams ps) result
+                      in Just (bind scope at "function" name ty true)
+              _ -> Nothing
+            extraTargets = A.filter (\s -> case s of
+              Destructure _ pat _ _ -> A.any (\b -> Set.member b.name roots) (bindings pat)
+              Var at _ nm TInfer _ -> Set.member nm roots && not (Set.member at seedAts)
+              Function at nm _ _ TInfer _ _ -> Set.member nm roots && not (Set.member at seedAts)
+              _ -> false) prefix
+            collectInfo = if A.null extraTargets then analysis else queryDependencyInfo statements (sourceSeedOrder <> extraTargets)
+            selectiveCollect = not collectInfo.hasQuery && Set.isEmpty prefixWrites
+            neededVarNames = Set.union roots collectInfo.transRefs
+            isOverloadImpl scope = case _ of
+              Function at name _ _ _ spec _ | not spec.overload
+                , Just published <- Map.lookup name scope.values
+                , published.storage == "function" && published.at /= at && A.elem at published.repeated -> true
+              _ -> false
+            runSeeded acc stmt
+              | isOverloadImpl acc.scope stmt = acc
+              | otherwise = case fastSeedScope acc.scope stmt of
+                  Just nextEnv -> acc { scope = nextEnv }
+                  Nothing -> case cacheableVar stmt of
+                    Just v | canCacheBlock ->
+                      let typed = checkVarInitializer acc.scope acc.scope v.at "const" v.name TInfer true v.value
+                          next = statementWithInitializer (Just typed) (startFlow acc.scope []) stmt
+                      in { scope: next.env, initializers: Map.insert v.at typed acc.initializers }
+                    _ ->
+                      { scope: (statement (startFlow acc.scope []) stmt).env, initializers: acc.initializers }
             collect acc stmt = case stmt of
-              Var at _ _ TInfer _ -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
-              Function at name _ _ TInfer _ _ | Set.member name env.cold.queries -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
+              Var at _ name TInfer _ ->
+                if selectiveCollect && not (Set.member name neededVarNames) then acc
+                else case fastSeedScope acc.scope stmt of
+                  Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
+                  Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
+              Function at name _ _ TInfer _ _ | Set.member name env.cold.queries ->
+                if isOverloadImpl acc.scope stmt then acc { ran = Set.insert at acc.ran }
+                else case fastSeedScope acc.scope stmt of
+                  Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
+                  Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
               Destructure _ _ _ _ -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: acc.ran }
               _ -> acc
-            inferFunction scope stmt = (statement (startFlow scope []) stmt).env
-            done =
-              if canSeedDirectly then foldl runSeeded { scope: env, initializers: Map.empty } sourceSeedOrder
+            inferFunction scope stmt =
+              if isOverloadImpl scope stmt then scope
+              else case fastSeedScope scope stmt of
+                Just nextEnv -> nextEnv
+                Nothing -> (statement (startFlow scope []) stmt).env
+            finishSeed done =
+              let provisional = done.scope
+                  publish defs name = case Map.lookup (queryKey name) provisional.defs of
+                    Just binding -> Map.insert (queryKey name) binding defs
+                    _ -> defs
+                  retain values name = case Map.lookup name provisional.values of
+                    Just binding | binding.storage == "function" -> Map.insert name binding values
+                    Just binding | binding.storage == "const", Set.member name captures
+                      , Just prior <- Map.lookup name values, prior.at == binding.at ->
+                        Map.insert name (prior { declared = binding.ty, arrayState = binding.arrayState }) values
+                    _ -> values
+              in { env: env { defs = foldl publish env.defs env.cold.queries, values = foldl retain env.values roots, dirtyValues = Nothing }
+                 , initializers: done.initializers }
+            -- Group mutually independent cacheable queried `const` initializers
+            -- into parallel dependency waves when `useFork` is enabled, applying
+            -- the computed types in exact source order.
+            canParSeed = useFork && canSeedDirectly && canCacheBlock
+              && A.length sourceSeedOrder >= 2
+              && Set.size seedNames == A.length sourceSeedOrder
+            runSeedWaves acc rem =
+              if A.null rem then CheckDone acc
               else
-                let collected = if Set.isEmpty env.cold.queries then { scope: env, ran: Set.empty }
-                                else foldl collect { scope: env, ran: Set.empty } prefix
-                    captured = collected.scope
-                    allRan = A.all (\s -> case stmtAt s of
-                      Just at -> Set.member at collected.ran
-                      Nothing -> false) seedOrder
-                    prov =
-                      if Set.isEmpty forward && allRan && not analysis.hasQuery then captured
-                      else foldl inferFunction captured seedOrder
-                in { scope: prov, initializers: Map.empty }
-            provisional = done.scope
-            publish defs name = case Map.lookup (queryKey name) provisional.defs of
-              Just binding -> Map.insert (queryKey name) binding defs
-              _ -> defs
-            retain values name = case Map.lookup name provisional.values of
-              Just binding | binding.storage == "function" -> Map.insert name binding values
-              Just binding | binding.storage == "const", Set.member name captures
-                , Just prior <- Map.lookup name values, prior.at == binding.at ->
-                  Map.insert name (prior { declared = binding.ty, arrayState = binding.arrayState }) values
-              _ -> values
-        in { env: env { defs = foldl publish env.defs env.cold.queries, values = foldl retain env.values roots, dirtyValues = Nothing }
-           , initializers: done.initializers }
+                let remNames = Set.fromFoldable (A.mapMaybe stmtName rem)
+                    isReady s =
+                      let own = case stmtName s of
+                            Just nm -> Set.delete nm remNames
+                            Nothing -> remNames
+                      in Set.isEmpty (Set.intersection (queryStmtRefs s).refs own)
+                    split = A.partition isReady rem
+                    wave = split.yes
+                    rest = split.no
+                in if A.null wave then CheckDone (foldl runSeeded acc rem)
+                   else
+                     let parVars = A.mapMaybe (\s ->
+                           if isOverloadImpl acc.scope s then Nothing
+                           else case fastSeedScope acc.scope s of
+                             Just _ -> Nothing
+                             Nothing -> cacheableVar s) wave
+                     in if A.length parVars < 2 then
+                          runSeedWaves (foldl runSeeded acc wave) rest
+                        else
+                          let scopeSnap = acc.scope
+                              thunks = map (\v -> \_ ->
+                                let t = checkVarInitializer scopeSnap scopeSnap v.at "const" v.name TInfer true v.value
+                                in { at: v.at, ty: t.ty, errors: t.errors }) parVars
+                              applyWave results =
+                                let byAt = A.foldl (\m r -> Map.insert r.at { ty: r.ty, errors: r.errors } m) Map.empty results
+                                    stepOne st stmt = case cacheableVar stmt of
+                                      Just v | Just typed <- Map.lookup v.at byAt ->
+                                        let next = statementWithInitializer (Just typed) (startFlow st.scope []) stmt
+                                        in { scope: next.env, initializers: Map.insert v.at typed st.initializers }
+                                      _ -> runSeeded st stmt
+                                in foldl stepOne acc wave
+                          in CheckForkSeeds thunks (\results -> runSeedWaves (applyWave results) rest)
+        in if canParSeed then
+             mapStep finishSeed (runSeedWaves { scope: env, initializers: Map.empty } sourceSeedOrder)
+           else
+             let done =
+                   if canSeedDirectly then foldl runSeeded { scope: env, initializers: Map.empty } sourceSeedOrder
+                   else
+                     let collected = if Set.isEmpty activeQueries then { scope: env, ran: Set.empty }
+                                     else foldl collect { scope: env, ran: Set.empty } prefix
+                         captured = collected.scope
+                         allRan = A.all (\s -> case stmtAt s of
+                           Just at -> Set.member at collected.ran
+                           Nothing -> false) seedOrder
+                         prov =
+                           if Set.isEmpty forward && allRan && not analysis.hasQuery then captured
+                           else foldl inferFunction captured seedOrder
+                     in { scope: prov, initializers: Map.empty }
+             in CheckDone (finishSeed done)
   where
   -- Conservatively check whether a statement references a `typeof` query
   -- and collect all local identifier/type names it mentions.
@@ -1200,8 +1498,11 @@ seedQueries env statements =
           Function _ nm _ _ _ _ _ -> Just nm
           Class cls -> Just cls.name
           _ -> Nothing
-        declInfos = A.mapMaybe (\s -> map (\nm -> { nm, info: queryStmtRefs s }) (declName s)) allStmts
-        declMap = foldl (\m d -> Map.insertWith (\a b -> { q: a.q || b.q, refs: Set.union a.refs b.refs }) d.nm d.info m) Map.empty declInfos
+        stmtByName = foldl (\m s -> case s of
+          Destructure _ pat _ _ -> foldl (\m2 b -> Map.insertWith (<>) b.name [s] m2) m (bindings pat)
+          _ -> case declName s of
+            Just nm -> Map.insertWith (<>) nm [s] m
+            Nothing -> m) Map.empty allStmts
         initInfos = map queryStmtRefs targets
         initHasQ = A.any _.q initInfos
         initRefs = foldl (\acc info -> Set.union acc info.refs) Set.empty initInfos
@@ -1211,23 +1512,43 @@ seedQueries env statements =
             | Set.member head visited -> closeRefs tail visited hasQ
             | otherwise ->
                 let vis' = Set.insert head visited
-                in case Map.lookup head declMap of
+                in case Map.lookup head stmtByName of
                      Nothing -> closeRefs tail vis' hasQ
-                     Just dInfo ->
-                       let nextQ = hasQ || dInfo.q
+                     Just stmts ->
+                       let dInfo = foldl (\acc s ->
+                             let r = queryStmtRefs s
+                             in { q: acc.q || r.q, refs: Set.union acc.refs r.refs }) { q: false, refs: Set.empty } stmts
+                           nextQ = hasQ || dInfo.q
                            addRefs = A.filter (\r -> not (Set.member r vis')) (Set.toUnfoldable dInfo.refs :: Array String)
                        in closeRefs (addRefs <> tail) vis' nextQ
     in closeRefs (Set.toUnfoldable initRefs :: Array String) Set.empty initHasQ
-  later at name = case Map.lookup name env.values of
-    Just b -> b.storage == "const" && b.at > at && b.level == env.level && inferred b.ty
-    _ -> false
-  captures = if A.length statements < 2 then Set.empty else laterConstants later statements
+  queryableNames = foldl (\acc s -> case s of
+    Var _ _ nm TInfer _ -> Set.insert nm acc
+    Function _ nm _ _ TInfer _ _ -> Set.insert nm acc
+    Destructure _ pat _ _ -> foldl (\a b -> Set.insert b.name a) acc (bindings pat)
+    _ -> acc) Set.empty statements
+  activeQueries = if Set.isEmpty env.cold.queries then Set.empty else Set.intersection env.cold.queries queryableNames
+  inferFunctionOnly scope stmt = case stmt of
+    Function at name _ _ _ spec _ | not spec.overload
+      , Just published <- Map.lookup name scope.values
+      , published.storage == "function" && published.at /= at && A.elem at published.repeated -> scope
+    _ -> (statement (startFlow scope []) stmt).env
+  constLaterInfo = foldl (\acc s -> case s of
+    Var _ "const" name TInfer _ -> case Map.lookup name env.values of
+      Just b | b.storage == "const" && b.level == env.level && inferred b.ty ->
+        { map: Map.insert name b.at acc.map, maxAt: max acc.maxAt b.at }
+      _ -> acc
+    _ -> acc) { map: Map.empty, maxAt: -1 } statements
+  later at name = case Map.lookup name constLaterInfo.map of
+    Just cat -> cat > at
+    Nothing -> false
+  captures = if A.length statements < 2 || Map.isEmpty constLaterInfo.map then Set.empty else laterConstants later statements
   forward = if A.length statements < 2 then Set.empty else Set.union captures (forwardReferences statements)
   queried = case _ of
     Var _ _ _ _ (Missing _) -> false
-    Var _ _ name TInfer _ -> Set.member name env.cold.queries || Set.member name captures
-    Destructure _ pattern _ _ -> A.any (\b -> Set.member b.name env.cold.queries) (bindings pattern)
-    Function _ name _ _ TInfer _ _ -> Set.member name env.cold.queries || Set.member name forward
+    Var _ _ name TInfer _ -> Set.member name activeQueries || Set.member name captures
+    Destructure _ pattern _ _ -> A.any (\b -> Set.member b.name activeQueries) (bindings pattern)
+    Function _ name _ _ TInfer _ _ -> Set.member name activeQueries || Set.member name forward
     _ -> false
 
 startFlow :: Context -> Array Diagnostic -> Flow
@@ -2821,7 +3142,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
             if not spec.generator && not (inferred hint) && hasUndefined (resolve defs hint) then TUndefined else TVoid
         | otherwise = inferredReturn (returnUnion checked.env.defs checked.exits checked.returns)
       actual
-        | not (inferred result || tupleHint result) = result
+        | not (inferred result || tupleHint result) = if invalidReturn then TAny else result
         | spec.generator = Generators.inferredType defs spec.async checked.yields inferredResult
         | spec.async = Async.promise inferredResult
         | [Return _ (Call _ _ _ args)] <- body, [{ ty: TPredicate _ _ i false targetType }] <- checked.returns

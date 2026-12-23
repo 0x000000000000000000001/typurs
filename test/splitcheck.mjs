@@ -252,7 +252,31 @@ try {
     `,
   }, ['--declaration']);
 
-  console.log('splitcheck differential tests passed (12 scenarios)');
+  // 13. Parallel dependency-wave seeding for multiple independent `typeof`-queried `const` factories
+  checkCase('parallel-seed-queries', {
+    'factories.ts': `
+      export interface Cfg { host: string; port: number; tls: boolean; }
+      const makeBase = (c: Cfg) => ({ url: c.host, port: c.port } as const);
+      const makeMeta = (c: Cfg) => ({ secure: c.tls, tag: "v1" } as const);
+      const makeAlpha = (c: Cfg) => ({ ...makeBase(c), ...makeMeta(c), kind: "alpha" as const, count: 1 });
+      const makeBeta = (c: Cfg) => ({ ...makeBase(c), ...makeMeta(c), kind: "beta" as const, active: true });
+      export type Alpha = ReturnType<typeof makeAlpha>;
+      export type Beta = ReturnType<typeof makeBeta>;
+      export type AnyRes = Alpha | Beta;
+      export const okA = (a: Alpha): number => a.count + a.port;
+      export const okB = (b: Beta): boolean => b.active && b.secure;
+      export const badA = (a: Alpha): string => a.count;
+      export const badB = (b: Beta): number => b.tag;
+    `,
+    'consumer.ts': `
+      import type { Alpha, Beta, AnyRes } from './factories.js';
+      export const readHost = (x: AnyRes): string => x.url;
+      export const readBad = (x: Alpha): boolean => x.port;
+      export const readBetaOk = (x: Beta): "beta" => x.kind;
+    `,
+  });
+
+  console.log('splitcheck differential tests passed (13 scenarios)');
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

@@ -1,5 +1,5 @@
 module Typurs.Check.ClassShape
-  ( constructor, isConstructor, propertyType, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, receiverSite, abstractNames, protectedOwners, members, PrivateName, privateNames, instanceType, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
+  ( constructor, isConstructor, propertyType, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, receiverSite, abstractNames, protectedOwners, members, membersWithOwn, dynamicFields, PrivateName, privateNames, instanceType, instanceTypeWithOwn, instanceTypeWithInherited, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
 
 import Prelude
 import Data.Array as A
@@ -120,7 +120,10 @@ provisionalType m = case m.ty, m.value of
 -- A class contributes an instance type and a constructor value. Member
 -- lookup favors declared overrides. The checker validates them separately.
 members :: ClassDecl -> Boolean -> Array Field -> Array Field
-members cls static inherited =
+members cls static inherited = (membersWithOwn cls static inherited).all
+
+membersWithOwn :: ClassDecl -> Boolean -> Array Field -> { own :: Array Field, all :: Array Field }
+membersWithOwn cls static inherited =
   let hasAccessors = A.any (\m -> m.isStatic == static && m.accessor /= "") cls.members
       accessorKey m = (if m.access == "private-id" then "#" else "") <> m.name
       getters =
@@ -132,6 +135,14 @@ members cls static inherited =
       hasGet m = hasAccessors && Set.member (accessorKey m) getters
       hasSet m = hasAccessors && Map.member (accessorKey m) setters
       findSetter m = if hasAccessors then Map.lookup (accessorKey m) setters else Nothing
+      hasProtected = A.any (\f -> case f.kind of
+        ClassProperty _ "protected" _ -> true
+        _ -> false) inherited
+      protectedNames =
+        if not hasProtected then Set.empty
+        else foldl (\acc f -> case f.kind of
+          ClassProperty _ "protected" _ -> Set.insert f.name acc
+          _ -> acc) Set.empty inherited
       own = A.mapMaybe field (surfaceMembers cls)
       field m
         | m.isStatic /= static || isConstructor m = Nothing
@@ -141,9 +152,11 @@ members cls static inherited =
                 -- A protected override (including one widened to public) still
                 -- descends from the original declaration when comparing the
                 -- subclass structurally against its base class.
-                protectedOrigin = if m.access == "private" then Nothing else case fieldNamed m.name inherited of
-                  Just {kind: ClassProperty owner "protected" _} -> Just owner
-                  _ -> Nothing
+                protectedOrigin =
+                  if m.access == "private" || not (Set.member m.name protectedNames) then Nothing
+                  else case fieldNamed m.name inherited of
+                    Just {kind: ClassProperty owner "protected" _} -> Just owner
+                    _ -> Nothing
                 origin = fromMaybe cls.name protectedOrigin
                 kind
                   | not (inferred m.indexKey) = IndexKey m.readonly m.indexKey
@@ -177,7 +190,7 @@ members cls static inherited =
       keep f = not (isConstruct f)
         && not (static && (privateField f || f.name == "prototype" && isNamed f))
         && not (hasField declared f)
-  in if A.null inherited then own else own <> A.filter keep inherited
+  in { own, all: if A.null inherited then own else own <> A.filter keep inherited }
 
 -- A value alias of a class has no corresponding type declaration. Its
 -- constructor's result identifies the instance type to inherit.
@@ -196,14 +209,21 @@ dynamicFields :: Array Field
 dynamicFields = [{at: -1, numeric: false, kind: IndexKey false TString, name: "key", optional: false, ty: TAny}]
 
 instanceType :: Definitions -> ClassDecl -> Type -> Type
-instanceType defs cls base =
+instanceType defs cls base = (instanceTypeWithOwn defs cls base).ty
+
+instanceTypeWithOwn :: Definitions -> ClassDecl -> Type -> { ty :: Type, own :: Array Field }
+instanceTypeWithOwn defs cls base =
   let parent = baseType cls base
       -- A member key refers to the declaration scope. A parameter with
       -- the same name must not change the key seen through this.
       inherited = case base of
         TAny -> dynamicFields
         _ -> fromMaybe [] (fieldsOf defs parent)
-      -- An inherited method keeps its polymorphic return type even if
+  in instanceTypeWithInherited defs cls parent inherited
+
+instanceTypeWithInherited :: Definitions -> ClassDecl -> Type -> Array Field -> { ty :: Type, own :: Array Field }
+instanceTypeWithInherited defs cls parent inherited =
+  let -- An inherited method keeps its polymorphic return type even if
       -- a subsequent indexed access or mapped type extracts the method
       -- before the call. A function copied from another object keeps its
       -- original lexical receiver.
@@ -216,15 +236,16 @@ instanceType defs cls base =
         TFunction names ps (TNamed site _ _) | site == receiverSite, instanceMethod f ->
           f { ty = TFunction names ps (referenceAt receiverSite cls) }
         _ -> f
-      own = members cls false (map inherit inherited)
+      res = membersWithOwn cls false (map inherit inherited)
       named f = case f.kind of
         ComputedKey _ (TQuery _ _ _) -> true
         _ -> false
-      shape = TObject (if A.any named own then map (resolveField (resolve defs)) own else own)
-  in case parent of
-    TArray _ -> TIntersection [parent, shape]
-    TNamed _ "Function" [] | TNamed (-2) "Function" [] <- resolve defs parent -> TIntersection [parent, shape]
-    _ -> shape
+      shape = TObject (if A.any named res.all then map (resolveField (resolve defs)) res.all else res.all)
+      ty = case parent of
+        TArray _ -> TIntersection [parent, shape]
+        TNamed _ "Function" [] | TNamed (-2) "Function" [] <- resolve defs parent -> TIntersection [parent, shape]
+        _ -> shape
+  in { ty, own: res.own }
 
 -- A mixin contributes its instance type to each ordinary construct
 -- signature. Preserve the latter's argument list and access restrictions.

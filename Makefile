@@ -10,7 +10,7 @@ all: build
 
 build: .spago/typurs-ready
 	mkdir -p bin
-	$(PURUST) --release --main Main -o bin/typurs.new
+	$(PURUST) --release --no-auto-par --main Main -o bin/typurs.new
 	mv bin/typurs.new bin/typurs
 
 build-pgo: .spago/typurs-ready
@@ -18,7 +18,7 @@ build-pgo: .spago/typurs-ready
 
 dev: .spago/typurs-ready
 	mkdir -p bin
-	$(PURUST) --dev --main Main -o bin/typurs-dev.new
+	$(PURUST) --dev --no-auto-par --main Main -o bin/typurs-dev.new
 	mv bin/typurs-dev.new bin/typurs-dev
 
 typecheck: .spago/typurs-ready

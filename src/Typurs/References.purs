@@ -1,4 +1,4 @@
-module Typurs.References (referencedImports, referencedNames, usedIn, sameReference, enumSites, EnumValues, namespaceSites, assignments, plainAssignments, lastWrites, laterConstants, forwardReferences, forwardOrder) where
+module Typurs.References (referencedImports, referencedNames, referencedTop, usedIn, sameReference, enumSites, EnumValues, namespaceSites, assignments, plainAssignments, lastWrites, laterConstants, forwardReferences, forwardOrder) where
 
 import Prelude
 import Data.Array as A
@@ -63,6 +63,11 @@ referencedNames candidates clauses body spaces =
             in foldl (visit inner) (statements available acc n.body) n.children
   in names (foldl (visit visible) used spaces)
 
+referencedTop :: Names -> Array Stmt -> Names
+referencedTop candidates body =
+  if Set.isEmpty candidates then Set.empty
+  else names (visitStatements candidates (Names Set.empty) body)
+
 -- A condition that guards a function or promise is intentional when the
 -- same binding is used in the guarded body. Track a property path as well
 -- as its root, so a different method on the same object does not count.
@@ -96,14 +101,19 @@ usedIn target body = case pathOf target of
 -- visited once, with its own local declarations still shadowing names.
 forwardReferences :: Array Stmt -> Names
 forwardReferences body =
-  let step stmt state =
-        let used = if Set.isEmpty state.pending then state.used
-                   else statements state.pending state.used [stmt]
-            pending = case stmt of
-              Function _ name _ _ TInfer _ _ -> Set.insert name state.pending
-              _ -> state.pending
-        in { pending, used }
-  in names (foldr step { pending: Set.empty, used: Names Set.empty } body).used
+  if not (A.any isInferFn body) then Set.empty
+  else
+    let step stmt state =
+          let used = if Set.isEmpty state.pending then state.used
+                     else statements state.pending state.used [stmt]
+              pending = case stmt of
+                Function _ name _ _ TInfer _ _ -> Set.insert name state.pending
+                _ -> state.pending
+          in { pending, used }
+    in names (foldr step { pending: Set.empty, used: Names Set.empty } body).used
+  where
+  isInferFn (Function _ _ _ _ TInfer _ _) = true
+  isInferFn _ = false
 
 -- A closure can read the type of a later constant. Find candidates by
 -- position first, then apply the usual lexical shadowing rules to that

@@ -2,7 +2,7 @@ module Typurs.Check.Types
   ( module Model, minimumArguments, resolve, resolveMember, resolveOwnMember, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf ) where
 
 import Prelude
-import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseExpansion, reuseMapKeyValue, reuseMemberResolution, reuseResolution, reuseStep, reuseTypeFlag, sameTypeRef)
+import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseExpansion, reuseMapKeyObserved, reuseMemberResolution, reuseResolution, reuseStep, reuseTypeFlag, sameTypeRef)
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
 import Data.Map as Map
@@ -144,7 +144,7 @@ hasComputedFields = case _ of
 
 hasComputedObj :: Type -> Array Field -> Boolean
 hasComputedObj ty fs =
-  not (A.null fs) && (if A.length fs <= 12 then A.any isComputedField fs else reuseTypeFlag 1 ty hasComputedFields)
+  not (A.null fs) && (if A.length fs <= 4 then A.any isComputedField fs else reuseTypeFlag 1 ty hasComputedFields)
 
 checkCircularAlias :: Definitions -> String -> Boolean
 checkCircularAlias defs name = case lookupType defs name of
@@ -152,7 +152,7 @@ checkCircularAlias defs name = case lookupType defs name of
   _ -> false
 
 isCircularAlias :: Definitions -> String -> Boolean
-isCircularAlias defs name = reuseMapKeyValue 1 defs name checkCircularAlias
+isCircularAlias defs name = reuseMapKeyObserved 1 defs name (\_ _ _ -> false) checkCircularAlias
 
 -- Already-normalized types that `step` with an empty substitution always
 -- returns unchanged, avoiding memo-table lookups and recursive setup.
@@ -179,7 +179,7 @@ isResolvedLeaf ty = case ty of
   TEnumMember _ _ _ _ -> true
   TPredicate _ _ _ _ _ -> true
   TInference _ _ _ -> true
-  TObject fs -> A.null fs || (if A.length fs <= 12 then not (A.any isComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 4 then not (A.any isComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TTuple _ xs -> not (A.any restSlot xs)
   _ -> false
 
@@ -249,7 +249,21 @@ tupleTooLarge defs ty = case resolveAt false 0 [] defs ty of
 -- When matching a parameter, preserve an inference barrier encountered
 -- through aliases. Ordinary reads and applicability checks unwrap it.
 inferencePattern :: Definitions -> Type -> Type
-inferencePattern = resolveAt true 0 []
+inferencePattern defs ty = case ty of
+  TNamed _ _ _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TIndexed _ _ _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TConditional _ _ _ _ _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TMapped _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TIntersection _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TQuery _ _ _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TInstantiation _ _ -> reuseStep 3 defs 1024 [] ty inferencePatternRoot
+  TNonNullUnknown -> TObject []
+  TTupleOverflow -> TAny
+  _ | isResolvedLeaf ty -> ty
+  _ -> resolveAt true 0 [] defs ty
+
+inferencePatternRoot :: Definitions -> Int -> Array String -> Type -> Type
+inferencePatternRoot defs _ _ ty = resolveAt true 0 [] defs ty
 
 resolveAt :: Boolean -> Int -> Array String -> Definitions -> Type -> Type
 resolveAt matching initial active defs input = resolveUsing Expand matching initial active defs input
@@ -384,7 +398,7 @@ isComputedField f = case f.kind of
 
 isContextFreeBody :: Definitions -> Array TypeParam -> Type -> Boolean
 isContextFreeBody defs ps ty = case ty of
-  TObject fs -> A.null fs || (if A.length fs <= 12 then not (A.any isComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 4 then not (A.any isComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TUnion _ -> true
   TIntersection parts -> not (A.any mayYieldEmptyObj parts)
   TFunction _ _ _ -> true

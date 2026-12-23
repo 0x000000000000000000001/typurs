@@ -73,7 +73,7 @@ export const parDag = items => deps => _priorities => run => () => {
   }
   return out;
 };
-export const parDagForkImpl = items => deps => _priorities => run => forkOf => runTask => mergeOf => () => {
+export const parDagForkImpl = items => deps => _priorities => run => forkOf => _taskWeight => runTask => mergeOf => () => {
   const n = items.length;
   if (n === 0) return [];
   const indeg = new Int32Array(n);

@@ -3,11 +3,11 @@
   "tested": 4923,
   "previous": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "ae6a9766d35185a0899362e1ca83e6b8bdfa5bff844d79eec422aa6e850dcafb"
+    "typurs": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
+    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
   },
   "gained": 0,
   "lost": 0,
@@ -36,12 +36,5 @@
     "extraOnly": 8,
     "locationsOnly": 1,
     "mixed": 54
-  },
-  "emission": {
-    "fixed": [],
-    "regressions": [],
-    "newDifferences": [],
-    "noLongerEmitted": [],
-    "changed": []
   }
 }

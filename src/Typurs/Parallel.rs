@@ -658,6 +658,10 @@ mod par_pool {
         }
     }
 
+    pub fn in_pool() -> bool {
+        IN_POOL.with(|c| c.get() > 0)
+    }
+
     pub fn explore<S, A, B, FI, FK, FS, FN, FM>(
         max_workers: usize,
         init: FI,
@@ -679,9 +683,10 @@ mod par_pool {
         FN: Fn(B) -> Vec<A> + Send + Sync + 'static,
         FM: Fn(Vec<S>),
     {
+        let cur_depth = IN_POOL.with(|c| c.get());
         let pool = global_pool();
         let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
-        let workers = max_workers.min(pool.max_workers + 1);
+        let workers = if cur_depth >= 1 { 1 } else { max_workers.min(pool.max_workers + 1) };
         let seed_len = seeds.len();
         let mut deques: Vec<VecDeque<A>> = (0..workers)
             .map(|_| VecDeque::with_capacity(64))
@@ -999,6 +1004,7 @@ mod par_pool {
     }
 
     const NODE_PRIO_BASE: i64 = 1_000_000_000;
+    const SIDE_PRIO_BASE: i64 = 500_000_000;
 
     #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
     enum DagWork {
@@ -1021,13 +1027,14 @@ mod par_pool {
         panic_msg: Option<String>,
     }
 
-    struct DagForkShared<A, B, C, T, FR, FF, FT> {
+    struct DagForkShared<A, B, C, T, FR, FF, FW, FT> {
         items: Vec<A>,
         deps: Vec<Vec<usize>>,
         dependents: Vec<Vec<usize>>,
         priorities: Vec<i64>,
         run: FR,
         fork_of: FF,
+        task_weight: FW,
         run_task: FT,
         slots: Vec<SlotCell<B>>,
         side_tasks: Vec<SideTasksCell<T>>,
@@ -1036,13 +1043,14 @@ mod par_pool {
         cond: Condvar,
     }
 
-    fn dag_fork_loop<A, B, C, T, FR, FF, FT>(shared: &DagForkShared<A, B, C, T, FR, FF, FT>)
+    fn dag_fork_loop<A, B, C, T, FR, FF, FW, FT>(shared: &DagForkShared<A, B, C, T, FR, FF, FW, FT>)
     where
         A: Clone,
         B: Clone,
         T: Clone,
         FR: Fn(A, Vec<B>) -> B,
         FF: Fn(B) -> Vec<T>,
+        FW: Fn(T) -> i64,
         FT: Fn(T) -> C,
     {
         let mut current = {
@@ -1076,11 +1084,15 @@ mod par_pool {
                             }
                             let val = (shared.run)(shared.items[idx].clone(), dep_vals);
                             let side_arr = (shared.fork_of)(val.clone());
-                            (val, side_arr)
+                            let side_weights: Vec<i64> = side_arr
+                                .iter()
+                                .map(|t| (shared.task_weight)(t.clone()))
+                                .collect();
+                            (val, side_arr, side_weights)
                         }))
                     };
                     let ok = match res {
-                        Ok((val, side_arr)) => {
+                        Ok((val, side_arr, side_weights)) => {
                             let side_len = side_arr.len();
                             unsafe {
                                 *shared.slots[idx].0.get() = Some(val);
@@ -1091,7 +1103,7 @@ mod par_pool {
                                     *shared.side_slots[idx].0.get() = Some(cells);
                                 }
                             }
-                            Ok(side_len)
+                            Ok(side_weights)
                         }
                         Err(payload) => Err(payload),
                     };
@@ -1099,7 +1111,7 @@ mod par_pool {
                         let mut g = shared.inner.lock().unwrap();
                         g.in_flight -= 1;
                         match ok {
-                            Ok(side_len) => {
+                            Ok(side_weights) => {
                                 let mut pushed_deps = 0usize;
                                 for &u in &shared.dependents[idx] {
                                     g.in_degree[u] -= 1;
@@ -1113,27 +1125,14 @@ mod par_pool {
                                 }
                                 if g.aborted {
                                     None
-                                } else if pushed_deps == 0 && side_len > 0 {
-                                    for j in 1..side_len {
-                                        g.ready.push((
-                                            shared.priorities[idx].saturating_sub(j as i64),
-                                            Reverse(DagWork::Side(idx, j)),
-                                        ));
-                                    }
-                                    let extra = side_len - 1;
-                                    if extra > 0 && g.waiters > 0 {
-                                        wake_n = extra.min(g.waiters);
-                                    }
-                                    g.in_flight += 1;
-                                    Some(DagWork::Side(idx, 0))
                                 } else {
-                                    for j in 0..side_len {
+                                    for (j, &w) in side_weights.iter().enumerate() {
                                         g.ready.push((
-                                            shared.priorities[idx].saturating_sub(j as i64),
+                                            SIDE_PRIO_BASE + w.clamp(0, 400_000_000),
                                             Reverse(DagWork::Side(idx, j)),
                                         ));
                                     }
-                                    let total_pushed = pushed_deps + side_len;
+                                    let total_pushed = pushed_deps + side_weights.len();
                                     if let Some((_, Reverse(next_work))) = g.ready.pop() {
                                         g.in_flight += 1;
                                         let extra = total_pushed.saturating_sub(1);
@@ -1319,13 +1318,14 @@ mod par_pool {
         out
     }
 
-    pub fn dag_fork<A, B, C, T, FR, FF, FT, FM>(
+    pub fn dag_fork<A, B, C, T, FR, FF, FW, FT, FM>(
         max_workers: usize,
         items: Vec<A>,
         deps: Vec<Vec<usize>>,
         priorities: Vec<i64>,
         run: FR,
         fork_of: FF,
+        task_weight: FW,
         run_task: FT,
         merge_of: FM,
     ) -> Vec<B>
@@ -1336,6 +1336,7 @@ mod par_pool {
         T: Clone + Send + Sync + 'static,
         FR: Fn(A, Vec<B>) -> B + Send + Sync + 'static,
         FF: Fn(B) -> Vec<T> + Send + Sync + 'static,
+        FW: Fn(T) -> i64 + Send + Sync + 'static,
         FT: Fn(T) -> C + Send + Sync + 'static,
         FM: Fn(B, Vec<C>) -> B,
     {
@@ -1380,6 +1381,7 @@ mod par_pool {
             priorities,
             run,
             fork_of,
+            task_weight,
             run_task,
             slots,
             side_tasks,
@@ -1635,10 +1637,11 @@ where
         return Vec::new();
     }
     let max_workers = jobs();
-    // Avoid spawning the global worker pool for tiny graphs (< 8 queued
-    // nodes) or single-worker runs. Explore serially until the frontier
-    // reaches 8 items, then hand the remaining queue off to the parallel pool.
-    if max_workers <= 1 || seeds.len() < 8 {
+    let nested = par_pool::in_pool();
+    // Avoid spawning the global worker pool for tiny graphs (< 3 seeds and
+    // < 4 queued nodes), single-worker runs, or nested pool calls. Explore
+    // serially until the frontier reaches 4 items, then hand off to the pool.
+    if max_workers <= 1 || nested || seeds.len() < 3 {
         let state = init();
         let mut seen = par_pool::FastSet::with_capacity_and_hasher(seeds.len() * 4 + 16, Default::default());
         let mut queue = std::collections::VecDeque::with_capacity(seeds.len() * 4 + 16);
@@ -1659,7 +1662,7 @@ where
                 }
             }
             results.push(value);
-            if max_workers > 1 && queue.len() >= 8 {
+            if max_workers > 1 && !nested && queue.len() >= 4 {
                 merge_states(vec![state]);
                 let remaining: Vec<A> = queue.into_iter().collect();
                 let rest = par_pool::explore(
@@ -1726,6 +1729,7 @@ pub fn parDagForkImpl<A, B, C, T>(
     priorities: Vec<i64>,
     run: impl Fn(A, Vec<B>) -> B + Send + Sync + 'static,
     fork_of: impl Fn(B) -> Vec<T> + Send + Sync + 'static,
+    task_weight: impl Fn(T) -> i64 + Send + Sync + 'static,
     run_task: impl Fn(T) -> C + Send + Sync + 'static,
     merge_of: impl Fn(B, Vec<C>) -> B,
 ) -> Vec<B>
@@ -1758,7 +1762,7 @@ where
             &merge_of,
         );
     }
-    par_pool::dag_fork(max_workers, items, deps, priorities, run, fork_of, run_task, merge_of)
+    par_pool::dag_fork(max_workers, items, deps, priorities, run, fork_of, task_weight, run_task, merge_of)
 }
 
 pub fn withPrefetch<A, R>(

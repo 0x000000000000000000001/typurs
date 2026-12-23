@@ -5,9 +5,10 @@ import Data.Array as A
 import Data.Set as Set
 import Data.Foldable (foldl)
 import Data.FoldableWithIndex (foldlWithIndex)
+import Data.FunctorWithIndex (mapWithIndex)
 import Data.List (List(..))
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Implicit as Implicit
@@ -546,24 +547,51 @@ parentValue env cls = case cls.parent of
 defineClass :: Context -> ClassDecl -> Boolean -> Context
 defineClass = defineClassWith false
 
-defineClassWith :: Boolean -> Context -> ClassDecl -> Boolean -> Context
-defineClassWith skipInstance env cls assigned =
+type ClassBase =
+  { base :: Type
+  , isMixin :: Boolean
+  , baseParent :: Type
+  , inherited :: Array Field
+  , parentSites :: Array Int
+  , bpOrigin :: String
+  }
+
+unwrapBaseName :: Definitions -> Int -> String -> String
+unwrapBaseName defs d n
+  | d >= 8 = n
+  | otherwise = case Map.lookup n defs of
+      Just (AliasBody ps (TNamed at tgt args) _ _ false)
+        | at /= -2 && A.length ps == A.length args
+        , A.all identity (A.zipWith (\p a -> case a.ty of
+            TNamed _ an [] -> p.name == an
+            _ -> false) ps args) -> unwrapBaseName defs (d + 1) tgt
+      _ -> n
+
+prepareClassBase :: Context -> ClassDecl -> ClassBase
+prepareClassBase env cls =
   let base = parentValue env cls
       isMixin = case cls.parent of
         TNamed _ parent [] | Just b <- Map.lookup parent env.values, TNamed _ _ _ <- b.ty
           , TNamed _ parameter [] <- resolve env.defs b.ty, Just (Parameter _) <- Map.lookup parameter env.defs
           , Just signature <- Shape.constructSignature base, Shape.mixinSignature env.defs signature -> true
         _ -> false
-      ty = if skipInstance && cls.ambient && not isMixin && not (Map.member cls.name env.defs)
-           then TInfer
-           else Shape.instanceType env.defs cls base
-      -- A mixin's local class symbol cannot escape its function.
-      -- Keep the inferred instance shape together with the original
-      -- constructor parameter, not only its constraint.
-      own = Shape.classValue cls base
-      -- Ambient functions and classes contribute call and construct
-      -- signatures to one value. A later member inference pass rebuilds
-      -- the class shape, so carry only the merged call signatures forward.
+      baseParent = Shape.baseType cls base
+      inherited = case base of
+        TAny -> Shape.dynamicFields
+        _ -> fromMaybe [] (fieldsOf env.defs baseParent)
+      parentSites = case baseParent of
+        TIntersection parts -> A.mapMaybe (classReference env) parts
+        other -> A.fromFoldable (classReference env other)
+      bpOrigin = case baseParent of
+        TNamed _ bpName _ -> unwrapBaseName env.defs 0 bpName
+        _ -> ""
+  in { base, isMixin, baseParent, inherited, parentSites, bpOrigin }
+
+defineClassWithBase :: ClassBase -> Context -> ClassDecl -> Boolean -> Context
+defineClassWithBase cb env cls assigned =
+  let inst = Shape.instanceTypeWithInherited env.defs cls cb.baseParent cb.inherited
+      ty = inst.ty
+      own = Shape.classValue cls cb.base
       value = case Map.lookup cls.name env.values of
         Just prior | prior.level == env.level -> case prior.storage, prior.ty of
           "function", _ | cls.ambient -> Values.merge prior.ty constructor
@@ -573,7 +601,7 @@ defineClassWith skipInstance env cls assigned =
           _, _ -> constructor
         _ -> constructor
       constructor = case cls.parent of
-        TNamed _ parent [] | isMixin, Just b <- Map.lookup parent env.values ->
+        TNamed _ parent [] | cb.isMixin, Just b <- Map.lookup parent env.values ->
             TIntersection [substitute (Map.singleton cls.name ty) own, b.ty]
         _ -> own
       entry = case Map.lookup cls.name env.defs of
@@ -584,18 +612,93 @@ defineClassWith skipInstance env cls assigned =
         _ -> AliasBody cls.params ty cls.at env.level false
       defs0 = Map.insert cls.name entry env.defs
       defs1 = if cls.name == "" then defs0 else Map.insert ("@class#" <> cls.name) StaticParameter defs0
-      baseParent = Shape.baseType cls base
-      defs = if cls.name == "" || inferred baseParent then defs1
-             else Map.insert ("@base#" <> cls.name) (AliasBody cls.params baseParent cls.at env.level false) defs1
-      -- Structural shapes alone cannot tell an empty subclass apart
-      -- from an unrelated class with the same fields. Record the direct
-      -- link by declaration site so shadowing cannot rewrite ancestry.
-      parentSites = case Shape.baseType cls base of
-        TIntersection parts -> A.mapMaybe (classReference env) parts
-        other -> A.fromFoldable (classReference env other)
-      nextEnv = if A.null parentSites then env { defs = defs }
-                else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at parentSites env.cold.classBases } }
+      baseEntry = case entry, ty, cb.baseParent of
+        AliasBody _ (TObject subFields) _ _ false, TObject _, TNamed _ bpName bpArgs
+          | not (isAny cb.base) ->
+            let ownRaw = inst.own
+                plainOwn = A.all isNamed ownRaw
+            in case Map.lookup cb.bpOrigin env.defs of
+              Just (AliasBody _ (TObject bfs) _ _ false) | plainOwn ->
+                let bSet = fieldSet bfs (A.length ownRaw)
+                    mkMarker f = { at: -1, numeric: false, kind: NamedKey, name: f.name, optional: hasField bSet f, ty: TVoid }
+                in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker ownRaw)]
+              _ -> cb.baseParent
+        _, _, _ -> cb.baseParent
+      defs = if cls.name == "" || inferred cb.baseParent then defs1
+             else Map.insert ("@base#" <> cls.name) (AliasBody cls.params baseEntry cls.at env.level false) defs1
+      nextEnv = if A.null cb.parentSites then env { defs = defs }
+                else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at cb.parentSites env.cold.classBases } }
   in bind nextEnv cls.at (if cls.ambient then "ambient-class" else "class") cls.name value assigned
+
+defineClassLazy :: Context -> ClassDecl -> Context
+defineClassLazy env cls =
+  let base = parentValue env cls
+      isMixin = case cls.parent of
+        TNamed _ parent [] | Just b <- Map.lookup parent env.values, TNamed _ _ _ <- b.ty
+          , TNamed _ parameter [] <- resolve env.defs b.ty, Just (Parameter _) <- Map.lookup parameter env.defs
+          , Just signature <- Shape.constructSignature base, Shape.mixinSignature env.defs signature -> true
+        _ -> false
+      baseParent = Shape.baseType cls base
+  in if isMixin || isAny base || inferred baseParent then defineClassWith false env cls false
+     else
+       let ownRaw = (Shape.membersWithOwn cls false []).own
+           named f = case f.kind of
+             ComputedKey _ (TQuery _ _ _) -> true
+             _ -> false
+           ownFields = if A.any named ownRaw then map (resolveField (resolve env.defs)) ownRaw else ownRaw
+           ty = TIntersection [TObject ownFields, baseParent]
+           own = Shape.classValue cls base
+           value = case Map.lookup cls.name env.values of
+             Just prior | prior.level == env.level -> case prior.storage, prior.ty of
+               s, TObject fields | (s == "ambient-class" || s == "class") && A.any isCall fields ->
+                 Values.merge (TObject (A.filter isCall fields)) own
+               _, _ -> own
+             _ -> own
+           entry = AliasBody cls.params ty cls.at env.level false
+           defs0 = Map.insert cls.name entry env.defs
+           defs1 = if cls.name == "" then defs0 else Map.insert ("@class#" <> cls.name) StaticParameter defs0
+           defs = if cls.name == "" then defs1
+                  else Map.insert ("@base#" <> cls.name) (AliasBody cls.params baseParent cls.at env.level false) defs1
+           parentSites = case baseParent of
+             TIntersection parts -> A.mapMaybe (classReference env) parts
+             other -> A.fromFoldable (classReference env other)
+           nextEnv = if A.null parentSites then env { defs = defs }
+                     else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at parentSites env.cold.classBases } }
+       in bind nextEnv cls.at "class" cls.name value false
+
+defineClassWith :: Boolean -> Context -> ClassDecl -> Boolean -> Context
+defineClassWith skipInstance env cls assigned =
+  if skipInstance && cls.ambient && not (Map.member cls.name env.defs) then
+    let base = parentValue env cls
+        isMixin = case cls.parent of
+          TNamed _ parent [] | Just b <- Map.lookup parent env.values, TNamed _ _ _ <- b.ty
+            , TNamed _ parameter [] <- resolve env.defs b.ty, Just (Parameter _) <- Map.lookup parameter env.defs
+            , Just signature <- Shape.constructSignature base, Shape.mixinSignature env.defs signature -> true
+          _ -> false
+    in if isMixin then defineClassWithBase (prepareClassBase env cls) env cls assigned
+       else
+         let own = Shape.classValue cls base
+             value = case Map.lookup cls.name env.values of
+               Just prior | prior.level == env.level -> case prior.storage, prior.ty of
+                 "function", _ -> Values.merge prior.ty own
+                 "ambient-fn", _ -> Values.merge prior.ty own
+                 s, TObject fields | (s == "ambient-class" || s == "class") && A.any isCall fields ->
+                   Values.merge (TObject (A.filter isCall fields)) own
+                 _, _ -> own
+               _ -> own
+             entry = AliasBody cls.params TInfer cls.at env.level false
+             defs0 = Map.insert cls.name entry env.defs
+             defs1 = if cls.name == "" then defs0 else Map.insert ("@class#" <> cls.name) StaticParameter defs0
+             baseParent = Shape.baseType cls base
+             defs = if cls.name == "" || inferred baseParent then defs1
+                    else Map.insert ("@base#" <> cls.name) (AliasBody cls.params baseParent cls.at env.level false) defs1
+             parentSites = case baseParent of
+               TIntersection parts -> A.mapMaybe (classReference env) parts
+               other -> A.fromFoldable (classReference env other)
+             nextEnv = if A.null parentSites then env { defs = defs }
+                       else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at parentSites env.cold.classBases } }
+         in bind nextEnv cls.at "ambient-class" cls.name value assigned
+  else defineClassWithBase (prepareClassBase env cls) env cls assigned
 
 -- Preserve declaration syntax for emit. Call and construct overloads
 -- on the instance precede all inherited signatures, in base list order.
@@ -863,6 +966,38 @@ isEnum = isEnumStorage
 -- Give the surrounding binding a private name before entering the
 -- function. On exit, restore that name and rename the local parameter
 -- simultaneously, so nested functions retain distinct binders.
+captureParametersLeave :: Context -> Array TypeParam -> Array TypeParam -> Array Param -> Type -> Type
+captureParametersLeave env params ns ps ret =
+  if not (A.any (reserved <<< _.name) params) then TFunction ns ps ret
+  else
+    let allocate used p
+          | not (reserved p.name) = used
+          | otherwise =
+              let choose i =
+                    let candidate = p.name <> "_" <> show i
+                    in if reserved candidate || A.any (\arg -> arg.name == candidate) params
+                         || A.any (\slot -> slot.key == candidate) used
+                         then choose (i + 1)
+                         else candidate
+                  key = choose 1
+              in A.snoc used { name: p.name, key, saved: privateName key <> "#" <> p.name }
+        slots = foldl allocate [] params
+        restore table slot = Map.insert slot.saved (TNamed (-1) slot.name [])
+          (Map.insert slot.name (TNamed (-1) slot.key []) table)
+        exit = substitute (foldl restore Map.empty slots)
+        rename p = case A.find (\slot -> slot.name == p.name) slots of
+          Just slot -> (mapBound exit p) { name = slot.key }
+          Nothing -> mapBound exit p
+        pending = A.any (\slot -> Map.member (privateName slot.name) env.defs) slots
+        captured n = A.any (\slot -> slot.saved == n) slots
+        signature = TFunction ns ps ret
+    in if pending || mayReferTo captured signature
+         then TFunction (map rename ns) (map (\p -> p { ty = exit p.ty }) ps) (exit ret)
+         else signature
+  where
+  privateName key = "#captured#" <> key
+  reserved key = Map.member key env.defs || Map.member (privateName key) env.defs
+
 captureParameters :: Context -> Array TypeParam -> { env :: Context, enter :: Type -> Type
                                            , leave :: Array TypeParam -> Array Param -> Type -> Type }
 captureParameters env params =
@@ -886,11 +1021,22 @@ captureParameters env params =
         hidden = foldl hide Map.empty slots
         enter = substitute hidden
         exit = substitute (foldl restore Map.empty slots)
-        value b = b { ty = enter b.ty, declared = enter b.declared }
-        definition = case _ of
+        onlyTypeParams = A.all (\slot -> case Map.lookup slot.name env.defs of
+          Just (Parameter _) -> true
+          Just StaticParameter -> true
+          _ -> false) slots
+        isClassRuntimeBinding b =
+          b.storage == "this" || b.storage == "super" || b.storage == "new.target" || b.storage == "computed-this"
+        value b = if onlyTypeParams && b.level <= 0 && not (isClassRuntimeBinding b) then b
+                  else b { ty = enter b.ty, declared = enter b.declared }
+        thisQueryKey = queryKey "this"
+        definition k d = case d of
           AliasBody ns body pos level iface ->
-            let outside = substitute (foldl (\table n -> Map.delete n.name table) hidden ns)
-            in AliasBody (map (mapBound outside) ns) (outside body) pos level iface
+            if onlyTypeParams && level <= 0 && k /= thisQueryKey then d
+            else if A.all (\slot -> A.any (\n -> n.name == slot.name) ns) slots then d
+            else
+              let outside = substitute (foldl (\table n -> Map.delete n.name table) hidden ns)
+              in AliasBody (map (mapBound outside) ns) (outside body) pos level iface
           Parameter constraint -> Parameter (enter constraint)
           StaticParameter -> StaticParameter
         -- Reserve the new spelling for nested binders too. A private
@@ -900,7 +1046,7 @@ captureParameters env params =
           in case Map.lookup slot.name prior of
             Just original -> Map.insert slot.saved original reservedNames
             Nothing -> reservedNames
-        defs = foldl retain (map definition env.defs) slots
+        defs = foldl retain (mapWithIndex definition env.defs) slots
         rename p = case A.find (\slot -> slot.name == p.name) slots of
           Just slot -> (mapBound exit p) { name = slot.key }
           Nothing -> mapBound exit p
@@ -964,8 +1110,34 @@ hoist :: Context -> Array Stmt -> Scope
 hoist = hoistWith false
 
 hoistWith :: Boolean -> Context -> Array Stmt -> Scope
-hoistWith skipInstance env statements =
-  let scope = foldl declare { env, errors: overloads.errors } statements
+hoistWith skipInstance = hoistWithLazy skipInstance false
+
+hoistWithLazy :: Boolean -> Boolean -> Context -> Array Stmt -> Scope
+hoistWithLazy skipInstance lazyClass env statements =
+  let interfaceNames = if not lazyClass then Set.empty else foldl (\acc s -> case s of
+        Alias _ name _ _ true -> Set.insert name acc
+        _ -> acc) Set.empty statements
+      extendedEarlier = if not lazyClass then Set.empty else
+        (foldl (\st s -> case s of
+          Class cls ->
+            let ext = case cls.parent of
+                  TNamed _ pn _ | not (Set.member pn st.seen) -> Set.insert pn st.ext
+                  _ -> st.ext
+            in { seen: Set.insert cls.name st.seen, ext }
+          _ -> st) { seen: Set.empty, ext: Set.empty } statements).ext
+      hasEarlyExit = lazyClass && A.any (\s -> case s of
+        Throw _ -> true
+        Return _ _ -> true
+        _ -> false) statements
+      canLazyCls cls sEnv =
+        lazyClass && not hasEarlyExit && not cls.ambient && not (inferred cls.parent)
+          && (case cls.baseExpression of
+                Nothing -> true
+                Just _ -> false)
+          && not (Map.member cls.name sEnv.defs)
+          && not (Set.member cls.name interfaceNames)
+          && not (Set.member cls.name extendedEarlier)
+      scope = foldl (declare canLazyCls) { env, errors: overloads.errors } statements
       -- Duplicate function implementations still trigger TS2393 even when an
       -- earlier non-function binding (e.g. var) already triggered TS2300.
       fnGroups = foldl (\acc s -> case s of
@@ -1009,7 +1181,7 @@ hoistWith skipInstance env statements =
     Just old -> old.at == pos && isEnum old.storage
     _ -> false
 
-  declare scope stmt = case stmt of
+  declare canLazyCls scope stmt = case stmt of
     Alias at name names { at: annotation, ty: body } isInterface ->
       let define params ty = Map.insert name (AliasBody params ty at scope.env.level isInterface) scope.env.defs
           prior = Map.lookup name scope.env.defs
@@ -1057,9 +1229,12 @@ hoistWith skipInstance env statements =
                     _ -> Nothing
               in if A.any (\d -> d.code == 2300) issues then issues <> A.mapMaybe merged statements else issues
       in { errors: scope.errors <> clash
-         , env: if A.null clash then defineClassWith skipInstance scope.env cls cls.ambient
+         , env: if A.null clash then
+                  if canLazyCls cls scope.env then defineClassLazy scope.env cls
+                  else defineClassWith skipInstance scope.env cls cls.ambient
                 else if A.all (\d -> d.code == 2813 || d.code == 2814) clash then
-                  let defined = defineClassWith skipInstance scope.env cls cls.ambient
+                  let defined = if canLazyCls cls scope.env then defineClassLazy scope.env cls
+                                else defineClassWith skipInstance scope.env cls cls.ambient
                   in case Map.lookup cls.name scope.env.values, Map.lookup cls.name defined.values of
                     Just old, Just cur ->
                       let mergedTy = case cur.ty, Values.merge (TObject []) old.ty of

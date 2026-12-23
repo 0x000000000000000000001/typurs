@@ -7,6 +7,7 @@ module Typurs.Demand
   , emptyPrecomputed
   , precompute
   , precomputeLazyDecl
+  , precomputeLazyAmbient
   , prepareMaterializedAmbient
   , NodeInfo
   , ModulePlan
@@ -51,7 +52,7 @@ import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Set as Set
 import Data.String (Pattern(..), contains, split)
 import Data.String.CodeUnits as CU
@@ -60,7 +61,7 @@ import Effect (Effect)
 import Typurs.Literal (unquote)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Cursor (History, Namespace(..), Specifier, history)
-import Typurs.Parser.DeclIndex (DeclIndex)
+import Typurs.Parser.DeclIndex (DeclIndex, alwaysNeededGlobals)
 import Typurs.Scanner as S
 import Typurs.Syntax (ClassMember, Expr(..), Field, FieldKind(..), Stmt(..), Type(..), TypeParam)
 import Typurs.Syntax as Syntax
@@ -232,6 +233,7 @@ newtype Precomputed = Precomputed
   , ambient :: Maybe PreAmbientFile
   , lazyGlobals :: Maybe (Array String)
   , globalPrune :: Maybe PreGlobalPrune
+  , lazyPending :: Boolean
   }
 
 emptyPreRef :: PreRef
@@ -258,7 +260,20 @@ emptyPrecomputed = Precomputed
   , ambient: Nothing
   , lazyGlobals: Nothing
   , globalPrune: Nothing
+  , lazyPending: false
   }
+
+precomputeLazyAmbient :: Array String -> Precomputed
+precomputeLazyAmbient gs
+  | A.null gs = emptyPrecomputed
+  | otherwise = Precomputed
+      { prune: emptyPrePrune
+      , narrow: PreNarrowDone Nothing
+      , ambient: Nothing
+      , lazyGlobals: Just gs
+      , globalPrune: Nothing
+      , lazyPending: true
+      }
 
 type ModulePlan =
   { neededDeps :: Set.Set Int
@@ -1689,18 +1704,6 @@ precomputeAmbientFile external declaration isScript cleanSyntax contributor pure
                         && (hasAnyGlobalBlock || not (Map.isEmpty outerDecls))
                   in Just { blocks, allManaged, cleanOuter, outerDepAts, outerDecls, outerTriggerToSeeds, canPruneGlobals }
 
-alwaysNeededGlobals :: Set.Set String
-alwaysNeededGlobals = Set.fromFoldable
-  [ "Array", "ReadonlyArray", "String", "Number", "Boolean", "BigInt", "Symbol", "SymbolConstructor"
-  , "Object", "Function", "CallableFunction", "NewableFunction", "Promise", "PromiseLike", "RegExp"
-  , "IArguments", "TemplateStringsArray", "Generator", "AsyncGenerator"
-  , "Iterator", "AsyncIterator", "Iterable", "AsyncIterable"
-  , "IterableIterator", "AsyncIterableIterator", "Disposable", "AsyncDisposable"
-  , "Window", "GlobalThis", "PropertyKey", "ThisType", "Awaited", "Reflect"
-  , "Partial", "Required", "Readonly", "Record", "Pick", "Omit", "Exclude", "Extract"
-  , "NonNullable", "Parameters", "ConstructorParameters", "ReturnType", "InstanceType"
-  , "Uppercase", "Lowercase", "Capitalize", "Uncapitalize", "NoInfer", "ArrayLike" ]
-
 precomputeLazyGlobals
   :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean
   -> Array String -> Array Stmt -> Maybe History -> Maybe (Array String)
@@ -1850,13 +1853,14 @@ precomputeGlobalPrune isScript ambientNames edges statements mbHistory lazyGloba
 
 newtype MaterializedAmbient p = MaterializedAmbient
   { parsed :: p
+  , pre :: Precomputed
   , edges :: Array EdgeInfo
   , info :: Maybe AmbientFileInfo
   }
 
 prepareMaterializedAmbient :: forall p. p -> Precomputed -> Array EdgeInfo -> Array String -> MaterializedAmbient p
 prepareMaterializedAmbient parsed pre edges augTargets =
-  MaterializedAmbient { parsed, edges, info: buildAmbientFileInfoFrom pre edges augTargets }
+  MaterializedAmbient { parsed, pre, edges, info: buildAmbientFileInfoFrom pre edges augTargets }
 
 precomputeLazyDecl :: Array EdgeInfo -> DeclIndex -> Precomputed
 precomputeLazyDecl edges declIdx =
@@ -1920,7 +1924,7 @@ precomputeLazyDecl edges declIdx =
       forwardEdgeIndices =
         A.fromFoldable (List.reverse (foldlWithIndex (\ei acc e -> if e.forward then Cons ei acc else acc) Nil edges))
       declRefsArr =
-        if S.count declIdx.stream <= 250000 then
+        if S.count declIdx.stream <= 20000 then
           precomputeLazySpanRefs declIdx.stream (A.length localIdNames) localIdIdx (A.length importIdNames) importIdIdx false 0 0 emptyIndex (Names.fromPairs []) declSpansArr
         else []
       prune =
@@ -1960,6 +1964,7 @@ precomputeLazyDecl edges declIdx =
        , ambient: Nothing
        , lazyGlobals: Nothing
        , globalPrune: Nothing
+       , lazyPending: false
        }
 
 precompute
@@ -1990,7 +1995,7 @@ precompute item
           narrow = case ambient of
             Just _ -> PreNarrowDone Nothing
             Nothing -> PreNarrowPending
-      in Precomputed { prune, narrow, ambient, lazyGlobals, globalPrune }
+      in Precomputed { prune, narrow, ambient, lazyGlobals, globalPrune, lazyPending: false }
 
 -- Hydrate precomputed ambient block indices with resolved module-ID EdgeInfos.
 buildAmbientFileInfo :: forall r. NodeInfo r -> Maybe AmbientFileInfo
@@ -2691,6 +2696,7 @@ type AmbientInfoRec =
   , umdEntries :: Array (Tuple String (Array String))
   , allUmdKeys :: Array String
   , lazyGlobalKeys :: Set.Set String
+  , lazyPendingKeys :: Set.Set String
   , globalPruneKeys :: Set.Set String
   , ambGlobalPruneKeys :: Set.Set String
   , managedBlocks :: Map.Map String (Array { key :: String, blockAt :: Int, isPure :: Boolean })
@@ -2732,9 +2738,9 @@ needsAmbientScan node = case node.pre of
            Nothing -> false
 
 needsSeedMentionScan :: forall r. AmbientPrep -> NodeInfo r -> Boolean
-needsSeedMentionScan (AmbientPrep _) node =
+needsSeedMentionScan (AmbientPrep p) node =
   not node.external || not node.declaration || not node.cleanSyntax
-    || (node.contributor && not node.pureRefBarrel)
+    || (node.contributor && not node.pureRefBarrel && not node.pureAmbient && not (Set.member node.key p.ambientInfo.lazyGlobalKeys))
     || case node.pre of
          Precomputed { prune, globalPrune: Nothing, ambient: Nothing } ->
            not prune.prunable || prune.hasOpaqueStmt || prune.hasOpaqueDefault
@@ -2854,10 +2860,14 @@ prepare nodeList =
                        isAmbGlobalPrunable = case Map.lookup n.key ambientFiles of
                          Just info -> info.canPruneGlobals
                          Nothing -> false
+                       isLazyPending = case n.pre of
+                         Precomputed { lazyPending: true } -> true
+                         _ -> false
                        acc2 = acc1
                          { umdExact = foldl addUmd acc1.umdExact gs
-                         , allUmdKeys = if isGlobalPrunable || isAmbGlobalPrunable then acc1.allUmdKeys else A.snoc acc1.allUmdKeys n.key
+                         , allUmdKeys = if isGlobalPrunable || isAmbGlobalPrunable || isLazyPending then acc1.allUmdKeys else A.snoc acc1.allUmdKeys n.key
                          , lazyGlobalKeys = Set.insert n.key acc1.lazyGlobalKeys
+                         , lazyPendingKeys = if isLazyPending then Set.insert n.key acc1.lazyPendingKeys else acc1.lazyPendingKeys
                          , globalPruneKeys = if isGlobalPrunable then Set.insert n.key acc1.globalPruneKeys else acc1.globalPruneKeys
                          , ambGlobalPruneKeys = if isAmbGlobalPrunable then Set.insert n.key acc1.ambGlobalPruneKeys else acc1.ambGlobalPruneKeys }
                        managedSpecs = case Map.lookup n.key ambientFiles of
@@ -2870,7 +2880,7 @@ prepare nodeList =
                    in foldl addUnmanaged acc2 n.ambientNames
       rawAmbientInfo = foldl collectAmbientEntry
         { exact: Map.empty, wildcards: [], allPure: Set.empty, allBarrel: Set.empty
-        , umdExact: Map.empty, allUmdKeys: [], lazyGlobalKeys: Set.empty, globalPruneKeys: Set.empty, ambGlobalPruneKeys: Set.empty, managedBlocks: Map.empty
+        , umdExact: Map.empty, allUmdKeys: [], lazyGlobalKeys: Set.empty, lazyPendingKeys: Set.empty, globalPruneKeys: Set.empty, ambGlobalPruneKeys: Set.empty, managedBlocks: Map.empty
         , guardExact: Map.empty, totalGuardedBlocks: 0 } nodeList
       umdKeyArr = Set.toUnfoldable (Map.keys rawAmbientInfo.umdExact) :: Array String
       guardKeySet = Map.keys rawAmbientInfo.guardExact
@@ -2918,6 +2928,7 @@ prepare nodeList =
         , umdEntries
         , allUmdKeys: rawAmbientInfo.allUmdKeys
         , lazyGlobalKeys: rawAmbientInfo.lazyGlobalKeys
+        , lazyPendingKeys: rawAmbientInfo.lazyPendingKeys
         , globalPruneKeys: rawAmbientInfo.globalPruneKeys
         , ambGlobalPruneKeys: rawAmbientInfo.ambGlobalPruneKeys
         , managedBlocks: rawAmbientInfo.managedBlocks
@@ -2965,14 +2976,14 @@ data CoreDemand r p = CoreDemand
   , ambientPlans :: Map.Map String (Map.Map Int AmbientBlockPlan)
   , neededAmbient :: Set.Set String
   , skippedAmbient :: Set.Set String
-  , materialized :: Array (Tuple String (Tuple p (Array EdgeInfo)))
+  , materialized :: Array (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
   }
   (Array (Maybe (Names.Index Unit)))
 
 corePlanCount :: forall r p. CoreDemand r p -> Int
 corePlanCount (CoreDemand c _) = A.length c.planTasks
 
-coreMaterialized :: forall r p. CoreDemand r p -> Array (Tuple String (Tuple p (Array EdgeInfo)))
+coreMaterialized :: forall r p. CoreDemand r p -> Array (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
 coreMaterialized (CoreDemand c _) = c.materialized
 
 buildPlanOne
@@ -3456,7 +3467,7 @@ enqueueUmdTriggerTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> Amb
 enqueueUmdTriggerTop nodeIdxMap nodeArr ambientInfo selfKey nm st k = do
   aux <- STRef.read st.auxRef
   if k == selfKey || Set.member k aux.triggeredUmd then pure unit
-  else if Set.member k ambientInfo.globalPruneKeys || Set.member k ambientInfo.ambGlobalPruneKeys then
+  else if Set.member k ambientInfo.globalPruneKeys || Set.member k ambientInfo.ambGlobalPruneKeys || Set.member k ambientInfo.lazyPendingKeys then
     case Names.lookup k nodeIdxMap of
       Just idx -> do
         dem <- peekSlot st.demandedArr idx
@@ -3519,7 +3530,7 @@ triggerUmdForPrunedTop nodeIdxMap nodeArr ambientFiles ambientInfo st key refs =
       hasGuards = not (Set.isEmpty refs.guardHits)
   when (hasFree || hasRoots) do
     aux <- STRef.read st.auxRef
-    let allNonPruneDone = Set.isEmpty ambientInfo.globalPruneKeys && Set.isEmpty ambientInfo.ambGlobalPruneKeys && Set.size aux.triggeredUmd >= A.length ambientInfo.allUmdKeys
+    let allNonPruneDone = Set.isEmpty ambientInfo.globalPruneKeys && Set.isEmpty ambientInfo.ambGlobalPruneKeys && Set.isEmpty ambientInfo.lazyPendingKeys && Set.size aux.triggeredUmd >= A.length ambientInfo.allUmdKeys
     when (not (A.null ambientInfo.umdEntries || allNonPruneDone)) do
       let lookupAndEnqueue nm = case Names.lookup nm ambientInfo.umdIdx of
             Just ks -> enqueueUmdTriggersArr nodeIdxMap nodeArr ambientInfo key nm st ks
@@ -3590,7 +3601,12 @@ analyzePreparedCoreEff
   -> (Array String -> String -> Boolean)
   -> (String -> { statements :: Array Stmt, history :: Maybe History })
   -> (String -> Array EdgeInfo -> Maybe { bare :: Set.Set String, qualified :: Map.Map String MemberDemand })
-  -> { isLazy :: String -> Boolean, submit :: String -> Effect Unit, await :: String -> Effect (Maybe (MaterializedAmbient p)) }
+  -> { isLazy :: String -> Boolean
+     , submit :: String -> Effect Unit
+     , submitBatch :: Array String -> Effect Unit
+     , await :: String -> Effect (Maybe (MaterializedAmbient p))
+     , scanGuards :: Array String -> Array String -> Effect (Array (Tuple String (Array String)))
+     }
   -> Maybe (Map.Map String PreScanEntry)
   -> Array (NodeInfo r)
   -> Names.Index Int
@@ -3600,12 +3616,9 @@ analyzePreparedCoreEff
 analyzePreparedCoreEff findMentions mayContainAny parsedOf narrowSource ambHooks preScans nodeArr nodeIdxMap rootKeys prep =
   (mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys prep).runEff ambHooks
 
-type DeferredAmbItem =
-  { key :: String
-  , spec :: String
-  , demand :: Demand
-  , fromStar :: Boolean
-  }
+data DeferredAmbItem
+  = DefSpec { key :: String, spec :: String, demand :: Demand, fromStar :: Boolean }
+  | DefFile { key :: String, nodeIdx :: Int, demand :: Demand, fromStar :: Boolean }
 
 forEachEff :: forall a. (a -> Effect Unit) -> Array a -> Effect Unit
 forEachEff f xs = go 0
@@ -3631,7 +3644,12 @@ mkCoreEngine
   -> Array String
   -> AmbientPrep
   -> { runPure :: (String -> Maybe (Tuple p (Tuple Precomputed (Array EdgeInfo)))) -> CoreDemand r p
-     , runEff :: { isLazy :: String -> Boolean, submit :: String -> Effect Unit, await :: String -> Effect (Maybe (MaterializedAmbient p)) } -> Effect (CoreDemand r p)
+     , runEff :: { isLazy :: String -> Boolean
+                 , submit :: String -> Effect Unit
+                 , submitBatch :: Array String -> Effect Unit
+                 , await :: String -> Effect (Maybe (MaterializedAmbient p))
+                 , scanGuards :: Array String -> Array String -> Effect (Array (Tuple String (Array String)))
+                 } -> Effect (CoreDemand r p)
      }
 mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr nodeIdxMap rootKeys (AmbientPrep prep) =
   { runPure, runEff }
@@ -3654,7 +3672,9 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
          { st :: DemandST h
          , starExpCacheArr :: STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
          , dynAmbRef :: STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
-         , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+         , dynPreRef :: STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+         , dynGuardsRef :: STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+         , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
          , submittedRef :: STRef.STRef h (Set.Set String)
          , deferredArr :: STA.STArray h DeferredAmbItem
          , defHeadRef :: STRef.STRef h Int
@@ -3675,6 +3695,8 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
     queueArr <- STA.new
     auxRef <- STRef.new initAux
     dynAmbRef <- STRef.new (Map.empty :: Map.Map String (Maybe AmbientFileInfo))
+    dynPreRef <- STRef.new (Map.empty :: Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+    dynGuardsRef <- STRef.new ([] :: Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
     dynMatArr <- STA.new
     submittedRef <- STRef.new Set.empty
     deferredArr <- STA.new
@@ -3688,14 +3710,16 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
               NeedMap (Map.singleton "@global" AllMembers)
             _ -> NeedAll
       pushFileIdx st i dem false
-    pure { st, starExpCacheArr, dynAmbRef, dynMatArr, submittedRef, deferredArr, defHeadRef, qHeadRef }
+    pure { st, starExpCacheArr, dynAmbRef, dynPreRef, dynGuardsRef, dynMatArr, submittedRef, deferredArr, defHeadRef, qHeadRef }
 
   finishCoreST
     :: forall h
      . { st :: DemandST h
        , starExpCacheArr :: STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
        , dynAmbRef :: STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
-       , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+       , dynPreRef :: STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+       , dynGuardsRef :: STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+       , dynMatArr :: STA.STArray h (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
        , submittedRef :: STRef.STRef h (Set.Set String)
        , deferredArr :: STA.STArray h DeferredAmbItem
        , defHeadRef :: STRef.STRef h Int
@@ -3711,7 +3735,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
          , globalClosedArr :: Array (Maybe GlobalClosedEntry)
          , finalAux :: AuxWorkState
          , finalDynAmb :: Map.Map String (Maybe AmbientFileInfo)
-         , finalDynMat :: Array (Tuple String (Tuple p (Array EdgeInfo)))
+         , finalDynMat :: Array (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
          }
          (Array (Maybe (Names.Index Unit))))
   finishCoreST runSt = do
@@ -3782,10 +3806,24 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
         allAmbientFiles =
           if Map.isEmpty stOut.finalDynAmb then ambientFiles
           else Map.union ambientFiles (Map.mapMaybe identity stOut.finalDynAmb)
+        finalNodeArr =
+          if A.null stOut.finalDynMat then nodeArr
+          else ST.run do
+            arr <- STA.thaw nodeArr
+            ST.for 0 (A.length stOut.finalDynMat) \i -> case A.index stOut.finalDynMat i of
+              Just (Tuple k (Tuple _ (Tuple matPre matEdges))) -> case Names.lookup k nodeIdxMap of
+                Just slotIdx -> do
+                  mN <- STA.peek slotIdx arr
+                  case mN of
+                    Just n -> void (STA.poke slotIdx (n { pre = matPre, edges = matEdges }) arr)
+                    Nothing -> pure unit
+                Nothing -> pure unit
+              Nothing -> pure unit
+            STA.unsafeFreeze arr
         ambientPlans = buildAmbientPlansWith allAmbientFiles active stOut.finalAux.blockStates stOut.finalAux.triggeredGuardedBlocks stOut.finalAux.ambGlobalFull
         skippedAmbient = Set.union ambientInfo.allBarrel (Set.difference ambientInfo.allPure stOut.finalAux.triggeredAmbient)
     in CoreDemand
-       { nodeArr
+       { nodeArr: finalNodeArr
        , active
        , activeBoolArr: stOut.activeBoolArr
        , activeIndices
@@ -3807,19 +3845,23 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
   runPure materializeAmbient =
     assembleCore (ST.run do
       runSt <- initCoreST
-      ST.while
-        (do
-          qh <- STRef.read runSt.qHeadRef
-          ql <- STA.length runSt.st.queueArr
-          pure (qh < ql))
-        (do
-          qh <- STRef.read runSt.qHeadRef
-          _ <- STRef.write (qh + 1) runSt.qHeadRef
-          mItem <- STA.peek qh runSt.st.queueArr
-          case mItem of
-            Just (QFile idx) -> stepFile runSt.starExpCacheArr runSt.st idx
-            Just (QSpec spec) -> stepSpec materializeAmbient runSt.dynAmbRef runSt.dynMatArr runSt.st spec
-            Nothing -> pure unit)
+      doneRef <- STRef.new false
+      ST.while (map not (STRef.read doneRef)) do
+        ST.while
+          (do
+            qh <- STRef.read runSt.qHeadRef
+            ql <- STA.length runSt.st.queueArr
+            pure (qh < ql))
+          (do
+            qh <- STRef.read runSt.qHeadRef
+            _ <- STRef.write (qh + 1) runSt.qHeadRef
+            mItem <- STA.peek qh runSt.st.queueArr
+            case mItem of
+              Just (QFile idx) -> stepFilePure materializeAmbient runSt.dynAmbRef runSt.dynPreRef runSt.dynGuardsRef runSt.dynMatArr runSt.starExpCacheArr runSt.st idx
+              Just (QSpec spec) -> stepSpec materializeAmbient runSt.dynAmbRef runSt.dynPreRef runSt.dynGuardsRef runSt.dynMatArr runSt.st spec
+              Nothing -> pure unit)
+        hit <- checkDynamicGuardsST runSt.dynGuardsRef runSt.st
+        when (not hit) (void (STRef.write true doneRef))
       finishCoreST runSt)
 
   runEff ambHooks = do
@@ -3839,7 +3881,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
               _ <- STRef.write (qh + 1) runSt.qHeadRef
               mItem <- STA.peek qh runSt.st.queueArr
               case mItem of
-                Just (QFile idx) -> stepFile runSt.starExpCacheArr runSt.st idx
+                Just (QFile idx) -> stepFileDeferred ambHooks.isLazy runSt.dynAmbRef runSt.dynPreRef runSt.submittedRef runSt.deferredArr toSubArr runSt.starExpCacheArr runSt.st idx
                 Just (QSpec spec) -> stepSpecDeferred ambHooks.isLazy runSt.dynAmbRef runSt.submittedRef runSt.deferredArr toSubArr runSt.st spec
                 Nothing -> pure unit)
           STA.unsafeFreeze toSubArr
@@ -3859,13 +3901,70 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
         isDynCachedST k = do
           m <- STRef.read runSt.dynAmbRef
           pure (Map.member k m)
+        itemKey = case _ of
+          DefSpec r -> r.key
+          DefFile r -> r.key
         applyOne it = do
-          cached <- liftST (isDynCachedST it.key)
+          let k = itemKey it
+          cached <- liftST (isDynCachedST k)
           if cached then
-            liftST (applyDeferredAmbST runSt.dynAmbRef runSt.dynMatArr runSt.st it Nothing)
+            liftST (applyDeferredAmbST runSt.starExpCacheArr runSt.dynAmbRef runSt.dynPreRef runSt.dynGuardsRef runSt.dynMatArr runSt.st it Nothing)
           else do
-            mbMat <- ambHooks.await it.key
-            liftST (applyDeferredAmbST runSt.dynAmbRef runSt.dynMatArr runSt.st it mbMat)
+            mbMat <- ambHooks.await k
+            liftST (applyDeferredAmbST runSt.starExpCacheArr runSt.dynAmbRef runSt.dynPreRef runSt.dynGuardsRef runSt.dynMatArr runSt.st it mbMat)
+        initPrefetchKeys =
+          let addUmdKeys s nm = case Names.lookup nm ambientInfo.umdIdx of
+                Nothing -> s
+                Just ks -> foldl (\acc k -> if Set.member k ambientInfo.lazyPendingKeys && ambHooks.isLazy k then Set.insert k acc else acc) s ks
+              fromPreScans = case preScans of
+                Nothing -> Set.empty
+                Just sparse -> foldl (\s (PreScanEntry ps) -> case ps.mentions of
+                  Nothing -> s
+                  Just m -> foldl addUmdKeys s m.idents) Set.empty sparse
+              fromSeeds = foldl (\s idx -> case A.index nodeArr idx of
+                Nothing -> s
+                Just n -> foldl (\s2 e ->
+                  if e.target /= Nothing then s2
+                  else case Map.lookup e.spec ambientInfo.exact of
+                    Nothing -> s2
+                    Just ks -> foldl (\acc k -> if ambHooks.isLazy k then Set.insert k acc else acc) s2 ks) s n.edges) fromPreScans seedSet
+          in Set.toUnfoldable fromSeeds :: Array String
+        collectDynGuardWorkST = do
+          allDyn <- STRef.read runSt.dynGuardsRef
+          if A.null allDyn then pure Nothing
+          else do
+            aux0 <- STRef.read runSt.st.auxRef
+            let pending = A.filter (\g ->
+                  let bk = blockKey g.key g.blockAt
+                  in not (Set.member bk aux0.triggeredGuardedBlocks || isBlockFullAuxTop aux0 bk)) allDyn
+            if A.null pending then pure Nothing
+            else do
+              let guardMap = foldl (\m g -> foldl (\m2 gn -> Map.insertWith (<>) gn [g] m2) m g.blk.guardNames) Map.empty pending
+                  guardNames = Set.toUnfoldable (Map.keys guardMap) :: Array String
+              keysArr <- STA.new
+              ST.for 0 nNodes \i -> do
+                act <- peekBool runSt.st.activeArr i
+                dem <- peekSlot runSt.st.demandedArr i
+                when (act || isJust dem) do
+                  case A.index nodeArr i of
+                    Nothing -> pure unit
+                    Just node ->
+                      when (A.any (\g -> g.key /= node.key) pending) (void (STA.push node.key keysArr))
+              activeKeys <- STA.unsafeFreeze keysArr
+              pure (Just { guardMap, guardNames, activeKeys })
+        applyDynGuardHitsST guardMap hits = do
+          triggeredRef <- STRef.new false
+          stForArray hits \(Tuple nodeKey foundGuards) ->
+            stForArray foundGuards \gn -> case Map.lookup gn guardMap of
+              Nothing -> pure unit
+              Just gHits -> stForArray gHits \hit -> when (hit.key /= nodeKey) do
+                aux <- STRef.read runSt.st.auxRef
+                let bk = blockKey hit.key hit.blockAt
+                when (not (Set.member bk aux.triggeredGuardedBlocks || isBlockFullAuxTop aux bk)) do
+                  _ <- STRef.write (aux { triggeredGuardedBlocks = Set.insert bk aux.triggeredGuardedBlocks }) runSt.st.auxRef
+                  propagateRawEdgesTop nodeIdxMap nodeArr runSt.st hit.blk.guardedEdges
+                  void (STRef.write true triggeredRef)
+          STRef.read triggeredRef
         loop = do
           toSub <- liftST drainUntilSubmitST
           if not (A.null toSub) then do
@@ -3873,10 +3972,18 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
             loop
           else do
             batch <- liftST popDeferredBatchST
-            if A.null batch then pure unit
-            else do
+            if not (A.null batch) then do
               forEachEff applyOne batch
               loop
+            else do
+              mbWork <- liftST collectDynGuardWorkST
+              case mbWork of
+                Nothing -> pure unit
+                Just w -> do
+                  hits <- ambHooks.scanGuards w.guardNames w.activeKeys
+                  hit <- liftST (applyDynGuardHitsST w.guardMap hits)
+                  when hit loop
+    when (not (A.null initPrefetchKeys)) (ambHooks.submitBatch initPrefetchKeys)
     loop
     res <- liftST (finishCoreST runSt)
     pure (assembleCore res)
@@ -4083,7 +4190,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
   isUmdSatisfied :: forall h. DemandST h -> AuxWorkState -> String -> String -> ST h Boolean
   isUmdSatisfied st aux nm k
     | Set.member k aux.triggeredUmd = pure true
-    | Set.member k ambientInfo.globalPruneKeys || Set.member k ambientInfo.ambGlobalPruneKeys = case Names.lookup k nodeIdxMap of
+    | Set.member k ambientInfo.globalPruneKeys || Set.member k ambientInfo.ambGlobalPruneKeys || Set.member k ambientInfo.lazyPendingKeys = case Names.lookup k nodeIdxMap of
         Just idx -> do
           dem <- peekSlot st.demandedArr idx
           pure (case dem of
@@ -4145,7 +4252,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
           applyGuardMentionsTop nodeIdxMap nodeArr ambientFiles ambientInfo st key found.guards
       Nothing -> do
         aux <- STRef.read st.auxRef
-        let allNonPruneDone = Set.isEmpty ambientInfo.globalPruneKeys && Set.isEmpty ambientInfo.ambGlobalPruneKeys && Set.size aux.triggeredUmd >= A.length ambientInfo.allUmdKeys
+        let allNonPruneDone = Set.isEmpty ambientInfo.globalPruneKeys && Set.isEmpty ambientInfo.ambGlobalPruneKeys && Set.isEmpty ambientInfo.lazyPendingKeys && Set.size aux.triggeredUmd >= A.length ambientInfo.allUmdKeys
         umdNames <-
           if not needUmd || allNonPruneDone then pure []
           else do
@@ -4229,11 +4336,11 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
               Nothing -> pure unit
             applyGuardMentionsTop nodeIdxMap nodeArr ambientFiles ambientInfo st key found.guards
 
-  propagateNeedAll :: forall h. DemandST h -> Int -> NodeInfo r -> ST h Unit
-  propagateNeedAll st nodeIdx node = do
+  propagateNeedAll :: forall h. Maybe AmbientFileInfo -> DemandST h -> Int -> NodeInfo r -> ST h Unit
+  propagateNeedAll mbAmbInfo st nodeIdx node = do
     _ <- STA.poke nodeIdx (Just NeedAll) st.demandedArr
     _ <- STA.poke nodeIdx true st.activeArr
-    case Map.lookup node.key ambientFiles of
+    case mbAmbInfo of
       Just mInfo -> do
         when mInfo.canPruneGlobals do
           aux <- STRef.read st.auxRef
@@ -4305,7 +4412,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
               _ <- STRef.write (aux0 { triggeredAmbient = Set.insert hit.key aux0.triggeredAmbient }) st.auxRef
               markActive
               stForArray fInfo.outerEdges (propagateRawEdge st)
-          else if Set.member hit.key ambientInfo.ambGlobalPruneKeys then do
+          else if fInfo.canPruneGlobals then do
               _ <- STRef.write (aux0 { triggeredAmbient = Set.insert hit.key aux0.triggeredAmbient }) st.auxRef
               markActive
           else if Set.member hit.key ambientInfo.lazyGlobalKeys then do
@@ -4697,11 +4804,13 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
     :: forall h
      . (String -> Maybe (Tuple p (Tuple Precomputed (Array EdgeInfo))))
     -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
-    -> STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+    -> STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+    -> STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+    -> STA.STArray h (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
     -> DemandST h
     -> String
     -> ST h Unit
-  stepSpec materializeAmbient dynAmbRef dynMatArr st spec = do
+  stepSpec materializeAmbient dynAmbRef dynPreRef dynGuardsRef dynMatArr st spec = do
     aux0 <- STRef.read st.auxRef
     case Map.pop spec aux0.pendingSpec of
       Nothing -> pure unit
@@ -4736,32 +4845,92 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                     _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
                     pushFileKey st k NeedAll false
                 applyDynBlocks k fInfo =
-                  let blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
+                  let isPure = fromMaybe true (map _.pureAmbient (Names.lookup k nodeIdxMap >>= A.index nodeArr))
+                      blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
                   in stForArray blks \(Tuple blockAt blk) ->
-                       when (blk.spec == spec) (applyBlockDemandIn fInfo st d fromStar { key: k, blockAt, isPure: true })
+                       when (blk.spec == spec) (applyBlockDemandIn fInfo st d fromStar { key: k, blockAt, isPure })
             stForArray unmanagedHits \k -> do
               dynAmb <- STRef.read dynAmbRef
               case Map.lookup k dynAmb of
-                Just (Just fInfo) -> applyDynBlocks k fInfo
-                Just Nothing -> fallbackHit k
+                Just (Just fInfo) | fInfo.allManaged -> applyDynBlocks k fInfo
+                Just _ -> fallbackHit k
                 Nothing -> case materializeAmbient k of
                   Nothing -> fallbackHit k
                   Just (Tuple parsedVal (Tuple pre realEdges)) -> do
-                    _ <- STA.push (Tuple k (Tuple parsedVal realEdges)) dynMatArr
+                    _ <- STA.push (Tuple k (Tuple parsedVal (Tuple pre realEdges))) dynMatArr
+                    dPre <- STRef.read dynPreRef
+                    _ <- STRef.write (Map.insert k (Tuple pre realEdges) dPre) dynPreRef
                     let augT = case Names.lookup k nodeIdxMap >>= A.index nodeArr of
                           Just n -> n.augTargets
                           Nothing -> []
-                    case buildAmbientFileInfoFrom pre realEdges augT of
-                      Just fInfo | fInfo.allManaged -> do
-                        dNow <- STRef.read dynAmbRef
-                        _ <- STRef.write (Map.insert k (Just fInfo) dNow) dynAmbRef
-                        applyDynBlocks k fInfo
-                      _ -> do
-                        dNow <- STRef.read dynAmbRef
-                        _ <- STRef.write (Map.insert k Nothing dNow) dynAmbRef
-                        fallbackHit k
+                        mbInfo = buildAmbientFileInfoFrom pre realEdges augT
+                    dNow <- STRef.read dynAmbRef
+                    _ <- STRef.write (Map.insert k mbInfo dNow) dynAmbRef
+                    case mbInfo of
+                      Just fInfo -> do
+                        registerDynamicGuards dynGuardsRef st k fInfo
+                        if fInfo.allManaged then applyDynBlocks k fInfo else fallbackHit k
+                      Nothing -> fallbackHit k
             let managedHits = fromMaybe [] (Map.lookup spec ambientInfo.managedBlocks)
             stForArray managedHits (applyBlockDemand st d fromStar)
+
+  registerDynamicGuards
+    :: forall h
+     . STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+    -> DemandST h
+    -> String
+    -> AmbientFileInfo
+    -> ST h Unit
+  registerDynamicGuards dynGuardsRef st k fInfo =
+    stForArray (Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)) \(Tuple blockAt blk) ->
+      when (not (A.null blk.guardedEdges)) do
+        if A.null blk.guardNames then do
+          aux <- STRef.read st.auxRef
+          let bk = blockKey k blockAt
+          when (not (Set.member bk aux.triggeredGuardedBlocks)) do
+            _ <- STRef.write (aux { triggeredGuardedBlocks = Set.insert bk aux.triggeredGuardedBlocks }) st.auxRef
+            propagateRawEdgesTop nodeIdxMap nodeArr st blk.guardedEdges
+        else do
+          cur <- STRef.read dynGuardsRef
+          void (STRef.write (A.snoc cur { key: k, blockAt, blk }) dynGuardsRef)
+
+  checkDynamicGuardsST
+    :: forall h
+     . STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+    -> DemandST h
+    -> ST h Boolean
+  checkDynamicGuardsST dynGuardsRef st = do
+    allDyn <- STRef.read dynGuardsRef
+    if A.null allDyn then pure false
+    else do
+      aux0 <- STRef.read st.auxRef
+      let pending = A.filter (\g ->
+            let bk = blockKey g.key g.blockAt
+            in not (Set.member bk aux0.triggeredGuardedBlocks || isBlockFullAuxTop aux0 bk)) allDyn
+      if A.null pending then pure false
+      else do
+        let guardMap = foldl (\m g -> foldl (\m2 gn -> Map.insertWith (<>) gn [g] m2) m g.blk.guardNames) Map.empty pending
+            guardNames = Set.toUnfoldable (Map.keys guardMap) :: Array String
+        triggeredRef <- STRef.new false
+        ST.for 0 nNodes \i -> do
+          act <- peekBool st.activeArr i
+          dem <- peekSlot st.demandedArr i
+          when (act || isJust dem) do
+            case A.index nodeArr i of
+              Nothing -> pure unit
+              Just node ->
+                when (A.any (\g -> g.key /= node.key) pending && mayContainAny guardNames node.key) do
+                  let found = findMentions [] guardNames node.key
+                  stForArray found.guards \gn -> case Map.lookup gn guardMap of
+                    Nothing -> pure unit
+                    Just hits -> stForArray hits \hit -> when (hit.key /= node.key) do
+                      aux <- STRef.read st.auxRef
+                      let bk = blockKey hit.key hit.blockAt
+                      when (not (Set.member bk aux.triggeredGuardedBlocks || isBlockFullAuxTop aux bk)) do
+                        _ <- STRef.write (aux { triggeredGuardedBlocks = Set.insert bk aux.triggeredGuardedBlocks }) st.auxRef
+                        propagateRawEdgesTop nodeIdxMap nodeArr st hit.blk.guardedEdges
+                        void (STRef.write true triggeredRef)
+        STRef.read triggeredRef
 
   stepSpecDeferred
     :: forall h
@@ -4808,18 +4977,19 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                     _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
                     pushFileKey st k NeedAll false
                 applyDynBlocks k fInfo =
-                  let blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
+                  let isPure = fromMaybe true (map _.pureAmbient (Names.lookup k nodeIdxMap >>= A.index nodeArr))
+                      blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
                   in stForArray blks \(Tuple blockAt blk) ->
-                       when (blk.spec == spec) (applyBlockDemandIn fInfo st d fromStar { key: k, blockAt, isPure: true })
+                       when (blk.spec == spec) (applyBlockDemandIn fInfo st d fromStar { key: k, blockAt, isPure })
             stForArray unmanagedHits \k -> do
               dynAmb <- STRef.read dynAmbRef
               case Map.lookup k dynAmb of
-                Just (Just fInfo) -> applyDynBlocks k fInfo
-                Just Nothing -> fallbackHit k
+                Just (Just fInfo) | fInfo.allManaged -> applyDynBlocks k fInfo
+                Just _ -> fallbackHit k
                 Nothing ->
                   if not (isLazyKey k) then fallbackHit k
                   else do
-                    _ <- STA.push { key: k, spec, demand: d, fromStar } deferredArr
+                    _ <- STA.push (DefSpec { key: k, spec, demand: d, fromStar }) deferredArr
                     subSet <- STRef.read submittedRef
                     when (not (Set.member k subSet)) do
                       _ <- STRef.write (Set.insert k subSet) submittedRef
@@ -4827,45 +4997,90 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
             let managedHits = fromMaybe [] (Map.lookup spec ambientInfo.managedBlocks)
             stForArray managedHits (applyBlockDemand st d fromStar)
 
+  stepLazyMaterializedFile
+    :: forall h
+     . STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+    -> DemandST h
+    -> Int
+    -> Demand
+    -> Boolean
+    -> Maybe (Tuple Precomputed (Array EdgeInfo))
+    -> Maybe AmbientFileInfo
+    -> ST h Unit
+  stepLazyMaterializedFile starExpCacheArr st nodeIdx incoming fromStar mbPreEdges mbInfo =
+    case A.index nodeArr nodeIdx of
+      Nothing -> pure unit
+      Just node0 -> do
+        let node = case mbPreEdges of
+              Just (Tuple pre edges) -> node0 { pre = pre, edges = edges }
+              Nothing -> node0
+            Precomputed p = node.pre
+            isPrunable = isJust p.globalPrune || maybe false _.canPruneGlobals mbInfo
+        case incoming of
+          NeedMap _ | not isPrunable -> do
+            aux <- STRef.read st.auxRef
+            when (not (Set.member node.key aux.triggeredUmd)) do
+              _ <- STRef.write (aux { triggeredUmd = Set.insert node.key aux.triggeredUmd }) st.auxRef
+              let effDem = if p.prune.hasGlobalBlock && not p.prune.hasOpaqueStmt
+                           then NeedMap (Map.singleton "@global" AllMembers)
+                           else NeedAll
+              stepFilePoppedNode starExpCacheArr st nodeIdx node mbInfo effDem false
+          _ -> stepFilePoppedNode starExpCacheArr st nodeIdx node mbInfo incoming fromStar
+
   applyDeferredAmbST
     :: forall h
-     . STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
-    -> STA.STArray h (Tuple String (Tuple p (Array EdgeInfo)))
+     . STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+    -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+    -> STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+    -> STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+    -> STA.STArray h (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
     -> DemandST h
     -> DeferredAmbItem
     -> Maybe (MaterializedAmbient p)
     -> ST h Unit
-  applyDeferredAmbST dynAmbRef dynMatArr st item mbMat = do
-    let k = item.key
-        fallbackHit = do
-          a <- STRef.read st.auxRef
-          if Set.member k a.triggeredAmbient then pure unit
-          else do
-            _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
-            pushFileKey st k NeedAll false
-        applyDynBlocks fInfo =
-          let blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
-          in stForArray blks \(Tuple blockAt blk) ->
-               when (blk.spec == item.spec) (applyBlockDemandIn fInfo st item.demand item.fromStar { key: k, blockAt, isPure: true })
+  applyDeferredAmbST starExpCacheArr dynAmbRef dynPreRef dynGuardsRef dynMatArr st item mbMat = do
+    let k = case item of
+          DefSpec r -> r.key
+          DefFile r -> r.key
+        ensureCached = do
+          dynAmb <- STRef.read dynAmbRef
+          if Map.member k dynAmb then pure unit
+          else case mbMat of
+            Nothing ->
+              void (STRef.write (Map.insert k Nothing dynAmb) dynAmbRef)
+            Just (MaterializedAmbient m) -> do
+              _ <- STA.push (Tuple k (Tuple m.parsed (Tuple m.pre m.edges))) dynMatArr
+              dPre <- STRef.read dynPreRef
+              _ <- STRef.write (Map.insert k (Tuple m.pre m.edges) dPre) dynPreRef
+              dNow <- STRef.read dynAmbRef
+              _ <- STRef.write (Map.insert k m.info dNow) dynAmbRef
+              case m.info of
+                Just fInfo -> registerDynamicGuards dynGuardsRef st k fInfo
+                Nothing -> pure unit
+    ensureCached
     dynAmb <- STRef.read dynAmbRef
-    case Map.lookup k dynAmb of
-      Just (Just fInfo) -> applyDynBlocks fInfo
-      Just Nothing -> fallbackHit
-      Nothing -> case mbMat of
-        Nothing -> do
-          _ <- STRef.write (Map.insert k Nothing dynAmb) dynAmbRef
-          fallbackHit
-        Just (MaterializedAmbient m) -> do
-          _ <- STA.push (Tuple k (Tuple m.parsed m.edges)) dynMatArr
-          case m.info of
-            Just fInfo | fInfo.allManaged -> do
-              dNow <- STRef.read dynAmbRef
-              _ <- STRef.write (Map.insert k (Just fInfo) dNow) dynAmbRef
-              applyDynBlocks fInfo
-            _ -> do
-              dNow <- STRef.read dynAmbRef
-              _ <- STRef.write (Map.insert k Nothing dNow) dynAmbRef
-              fallbackHit
+    let mbInfo = case Map.lookup k dynAmb of
+          Just mi -> mi
+          Nothing -> Nothing
+    case item of
+      DefSpec r -> do
+        let fallbackHit = do
+              a <- STRef.read st.auxRef
+              if Set.member k a.triggeredAmbient then pure unit
+              else do
+                _ <- STRef.write (a { triggeredAmbient = Set.insert k a.triggeredAmbient }) st.auxRef
+                pushFileKey st k NeedAll false
+            applyDynBlocks fInfo =
+              let isPure = fromMaybe true (map _.pureAmbient (Names.lookup k nodeIdxMap >>= A.index nodeArr))
+                  blks = Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)
+              in stForArray blks \(Tuple blockAt blk) ->
+                   when (blk.spec == r.spec) (applyBlockDemandIn fInfo st r.demand r.fromStar { key: k, blockAt, isPure })
+        case mbInfo of
+          Just fInfo | fInfo.allManaged -> applyDynBlocks fInfo
+          _ -> fallbackHit
+      DefFile r -> do
+        dynPre <- STRef.read dynPreRef
+        stepLazyMaterializedFile starExpCacheArr st r.nodeIdx r.demand r.fromStar (Map.lookup k dynPre) mbInfo
 
   stepGlobalPrune :: forall h. DemandST h -> Int -> NodeInfo r -> PreGlobalPrune -> Map.Map String MemberDemand -> ST h Unit
   stepGlobalPrune st nodeIdx node gp freshMap = do
@@ -5280,31 +5495,95 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
     closeOuterDecls outerSeeds0
     stForArray (Map.toUnfoldable fInfo.blocks :: Array (Tuple Int AmbientBlockInfo)) stepBlk
 
-  stepFile
+  stepFilePure
     :: forall h
-     . STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+     . (String -> Maybe (Tuple p (Tuple Precomputed (Array EdgeInfo))))
+    -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+    -> STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+    -> STRef.STRef h (Array { key :: String, blockAt :: Int, blk :: AmbientBlockInfo })
+    -> STA.STArray h (Tuple String (Tuple p (Tuple Precomputed (Array EdgeInfo))))
+    -> STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
     -> DemandST h
     -> Int
     -> ST h Unit
-  stepFile starExpCacheArr st nodeIdx = do
+  stepFilePure materializeAmbient dynAmbRef dynPreRef dynGuardsRef dynMatArr starExpCacheArr st nodeIdx = do
     mbPend <- takeSlot st.pendingArr nodeIdx
     case mbPend of
       Nothing -> pure unit
       Just { demand: incoming, fromStar } ->
-        stepFilePopped starExpCacheArr st nodeIdx incoming fromStar
+        case A.index nodeArr nodeIdx of
+          Nothing -> pure unit
+          Just node ->
+            if Set.member node.key ambientInfo.lazyPendingKeys then do
+              dynAmb <- STRef.read dynAmbRef
+              when (not (Map.member node.key dynAmb)) do
+                case materializeAmbient node.key of
+                  Nothing -> void (STRef.write (Map.insert node.key Nothing dynAmb) dynAmbRef)
+                  Just (Tuple parsedVal (Tuple pre realEdges)) -> do
+                    _ <- STA.push (Tuple node.key (Tuple parsedVal (Tuple pre realEdges))) dynMatArr
+                    dPre <- STRef.read dynPreRef
+                    _ <- STRef.write (Map.insert node.key (Tuple pre realEdges) dPre) dynPreRef
+                    let mbInfo = buildAmbientFileInfoFrom pre realEdges node.augTargets
+                    dNow <- STRef.read dynAmbRef
+                    _ <- STRef.write (Map.insert node.key mbInfo dNow) dynAmbRef
+                    case mbInfo of
+                      Just fInfo -> registerDynamicGuards dynGuardsRef st node.key fInfo
+                      Nothing -> pure unit
+              dynAmb1 <- STRef.read dynAmbRef
+              dynPre1 <- STRef.read dynPreRef
+              let mbInfo = case Map.lookup node.key dynAmb1 of
+                    Just mi -> mi
+                    Nothing -> Nothing
+              stepLazyMaterializedFile starExpCacheArr st nodeIdx incoming fromStar (Map.lookup node.key dynPre1) mbInfo
+            else
+              stepFilePoppedNode starExpCacheArr st nodeIdx node (Map.lookup node.key ambientFiles) incoming fromStar
 
-  stepFilePopped
+  stepFileDeferred
+    :: forall h
+     . (String -> Boolean)
+    -> STRef.STRef h (Map.Map String (Maybe AmbientFileInfo))
+    -> STRef.STRef h (Map.Map String (Tuple Precomputed (Array EdgeInfo)))
+    -> STRef.STRef h (Set.Set String)
+    -> STA.STArray h DeferredAmbItem
+    -> STA.STArray h String
+    -> STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
+    -> DemandST h
+    -> Int
+    -> ST h Unit
+  stepFileDeferred isLazyKey dynAmbRef dynPreRef submittedRef deferredArr toSubArr starExpCacheArr st nodeIdx = do
+    mbPend <- takeSlot st.pendingArr nodeIdx
+    case mbPend of
+      Nothing -> pure unit
+      Just { demand: incoming, fromStar } ->
+        case A.index nodeArr nodeIdx of
+          Nothing -> pure unit
+          Just node ->
+            if Set.member node.key ambientInfo.lazyPendingKeys && isLazyKey node.key then do
+              dynAmb <- STRef.read dynAmbRef
+              case Map.lookup node.key dynAmb of
+                Just mbInfo -> do
+                  dynPre <- STRef.read dynPreRef
+                  stepLazyMaterializedFile starExpCacheArr st nodeIdx incoming fromStar (Map.lookup node.key dynPre) mbInfo
+                Nothing -> do
+                  _ <- STA.push (DefFile { key: node.key, nodeIdx, demand: incoming, fromStar }) deferredArr
+                  subSet <- STRef.read submittedRef
+                  when (not (Set.member node.key subSet)) do
+                    _ <- STRef.write (Set.insert node.key subSet) submittedRef
+                    void (STA.push node.key toSubArr)
+            else
+              stepFilePoppedNode starExpCacheArr st nodeIdx node (Map.lookup node.key ambientFiles) incoming fromStar
+
+  stepFilePoppedNode
     :: forall h
      . STA.STArray h (Maybe (Maybe (Tuple (Set.Set String) (Names.Index Unit))))
     -> DemandST h
     -> Int
+    -> NodeInfo r
+    -> Maybe AmbientFileInfo
     -> Demand
     -> Boolean
     -> ST h Unit
-  stepFilePopped starExpCacheArr st nodeIdx incoming fromStar =
-      case A.index nodeArr nodeIdx of
-        Nothing -> pure unit
-        Just node -> do
+  stepFilePoppedNode starExpCacheArr st nodeIdx node mbAmbInfo incoming fromStar = do
           let key = node.key
           prev <- peekSlot st.demandedArr nodeIdx
           let delta = case prev, incoming of
@@ -5316,17 +5595,17 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                   in if Map.isEmpty fresh then Nothing else Just (NeedMap fresh)
           case delta of
             Nothing -> when (not fromStar) (void (STA.poke nodeIdx true st.activeArr))
-            Just NeedAll -> propagateNeedAll st nodeIdx node
+            Just NeedAll -> propagateNeedAll mbAmbInfo st nodeIdx node
             Just (NeedMap freshMap0) ->
               let Precomputed p = node.pre
                   idx = p.prune
-              in case Map.lookup key ambientFiles of
+              in case mbAmbInfo of
                    Just fInfo | fInfo.canPruneGlobals ->
                      stepAmbientGlobalPrune st nodeIdx node fInfo freshMap0
                    _ -> case p.globalPrune of
                      Just gp -> stepGlobalPrune st nodeIdx node gp freshMap0
                      Nothing
-                       | not idx.prunable -> propagateNeedAll st nodeIdx node
+                       | not idx.prunable -> propagateNeedAll mbAmbInfo st nodeIdx node
                        | otherwise -> do
                              mbClosed0 <- peekSlot st.closedArr nodeIdx
                              let needGlobalSeed = idx.hasGlobalBlock && case prev of
@@ -5380,7 +5659,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                                  nsMemberSeeds = freshCollected.nsSeeds
                                  importReexportMap = freshCollected.impMap
                                  needsOpaque = syntheticDefault || opaqueDefault || ((not (List.null localSeeds0) || not (List.null nsMemberSeeds)) && idx.hasOpaqueStmt)
-                             if needsOpaque then propagateNeedAll st nodeIdx node
+                             if needsOpaque then propagateNeedAll mbAmbInfo st nodeIdx node
                               else if not needGlobalSeed && Map.isEmpty freshMap then
                                 when (not fromStar) (void (STA.poke nodeIdx true st.activeArr))
                               else do

@@ -380,12 +380,12 @@ analyze env defs cls constructor body writes =
       Labelled _ _ nested -> statement source state nested
       _ -> state
 
-type Result = { item :: ClassMember, errors :: Array Diagnostic }
+type Result r = { item :: ClassMember, errors :: Array Diagnostic | r }
 
 -- Follow unannotated property references before checking their users.
 -- Declared types break cycles. Keep declaration order for output and use
 -- the ordinary class environment for fields with no dependencies.
-inferFields :: ClassDecl -> Analysis -> (Maybe ClassDecl -> ClassMember -> Result) -> Array Result
+inferFields :: forall r. ClassDecl -> Analysis -> (Maybe ClassDecl -> ClassMember -> Result r) -> Array (Result r)
 inferFields cls analysis evaluate
   | Map.isEmpty analysis.dependencies = map (evaluate Nothing) cls.members
   | otherwise =

@@ -1,4 +1,4 @@
-module Typurs.Graph (stronglyConnected, waves, wavesAsap, feedbackBatches) where
+module Typurs.Graph (stronglyConnected, waves, wavesAsap, feedbackBatches, feedbackOrder) where
 
 import Prelude
 import Control.Monad.ST as ST
@@ -224,6 +224,103 @@ feedbackBatches nodes depsOf targetWidth
                    else
                      peel rem' inDeg' outDeg' nextBatch nextLen accBatches
       in peel initRem initInDeg initOutDeg Nil 0 Nil
+
+-- Compute a topological feedback ordering for a cyclic SCC using flat ST
+-- arrays. Peels zero-in-degree nodes first and breaks residual cycles by
+-- choosing the remaining node with minimal unresolved in-degree (tie-breaking
+-- by highest remaining out-degree), minimizing the number of back-edges.
+feedbackOrder :: Array String -> (String -> Array String) -> Array String
+feedbackOrder nodes depsOf
+  | A.length nodes <= 1 = nodes
+  | otherwise = ST.run do
+      let n = A.length nodes
+          idxMap = Names.fromPairs (A.mapWithIndex (\i k -> Tuple k i) nodes)
+      depsMut <- STA.unsafeThaw (A.replicate n ([] :: Array Int))
+      rdepsMut <- STA.unsafeThaw (A.replicate n ([] :: Array Int))
+      inDegArr <- STA.unsafeThaw (A.replicate n 0)
+      outDegArr <- STA.unsafeThaw (A.replicate n 0)
+      doneArr <- STA.unsafeThaw (A.replicate n false)
+      readyArr <- STA.new
+      orderArr <- STA.new
+      seenDep <- STA.unsafeThaw (A.replicate n (-1))
+      ST.for 0 n \i -> case A.index nodes i of
+        Nothing -> pure unit
+        Just k -> do
+          let raw = depsOf k
+          uniq <- STA.new
+          ST.for 0 (A.length raw) \di -> case A.index raw di of
+            Nothing -> pure unit
+            Just d -> case Names.lookup d idxMap of
+              Just j | j /= i -> do
+                mark <- fromMaybe (-1) <$> STA.peek j seenDep
+                when (mark /= i) do
+                  _ <- STA.poke j i seenDep
+                  _ <- STA.push j uniq
+                  _ <- STA.modify j (\rs -> A.snoc rs i) rdepsMut
+                  _ <- STA.modify j (_ + 1) outDegArr
+                  pure unit
+              _ -> pure unit
+          ds <- STA.unsafeFreeze uniq
+          _ <- STA.poke i ds depsMut
+          _ <- STA.poke i (A.length ds) inDegArr
+          when (A.null ds) (void (STA.push i readyArr))
+      depsArr <- STA.unsafeFreeze depsMut
+      rdepsArr <- STA.unsafeFreeze rdepsMut
+      placedRef <- STRef.new 0
+      headRef <- STRef.new 0
+      let emitNode u = do
+            _ <- STA.poke u true doneArr
+            case A.index nodes u of
+              Just nm -> void (STA.push nm orderArr)
+              Nothing -> pure unit
+            _ <- STRef.modify (_ + 1) placedRef
+            let rds = fromMaybe [] (A.index rdepsArr u)
+            ST.for 0 (A.length rds) \ri -> case A.index rds ri of
+              Nothing -> pure unit
+              Just v -> do
+                isDone <- fromMaybe true <$> STA.peek v doneArr
+                when (not isDone) do
+                  d0 <- fromMaybe 0 <$> STA.peek v inDegArr
+                  let d1 = d0 - 1
+                  _ <- STA.poke v d1 inDegArr
+                  when (d1 == 0) (void (STA.push v readyArr))
+            let fds = fromMaybe [] (A.index depsArr u)
+            ST.for 0 (A.length fds) \fi -> case A.index fds fi of
+              Nothing -> pure unit
+              Just d -> do
+                isDone <- fromMaybe true <$> STA.peek d doneArr
+                when (not isDone) (void (STA.modify d (_ - 1) outDegArr))
+      ST.while ((_ < n) <$> STRef.read placedRef) do
+        rLen <- STA.length readyArr
+        rHead <- STRef.read headRef
+        if rHead < rLen then do
+          _ <- STRef.write (rHead + 1) headRef
+          mu <- STA.peek rHead readyArr
+          case mu of
+            Just u -> do
+              isDone <- fromMaybe true <$> STA.peek u doneArr
+              when (not isDone) (emitNode u)
+            Nothing -> pure unit
+        else do
+          bestIdx <- STRef.new (-1)
+          bestIn <- STRef.new 1000000000
+          bestOut <- STRef.new (-1)
+          ST.for 0 n \i -> do
+            isDone <- fromMaybe true <$> STA.peek i doneArr
+            when (not isDone) do
+              ind <- fromMaybe 0 <$> STA.peek i inDegArr
+              outd <- fromMaybe 0 <$> STA.peek i outDegArr
+              bIdx <- STRef.read bestIdx
+              bIn <- STRef.read bestIn
+              bOut <- STRef.read bestOut
+              when (bIdx < 0 || ind < bIn || (ind == bIn && outd > bOut)) do
+                _ <- STRef.write i bestIdx
+                _ <- STRef.write ind bestIn
+                void (STRef.write outd bestOut)
+          chosen <- STRef.read bestIdx
+          if chosen >= 0 then emitNode chosen
+          else void (STRef.write n placedRef)
+      STA.unsafeFreeze orderArr
 
 foldlWithIdx :: forall a b. (b -> Int -> a -> b) -> b -> Array a -> b
 foldlWithIdx f init xs = go 0 init
