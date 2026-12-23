@@ -245,12 +245,20 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               -- Substitution erases the difference between a map over
               -- keyof T and a concrete declaration over keyof string.
               -- Preserve the primitive before that distinction is lost.
-              selected bindings arm = case arm of
+              keepNamed t = case t of
+                TNamed _ name _ -> case Map.lookup name defs of
+                  Just (AliasBody _ (TObject _) _ _ _) -> true
+                  Just (AliasBody _ _ _ _ true) -> true
+                  _ -> false
+                _ -> false
+              selected inUnion bindings arm = case arm of
                 TMapped m | TKeyOf (TNamed _ name []) <- m.keys
                   , Just owner <- Map.lookup name bindings, Mapped.primitive owner -> owner
-                _ -> finish (substitute bindings arm)
-              positive _ = selected (Map.union choices env) yes
-              negative _ = selected env no
+                _ ->
+                  let sub = substitute bindings arm
+                  in if inUnion && keepNamed sub then sub else finish sub
+              positive inUnion = selected inUnion (Map.union choices env) yes
+              negative inUnion = selected inUnion env no
               expanded = expand target
               -- Once both sides are objects the relation can reuse a
               -- comparison keyed by the original target application.
@@ -262,9 +270,18 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   let covers f = isNamed f && indexAccepts (expand domain) (TLiteral (show f.name) TString)
                   in A.all (\f -> not (covers f) || compatible f.ty index.ty) fields
                 _ -> true
+              isStringLit = case _ of
+                TLiteral _ TString -> true
+                _ -> false
               matches _ = case subject, target of
                 TNamed _ n _, TNamed _ m _ | n == m -> compatible subject target
                 _, _ -> case tested, expanded of
+                  TLiteral a TString, TLiteral b TString -> a == b || unquote a == unquote b
+                  TLiteral a TString, TUnion xs | A.all isStringLit xs ->
+                    let qa = unquote a
+                    in A.any (\x -> case x of
+                         TLiteral b TString -> a == b || qa == unquote b
+                         _ -> false) xs
                   TObject fields, TObject _ ->
                     let valid = case subject, pat of
                           TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
@@ -385,22 +402,22 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   && not (pending defs pat)
                   && A.all (\p -> inferred p.constraint || fastRigid (pick p.name) (substitute choices p.constraint)) captures
                   && fastRigid tested target
-          in if definite && knownObject unit then positive unit
+          in if definite && knownObject unit then positive false
              else if deferred t || deferred expanded then
-               (if identityFilter unit then t else if fixedMatch unit || rigidInferMatch unit then positive unit else original)
+               (if identityFilter unit then t else if fixedMatch unit || rigidInferMatch unit then positive false else original)
              -- Reflexive named comparisons need no member expansion.
              -- A recursively constrained type can contain this very test.
              else if (case evidence, target of
                TNamed _ key [], TNamed _ other [] -> key == other
-               _, _ -> false) then positive unit
-             else if isAny t && not definite then union [positive unit, negative unit]
+               _, _ -> false) then positive false
+             else if isAny t && not definite then union [positive true, negative true]
              -- An exact application already satisfies the instantiated
              -- pattern. Check infer constraints even in this case.
              else if A.all possible captures &&
                ((case subject, target of
                  TNamed _ _ _, TNamed _ _ _ -> sameArgument subject target
-                 _, _ -> false) || matches unit) then positive unit
-             else negative unit
+                 _, _ -> false) || matches unit) then positive false
+             else negative false
     in case value of
       TNever | distribute -> TNever
       TUnion ts | distribute ->

@@ -2449,19 +2449,35 @@ signatureResult construct arguments expand = go 0 false
         _ -> Nothing
 
 selectFields :: (Type -> Type) -> Boolean -> Type -> Type -> Type
-selectFields expand keep obj key =
-  let includes depth t f
-        | depth > 64 = false
-        | otherwise = case expand t of
-            TUnion keys -> A.any (\k -> includes (depth + 1) k f) keys
-            TLiteral raw _ -> unquote raw == f.name
-            TString -> not f.numeric
-            TNumber -> f.numeric
-            TAny -> true
-            _ -> false
-  in case obj of
-    TObject fs -> TObject (A.filter (\f -> includes 0 key f == keep) fs)
-    TTuple { readonly: ro } _ | keep ->
+selectFields expand keep obj key = case obj of
+  TObject fs ->
+    if A.null fs then TObject []
+    else
+      let emptySpec = { any: false, str: false, num: false, names: Set.empty }
+          collect depth acc t
+            | depth > 64 || acc.any = acc
+            | otherwise = case t of
+                TLiteral raw _ -> acc { names = Set.insert (unquote raw) acc.names }
+                TString -> acc { str = true }
+                TNumber -> acc { num = true }
+                TAny -> acc { any = true }
+                TNever -> acc
+                TUnion keys -> foldl (collect (depth + 1)) acc keys
+                _ -> case expand t of
+                  TUnion keys -> foldl (collect (depth + 1)) acc keys
+                  TLiteral raw _ -> acc { names = Set.insert (unquote raw) acc.names }
+                  TString -> acc { str = true }
+                  TNumber -> acc { num = true }
+                  TAny -> acc { any = true }
+                  _ -> acc
+          spec = collect 0 emptySpec key
+          matches f =
+            spec.any
+              || (spec.str && not f.numeric)
+              || (spec.num && f.numeric)
+              || Set.member f.name spec.names
+      in TObject (A.filter (\f -> matches f == keep) fs)
+  TTuple { readonly: ro } _ | keep ->
       let literalKeys depth t
             | depth > 64 = Nothing
             | otherwise = case expand t of
@@ -2479,7 +2495,7 @@ selectFields expand keep obj key =
       in case literalKeys 0 key of
         Just ks -> TObject (A.mapMaybe toField ks)
         Nothing -> TAny
-    _ -> TAny
+  _ -> TAny
 
 -- Only an explicit void constituent permits omission. A union with
 -- unknown or any loses that constituent, even if hidden behind an alias.

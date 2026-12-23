@@ -300,7 +300,8 @@ validateWith extra defs state batch
           let message = "Duplicate function implementation."
           in report current 2393 message (report first 2393 message acc)
       | functionScoped current.kind && functionScoped first.kind ->
-          case A.head (variableTypeErrors defs 0 current.name first.ty current.ty) of
+          if current.skip || Set.member current.position acc.reported then acc
+          else case A.head (variableTypeErrors defs 0 current.name first.ty current.ty) of
             Just d -> report current d.code d.message acc
             Nothing -> acc
       -- The namespace-aware binder diagnoses enum conflicts as TS2567.

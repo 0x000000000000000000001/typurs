@@ -7,6 +7,7 @@ import Data.Set as Set
 import Data.Traversable (traverse)
 import Data.Maybe (Maybe(..), isJust, isNothing)
 import Data.String.Common (joinWith)
+import Typurs.Check.Async as Async
 import Typurs.Check.Complexity as Complexity
 import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
@@ -33,6 +34,8 @@ fieldsWith res defs wanted = fields []
   -- to the first base providing each name. Preserve this distinction
   -- across namespaces and imports, and at every level of inheritance.
   fields _ _ (TObject fs) = Just fs
+  fields _ _ r@(TNamed _ name [arg]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) =
+    Just (Async.fields name arg.ty)
   fields path original (TIntersection members)
     | TNamed _ name _ <- original
     , Just (AliasBody _ _ _ level true) <- Map.lookup name defs =

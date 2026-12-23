@@ -19,7 +19,7 @@ compatible defs impl sig = case impl.ty, sig.ty of
                  , numeric: false, optional: false, kind: MethodKey }
         returns = case expected of
           TVoid -> true
-          _ -> isConstructor sig || inferred expected || assignable defs result expected || assignable defs expected result
+          _ -> isConstructor sig || inferred expected || assignable defs expected result || assignable defs result expected
     in returns && assignableMember defs impl.ty target
   _, _ -> true
 

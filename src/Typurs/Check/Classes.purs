@@ -254,7 +254,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       context current decl m =
         let receiver = case m.ty of
               _ | m.isStatic -> Shape.classValue decl base
-              TFunction _ _ output | usesReceiver output -> TNamed m.at "this" []
+              _ | usesReceiver m.ty -> TNamed m.at "this" []
+              _ | not m.method && not (Shape.isConstructor m) && inferred m.ty -> TNamed m.at "this" []
               _ | Arrow _ _ _ output _ stmts <- m.value, usesReceiver output || A.any stmtUsesReceiver stmts -> TNamed m.at "this" []
               _ | Shape.isConstructor m && A.any receiverField decl.members -> TNamed m.at "this" []
               -- Keep the class and its arguments for ordinary checking.
@@ -835,7 +836,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   completed' = applyFinalDefs mbDefs completed
                   env' = applyFinalDefs mbDefs env
                   defs' = parameters env'.defs cls.params
-                  validate = contract (outerEnv' { defs = parameters completed'.defs cls.params }) derived
+                  validate = contract (outerEnv' { defs = Map.insert "this" (Parameter self) (parameters completed'.defs cls.params) }) derived
                   -- Walking a cycle can encounter the subclass's own declarations
                   -- as apparent base members. There is no override in that case.
                   circular = case derived.parent of
@@ -1301,8 +1302,8 @@ contract env cls atBase target =
               _, _, _ -> false
             isTuple (TTuple _ _) = true
             isTuple _ = false
-        in accepts (Shape.propertyType member) || accepts (receiverType (Shape.reference cls) (Shape.propertyType member)) || Shape.signatureOnly member &&
-             A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m && (accepts m.ty || accepts (receiverType (Shape.reference cls) m.ty))) cls.members
+        in accepts (Shape.propertyType member) || Shape.signatureOnly member &&
+             A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m && accepts m.ty) cls.members
       verify acc expected =
         case findMember expected of
           Just member

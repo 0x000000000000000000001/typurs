@@ -990,12 +990,11 @@ mappedCycles defs at name params args body =
 -- a bare reference. A value with the exact spelling takes priority below.
 missingType :: Definitions -> Int -> String -> Diagnostic
 missingType defs at name =
-  let visible key
+  let visible key val
         | CU.contains (Pattern ".") key = false
-        | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup key defs = false
+        | AliasBody _ (TNamed _ "@namespace" _) _ _ _ <- val = false
         | otherwise = true
-      local = A.filter visible (A.fromFoldable (Map.keys defs))
-      found = case Suggestion.local name local of
+      found = case Suggestion.localMap visible name defs of
         Just match -> Just match
         _ -> Suggestion.local name Library.typeNames
   in case found of

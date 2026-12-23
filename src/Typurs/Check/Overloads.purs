@@ -88,8 +88,8 @@ implementation expand defs bodyAt positions public body =
               arguments params = TFunction [] (expand params) TVoid
               output = case expected of
                 TVoid -> true
-                _ -> assignable defs (returnValue result) (returnValue expected) ||
-                     assignable defs (returnValue expected) (returnValue result)
+                _ -> assignable defs (returnValue expected) (returnValue result) ||
+                     assignable defs (returnValue result) (returnValue expected)
           in thisArg && output && assignable defs (arguments ps) (arguments qs)
         _, _ -> true
       signatures = case public of

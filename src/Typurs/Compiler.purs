@@ -557,6 +557,7 @@ type DiscoveredNode =
   , declaration :: Boolean
   , isScript :: Boolean
   , contributor :: Boolean
+  , hasGlobalBlock :: Boolean
   , pureAmbient :: Boolean
   , pureRefBarrel :: Boolean
   , pureUmd :: Boolean
@@ -651,6 +652,7 @@ type RawDiscovered =
   , declaration :: Boolean
   , isScript :: Boolean
   , contributor :: Boolean
+  , hasGlobalBlock :: Boolean
   , pureAmbient :: Boolean
   , pureRefBarrel :: Boolean
   , pureUmd :: Boolean
@@ -955,7 +957,7 @@ discoverReachable opts initialLookup owner files = do
               chunks = refChunks <> depChunks
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript: false
-            , contributor: hasUmd, pureAmbient: false, pureRefBarrel: false, pureUmd, cleanSyntax: cleanRefs
+            , contributor: hasUmd, hasGlobalBlock: false, pureAmbient: false, pureRefBarrel: false, pureUmd, cleanSyntax: cleanRefs
             , ambientNames: [], umdNames
             , augPaths: []
             , hasGlobalAccess: false
@@ -976,7 +978,7 @@ discoverReachable opts initialLookup owner files = do
                     else Demand.emptyPrecomputed
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript: false
-            , contributor: hasUmd, pureAmbient: false, pureRefBarrel: false, pureUmd, cleanSyntax: cleanRefs
+            , contributor: hasUmd, hasGlobalBlock: false, pureAmbient: false, pureRefBarrel: false, pureUmd, cleanSyntax: cleanRefs
             , ambientNames: [], umdNames
             , augPaths: []
             , hasGlobalAccess: false
@@ -1002,7 +1004,7 @@ discoverReachable opts initialLookup owner files = do
               chunks = refChunks <> depChunks
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript: true
-            , contributor: true, pureAmbient: cleanRefs && A.null amb.lazyGlobals, pureRefBarrel: false, pureUmd: false, cleanSyntax: cleanRefs
+            , contributor: true, hasGlobalBlock: not (A.null amb.lazyGlobals), pureAmbient: cleanRefs && A.null amb.lazyGlobals, pureRefBarrel: false, pureUmd: false, cleanSyntax: cleanRefs
             , ambientNames: amb.ambientNames, umdNames: []
             , augPaths: []
             , hasGlobalAccess: false
@@ -1016,7 +1018,7 @@ discoverReachable opts initialLookup owner files = do
               rawEdges = A.fromFoldable (List.reverse afterDeps.edges)
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript: true
-            , contributor: true, pureAmbient: cleanRefs && A.null amb.lazyGlobals, pureRefBarrel: false, pureUmd: false, cleanSyntax: cleanRefs
+            , contributor: true, hasGlobalBlock: not (A.null amb.lazyGlobals), pureAmbient: cleanRefs && A.null amb.lazyGlobals, pureRefBarrel: false, pureUmd: false, cleanSyntax: cleanRefs
             , ambientNames: amb.ambientNames, umdNames: []
             , augPaths: []
             , hasGlobalAccess: false
@@ -1101,7 +1103,7 @@ discoverReachable opts initialLookup owner files = do
               chunks = refChunks <> depChunks
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript
-            , contributor, pureAmbient, pureRefBarrel, pureUmd, cleanSyntax: cleanRefs
+            , contributor, hasGlobalBlock: hasGlobal || hasAnyGlobal, pureAmbient, pureRefBarrel, pureUmd, cleanSyntax: cleanRefs
             , ambientNames: externalNames, umdNames
             , augPaths: []
             , hasGlobalAccess
@@ -1139,7 +1141,7 @@ discoverReachable opts initialLookup owner files = do
                 else Demand.emptyPrecomputed
           pure (RawFile
             { path: item.path, file: item.file, fileMode: Just mode, external: item.external, declaration: declarationFile, isScript
-            , contributor, pureAmbient, pureRefBarrel, pureUmd, cleanSyntax: cleanRefs
+            , contributor, hasGlobalBlock: hasGlobal || hasAnyGlobal, pureAmbient, pureRefBarrel, pureUmd, cleanSyntax: cleanRefs
             , ambientNames: externalNames, umdNames
             , augPaths: A.fromFoldable (List.reverse augPaths)
             , hasGlobalAccess
@@ -1150,7 +1152,7 @@ discoverReachable opts initialLookup owner files = do
       _ ->
         pure (RawFile
           { path: item.path, file: item.file, fileMode: Nothing, external: item.external, declaration: declarationFile, isScript: false
-          , contributor: false, pureAmbient: false, pureRefBarrel: false, pureUmd: false, cleanSyntax: false
+          , contributor: false, hasGlobalBlock: false, pureAmbient: false, pureRefBarrel: false, pureUmd: false, cleanSyntax: false
           , ambientNames: [], umdNames: [], augPaths: [], hasGlobalAccess: false, reexports: false, input, pre: Demand.emptyPrecomputed, targets: [], rawEdges: [] }
           [])
 
@@ -1327,7 +1329,7 @@ buildDiscoveredChunk rawResults idxByFile idArr bfsPosArr extraIdMap rIndices = 
               if A.null r.augPaths then []
               else A.mapWithIndex (\ai dp -> lookupKey (fromMaybe (-1) (A.index rIdxEntry.augIdx ai)) dp) r.augPaths
             node = { key, path: r.path, file: r.file, fileMode: r.fileMode, external: r.external, declaration: r.declaration, isScript: r.isScript
-                   , contributor: r.contributor, pureAmbient: r.pureAmbient, pureRefBarrel: r.pureRefBarrel
+                   , contributor: r.contributor, hasGlobalBlock: r.hasGlobalBlock, pureAmbient: r.pureAmbient, pureRefBarrel: r.pureRefBarrel
                    , pureUmd: r.pureUmd, cleanSyntax: r.cleanSyntax, ambientNames: r.ambientNames, umdNames: r.umdNames
                    , augTargets, hasGlobalAccess: r.hasGlobalAccess, reexports: r.reexports, deps, edges: edgeRes.edges, resolvedEdges: edgeRes.resolvedEdges, pre: r.pre }
         _ <- STA.push node nodesArr
@@ -4094,52 +4096,126 @@ buildGraph preDirs opts inputFiles = do
   afterRoots <- case unifiedAttempt of
     Just doneAll -> pure doneAll
     Nothing -> do
-      afterB <- if A.null pendingExt then pure readyA else do
-          let extIdx = Names.fromKeys pendingExt
-              extDepsOf k = A.filter (\d -> Names.member d extIdx) (planDepsOf k)
-              extSccs = Graph.stronglyConnected pendingExt extDepsOf
-          runSccsDag extDepsOf 400 readyA extSccs
-      -- Phase C: Check project root files. Independent non-contributor root files
-      -- whose dependencies are already resolved can run in parallel waves.
-      if not useSchedule || A.length files < 2 || not (Set.isEmpty afterB.deferred) || not (Map.isEmpty afterB.invalidated) || not (Set.isEmpty afterB.cycles) then
-        pure afterB
-      else do
-        rootKeysUniqC <- resolveRootKeys afterB.lookup
+      let canScheduleRoots = useSchedule && A.length files >= 2
+            && Set.isEmpty readyA.deferred && Map.isEmpty readyA.invalidated && Set.isEmpty readyA.cycles
+      preRootPlan <- if not canScheduleRoots then pure Nothing else do
+        rootKeysUniqC <- resolveRootKeys readyA.lookup
         let rootNodes = A.mapMaybe lookupNode rootKeysUniqC
-            isRootContrib n = n.contributor || Map.member n.key afterB.scripts.targets
-            isHoistableDeclContrib n = isRootContrib n && n.declaration && not n.isScript && A.null n.deps
+            isRootContrib n = n.contributor || Map.member n.key readyA.scripts.targets
+            noNonScriptGlobals = A.all (\m -> m.isScript || not (isRootContrib m) || (not m.hasGlobalBlock && A.null m.umdNames)) rootNodes
+            isHoistableDeclContrib n = isRootContrib n && A.null n.deps
+              && ((n.declaration && not n.isScript)
+                  || (noNonScriptGlobals && n.isScript && not (Map.member n.key readyA.scripts.targets)))
+            -- Module-only augmentation files (no global/UMD/script declarations)
+            -- can be left for the trailing `foldEffect` pass when no non-contributor
+            -- module imports them; `needsRouteRetry` automatically rebinds any
+            -- consumers of their augmentation targets afterwards.
+            isTrailingAugContrib n = isRootContrib n && not n.isScript
+              && not n.hasGlobalBlock && A.null n.umdNames
+              && not (Map.member n.key readyA.scripts.targets)
+              && (not (A.null n.augTargets) || not (A.null n.ambientNames))
             declContribs = A.filter isHoistableDeclContrib rootNodes
             remaining0 = A.filter (not <<< isHoistableDeclContrib) rootNodes
             leadSplit = A.span isRootContrib remaining0
             leadContribs = declContribs <> leadSplit.init
-            restNodes = leadSplit.rest
+            tailSplit = A.partition isTrailingAugContrib leadSplit.rest
+            trailingAugKeys = Set.fromFoldable (map _.key tailSplit.yes)
+            restNodes = tailSplit.no
+            restDepOnTrailing = not (Set.isEmpty trailingAugKeys)
+              && A.any (\n -> A.any (\d -> Set.member d trailingAugKeys) (planDepsOf n.key)) restNodes
             allEligible = A.length rootNodes == A.length rootKeysUniqC
               && A.length restNodes >= 2
+              && not restDepOnTrailing
               && A.all (not <<< isRootContrib) restNodes
-        if not allEligible then pure afterB
-        else do
-          afterLead <- if A.null leadContribs then pure afterB else do
-            loaded <- loadKeys afterB (map _.key leadContribs)
-            pure (withAmbientVals loaded)
-          if not (Set.isEmpty afterLead.deferred) || not (Map.isEmpty afterLead.invalidated) || not (Set.isEmpty afterLead.cycles) then
-            pure afterLead
+        pure (if allEligible then Just { leadContribs, restNodes, trailingAugKeys, isRootContrib } else Nothing)
+      -- Load dependency-free root global contributors before Phase B so
+      -- external declaration modules already see them and are never
+      -- needlessly invalidated afterwards.
+      let preLeadContribs = case preRootPlan of
+            Just rp | not (A.null rp.leadContribs) && A.all (\n -> A.null n.deps) rp.leadContribs -> rp.leadContribs
+            _ -> []
+          postLeadContribs = case preRootPlan of
+            Just rp | A.null preLeadContribs -> rp.leadContribs
+            _ -> []
+      afterPreLead <- if A.null preLeadContribs then pure readyA else do
+        loaded0 <- loadKeys (readyA { trackDelta = true, sharedDelta = List.Nil }) (map _.key preLeadContribs)
+        let loaded = loaded0 { trackDelta = readyA.trackDelta, sharedDelta = readyA.sharedDelta }
+            leadKeys = map _.key preLeadContribs
+            leadKeySet = Set.fromFoldable leadKeys
+            totalFrags fr = foldl (\acc m -> acc + Map.size m) 0 fr
+            sharedDeltaArr = A.fromFoldable loaded0.sharedDelta
+            valueOnlyGlobals = A.null sharedDeltaArr
+            touchedExistingShared = A.any (\(Tuple nm _) -> Map.member nm readyA.shared) sharedDeltaArr
+            leadClean = Set.isEmpty loaded.cycles
+              && Map.size loaded.registry == Map.size readyA.registry
+              && Map.size loaded.umd == Map.size readyA.umd
+              && Map.size loaded.scripts.members == Map.size readyA.scripts.members
+              && Map.size loaded.scripts.targets == Map.size readyA.scripts.targets
+              && Map.size loaded.scripts.exports == Map.size readyA.scripts.exports
+              && totalFrags loaded.fragments == totalFrags readyA.fragments
+              && not touchedExistingShared
+              && Set.subset loaded.deferred leadKeySet
+            newGlobalNames =
+              let ambAdded = A.concatMap (\k -> case Map.lookup k readyA.ambient, Map.lookup k loaded.ambient of
+                    Nothing, Just bs -> map _.name bs
+                    _, _ -> []) leadKeys
+                  sharedAdded = map (\(Tuple nm _) -> nm) sharedDeltaArr
+              in A.nub (ambAdded <> sharedAdded)
+            mentionsNew k = not (A.null newGlobalNames) &&
+              let declFile = case lookupNode k of
+                    Just n -> n.declaration
+                    Nothing -> false
+                  streamHits s = S.count s > 0 && S.containsAny s newGlobalNames
+                    && (not (declFile && valueOnlyGlobals) || S.containsAny s ["typeof"])
+              in case lookupParsed k of
+                   Just (Source tree) -> streamHits (stream tree.rest)
+                   Just (LazyDecl s _) -> streamHits s
+                   Just (LazyAmbient amb) -> streamHits amb.stream
+                   _ -> true
+            priorKeys = (Set.toUnfoldable (Map.keys readyA.graph) :: Array String)
+            noPriorImpact = leadClean
+              && (A.length leadKeys <= 1 || not (A.any mentionsNew leadKeys))
+              && not (A.any mentionsNew priorKeys)
+            cleaned = if noPriorImpact
+                      then loaded { deferred = readyA.deferred, invalidated = readyA.invalidated }
+                      else loaded
+        pure (withAmbientVals cleaned)
+      afterB <- if A.null pendingExt then pure afterPreLead else do
+          let extIdx = Names.fromKeys pendingExt
+              extDepsOf k = A.filter (\d -> Names.member d extIdx) (planDepsOf k)
+              extSccs = Graph.stronglyConnected pendingExt extDepsOf
+          runSccsDag extDepsOf 400 afterPreLead extSccs
+      -- Phase C: Check project root files. Independent non-contributor root files
+      -- whose dependencies are already resolved can run in parallel waves.
+      case preRootPlan of
+        Nothing -> pure afterB
+        Just rp ->
+          if not (Set.isEmpty afterB.deferred) || not (Map.isEmpty afterB.invalidated) || not (Set.isEmpty afterB.cycles) then
+            pure afterB
           else do
-            let restKeys = map _.key restNodes
-                restKeySet = Set.fromFoldable restKeys
-                extraDeps = A.filter (\k ->
-                  not (Set.member k restKeySet)
-                    && not (Map.member k afterLead.graph)
-                    && not (Set.member k afterLead.skipRef)
-                    && case lookupNode k of
-                         Just n -> not (isRootContrib n) && case demand of
-                           Just dm -> Set.member k dm.active
-                           Nothing -> true
-                         Nothing -> false) discovery.order
-                phaseCKeys = extraDeps <> restKeys
-                phaseCKeySet = Set.fromFoldable phaseCKeys
-                phaseCDepsOf k = A.filter (\d -> Set.member d phaseCKeySet) (planDepsOf k)
-                phaseCSccs = Graph.stronglyConnected phaseCKeys phaseCDepsOf
-            runSccsDag phaseCDepsOf 200 afterLead phaseCSccs
+            afterLead <- if A.null postLeadContribs then pure afterB else do
+              loaded <- loadKeys afterB (map _.key postLeadContribs)
+              pure (withAmbientVals loaded)
+            if not (Set.isEmpty afterLead.deferred) || not (Map.isEmpty afterLead.invalidated) || not (Set.isEmpty afterLead.cycles) then
+              pure afterLead
+            else do
+              let restKeys = map _.key rp.restNodes
+                  restKeySet = Set.fromFoldable restKeys
+                  extraDeps = A.filter (\k ->
+                    not (Set.member k restKeySet)
+                      && not (Set.member k rp.trailingAugKeys)
+                      && not (Map.member k afterLead.graph)
+                      && not (Set.member k afterLead.skipRef)
+                      && case lookupNode k of
+                           Just n -> not (rp.isRootContrib n) && case demand of
+                             Just dm -> Set.member k dm.active
+                             Nothing -> true
+                           Nothing -> false) discovery.order
+                  phaseCKeys = extraDeps <> restKeys
+                  phaseCKeySet = Set.fromFoldable phaseCKeys
+                  phaseCDepsOf k = A.filter (\d -> Set.member d phaseCKeySet) (planDepsOf k)
+                  phaseCSccs = Graph.stronglyConnected phaseCKeys phaseCDepsOf
+              runSccsDag phaseCDepsOf 200 afterLead phaseCSccs
   first <- foldEffect (load opts false []) afterRoots files
   -- Rebind a cyclic import after the target has published its
   -- exports. A chain of inferred exports may need additional passes
@@ -4158,7 +4234,19 @@ buildGraph preDirs opts inputFiles = do
       -- A nested augmentation may acquire its target or a type from a
       -- later reopening of the enclosing module. Importers after the
       -- first contribution may not have been marked for a retry.
-      retained = if not (A.null marked) && foldl (\acc vs -> acc || foldl (\a v -> a || v.nested) false vs) false first.registry then Map.empty
+      -- When Phase A/B/C already converged cleanly and `first` only added
+      -- non-nested trailing augmentations, do not discard the entire graph.
+      afterRootsClean = Set.isEmpty afterRoots.deferred && Map.isEmpty afterRoots.invalidated && Set.isEmpty afterRoots.cycles
+      nestedCount reg = foldl (\acc vs -> acc + foldl (\a v -> if v.nested then a + 1 else a) 0 vs) 0 reg
+      markedSet = Set.fromFoldable marked
+      nestedTouchesMarked = foldl (\acc (Tuple slot vs) ->
+        acc || (CU.take 14 slot == "@augmentation#" && Set.member (CU.drop 14 slot) markedSet && foldl (\a v -> a || v.nested) false vs))
+        false (Map.toUnfoldable first.registry :: Array (Tuple String (Map.Map String Ambient.Variant)))
+      needsNestedReset =
+        if afterRootsClean
+        then nestedCount first.registry /= nestedCount afterRoots.registry || nestedTouchesMarked
+        else nestedCount first.registry > 0
+      retained = if not (A.null marked) && needsNestedReset then Map.empty
                  else A.foldl omit first.graph marked
       problems = Map.unionWith (<>) circular (Cycles.diagnose first.inference)
       changed before after key = case Map.lookup key before, Map.lookup key after of

@@ -551,10 +551,14 @@ inferAt defs names projection = go false 0 []
           , Just item <- Generators.sourceElement defs actual ->
             go contra (depth + 1) active x.ty item table
         -- A promise input accepts the value itself or a thenable. Infer
-        -- its inner argument when a promise is supplied.
+        -- its inner argument when a promise or union of promises is supplied.
         TUnion [p, TNamed _ "PromiseLike" [u]], _ | render p == render u.ty ->
-          let candidate = case resolve defs actual of
+          let unwrapArm arm = case resolve defs arm of
                 TNamed _ kind [a] | Async.recognized kind -> a.ty
+                _ -> arm
+              candidate = case resolve defs actual of
+                TNamed _ kind [a] | Async.recognized kind -> a.ty
+                TUnion arms -> union (map unwrapArm arms)
                 _ -> actual
           in go contra (depth + 1) active p candidate table
         -- A structured alternative supplies stronger evidence than a

@@ -6,6 +6,7 @@ import Data.Map as Map
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.Foldable (foldl)
+import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.ClassShape (constructSignature, baseConstructor, constructSignatures, mixinSignature, constructor)
@@ -30,6 +31,7 @@ known defs ty = case resolve defs ty of
   TFunction _ _ _ -> true
   TNamed (-2) name [] | Just _ <- Library.wrapper name -> true
   TNamed (-2) "Function" [] -> true
+  r@(TNamed _ name [_]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) -> true
   TIntersection ts -> A.all (known defs) ts
   TAny -> true
   _ -> false

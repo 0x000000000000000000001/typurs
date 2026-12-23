@@ -154,13 +154,25 @@ option cfg key raw =
     "strict" | flag -> cfg
     "skipLibCheck" | bool -> cfg { skipLibCheck = flag }
     "experimentalDecorators" | bool -> cfg { experimentalDecorators = flag }
-    "pretty" | raw == "false" -> cfg
+    "pretty" | bool -> cfg
     "module" | validModule (toLower value) -> cfg { moduleKind = toLower value }
     "moduleDetection" | validDetection (toLower value) -> cfg { moduleDetection = toLower value }
     "moduleDetection" -> cfg { error = "error TS6046: Argument for '--moduleDetection' option must be: 'auto', 'legacy', 'force'." }
     "moduleResolution" | validResolution (toLower value) -> cfg { moduleResolution = toLower value }
     "target" | A.elem (toLower value) ["esnext", "es2022", "es2023", "es2024"] -> cfg { target = toLower value }
-    _ | raw == "false" && A.elem key ["declarationMap", "allowJs", "checkJs", "composite", "incremental"] -> cfg
+    _ | flag && A.elem key
+        [ "isolatedModules", "stripInternal", "allowSyntheticDefaultImports", "esModuleInterop"
+        , "forceConsistentCasingInFileNames", "noImplicitAny", "strictNullChecks"
+        , "strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization"
+        , "noImplicitThis", "useUnknownInCatchVariables", "alwaysStrict"
+        , "noImplicitReturns", "noFallthroughCasesInSwitch", "noImplicitOverride"
+        , "noPropertyAccessFromIndexSignature", "noErrorTruncation", "allowJs", "checkJs"
+        ] -> cfg
+    _ | raw == "false" && A.elem key
+        [ "declarationMap", "allowJs", "checkJs", "composite", "incremental"
+        , "exactOptionalPropertyTypes", "allowUnusedLabels", "allowUnreachableCode"
+        , "isolatedModules", "stripInternal", "noErrorTruncation"
+        ] -> cfg
     _ -> unsupported
 
 parse :: String -> String -> Config
@@ -198,12 +210,14 @@ fields file s i compiler cfg = case token of
               Just url -> resume (i + 3) true (next (if url == "" then "." else url))
               Nothing | value == "null" -> resume (i + 3) true (next "")
               _ -> resume (Paths.skipValue s (i + 2)) true ((next "") { parseIssues = A.snoc cfg.parseIssues issue })
-        | compiler && (key == "types" || key == "typeRoots") ->
+        | compiler && (key == "types" || key == "typeRoots" || key == "lib") ->
             if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
             else
               let items = paths s (i + 3) []
-                  changed = if key == "types" then (mark key) { typePackages = items.values }
-                            else (mark key) { typeRoots = items.values }
+                  changed = case key of
+                    "types" -> (mark key) { typePackages = items.values }
+                    "typeRoots" -> (mark key) { typeRoots = items.values }
+                    _ -> cfg
               in if items.error /= "" then failAt items.next items.error
                  else resume items.next true changed
         | compiler -> resume (i + 3) true (option (mark key) key value)

@@ -1,9 +1,11 @@
-module Typurs.ExportSuggestion (suggest, local) where
+module Typurs.ExportSuggestion (suggest, local, localMap) where
 
 import Prelude
 import Data.Array as A
+import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List(..))
 import Data.List as List
+import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (toLower)
 import Data.String.CodePoints as CP
@@ -65,27 +67,47 @@ local name
   where
   visible text = CU.take 1 text /= "#" && CU.take 1 text /= "@"
 
+considerCandidate :: String -> Array Letter -> Int -> Int -> { score :: Int, name :: Maybe String } -> String -> { score :: Int, name :: Maybe String }
+considerCandidate name word n delta best candidate
+  | candidate == "" || candidate == name = best
+  | otherwise =
+      let cuLen = CU.length candidate
+      in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
+         else
+           let candWord = letters candidate
+               m = A.length candWord
+               lenDiff = if n >= m then n - m else m - n
+           in if lenDiff * 10 > best.score then best
+              else
+                let size = utf8Length candidate
+                in if size > n + delta || n > size + delta ||
+                      (size < 3 && toLower candidate /= toLower name) then best
+                   else
+                     let score = distance best.score word candWord
+                     in if score < best.score || (score == best.score && best.name == Nothing)
+                        then { score, name: Just candidate } else best
+
+-- Direct map fold for local scopes: checks cheap code-unit length bounds
+-- before allocating code-point arrays or checking visibility predicates.
+localMap :: forall v. (String -> v -> Boolean) -> String -> Map.Map String v -> Maybe String
+localMap visible name candidates
+  | CU.length name > 256 = Nothing
+  | otherwise =
+      let word = letters name
+          n = A.length word
+          delta = max 2 (n * 34 / 100)
+          step key best val
+            | key == "" || key == name = best
+            | otherwise =
+                let cuLen = CU.length key
+                in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
+                   else if CU.take 1 key == "#" || CU.take 1 key == "@" || not (visible key val) then best
+                   else considerCandidate name word n delta best key
+      in (foldlWithIndex step { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name
+
 suggest :: String -> Array String -> Maybe String
 suggest name candidates =
   let word = letters name
       n = A.length word
       delta = max 2 (n * 34 / 100)
-      consider best candidate
-        | candidate == "" || candidate == name = best
-        | otherwise =
-            let cuLen = CU.length candidate
-            in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
-               else
-                 let candWord = letters candidate
-                     m = A.length candWord
-                     lenDiff = if n >= m then n - m else m - n
-                 in if lenDiff * 10 > best.score then best
-                    else
-                      let size = utf8Length candidate
-                      in if size > n + delta || n > size + delta ||
-                            (size < 3 && toLower candidate /= toLower name) then best
-                         else
-                           let score = distance best.score word candWord
-                           in if score < best.score || (score == best.score && best.name == Nothing)
-                              then { score, name: Just candidate } else best
-  in (A.foldl consider { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name
+  in (A.foldl (considerCandidate name word n delta) { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name

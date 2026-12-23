@@ -1,9 +1,9 @@
-module Typurs.Check.Async (promise, constructor, member, unwrap, recognized, isResolver) where
+module Typurs.Check.Async (promise, constructor, member, fields, unwrap, recognized, isResolver) where
 
 import Prelude
 import Data.Array as A
 import Data.Maybe (Maybe(..))
-import Typurs.Syntax (Diagnostic, FieldKind(..), Param, Type(..), typeParam)
+import Typurs.Syntax (Diagnostic, Field, FieldKind(..), Param, Type(..), typeParam)
 
 recognized :: String -> Boolean
 recognized name = name == "Promise" || name == "PromiseLike"
@@ -70,6 +70,30 @@ member fresh kind t name =
     "finally" | kind == "Promise" -> Just (TFunction []
       [opt "onfinally" (TUnion [TFunction [] [] TVoid, TNull])] (promise t))
     _ -> Nothing
+
+-- Standard lib.es5 / lib.es2015.promise / lib.es2018.promise interface members
+-- for `implements Promise<T>` and `extends Promise<T>` checks.
+fields :: String -> Type -> Array Field
+fields kind t =
+  let u = TNamed (-1) "TResult1" []
+      v = TNamed (-1) "TResult2" []
+      r = TNamed (-1) "TResult" []
+      argP n def = (typeParam (-1) n) { defaultType = def }
+      cb arg res = TUnion [TFunction [] [param "value" arg] (input res), TNull]
+      mkField fk name ty = { at: -1, kind: fk, name, ty, numeric: false, optional: false }
+      thenMethod = mkField MethodKey "then"
+        (TFunction [argP "TResult1" t, argP "TResult2" TNever]
+          [opt "onfulfilled" (cb t u), opt "onrejected" (cb TAny v)]
+          (applied kind (TUnion [u, v])))
+      catchMethod = mkField MethodKey "catch"
+        (TFunction [argP "TResult" TNever]
+          [opt "onrejected" (cb TAny r)]
+          (promise (TUnion [t, r])))
+      finallyMethod = mkField MethodKey "finally"
+        (TFunction [] [opt "onfinally" (TUnion [TFunction [] [] TVoid, TNull])] (promise t))
+      toStringTag = mkField (ComputedKey true (TUnique (-2) "Symbol.toStringTag")) "[Symbol.toStringTag]" TString
+  in if kind == "Promise" then [thenMethod, catchMethod, finallyMethod, toStringTag]
+     else [thenMethod]
 
 -- The same recursive resolution is used for await, async returns and the
 -- Awaited utility type. Keep a plain alias intact when it is not thenable.
