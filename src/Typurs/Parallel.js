@@ -3,7 +3,9 @@
 export const parallelism = () => 1;
 export const traceWorkers = _count => () => {};
 export const tracePhase = label => () => {
-  if (process.env.TYPURS_TRACE_PHASES === "1") process.stderr.write(`[phase] ${label}\n`);
+  if (typeof process !== "undefined" && process.env && process.env.TYPURS_TRACE_PHASES === "1") {
+    process.stderr.write(`[phase] ${label}\n`);
+  }
 };
 export const traceSpan = _label => eff => eff;
 export const delayEffect = f => () => f(undefined);

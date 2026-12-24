@@ -13,6 +13,10 @@
   Compiled in Rust... or Go... or anything faster tomorrow:<br>We let the <strong>benchmarks</strong> decide.
 </p>
 
+<p align="center">
+  <strong><a href="https://0x000000000000000000001.github.io/typurs/">Try the interactive browser Playground &rarr;</a></strong>
+</p>
+
 ---
 
 **typurs** is an experimental rewrite of the TypeScript 7 compiler. The native prototype checks a subset of TypeScript and generates JavaScript.

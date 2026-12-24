@@ -1,7 +1,7 @@
 PURUST ?= $(if $(wildcard ../purust/purust/bin/purust),../purust/purust/bin/purust,purust)
 SPAGO ?= spago
 
-.PHONY: all build build-pgo dev typecheck portable test-portable test reference compare bench demo showcase
+.PHONY: all build build-pgo dev typecheck portable test-portable test reference compare bench demo showcase playground-build playground-serve test-playground
 all: build
 
 .spago/typurs-ready: spago.yaml spago.lock
@@ -410,3 +410,12 @@ bench: compare
 
 showcase: demo compare
 	node tools/showcase.mjs
+
+playground-build: portable
+	bun playground/build.mjs
+
+playground-serve:
+	node playground/serve.mjs
+
+test-playground: playground-build
+	node test/playground.mjs
