@@ -130,14 +130,19 @@ candidates typed exact path = case unit of
     | U.takeRight 3 path == ".js" -> if typed then source (U.dropRight 3 path) else [path]
     | U.takeRight 4 path == ".mjs" ->
         let base = U.dropRight 4 path
-        in if typed then [base <> ".mts", base <> ".d.mts"] else [path]
+        in if typed then
+             if inNodeModules base then [base <> ".d.mts", base <> ".mts"] else [base <> ".mts", base <> ".d.mts"]
+           else [path]
     | U.takeRight 4 path == ".cjs" ->
         let base = U.dropRight 4 path
-        in if typed then [base <> ".cts", base <> ".d.cts"] else [path]
+        in if typed then
+             if inNodeModules base then [base <> ".d.cts", base <> ".cts"] else [base <> ".cts", base <> ".d.cts"]
+           else [path]
     | exact -> []
     | otherwise -> if typed then source path else [path <> ".js"]
   where
-  source base = [base <> ".ts", base <> ".d.ts"]
+  inNodeModules p = U.contains (Pattern "/node_modules/") p
+  source base = if inNodeModules base then [base <> ".d.ts", base <> ".ts"] else [base <> ".ts", base <> ".d.ts"]
 
 searchWith :: (String -> Effect Boolean) -> Array String -> Effect (Maybe String)
 searchWith check paths = go 0

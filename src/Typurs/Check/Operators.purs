@@ -43,6 +43,8 @@ unary defs op operand = case op of
           TUndefined -> TNever
           TUnknown -> TNonNullUnknown
           TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> TIntersection [t, TObject []]
+          TIndexed _ _ _ -> TIntersection [t, TObject []]
+          TConditional _ _ _ _ _ -> TIntersection [t, TObject []]
           _ -> t
     in case resolve defs operand of
       TUnion ts -> union (map present ts)

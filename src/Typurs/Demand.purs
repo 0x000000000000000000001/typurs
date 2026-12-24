@@ -872,8 +872,9 @@ refsInNamespacesWith cfg = go
     Nil -> acc
     Cons (Namespace n) rest ->
       let acc1 = foldl (flip inStmt) acc n.body
-          acc2 = go n.children acc1
-      in go rest acc2
+          acc2 = foldl (\a c -> foldl (\a' s -> scanBare cfg s.source a') a c.names) acc1 n.clauses
+          acc3 = go n.children acc2
+      in go rest acc3
 
 -- Collect all identifier segments referenced in a pruned AST (statements and namespaces).
 -- Used to test whether a pruned file can observe a changed global type or value name.

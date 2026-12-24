@@ -96,10 +96,15 @@ interfaceErrors env at name body
         interfaceBases = A.filter (case _ of
           TNamed _ _ _ -> true
           _ -> false) all
-        classParents = if A.null interfaceBases then []
-                       else map (\owner -> TNamed at owner []) (A.nub (A.mapMaybe inheritedFrom allOwn))
-        bases = map (\b -> { base: b, fromClass: true }) classParents <>
-                map (\b -> { base: b, fromClass: false }) interfaceBases
+        classOwners = if A.null interfaceBases then []
+                      else A.nub (A.mapMaybe inheritedFrom allOwn)
+        classParents = map (\owner ->
+          { base: TNamed at owner []
+          , fromClass: true
+          , classFields: Just (A.filter (\f -> inheritedFrom f == Just owner) allOwn)
+          }) classOwners
+        bases = classParents <>
+                map (\b -> { base: b, fromClass: false, classFields: Nothing }) interfaceBases
         invalid base = diagnostic at 2430 ("Interface '" <> name <> "' incorrectly extends interface '" <> describeType base <> "'.")
         conflict first base key = diagnostic at 2320 ("Interface '" <> name <> "' cannot simultaneously extend types '" <>
           describeType first <> "' and '" <> describeType base <> "'.\n  Named property '" <> key <> "' of types '" <>
@@ -114,8 +119,10 @@ interfaceErrors env at name body
           _, _ -> isPublic a && isPublic b
         identical a b = sameVisibility a b && a.optional == b.optional &&
           isReadonly a == isReadonly b && sameDeclarationType defs a.ty b.ty
-        add state { base, fromClass } =
-          let fields = fromMaybe [] (fieldsOf defs base)
+        add state { base, fromClass, classFields } =
+          let fields = case classFields of
+                Just fs -> fs
+                Nothing -> fromMaybe [] (fieldsOf defs base)
               -- Own call and construct signatures add overloads. They
               -- never replace or constrain inherited signatures.
               compareField acc field | isCall field || isConstruct field = acc
@@ -279,11 +286,11 @@ extendsErrors env cls = case cls.parent of
             _ | TNull <- actual -> []
             _ | isAny binding.ty -> A.concatMap (typeErrors defs <<< _.ty) args
             _ -> notConstructor unit
-        Nothing -> case Map.lookup name env.defs of
-          Just (AliasBody _ _ _ _ true) -> [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
-          Just (AliasBody _ _ _ _ false) -> [ diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.") ]
-          _ -> case Library.parent name >>= constructSignature of
-            Just _ | name == "Array" && A.null args -> []
-            Just _ -> typeErrors (parameters env.defs cls.params) cls.parent
-            Nothing -> A.cons (unknownName at name) (A.concatMap (typeErrors (parameters env.defs cls.params) <<< _.ty) args)
+        Nothing -> case Library.parent name >>= constructSignature of
+          Just _ | name == "Array" && A.null args -> []
+          Just _ -> typeErrors (parameters env.defs cls.params) cls.parent
+          Nothing -> case Map.lookup name env.defs of
+            Just (AliasBody _ _ _ _ true) -> [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
+            Just (AliasBody _ _ _ _ false) -> [ diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.") ]
+            _ -> A.cons (unknownName at name) (A.concatMap (typeErrors (parameters env.defs cls.params) <<< _.ty) args)
   _ -> []

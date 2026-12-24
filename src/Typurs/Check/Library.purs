@@ -391,7 +391,7 @@ global = case _ of
   "parseFloat" -> Just (fn [TString] [] TNumber)
   "isFinite" -> Just (fn [TNumber] [] TBoolean)
   "isNaN" -> Just (fn [TNumber] [] TBoolean)
-  name | errorClass name -> Just (errorValue name)
+  name | errorClass name -> Just (reference (name <> "Constructor"))
   name | Just t <- Standard.global name -> Just t
   name | Just t <- TypedArrays.global name -> Just t
   name -> Web.global name

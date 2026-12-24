@@ -1,4 +1,4 @@
-module Typurs.Check.Validation (constraintSource, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors) where
+module Typurs.Check.Validation (constraintSource, deferredBound, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors) where
 
 import Prelude
 import Typurs.Check.Implicit as Implicit
@@ -847,11 +847,22 @@ trueBranch defs (TTuple {readonly: false} [probe@(TNamed _ _ [])])
   _ -> trueBranch defs probe bound names
 trueBranch defs probe bound names = parameters narrowed (map withImplied names)
   where
+  probeTupleBound pName = case apparent defs probe, bound of
+    TArray el, TTuple _ slots -> inferFromSlots false el slots
+    TReadonlyArray el, TTuple _ slots -> inferFromSlots true el slots
+    _, _ -> Nothing
+    where
+    inferFromSlots ro el slots = A.findMap (case _ of
+      TInference _ n TInfer | n == pName -> Just el
+      TSlot _ _ _ true (TInference _ n TInfer) | n == pName -> Just (if ro then TReadonlyArray el else TArray el)
+      _ -> Nothing) slots
   withImplied p =
     if not (inferred p.constraint) then p
-    else case impliedInferenceConstraint defs bound p.name of
+    else case probeTupleBound p.name of
       Just c -> p { constraint = c }
-      Nothing -> p
+      Nothing -> case impliedInferenceConstraint defs bound p.name of
+        Just c -> p { constraint = c }
+        Nothing -> p
   narrowed = case probe of
     TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
       let tested = if inferred prior then bound else TIntersection [prior, bound]
@@ -932,14 +943,18 @@ deferredBound defs source target =
               TIndexed _ _ _, _ -> assignable scope (constraintSource scope t) expected
               _, _ -> assignable scope t expected
         in case item of
-          TNamed _ name _ | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- Map.lookup name scope
+          TNamed _ name args | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- Map.lookup name scope
             , Conditional.pending scope item ->
               let visited node = node.name == name && sameType node.expected expected
+                  instantiated = not (A.null args) &&
+                    let sub = instantiate ps (map _.ty args)
+                    in check (depth + 1) (A.cons {name, expected} path) scope (substitute sub body) expected
               -- First try the declaration for every instantiation.
               -- If that fails, the supplied arguments may establish
               -- a narrower result (for example a fallback array type).
               in A.any visited path ||
                 check (depth + 1) (A.cons {name, expected} path) (parameters scope ps) body expected ||
+                instantiated ||
                 (depth > 0 && assignable scope item expected)
           TConditional _ _ _ _ _ -> branch item
           TTuple _ _ -> branch item

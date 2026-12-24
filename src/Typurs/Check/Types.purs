@@ -645,10 +645,10 @@ resolveUsing select matching initial active defs input = step select initial Map
                         _ -> false
                   in A.any unresolvedMapped parts && not (A.any hasNamedField parts)
                 _ -> false
-              source = case obj of
-                TIntersection parts | A.any (deferred defs) parts ->
-                  projectionOwner (resolveAt false (depth + 1) path) defs obj
-                _ -> obj
+              hasDeferredPart = case obj of
+                TIntersection parts -> A.any (deferred defs) parts
+                _ -> false
+              source = if hasDeferredPart then projectionOwner (resolveAt false (depth + 1) path) defs obj else obj
           in if hasDeferredMapped then Nothing else case project access source k of
             Just result | usesReceiver result && isNominalOwner matOwner ->
               if hasArgThis then Just (restore (receiverType (protect matOwner) result))
@@ -656,6 +656,7 @@ resolveUsing select matching initial active defs input = step select initial Map
             Just result -> Just (if hasArgThis then restore result else result)
             -- A key such as `prefix-${K}` still depends on the caller.
             -- Its constraint validates the read without replacing the key.
+            Nothing | hasDeferredPart -> Nothing
             Nothing | TTemplate _ _ <- k, Conditional.pending defs k -> Nothing
             Nothing | TTuple _ _ <- source, Just _ <- tupleIndexName k -> Just TUndefined
             Nothing | TNamed _ _ [] <- owner, not (Map.isEmpty env), TObject fs <- source, TLiteral _ TString <- k
@@ -895,8 +896,7 @@ resolveUsing select matching initial active defs input = step select initial Map
               in conditional Expand depth path Nothing (TConditional "@element" (materialize env t.ty) (materialize env excluded.ty)
                 (if takeYes then v else TNever) (if takeYes then TNever else v))
             "NonNullable", [t] ->
-              conditional Expand depth path Nothing (TConditional "@element" (materialize env t.ty) (TUnion [TNull, TUndefined])
-                TNever (TNamed (-1) "@element" []))
+              go (depth + 1) Map.empty path (TIntersection [materialize env t.ty, TObject []])
             _, [t] | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
               Template.intrinsic union name (stringOperand (depth + 1) env path t.ty)
             "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)

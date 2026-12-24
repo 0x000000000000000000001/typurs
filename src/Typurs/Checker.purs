@@ -44,7 +44,7 @@ import Typurs.Check.Recursion as Recursion
 import Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, fieldsOf, reductionOverflow, mismatch, failedRelation)
 import Typurs.Check.Scope as Scope
 import Typurs.Check.Scope (Context, Typed, accessErrors, beforeDeclaration, bind, carryVars, empty, fixedBinding, hoist, invalid, ok, put, readValue)
-import Typurs.Check.Validation (ambientReferenceErrors, varianceErrors, aliasCycles, declarationParameters, parameterErrors, returnErrors, typeErrors)
+import Typurs.Check.Validation (ambientReferenceErrors, deferredBound, varianceErrors, aliasCycles, declarationParameters, parameterErrors, returnErrors, typeErrors)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
@@ -2913,13 +2913,107 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       capture = Scope.captureParameters parent typeParams
       env = if spec.dynamicThis then capture.env { defs = Map.delete "this" capture.env.defs } else capture.env
       rawTarget = resolve env.defs (capture.enter target)
-      function = case rawTarget of
-        TIntersection parts -> case A.filter (case _ of
-          TFunction _ _ _ -> true
-          _ -> false) (map (resolve env.defs) parts) of
-          [one] -> one
-          _ -> rawTarget
-        other -> other
+      rawArity = A.length (runtimeParameters raw)
+      rawHasRest = A.any _.rest (runtimeParameters raw)
+      collectCalls d t
+        | d >= 8 = []
+        | otherwise = case resolve env.defs t of
+            f@(TFunction _ _ _) -> [f]
+            TObject fs -> A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs
+            TIntersection parts -> A.concatMap (collectCalls (d + 1)) parts
+            _ -> []
+      coversArity = case _ of
+        TFunction _ ps _ ->
+          let rps = expandRest env.defs (runtimeParameters ps)
+          in rawHasRest || A.any _.rest rps || rawArity <= A.length rps
+        _ -> false
+      combineOverloads sigs = case sigs of
+        [] -> Nothing
+        [one] -> Just one
+        _ ->
+          let matching = case A.filter coversArity sigs of
+                [] -> []
+                ms -> ms
+          in case matching of
+            [one] -> Just one
+            ms | Just (TFunction fns fps _) <- A.head ms ->
+              let aligned = map (\s -> case s of
+                    TFunction ns ps ret
+                      | A.length ns == A.length fns && not (A.null ns) ->
+                          let sub = instantiate ns (map (\p -> TNamed (-1) p.name []) fns)
+                              ps' = map (\p -> p { ty = substitute sub p.ty }) ps
+                          in TFunction fns ps' (substitute sub ret)
+                      | otherwise -> s
+                    other -> other) ms
+                  sameGenerics = A.all (case _ of
+                    TFunction ns _ _ -> A.length ns == A.length fns
+                    _ -> false) aligned
+                  expanded = map (case _ of
+                    TFunction _ ps _ -> expandRest env.defs (runtimeParameters ps)
+                    _ -> []) aligned
+                  maxLen = foldl (\acc ps -> max acc (A.length ps)) 0 expanded
+                  paramAt i =
+                    let atI ps = case A.index ps i of
+                          Just p -> Just p
+                          Nothing -> case A.last ps >>= Library.restType of
+                            Just el -> Just { at: -1, name: "", ty: el, optional: false, rest: false, pattern: Nothing }
+                            Nothing -> Nothing
+                        choices = A.mapMaybe atI expanded
+                        opt = A.length choices < A.length expanded || A.any _.optional choices
+                        isRest = not (A.null choices) && A.all _.rest choices
+                        name = fromMaybe "" (map _.name (A.head choices))
+                    in { at: -1, name, ty: union (map _.ty choices), optional: opt, rest: isRest, pattern: Nothing }
+                  mergedParams = if maxLen == 0 then [] else map paramAt (A.range 0 (maxLen - 1))
+                  rets = A.mapMaybe (case _ of
+                    TFunction _ _ r -> Just r
+                    _ -> Nothing) aligned
+                  -- Keep `this` parameter if every signature starts with one.
+                  thisParam = case A.head fps of
+                    Just tp | tp.name == "this" ->
+                      let tps = A.mapMaybe (case _ of
+                            TFunction _ ps _ -> case A.head ps of
+                              Just p | p.name == "this" -> Just p.ty
+                              _ -> Nothing
+                            _ -> Nothing) aligned
+                      in if A.length tps == A.length aligned then [tp { ty = union tps }] else []
+                    _ -> []
+              in if not sameGenerics && not (A.null fns) then Nothing
+                 else Just (TFunction (if sameGenerics then fns else []) (thisParam <> mergedParams) (intersectTypes rets))
+            _ -> Nothing
+      extractContext d t
+        | d >= 8 = Nothing
+        | otherwise = case resolve env.defs t of
+            f@(TFunction _ _ _) -> Just f
+            TObject fs -> combineOverloads (A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs)
+            TIntersection parts -> combineOverloads (A.concatMap (collectCalls (d + 1)) parts)
+            TUnion parts ->
+              let nonNullish = A.filter (\p -> case resolve env.defs p of
+                    TUndefined -> false
+                    TNull -> false
+                    _ -> true) parts
+                  armSigs = A.mapMaybe (extractContext (d + 1)) nonNullish
+              in if A.length armSigs /= A.length nonNullish || A.null armSigs then Nothing
+                 else case armSigs of
+                   [one] -> Just one
+                   _ -> case A.head armSigs of
+                     Just (TFunction fns fps _) ->
+                       let fRts = expandRest env.defs (runtimeParameters fps)
+                           sameSig = case _ of
+                             TFunction ns ps _ | A.length ns == A.length fns ->
+                               let rts = expandRest env.defs (runtimeParameters ps)
+                               in A.length rts == A.length fRts &&
+                                  A.all identity (A.zipWith (\a b -> a.optional == b.optional && a.rest == b.rest && sameType a.ty b.ty) fRts rts)
+                             _ -> false
+                           rets = A.mapMaybe (case _ of
+                             TFunction _ _ r -> Just r
+                             _ -> Nothing) armSigs
+                       in if A.all sameSig armSigs then Just (TFunction fns fps (union rets)) else Nothing
+                     _ -> Nothing
+            t'@(TIndexed _ _ _) ->
+              let app = apparent env.defs t'
+              in if sameType app t' then Nothing else extractContext (d + 1) app
+            _ -> Nothing
+      function = fromMaybe rawTarget (extractContext 0 rawTarget)
       names = case function of
         TFunction ns _ _ | A.null typeParams && A.any (inferred <<< _.ty) raw -> ns
         _ -> typeParams
@@ -3010,7 +3104,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                   TInfer -> (if Defaults.defaulted p then [] else [diagnostic p.at 7019 ("Rest parameter '" <> p.name <> "' implicitly has an 'any[]' type.")])
                     <> (if p.optional && not explicitResult then [diagnostic p.at 2370 "A rest parameter must be of an array type."] else [])
                   TAny -> []
-                  t | not p.optional && collection 0 t -> []
+                  t | not p.optional && (collection 0 t || deferredBound defs p.ty (TReadonlyArray TAny)) -> []
                   _ -> [diagnostic p.at 2370 "A rest parameter must be of an array type."]
             in position <> array <> opt <> typeErrors defs p.ty
       -- A later write, including one in a closure or another parameter

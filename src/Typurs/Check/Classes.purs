@@ -504,7 +504,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                      Nothing -> context curEnv cls m
                                    depth = if m.isStatic then local.fn else local.fn + 1
                                    scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
-                               in computeAnnotationIn mbDefs <> (check scope Assignment m.at m.ty m.value).errors }
+                               in computeAnnotationIn mbDefs <> (check scope Assignment m.at (optional m.optional m.ty) m.value).errors }
                in { item: m { ty = m.ty }, errors: [], pending: [thunk] }
            else if deferUninitField then
              if provisional then { item: m { ty = m.ty }, errors: [], pending: [] }
@@ -612,8 +612,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                 other -> other
                           in case project (resolve env.defs) target key of
                             Just expected -> hint.evaluate scope expected m.value
-                            Nothing -> check scope Assignment m.at declaredTy m.value
-                        _ -> check scope Assignment m.at declaredTy m.value
+                            Nothing -> check scope Assignment m.at (optional m.optional declaredTy) m.value
+                        _ -> check scope Assignment m.at (optional m.optional declaredTy) m.value
                       -- Class fields adopt the declaration-site type of an
                       -- explicitly annotated initializer reference.
                       source = case m.value of
@@ -1073,11 +1073,20 @@ inheritedErrors expression defs cls base =
           in missing code
               ("is missing implementations for the following members of '" <> source <> "': " <> detail <> rest <> ".")
       position m = if m.parameter >= 0 then m.parameter else m.at
+      hasOverrideTarget fields m = case m.computed of
+        TQuery _ _ _ ->
+          let target = resolve defs m.computed
+          in A.any (\f -> case f.kind of
+               ComputedKey _ key -> sameType target (resolve defs key)
+               _ -> case target of
+                 TLiteral raw _ -> isNamed f && f.name == unquote raw
+                 _ -> false) fields
+        _ -> not (isNothing (fieldNamed m.name fields))
       checkOverride m
         | not m.override = Nothing
         | inferred cls.parent = Just (diagnostic (position m) 4112 ("This member cannot have an 'override' modifier because its containing class '" <> cls.name <> "' does not extend another class."))
         | not (inferred m.indexKey) = Nothing
-        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), Nothing <- fieldNamed m.name fields
+        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), not (hasOverrideTarget fields m)
         , isNothing (Library.member (Library.reference (if m.isStatic then "Function" else "Object")) m.name) =
             Just (diagnostic (position m) 4113 ("This member cannot have an 'override' modifier because it is not declared in the base class '" <> source <> "'."))
         | otherwise = Nothing

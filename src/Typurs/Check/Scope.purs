@@ -596,8 +596,15 @@ defineClassWithBase cb env cls assigned =
         Just prior | prior.level == env.level -> case prior.storage, prior.ty of
           "function", _ | cls.ambient -> Values.merge prior.ty constructor
           "ambient-fn", _ | cls.ambient -> Values.merge prior.ty constructor
-          s, TObject fields | (s == "ambient-class" || s == "class") && A.any isCall fields ->
-            Values.merge (TObject (A.filter isCall fields)) constructor
+          s, TObject fields | s == "ambient-class" || s == "class" || s == "namespace" ->
+            let ctorFields = case constructor of
+                  TObject cfs -> cfs
+                  _ -> []
+                extra f = isCall f || (isNamed f && not (A.any (sameField f) ctorFields) && case f.kind of
+                  ClassProperty _ _ _ -> false
+                  _ -> true)
+                kept = A.filter extra fields
+            in if A.null kept then constructor else Values.merge (TObject kept) constructor
           _, _ -> constructor
         _ -> constructor
       constructor = case cls.parent of
@@ -650,8 +657,15 @@ defineClassLazy env cls =
            own = Shape.classValue cls base
            value = case Map.lookup cls.name env.values of
              Just prior | prior.level == env.level -> case prior.storage, prior.ty of
-               s, TObject fields | (s == "ambient-class" || s == "class") && A.any isCall fields ->
-                 Values.merge (TObject (A.filter isCall fields)) own
+               s, TObject fields | s == "ambient-class" || s == "class" || s == "namespace" ->
+                 let ctorFields = case own of
+                       TObject cfs -> cfs
+                       _ -> []
+                     extra f = isCall f || (isNamed f && not (A.any (sameField f) ctorFields) && case f.kind of
+                       ClassProperty _ _ _ -> false
+                       _ -> true)
+                     kept = A.filter extra fields
+                 in if A.null kept then own else Values.merge (TObject kept) own
                _, _ -> own
              _ -> own
            entry = AliasBody cls.params ty cls.at env.level false
@@ -2180,10 +2194,20 @@ narrowBy env expr positive predicate = case expr of
                     _ -> TIntersection [arm, part]
               in if A.all identity (A.zipWith sameType choices parts) then arm
                  else union (map narrowed parts)
+          TConditional binder probe bound yes no | not (hasInference bound) ->
+            let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+                choices = [subst yes, subst no]
+                parts = map (go 1) choices
+            in if A.all identity (A.zipWith sameType choices parts) then arm
+               else union parts
           _ -> f arm
-    in case resolve env.defs t of
-      TUnion types -> union (map filterArm types)
-      _ -> filterArm t
+        go d ty = case resolve env.defs ty of
+          TUnion types | d < 8 ->
+            let next = map (go (d + 1)) types
+            in if A.length next == A.length types && A.all identity (A.zipWith sameType types next)
+               then ty else union next
+          _ -> filterArm ty
+    in go 0 t
   updateAliasWith ctx at name narrowOne =
     let linked b fact = case fact.path of
           Discriminant path site | b.at == site -> Just path
@@ -2370,12 +2394,18 @@ narrowBy env expr positive predicate = case expr of
               TIndexed _ _ _ -> TIntersection [t, target]
               _ -> TNever
           | keep && assignable ctx.defs target t = target
-          | keep, Just _ <- predicate, TObject _ <- resolve ctx.defs t, TObject _ <- resolve ctx.defs target =
+          | keep, Just _ <- predicate, TObject _ <- resolve ctx.defs t, isObjectOrArray (resolve ctx.defs target) =
               TIntersection [t, target]
           | keep, Just _ <- predicate, isDeferredNarrowable (resolve ctx.defs t) =
               TIntersection [t, target]
           | keep = TNever
           | otherwise = t
+        isObjectOrArray = case _ of
+          TObject _ -> true
+          TArray _ -> true
+          TReadonlyArray _ -> true
+          TTuple _ _ -> true
+          _ -> false
         isDeferredNarrowable = case _ of
           TConditional _ _ _ _ _ -> true
           TIndexed _ _ _ -> true

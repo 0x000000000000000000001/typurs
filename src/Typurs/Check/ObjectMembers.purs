@@ -43,7 +43,15 @@ receiver _ scope isMethod expected (Arrow at _ _ _ spec _) | spec.dynamicThis =
   -- and shorthand methods may reference 'super'.
   let cleaned = scope { defs = Map.delete "this" scope.defs }
       withSuper = if isMethod then bind cleaned at "super" "super" TAny true else cleaned
-  in case resolve withSuper.defs expected of
+      nonNullish t = case resolve withSuper.defs t of
+        TUnion arms -> case A.filter (\a -> case resolve withSuper.defs a of
+          TUndefined -> false
+          TNull -> false
+          _ -> true) arms of
+          [one] -> resolve withSuper.defs one
+          _ -> TUnion arms
+        other -> other
+  in case nonNullish expected of
     TFunction _ ps _ | Just p <- A.head ps, p.name == "this" ->
       bind withSuper at "this" "this" p.ty true
     _ -> withSuper
@@ -110,6 +118,12 @@ prepareWith env infer target marker props =
               TInfer -> TObject (map shape visible)
               TUnknown -> TObject []
               TNonPrimitive -> TObject []
+              TUnion arms ->
+                let present = A.filter (\a -> case resolve env.defs a of
+                      TUndefined -> false
+                      TNull -> false
+                      _ -> true) arms
+                in if A.null present then target else union present
               _ -> target
           scope = classArguments (bind (env { values = Map.delete "super" env.values, dirtyValues = map (Set.insert "super") env.dirtyValues })
                      firstMethod.at "this" "this" self true) firstMethod.at true

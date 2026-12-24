@@ -194,6 +194,7 @@ checkProperty assigning env member obj start at owner key result =
         _ -> false
       initializing field = case obj, field.kind of
         Identifier _ "this", ClassProperty cls _ _ -> env.cold.constructorFn == env.fn && env.cold.className == cls
+        Identifier _ "this", ComputedKey _ _ -> env.cold.constructorFn == env.fn && env.cold.className /= ""
         _, _ -> false
       denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
       readonlyIndex _ = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
@@ -252,7 +253,7 @@ checkProperty assigning env member obj start at owner key result =
                   named f.name (namespaceImport || isReadonly f && not (initializing f))
                 _ -> case indexField (resolve defs) k fs of
                   Just {kind: IndexKey ro _} -> indexed ro
-                  Just {kind: ComputedKey ro _, name} -> named ("[" <> name <> "]") ro
+                  Just f@{kind: ComputedKey ro _, name} -> named ("[" <> name <> "]") (namespaceImport || ro && not (initializing f))
                   _ -> indexed false
               Nothing -> indexed false
       arrayLike t = case t of

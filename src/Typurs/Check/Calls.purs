@@ -1653,7 +1653,28 @@ inferArguments seed expected resultType defs evaluate names params args =
         in { i: i + 1, evidence, results: Cons result state.results }
       preliminary = foldl ordinary { i: 0, evidence: seed, results: Nil } args
       early = A.reverse (A.fromFoldable preliminary.results)
-      initialEvidence = preliminary.evidence
+      initialEvidence = case A.last params of
+        Just p | p.rest, TNamed _ n [] <- p.ty
+          , Just variable <- A.find (\v -> v.name == n) names
+          , Just bound <- Rest.arrayBound defs variable
+          , not (Map.member n preliminary.evidence.inputs)
+          , not (A.any isSpread args) ->
+            let from = A.length params - 1
+                tailEarly = A.drop from early
+                tailResolved = A.catMaybes tailEarly
+            in if A.length tailResolved == A.length tailEarly && A.length tailEarly == max 0 (A.length args - from) then
+                 let keep = variable.modifier == "const" || case bound of
+                       TArray element -> primitiveConstraint element
+                       TReadonlyArray element -> primitiveConstraint element
+                       _ -> false
+                     readonly = variable.modifier == "const" && case bound of
+                       TReadonlyArray _ -> true
+                       _ -> false
+                     packed = normalizeTuple { at: -1, starts: [], readonly }
+                       (map (\r -> if keep then r.ty else widen r.ty) tailResolved)
+                 in preliminary.evidence { outputs = Map.insert n packed preliminary.evidence.outputs }
+               else preliminary.evidence
+        _ -> preliminary.evidence
       -- The expected result can guide a callback returned by the call.
       -- Consider only parameters left unsolved by ordinary arguments.
       -- A competing call signature is ambiguous.
@@ -2694,7 +2715,8 @@ applyCall self expectedResult env evaluate at fn explicit arguments@{ args } =
                 in map (\ty -> { from, name: variable.name, ty }) (Map.lookup variable.name inferredMap.outputs)
             Just p | generic && p.rest, TNamed _ n [] <- p.ty
               , Just variable <- A.find (\v -> v.name == n) names
-              , Just bound <- Rest.arrayBound defs variable, not (A.any (sharedRest n) params) ->
+              , Just bound <- Rest.arrayBound defs variable
+              , not (A.any identity (A.zipWith (\pm arg -> sharedRest n pm && not (contextDependent arg)) params args)) ->
                 let from = A.length params - 1
                 in Just { from, name: n, ty: packTuple variable bound from (A.drop from inferTypes) }
             _ -> Nothing

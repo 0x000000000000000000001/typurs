@@ -41,6 +41,12 @@ constructor =
       field kind name ty = { at: -1, kind, name, ty, numeric: false, optional: false }
       method = field MethodKey
       array output = TFunction generic [param "values" (TArray (input t))] (promise output)
+      tupleParam = (typeParam (-1) "T") { constraint = TUnion [TReadonlyArray TUnknown, TTuple { at: -1, readonly: false, starts: [] } []] }
+      tupleMapped = TMapped
+        { at: -1, name: "P", keys: TKeyOf t, rename: TInfer, renameAt: -1
+        , value: applied "Awaited" (TIndexed (-1) t (TNamed (-1) "P" []))
+        , readonly: "-readonly", optional: "" }
+      tupleAll = TFunction [tupleParam] [param "values" t] (promise tupleMapped)
   in TObject
     [ field ConstructKey "" signature
     , method "resolve" (TIntersection
@@ -48,7 +54,7 @@ constructor =
         , TFunction generic [param "resolvedValue" (input t)] (promise awaited) ])
     , method "withResolvers" (TFunction generic [] (TNamed (-2) "PromiseWithResolvers" [{ at: -1, ty: t }]))
     , method "reject" (TFunction [(typeParam (-1) "T") { defaultType = TNever }] [opt "reason" TAny] (promise t))
-    , method "all" (array (TArray awaited))
+    , method "all" (TIntersection [tupleAll, array (TArray awaited)])
     , method "race" (array awaited)
     , method "any" (array awaited)
     ]

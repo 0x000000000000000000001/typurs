@@ -11,6 +11,7 @@ import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Iterators (Channels, generatorType)
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, intersect, mismatch)
 import Typurs.Check.Scope (Context, Typed, ok)
+import Typurs.Check.Validation (deferredBound)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), Stmt(..), Type(..))
 
@@ -155,6 +156,7 @@ protocol defs async annotation at ty =
     TIntersection ts -> case A.uncons (A.mapMaybe (protocol defs async annotation at) ts) of
       Just {head, tail} -> Just (foldl overlap head tail)
       Nothing -> fieldsOf defs ty >>= fields
+    _ | not async && deferredBound defs ty (TReadonlyArray TAny) -> builtin (TIndexed (-1) ty TNumber)
     _ -> Nothing
 
 -- An iterable arm contributes its yield type as a contextual hint for
