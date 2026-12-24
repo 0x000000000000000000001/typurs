@@ -34,8 +34,8 @@
     <div class="engine-banner" role="note">
       <span class="engine-dot" id="engineDot" aria-hidden="true"></span>
       <span id="engineNotice">
-        Running the <strong>PureScript &rarr; JS</strong> target of <code>typurs</code> directly in a local Web Worker (100% static, no server).
-        The native Rust binary compiled by <a href="https://github.com/0x000000000000000000001/purust" target="_blank" rel="noopener">purust</a> is substantially faster:
+        Running the <strong>PureScript &rarr; JS</strong> target of <code>typurs</code> locally in a Web Worker (100% static, no server).
+        A <strong>WASM (<code>purust</code>)</strong> browser target is <strong>WIP</strong>; for native speed, the Rust binary compiled by <a href="https://github.com/0x000000000000000000001/purust" target="_blank" rel="noopener">purust</a> is substantially faster:
         see <a href="https://github.com/0x000000000000000000001/typurs/blob/main/bench/RESULTS.md" target="_blank" rel="noopener">bench/RESULTS.md</a>
         and the <a href="https://github.com/0x000000000000000000001/typurs" target="_blank" rel="noopener">repository</a>.
       </span>
@@ -123,16 +123,19 @@
 
         <div class="editor-wrap">
           <div class="gutter" id="editorGutter" aria-hidden="true"></div>
-          <textarea
-            id="codeInput"
-            class="code-input"
-            spellcheck="false"
-            autocapitalize="off"
-            autocomplete="off"
-            autocorrect="off"
-            wrap="off"
-            aria-label="TypeScript source code"
-          ></textarea>
+          <div class="editor-stage">
+            <pre class="code-highlight" id="codeHighlight" aria-hidden="true"></pre>
+            <textarea
+              id="codeInput"
+              class="code-input"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              wrap="off"
+              aria-label="TypeScript source code"
+            ></textarea>
+          </div>
         </div>
 
         <div class="pane-footer">
@@ -155,6 +158,11 @@
             </button>
           </div>
           <div class="pane-actions">
+            <label class="toggle toggle-tiny" id="compactJsWrap" title="Collapse repeated blank lines left by erased type declarations (uncheck to view raw span-erased emit)">
+              <input type="checkbox" id="optCompactJs" checked />
+              <span>Compact blanks</span>
+              <span class="compact-hint hidden" id="compactHint"></span>
+            </label>
             <button type="button" id="copyOutputBtn" class="btn-tiny" title="Copy current output">Copy</button>
           </div>
         </div>

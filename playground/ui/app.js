@@ -25,10 +25,14 @@ const els = {
   addFileBtn: $('addFileBtn'),
   resetBtn: $('resetBtn'),
   editorGutter: $('editorGutter'),
+  codeHighlight: $('codeHighlight'),
   codeInput: $('codeInput'),
   presetDesc: $('presetDesc'),
   cursorPos: $('cursorPos'),
   diagTabCount: $('diagTabCount'),
+  compactJsWrap: $('compactJsWrap'),
+  optCompactJs: $('optCompactJs'),
+  compactHint: $('compactHint'),
   copyOutputBtn: $('copyOutputBtn'),
   shareBtn: $('shareBtn'),
   viewJs: $('viewJs'),
@@ -47,6 +51,7 @@ const state = {
   files: { ...PRESETS[0].files },
   activeFile: PRESETS[0].entry,
   outputTab: 'js',
+  compactJs: true,
   options: {
     target: 'esnext',
     declaration: true,
@@ -134,18 +139,26 @@ function escapeHtml(str) {
     .replaceAll('>', '&gt;');
 }
 
-const TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:export|import|from|type|interface|declare|function|const|let|var|return|if|else|switch|case|default|for|of|in|while|new|throw|class|extends|implements|readonly|as|satisfies|true|false|null|undefined|async|await)\b|\b(?:string|number|boolean|void|never|unknown|any|bigint|symbol|object|Record|Array|ReadonlyArray|Promise)\b|\b\d+(?:\.\d+)?\b)/g;
+const TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:export|import|from|type|interface|declare|function|const|let|var|return|if|else|switch|case|default|for|of|in|while|do|break|continue|try|catch|finally|new|throw|class|extends|implements|abstract|public|private|protected|override|static|get|set|enum|namespace|module|readonly|keyof|typeof|infer|is|as|satisfies|true|false|null|undefined|this|super|async|await|yield)\b|\b(?:string|number|boolean|void|never|unknown|any|bigint|symbol|object|Record|Array|ReadonlyArray|Promise|Partial|Required|Readonly|Pick|Omit|Extract|Exclude|NonNullable|ReturnType|Parameters|Capitalize|Uncapitalize|Uppercase|Lowercase|Map|Set|WeakMap|WeakSet|Error|Math|Object|String|Number|Boolean|JSON|RegExp|Date|Console)\b|\b[A-Z][A-Za-z0-9_]*\b|\b0[xXoObB][0-9a-fA-F_]+n?\b|\b\d+(?:\.\d+)?n?\b)/g;
 
 const KEYWORDS = new Set([
   'export', 'import', 'from', 'type', 'interface', 'declare', 'function',
   'const', 'let', 'var', 'return', 'if', 'else', 'switch', 'case', 'default',
-  'for', 'of', 'in', 'while', 'new', 'throw', 'class', 'extends', 'implements',
-  'readonly', 'as', 'satisfies', 'true', 'false', 'null', 'undefined', 'async', 'await',
+  'for', 'of', 'in', 'while', 'do', 'break', 'continue', 'try', 'catch', 'finally',
+  'new', 'throw', 'class', 'extends', 'implements', 'abstract', 'public',
+  'private', 'protected', 'override', 'static', 'get', 'set', 'enum',
+  'namespace', 'module', 'readonly', 'keyof', 'typeof', 'infer', 'is', 'as',
+  'satisfies', 'true', 'false', 'null', 'undefined', 'this', 'super', 'async',
+  'await', 'yield',
 ]);
 
 const BUILTIN_TYPES = new Set([
   'string', 'number', 'boolean', 'void', 'never', 'unknown', 'any',
   'bigint', 'symbol', 'object', 'Record', 'Array', 'ReadonlyArray', 'Promise',
+  'Partial', 'Required', 'Readonly', 'Pick', 'Omit', 'Extract', 'Exclude',
+  'NonNullable', 'ReturnType', 'Parameters', 'Capitalize', 'Uncapitalize',
+  'Uppercase', 'Lowercase', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Error',
+  'Math', 'Object', 'String', 'Number', 'Boolean', 'JSON', 'RegExp', 'Date', 'Console',
 ]);
 
 function highlightCode(text) {
@@ -162,12 +175,37 @@ function highlightCode(text) {
     else if (tok[0] === '"' || tok[0] === '\'' || tok[0] === '`') cls = 'tok-str';
     else if (KEYWORDS.has(tok)) cls = 'tok-kw';
     else if (BUILTIN_TYPES.has(tok)) cls = 'tok-ty';
+    else if (tok[0] >= 'A' && tok[0] <= 'Z') cls = 'tok-id-ty';
     else cls = 'tok-num';
     out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
     last = m.index + tok.length;
   }
   if (last < text.length) out += escapeHtml(text.slice(last));
   return out;
+}
+
+function renderEditorHighlight() {
+  const value = els.codeInput.value;
+  // Ensure trailing newline occupies a line in <pre> matching <textarea>.
+  const suffix = value.endsWith('\n') ? ' ' : '\n';
+  els.codeHighlight.innerHTML = highlightCode(value) + suffix;
+  syncEditorScroll();
+}
+
+function syncEditorScroll() {
+  els.editorGutter.scrollTop = els.codeInput.scrollTop;
+  els.codeHighlight.scrollTop = els.codeInput.scrollTop;
+  els.codeHighlight.scrollLeft = els.codeInput.scrollLeft;
+}
+
+function formatDisplayedJs(rawJs) {
+  if (!rawJs || !state.compactJs) {
+    return { text: rawJs || '', collapsed: 0 };
+  }
+  const beforeLines = rawJs.split('\n').length;
+  const compacted = rawJs.replace(/\n(?:[ \t]*\n){2,}/g, '\n\n').replace(/^(?:[ \t]*\n)+/, '');
+  const afterLines = compacted.split('\n').length;
+  return { text: compacted, collapsed: Math.max(0, beforeLines - afterLines) };
 }
 
 function renderResult(result) {
@@ -194,9 +232,18 @@ function renderResult(result) {
   els.diagTabCount.classList.toggle('has-errors', errCount > 0);
 
   const activeOut = outputs[state.activeFile] ?? { js: result.js || '', dts: result.dts || '', canEmit: true };
+  const displayedJs = formatDisplayedJs(activeOut.js);
 
-  if (activeOut.js) {
-    els.jsOutput.innerHTML = highlightCode(activeOut.js);
+  if (displayedJs.collapsed > 0) {
+    els.compactHint.textContent = `(-${displayedJs.collapsed})`;
+    els.compactHint.classList.remove('hidden');
+  } else {
+    els.compactHint.textContent = '';
+    els.compactHint.classList.add('hidden');
+  }
+
+  if (displayedJs.text) {
+    els.jsOutput.innerHTML = highlightCode(displayedJs.text);
   } else if (state.activeFile.endsWith('.d.ts')) {
     els.jsOutput.innerHTML = '<span class="empty-note">// Declaration files (.d.ts) do not emit JavaScript.</span>';
   } else if (state.options.noEmitOnError && errCount > 0) {
@@ -276,10 +323,10 @@ function jumpToLocation(file, line, column) {
   els.codeInput.focus();
   els.codeInput.setSelectionRange(pos, pos);
 
-  const lineHeight = 20.15;
+  const lineHeight = 20;
   const targetScroll = Math.max(0, (clampedLine - 4) * lineHeight);
   els.codeInput.scrollTop = targetScroll;
-  els.editorGutter.scrollTop = targetScroll;
+  syncEditorScroll();
   updateCursorPos();
 }
 
@@ -301,7 +348,7 @@ function renderGutter() {
     html += `<div class="gutter-line${errorLines.has(i) ? ' has-error' : ''}">${i}</div>`;
   }
   els.editorGutter.innerHTML = html;
-  els.editorGutter.scrollTop = els.codeInput.scrollTop;
+  syncEditorScroll();
 }
 
 function renderFileTabs() {
@@ -356,7 +403,9 @@ function selectFile(name) {
   state.activeFile = name;
   els.codeInput.value = state.files[name];
   els.codeInput.scrollTop = 0;
+  els.codeInput.scrollLeft = 0;
   renderFileTabs();
+  renderEditorHighlight();
   renderGutter();
   updateCursorPos();
   if (state.lastResult) {
@@ -371,6 +420,7 @@ function removeFile(name) {
   if (state.activeFile === name) {
     state.activeFile = Object.keys(state.files)[0];
     els.codeInput.value = state.files[state.activeFile];
+    renderEditorHighlight();
   }
   renderFileTabs();
   renderGutter();
@@ -432,7 +482,9 @@ function loadPreset(presetId) {
   syncOptionsUi();
   els.codeInput.value = state.files[state.activeFile];
   els.codeInput.scrollTop = 0;
+  els.codeInput.scrollLeft = 0;
   renderFileTabs();
+  renderEditorHighlight();
   renderGutter();
   updateCursorPos();
   scheduleCompile(0);
@@ -448,6 +500,7 @@ function setOutputTab(tab) {
   els.viewJs.classList.toggle('hidden', tab !== 'js');
   els.viewDts.classList.toggle('hidden', tab !== 'dts');
   els.viewDiagnostics.classList.toggle('hidden', tab !== 'diagnostics');
+  els.compactJsWrap.classList.toggle('hidden', tab !== 'js');
 
   if (state.lastResult) {
     const showInline = tab !== 'diagnostics' && state.lastResult.diagnostics.length > 0;
@@ -486,6 +539,7 @@ function tryLoadFromHash() {
     els.presetDesc.textContent = 'Loaded from shared link.';
     els.codeInput.value = state.files[state.activeFile];
     renderFileTabs();
+    renderEditorHighlight();
     renderGutter();
     updateCursorPos();
     return true;
@@ -512,6 +566,7 @@ els.benchSizeSelect.addEventListener('change', () => {
   const size = Number(els.benchSizeSelect.value || 120);
   state.files[state.activeFile] = generateSyntheticBenchmark(size);
   els.codeInput.value = state.files[state.activeFile];
+  renderEditorHighlight();
   renderGutter();
   scheduleCompile(0);
 });
@@ -545,16 +600,20 @@ els.optNoEmitOnError.addEventListener('change', () => {
   scheduleCompile(0);
 });
 
+els.optCompactJs.addEventListener('change', () => {
+  state.compactJs = els.optCompactJs.checked;
+  if (state.lastResult) renderResult(state.lastResult);
+});
+
 els.codeInput.addEventListener('input', () => {
   state.files[state.activeFile] = els.codeInput.value;
+  renderEditorHighlight();
   renderGutter();
   updateCursorPos();
   scheduleCompile(120);
 });
 
-els.codeInput.addEventListener('scroll', () => {
-  els.editorGutter.scrollTop = els.codeInput.scrollTop;
-});
+els.codeInput.addEventListener('scroll', syncEditorScroll);
 
 els.codeInput.addEventListener('click', updateCursorPos);
 els.codeInput.addEventListener('keyup', updateCursorPos);
@@ -573,6 +632,7 @@ els.codeInput.addEventListener('keydown', ev => {
     els.codeInput.value = value.slice(0, start) + '  ' + value.slice(end);
     els.codeInput.selectionStart = els.codeInput.selectionEnd = start + 2;
     state.files[state.activeFile] = els.codeInput.value;
+    renderEditorHighlight();
     renderGutter();
     updateCursorPos();
     scheduleCompile(120);
@@ -587,7 +647,7 @@ els.copyOutputBtn.addEventListener('click', async () => {
   if (!state.lastResult) return;
   const activeOut = state.lastResult.outputs[state.activeFile] ?? state.lastResult;
   let text = '';
-  if (state.outputTab === 'js') text = activeOut.js || '';
+  if (state.outputTab === 'js') text = formatDisplayedJs(activeOut.js || '').text;
   else if (state.outputTab === 'dts') text = activeOut.dts || '';
   else text = state.lastResult.diagnostics.map(d => d.raw).join('\n');
   try {
