@@ -154,6 +154,22 @@ established :: Evidence -> Definitions -> Type -> Type -> Boolean
 established proof defs t bound =
   A.any (\fact -> sameProbe fact.probe t && assignable defs fact.bound bound) proof
 
+applyFacts :: Evidence -> Type -> Type
+applyFacts proof ty
+  | A.null proof = ty
+  | otherwise = go ty
+  where
+  go t = case A.find (\fact -> sameProbe fact.probe t) proof of
+    Just fact -> fact.bound
+    Nothing -> case t of
+      TIndexed at b k -> TIndexed at (go b) (go k)
+      TKeyOf inner -> TKeyOf (go inner)
+      TArray inner -> TArray (go inner)
+      TReadonlyArray inner -> TReadonlyArray (go inner)
+      TUnion ts -> TUnion (map go ts)
+      TIntersection ts -> TIntersection (map go ts)
+      _ -> t
+
 checkArguments :: Evidence -> Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
 checkArguments proof defs params args =
   let table = instantiate params (map _.ty args)
@@ -161,7 +177,10 @@ checkArguments proof defs params args =
         | inferred p.constraint = []
         | otherwise =
             let bound = substitute table p.constraint
-            in if established proof defs arg.ty bound || assignable defs arg.ty bound || (case arg.ty of
+                rewritten = applyFacts proof arg.ty
+            in if established proof defs arg.ty bound
+                 || (not (sameType rewritten arg.ty) && assignable defs rewritten bound)
+                 || assignable defs arg.ty bound || (case arg.ty of
                  TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
                  -- A narrowed parameter retains its original bound. Either
                  -- constituent can establish the entire required constraint.
@@ -848,8 +867,8 @@ trueBranch defs (TTuple {readonly: false} [probe@(TNamed _ _ [])])
 trueBranch defs probe bound names = parameters narrowed (map withImplied names)
   where
   probeTupleBound pName = case apparent defs probe, bound of
-    TArray el, TTuple _ slots -> inferFromSlots false el slots
-    TReadonlyArray el, TTuple _ slots -> inferFromSlots true el slots
+    TArray el, TTuple { readonly: tupleRo } slots -> inferFromSlots (false && tupleRo) el slots
+    TReadonlyArray el, TTuple { readonly: tupleRo } slots -> inferFromSlots tupleRo el slots
     _, _ -> Nothing
     where
     inferFromSlots ro el slots = A.findMap (case _ of
@@ -857,12 +876,16 @@ trueBranch defs probe bound names = parameters narrowed (map withImplied names)
       TSlot _ _ _ true (TInference _ n TInfer) | n == pName -> Just (if ro then TReadonlyArray el else TArray el)
       _ -> Nothing) slots
   withImplied p =
-    if not (inferred p.constraint) then p
-    else case probeTupleBound p.name of
-      Just c -> p { constraint = c }
-      Nothing -> case impliedInferenceConstraint defs bound p.name of
-        Just c -> p { constraint = c }
-        Nothing -> p
+    let defaultRest = case p.constraint of
+          TArray TUnknown -> true
+          _ -> false
+    in if not (inferred p.constraint || defaultRest) then p
+       else case probeTupleBound p.name of
+         Just c -> p { constraint = c }
+         Nothing -> if not (inferred p.constraint) then p
+           else case impliedInferenceConstraint defs bound p.name of
+             Just c -> p { constraint = c }
+             Nothing -> p
   narrowed = case probe of
     TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
       let tested = if inferred prior then bound else TIntersection [prior, bound]
@@ -1195,9 +1218,9 @@ validateType proof defs ty = case ty of
           | A.any (\f -> sameType t f.probe && check (depth + 1) true scope (A.filter (\g -> not (sameType g.probe f.probe)) facts) f.bound) facts = true
           | otherwise = case apparent scope (constraintSource scope t) of
               TUnion choices -> A.all (check (depth + 1) branch scope facts) choices
-              -- Narrowing a key in a conditional branch intersects its
-              -- original domain with the additional bound.
-              TIntersection parts | branch || explicitIntersection t || narrowed scope t ->
+              -- An intersection is a valid property key when any constituent
+              -- constrains it to string | number | symbol.
+              TIntersection parts ->
                 A.any (check (depth + 1) true scope facts) parts
               -- A deferred distributive alias keeps its original binder
               -- in both arms. Check the mapped key supplied by the caller,
@@ -1239,7 +1262,10 @@ validateType proof defs ty = case ty of
           TKeyOf owner | sameProbe owner base && sameProbe fact.probe key -> true
           _ -> (sameProbe fact.probe key && A.null (indexedErrors defs at base fact.bound))
             || (sameProbe fact.probe base && A.null (indexedErrors defs at fact.bound key))
-        access = if A.any proven proof then [] else indexedErrors defs at base key
+        base' = applyFacts proof base
+        key' = applyFacts proof key
+        rewrittenOk = (not (sameType base' base) || not (sameType key' key)) && A.null (indexedErrors defs at base' key')
+        access = if A.any proven proof || rewrittenOk then [] else indexedErrors defs at base key
     in inspect base <> inspect key <> access
   TTemplate _ ps ->
     -- Count choices before building strings. Saturation prevents integer

@@ -239,10 +239,15 @@ reduce owner expand generic raw m =
         _ -> false
       restricted parts =
         let domains = map (choices <<< expand) parts
-        in case A.find (A.all finite) domains of
-          Just keys | A.all (A.all closed) domains ->
-            make (A.filter (\k -> A.all (A.any (matches k)) domains) keys)
-          _ -> TMapped m
+            intersectPair xs ys = A.concatMap (\a -> A.concatMap (\b ->
+              if matches a b then [a] else if matches b a then [b] else []) ys) xs
+        in if A.all (A.all closed) domains then
+             case A.uncons domains of
+               Just { head, tail } ->
+                 let kept = A.nubByEq sameType (foldl intersectPair head tail)
+                 in make kept
+               Nothing -> TMapped m
+           else TMapped m
       -- A numeric and a string key, or members of different enums,
       -- can denote the same property. Combine their key types before
       -- applying the value template, so arrays and other containers

@@ -1318,6 +1318,9 @@ keyType expand = go 0
         TNever -> union [TString, TNumber, TSymbol]
         TNamed _ _ _ -> TKeyOf owner
         TIndexed _ _ _ -> TKeyOf owner
+        TMapped m | inferred m.rename -> expand m.keys
+        TMapped _ -> TKeyOf owner
+        TConditional _ _ _ _ _ -> TKeyOf owner
         _ -> TNever
 
 validKey :: Type -> Boolean

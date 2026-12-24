@@ -71,8 +71,11 @@ resolveField expand f = case f.kind of
 -- field, so keep its symbolic index alongside the concrete field type.
 -- Ordinary property reads still use the apparent type in Operators.
 deferred :: Definitions -> Type -> Boolean
-deferred defs (TNamed _ n []) | Just (Parameter _) <- Map.lookup n defs = true
-deferred _ _ = false
+deferred defs = case _ of
+  TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+  TIndexed _ _ _ -> true
+  TConditional _ _ _ _ _ -> true
+  _ -> false
 
 projectionOwner :: (Definitions -> Type -> Type) -> Definitions -> Type -> Type
 projectionOwner expand defs (TIntersection parts) =
@@ -714,6 +717,18 @@ resolveUsing select matching initial active defs input = step select initial Map
   selectBody (SelectMember key) = memberShape true key
   selectBody (SelectOwnMember key) = memberShape false key
   selectBody _ = identity
+  withGlobalAugment curEnv name args base =
+    let aug = case Map.lookup ("#global#" <> name) defs of
+          Just (AliasBody extParams extBody _ _ true) -> Just { extParams, extBody }
+          _ -> case Map.lookup name defs of
+            Just (AliasBody extParams extBody _ level true) | level < 0 -> Just { extParams, extBody }
+            _ -> Nothing
+    in case aug of
+      Nothing -> base
+      Just { extParams, extBody } ->
+        let ext = if A.null extParams then extBody
+                  else substitute (instantiate extParams (map (materialize curEnv <<< _.ty) args)) extBody
+        in TIntersection [base, ext]
   step shape depth env path ty
     | depth >= 32 && not (markNearLimit true) = ty
     | otherwise = case ty of
@@ -728,10 +743,14 @@ resolveUsing select matching initial active defs input = step select initial Map
             "NoInfer", [t] -> if matching then materialize env ty else go depth env path t.ty
             "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
             _, _
-              | Standard.typeArity name > 0 -> Standard.application name (map (materialize env <<< _.ty) args)
-              | Web.generic name -> Web.application name (map (materialize env <<< _.ty) args)
-              | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
-              | Iterators.generic name -> Iterators.application name (map (materialize env <<< _.ty) args)
+              | Standard.typeArity name > 0 ->
+                  withGlobalAugment env name args (Standard.application name (map (materialize env <<< _.ty) args))
+              | Web.generic name ->
+                  withGlobalAugment env name args (Web.application name (map (materialize env <<< _.ty) args))
+              | TypedArrays.generic name ->
+                  withGlobalAugment env name args (TypedArrays.instanceType name (map (materialize env <<< _.ty) args))
+              | Iterators.generic name ->
+                  withGlobalAugment env name args (Iterators.application name (map (materialize env <<< _.ty) args))
               | Async.recognized name -> materialize env ty
               | name == "ImportMeta"
               , Just (AliasBody _ extension _ _ _) <- Map.lookup "@global#ImportMeta" defs ->

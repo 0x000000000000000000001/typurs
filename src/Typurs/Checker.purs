@@ -1977,7 +1977,8 @@ statementWithInitializer initializer incoming stmt =
     Block body ->
       let result = block (env { level = env.level + 1 }) body
           outside = Expando.merge (carryVars env result.env true stmt) result.env
-      in flow { env = if result.writes then project outside result.env else outside
+          narrowedChanged = Set.size result.env.narrowed /= Set.size env.narrowed
+      in flow { env = if result.writes || narrowedChanged then project outside result.env else outside
               , writes = flow.writes || result.writes
               , breaks = addBreaks flow result.breaks
               , continues = addContinues flow result.continues
@@ -2197,7 +2198,10 @@ statementWithInitializer initializer incoming stmt =
           writes = a.writes || b.writes || A.length afterTest.reads /= A.length env.reads || case assignmentTest of
             Just _ -> true
             Nothing -> false
-          updated = if not writes then next else maybeProject next (case condition of
+          narrowedSurviving = a.exits /= b.exits &&
+            (let surviving = if a.exits then b.env else a.env
+             in Set.size surviving.narrowed /= Set.size nested.narrowed)
+          updated = if not writes && not narrowedSurviving then next else maybeProject next (case condition of
             Literal _ "true" TBoolean -> normal a
             Literal _ "false" TBoolean -> normal b
             _ -> joinPaths (normal a) (normal b))
@@ -2869,7 +2873,7 @@ inferReturn :: Context -> Type -> Expr -> Typed
 inferReturn env target expr = case expr of
   Arrow start ns ps result spec body ->
     functionValue false env Nothing Assignment (-1) target start ns ps result spec body
-  Call _ (Arrow _ _ _ _ _ _) _ _ -> expression env target expr
+  Call _ _ _ _ -> expression env target expr
   Conditional _ _ _ _ -> check env Assignment (-1) target expr
   -- Preserve literal element contexts while inferring the actual
   -- tuple. The final callback comparison checks its complete shape.
@@ -3014,8 +3018,17 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
               in if sameType app t' then Nothing else extractContext (d + 1) app
             _ -> Nothing
       function = fromMaybe rawTarget (extractContext 0 rawTarget)
+      adoptReturnGenerics = case function of
+        TFunction ns _ _ | A.null typeParams && not (A.any (inferred <<< _.ty) raw) && inferred result && not (A.null ns) ->
+          let freshName i p = "#ctx" <> show at <> "." <> show i <> "#" <> p.name
+              freshIds = A.mapWithIndex freshName ns
+              ren = instantiate ns (map (\n -> TNamed (-1) n []) freshIds)
+              renamedParams = A.zipWith (\n p -> (mapBound (substitute ren) p) { name = n }) freshIds ns
+          in Just { params: renamedParams, sub: ren }
+        _ -> Nothing
       names = case function of
         TFunction ns _ _ | A.null typeParams && A.any (inferred <<< _.ty) raw -> ns
+        _ | Just adopted <- adoptReturnGenerics -> adopted.params
         _ -> typeParams
       defs = parameters env.defs names
       -- The receiver is a pseudo-parameter. Contextual argument positions
@@ -3172,7 +3185,10 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         TFunction _ _ TUnknown -> TInfer
         TFunction _ _ (TPredicate _ _ _ _ _) -> TInfer
         TFunction _ _ t | inferred result && not spec.generator ->
-          if spec.async then promisedResult defs t else t
+          let t' = case adoptReturnGenerics of
+                Just adopted -> substitute adopted.sub t
+                Nothing -> t
+          in if spec.async then promisedResult defs t' else t'
         _ -> TInfer
       inner = lexical { level = env.level + 1, fn = env.fn + 1, defs = parameters lexical.defs names
                   , dirtyValues = Just Set.empty

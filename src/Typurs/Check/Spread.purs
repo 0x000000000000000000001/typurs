@@ -249,13 +249,21 @@ parameter _ _ = false
 -- The keys of an unconstrained parameter or deferred mapped type become
 -- known at instantiation. Preserve the operand itself until then.
 deferredSpread :: Definitions -> Type -> Boolean
-deferredSpread defs ty = case apparent defs ty of
-  TIntersection parts | A.any (parameter defs) parts ->
-    let bounds = A.partition top (map (apparent defs) parts)
-    in (A.null bounds.yes || A.any concrete bounds.no) &&
-       A.all (\t -> open t || concrete t) bounds.no
-  t -> open t
+deferredSpread defs ty = case resolve defs ty of
+  TIndexed _ owner key
+    | parameter defs owner, not (concreteKey (resolve defs key)) -> true
+  _ -> case apparent defs ty of
+    TIntersection parts | A.any (parameter defs) parts ->
+      let bounds = A.partition top (map (apparent defs) parts)
+      in (A.null bounds.yes || A.any concrete bounds.no) &&
+         A.all (\t -> open t || concrete t) bounds.no
+    t -> open t
   where
+  concreteKey = case _ of
+    TLiteral _ _ -> true
+    TUnique _ _ -> true
+    TUnion ks -> A.all concreteKey ks
+    _ -> false
   open t = case t of
     TNamed _ name [] | Just (Parameter TInfer) <- Map.lookup name defs -> true
     TMapped _ -> true

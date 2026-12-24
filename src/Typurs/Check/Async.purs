@@ -116,7 +116,23 @@ unwrap expand union at code = go 0 []
   callable ty = case expand ty of
     TFunction _ ps _ -> Just ps
     TUnion ts -> A.head (A.mapMaybe callable ts)
+    TIntersection ts -> A.head (A.mapMaybe callable ts)
     _ -> Nothing
+  unwrapObject depth seen ty fs = case A.find (\field -> field.name == "then") fs of
+    Nothing -> Nothing
+    Just f -> Just case callable f.ty of
+      Nothing -> ok ty
+      Just _ | A.elem f.at seen -> recursive
+      Just ps -> case A.head ps >>= (callable <<< _.ty) of
+        Just args | Just value <- A.head args -> go (depth + 1) (A.cons f.at seen) value.ty
+        _ -> invalid
+  findInIntersection depth seen orig d parts
+    | d >= 16 = Nothing
+    | otherwise = A.findMap (\part -> case expand part of
+        TNamed _ name [p] | recognized name -> Just (go (depth + 1) seen p.ty)
+        TObject fs -> unwrapObject depth seen orig fs
+        TIntersection sub -> findInIntersection depth seen orig (d + 1) sub
+        _ -> Nothing) parts
   go depth seen ty
     | depth >= 64 = recursive
     | otherwise =
@@ -126,11 +142,10 @@ unwrap expand union at code = go 0 []
           TUnion ts ->
             let results = map next ts
             in { ty: union (map _.ty results), errors: A.concatMap _.errors results }
-          TObject fs | Just f <- A.find (\field -> field.name == "then") fs ->
-            case callable f.ty of
-              Nothing -> ok ty
-              Just _ | A.elem f.at seen -> recursive
-              Just ps -> case A.head ps >>= (callable <<< _.ty) of
-                Just args | Just value <- A.head args -> go (depth + 1) (A.cons f.at seen) value.ty
-                _ -> invalid
+          TObject fs -> case unwrapObject depth seen ty fs of
+            Just res -> res
+            Nothing -> ok ty
+          TIntersection parts -> case findInIntersection depth seen ty 0 parts of
+            Just res -> res
+            Nothing -> ok ty
           _ -> ok ty

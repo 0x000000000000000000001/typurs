@@ -3869,6 +3869,28 @@ buildGraph preDirs opts inputFiles = do
                     Nothing -> false
               afterA2 <- runAmbSccsDag initA2 ambSccs
               tracePhase ("A2 ambient (" <> show (A.length extAmbientMain) <> (if A.null extAmbientPost then "" else "+" <> show (A.length extAmbientPost) <> "post") <> ")")
+              let rebindChangedAmbients beforeReg curr keys =
+                    let diff0 = changedAmbientSlots beforeReg curr.registry keys
+                    in if Set.isEmpty diff0 || A.null extAmbientMain then pure curr
+                       else
+                         let collectTransitive slots seen =
+                               let hit = A.filter (\k -> not (Set.member k seen) && case lookupNode k of
+                                     Just n -> A.any (\e -> e.target == Nothing && Set.member e.spec slots && edgeKeptInAmbient k e) n.edges
+                                     Nothing -> false) extAmbientMain
+                               in if A.null hit then seen
+                                  else
+                                    let seen' = A.foldl (flip Set.insert) seen hit
+                                        nextSlots = A.foldl (\s k -> case lookupNode k of
+                                          Just n -> A.foldl (flip Set.insert) s n.ambientNames
+                                          Nothing -> s) slots hit
+                                    in collectTransitive nextSlots seen'
+                             staleSet = collectTransitive diff0 Set.empty
+                         in if Set.isEmpty staleSet then pure curr
+                            else do
+                              let cleared = A.foldl (flip Map.delete) curr.graph (Set.toUnfoldable staleSet :: Array String)
+                                  staleSccs = A.filter (A.any (\k -> Set.member k staleSet)) ambSccs
+                                  baseAmb = (withAmbientVals curr) { graph = cleared, seed = curr.graph, deferred = Set.empty, invalidated = Map.empty }
+                              runAmbSccsDag baseAmb staleSccs
               if Set.isEmpty deleteKeys && A.null extAmbientPost then
                 pure (afterA2 { skipRef = baseSkipRef, seed = Map.empty, deferred = afterA1.deferred, invalidated = afterA1.invalidated })
               else do
@@ -3877,7 +3899,8 @@ buildGraph preDirs opts inputFiles = do
                     serialA3 = do
                       preludeA3 <- if allDeclA1 && not (Set.isEmpty pendingA1) then foldEffect library startA3All opts.typePackages else pure startA3All
                       passA3 <- loadKeys preludeA3 rebindGlobals
-                      passA3All <- if A.null rebindNonGlobals then pure passA3 else loadKeys passA3 rebindNonGlobals
+                      passA3Amb <- rebindChangedAmbients afterA2.registry passA3 rebindGlobals
+                      passA3All <- if A.null rebindNonGlobals then pure passA3Amb else loadKeys passA3Amb rebindNonGlobals
                       afterPost <- if A.null extAmbientPost then pure (passA3All { skipRef = baseSkipRef })
                                    else runAmbSccsDag ((withAmbientVals passA3All) { skipRef = baseSkipRef, deferred = Set.empty, invalidated = Map.empty }) ambPostSccs
                       let changedNG = if A.null rebindNonGlobals then Set.empty
@@ -3901,8 +3924,9 @@ buildGraph preDirs opts inputFiles = do
                     Just (Tuple afterG3Raw _) -> do
                       tracePhase "A3 afterG3"
                       let afterG3 = afterG3Raw { block = Set.empty }
-                      afterNonG <- if A.null rebindNonGlobals then pure afterG3
-                                   else runDeclSubset (withAmbientVals afterG3) rebindNonGlobals
+                      afterG3Amb <- rebindChangedAmbients afterA2.registry afterG3 extGlobals
+                      afterNonG <- if A.null rebindNonGlobals then pure afterG3Amb
+                                   else runDeclSubset (withAmbientVals afterG3Amb) rebindNonGlobals
                       tracePhase ("A3 afterNonG (" <> show (A.length rebindNonGlobals) <> ")")
                       afterPostAmb <- if A.null extAmbientPost then pure (afterNonG { skipRef = baseSkipRef })
                                       else runAmbSccsDag ((withAmbientVals afterNonG) { skipRef = baseSkipRef, deferred = Set.empty, invalidated = Map.empty }) ambPostSccs

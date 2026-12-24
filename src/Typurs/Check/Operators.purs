@@ -567,27 +567,32 @@ memberFor writing env strict at obj root name =
             Nothing -> ok (union (map _.ty results))
             Just d | privateId && A.length errors == A.length results && A.all (\e -> e.message == d.message) errors -> invalid d
             _ -> error unit
-        TIntersection ts -> case (if name /= "" && not privateId then fieldsOfMember defs name ty else fieldsOf defs ty) of
-          Just fs -> accessResolved (depth + 1) ty (TObject fs)
-          _ | not privateId, Just t <- project (apparent defs) (TIntersection ts) (TLiteral (show name) TString) -> ok (memberType env obj ty t)
-          _ | depth < 64 ->
-            let useProj = name /= "" && not privateId
-                res = if useProj then \d t -> resolveMember d name t else resolve
-                app = if useProj then \d t -> apparentMember d name t else apparent
-                branch part = case readReceiverWith app res defs part of
-                  TConditional binder probe _ yes no ->
-                    let scope = if binder == "" then Map.empty else Map.singleton binder probe
-                        expanded = TUnion [substitute scope yes, substitute scope no]
-                        r = accessResolved (depth + 1) part expanded
-                    in if A.null r.errors then Just r.ty else Nothing
-                  resolvedPart ->
-                    let r = accessResolved (depth + 1) part resolvedPart
-                    in if A.null r.errors then Just r.ty else Nothing
-            in case A.mapMaybe branch ts of
-              [] -> error unit
-              [one] -> ok one
-              many -> ok (intersectTypes many)
-          _ -> error unit
+        TIntersection ts ->
+          let fallback _ = case project (apparent defs) (TIntersection ts) (TLiteral (show name) TString) of
+                Just t | not privateId -> ok (memberType env obj ty t)
+                _ | depth < 64 ->
+                  let useProj = name /= "" && not privateId
+                      res = if useProj then \d t -> resolveMember d name t else resolve
+                      app = if useProj then \d t -> apparentMember d name t else apparent
+                      branch part = case readReceiverWith app res defs part of
+                        TConditional binder probe _ yes no ->
+                          let scope = if binder == "" then Map.empty else Map.singleton binder probe
+                              expanded = TUnion [substitute scope yes, substitute scope no]
+                              r = accessResolved (depth + 1) part expanded
+                          in if A.null r.errors then Just r.ty else Nothing
+                        resolvedPart ->
+                          let r = accessResolved (depth + 1) part resolvedPart
+                          in if A.null r.errors then Just r.ty else Nothing
+                  in case A.mapMaybe branch ts of
+                    [] -> error unit
+                    [one] -> ok one
+                    many -> ok (intersectTypes many)
+                _ -> error unit
+          in case (if name /= "" && not privateId then fieldsOfMember defs name ty else fieldsOf defs ty) of
+            Just fs ->
+              let direct = accessResolved (depth + 1) ty (TObject fs)
+              in if A.null direct.errors then direct else fallback unit
+            _ -> fallback unit
         TNamed _ key [] | Just (Parameter TInfer) <- Map.lookup key defs -> error unit
         _ | TEnumMember _ _ _ base <- apparentType -> case Library.member base name of
           Just builtin -> ok builtin
@@ -662,6 +667,9 @@ index env strict at receiver key obj ty = case widen (accessReceiver defs obj) o
   TIntersection _ | TKeyOf _ <- resolve defs ty, Just _ <- project (resolve defs) (resolve defs obj) (resolve defs ty) ->
     ok (TIndexed (first key) obj ty)
   TIntersection ts | A.any (\t -> isKeyOf defs t ty) ts ->
+    ok (TIndexed (first key) obj ty)
+  base@(TIntersection ts) | TUnion ks <- resolve defs ty, not (A.null ks)
+    , A.all (\k -> A.any (\t -> isKeyOf defs t k) ts || isJust (project (resolve defs) base k)) ks ->
     ok (TIndexed (first key) obj ty)
   _ | TBigInt <- widen (apparent defs ty) -> badIndex unit
   _ | isKeyOf defs obj ty -> ok (TIndexed (first key) obj ty)

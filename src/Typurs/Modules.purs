@@ -562,7 +562,17 @@ linkWithIndex suggestErrors requested index defs stream commonJs file dep surfac
       needShapes = isAssigned && A.any (\spec -> keyFor spec /= "=") activeSpecs
       shapes = if needShapes then A.mapMaybe (assignmentShape defs) assignment else []
       properties = if A.null shapes then [] else A.concatMap _.fields shapes
-      members = if A.null properties then [] else map (\f -> { name: f.name, ty: optional f.optional f.ty, params: [], origin: FixedLiteral, isInterface: false, typeOnly: false }) properties
+      members = if A.null properties then [] else
+        let step acc f =
+              let ty = optional f.optional f.ty
+              in case Map.lookup f.name acc.byName of
+                Nothing ->
+                  { order: A.snoc acc.order f.name
+                  , byName: Map.insert f.name { name: f.name, ty, params: [], origin: FixedLiteral, isInterface: false, typeOnly: false } acc.byName }
+                Just old ->
+                  acc { byName = Map.insert f.name (old { ty = Types.intersectTypes [old.ty, ty] }) acc.byName }
+            merged = foldl step { order: [], byName: Map.empty } properties
+        in A.mapMaybe (\nm -> Map.lookup nm merged.byName) merged.order
       typesOf key = case Map.lookup key surface.origins of
         Just item -> item.members
         Nothing -> []

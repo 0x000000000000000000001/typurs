@@ -1131,6 +1131,10 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                   ClassKey -> go r g l f.ty
                   ClassConstructor _ -> go r g l f.ty
                   AbstractClass _ _ -> go r g l f.ty
+                  ComputedKey _ q | not (mayReferTo (_ == target) q) -> go r g l f.ty
+                  ComputedMethod q | not (mayReferTo (_ == target) q) -> case f.ty of
+                    TFunction ns ps retTy -> measureMethodFn r g l ns ps retTy
+                    _ -> go r g l f.ty
                   _ -> if mayReferTo (_ == target) f.ty then ret VUnmeas 0 false g l else ret VIndep r false g l
             in foldVars fieldVar VIndep rem1 false global0 local0 fs
           TMapped m ->
@@ -2249,6 +2253,15 @@ resolved projection resolve defs depth path mode src dst =
       compareAs projection resolve defs (depth + 1) path mode raw (asArrayLike sequence)
     TMapped m, _ | Just ownerType <- Mapped.identitySource m ->
       compareTypes projection resolve defs (depth + 1) path ownerType dst || ordinary unit
+    -- A homomorphic mapped type over a constrained type parameter T extends C
+    -- has base constraint M[T := C].
+    TMapped m, _ | inferred m.rename, TKeyOf (TNamed _ pName []) <- m.keys
+      , Just (Parameter bound) <- Map.lookup pName defs, not (inferred bound) ->
+        let bound' = apparentWith resolve defs bound
+            reduced = resolve defs (substitute (Map.singleton pName bound') (TMapped m))
+        in (case reduced of
+              TMapped _ -> false
+              _ -> compareAs projection resolve defs (depth + 1) path mode reduced dst) || ordinary unit
     _, TIndexed _ base key@(TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs ->
       ordinary unit || writeFits (resolve defs base) key
     -- A weak target must see whether the source has any other
@@ -2723,6 +2736,9 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
         let checkRequiredPartition _ = case resolve defs reqArg of
               TIntersection parts | Just ys <- case resolve defs dst of
                   TObject fs -> Just fs
+                  TIntersection ds -> case intersectWith resolve defs ds of
+                    TObject fs -> Just fs
+                    _ -> Nothing
                   _ -> Nothing
                 , not (A.null ys) ->
                   let excludeDomain kTy = case kTy of
@@ -3554,6 +3570,9 @@ writeBound resolve defs owner key =
     TIndexed _ innerOwner innerKey ->
       writeBound resolve defs innerOwner innerKey >>= \boundOwner ->
         projectOn (resolve defs boundOwner)
+    TIntersection parts ->
+      let appParts = map (apparentWith resolve defs) parts
+      in projectOn (intersectWith resolve defs appParts)
     _ | TConditional _ _ bound _ _ <- resolve defs owner, not (hasInference bound) ->
       projectOn (apparentWith resolve defs owner)
     _ -> Nothing
@@ -4218,7 +4237,7 @@ relate projection resolve defs depth path mode src dst =
               | Just member <- Library.member (Library.reference "Function") g.name = check member (optional g.optional g.ty)
               | otherwise = g.optional
         in A.all matchField gs
-    TFunction _ _ _, TIntersection ts | mode == Method, Just signatures <- overloadList resolve defs ts ->
+    TFunction _ _ _, TIntersection ts | Just signatures <- overloadList resolve defs ts ->
       let generic (TFunction ns _ _) = not (A.null ns)
           generic _ = false
           source = eraseSignature src
@@ -4364,6 +4383,7 @@ relate projection resolve defs depth path mode src dst =
     -- Test the write constraint before widening a literal source.
     TIndexed _ x i, TIndexed _ y j | check i j && (sameType x y || check x y) -> true
     _, TIndexed _ owner key | Just ty <- writeBound resolve defs owner key -> check src ty
+    _, TIndexed _ owner key | comparing projection, Just ty <- readBound resolve defs owner key -> check src ty
     TIndexed _ _ _, TIndexed _ _ _ -> false
     TLiteral _ t, _ -> check t dst
     _, TNamed pos name [] | pos == -2, Just primitive <- Library.wrapper name, primitiveMatch src primitive -> true
@@ -4466,8 +4486,8 @@ relate projection resolve defs depth path mode src dst =
       in not (disjointWeak src ys) && A.all (\f -> if isCall f then check (erase src) (erase f.ty) else f.optional) ys
     TObject xs, TFunction _ _ _ -> case map _.ty (A.filter isCall xs) of
       [] -> false
-      [one] -> check one dst
-      many -> check (TIntersection many) dst
+      [one] -> signature one dst
+      many -> signature (TIntersection many) dst
     TArray x, TObject ys -> array src x ys
     TReadonlyArray x, TObject ys -> array src x ys
     TTuple { readonly: ro } xs, TObject ys ->

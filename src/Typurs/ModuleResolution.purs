@@ -125,8 +125,18 @@ missingExtension parent specifier = case A.last (split (Pattern "/") specifier) 
 candidates :: Boolean -> Boolean -> String -> Array String
 candidates typed exact path = case unit of
   _
-    | isDeclaration path || U.takeRight 3 path == ".ts" || A.elem (U.takeRight 4 path) [".mts", ".cts"] ->
-        if typed then [path] else []
+    | isDeclaration path -> if typed then [path] else []
+    | U.takeRight 3 path == ".ts" -> if typed then source (U.dropRight 3 path) else []
+    | U.takeRight 4 path == ".mts" ->
+        let base = U.dropRight 4 path
+        in if typed then
+             if inNodeModules base then [base <> ".d.mts", base <> ".mts"] else [base <> ".mts", base <> ".d.mts"]
+           else []
+    | U.takeRight 4 path == ".cts" ->
+        let base = U.dropRight 4 path
+        in if typed then
+             if inNodeModules base then [base <> ".d.cts", base <> ".cts"] else [base <> ".cts", base <> ".d.cts"]
+           else []
     | U.takeRight 3 path == ".js" -> if typed then source (U.dropRight 3 path) else [path]
     | U.takeRight 4 path == ".mjs" ->
         let base = U.dropRight 4 path
