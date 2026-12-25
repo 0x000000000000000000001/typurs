@@ -744,10 +744,10 @@ against TypeScript 7 ([Tier 1 report](results/real-projects-tier1.json), [Tier 2
 
 | Project | Tier | Exact diagnostic parity | Typurs (ms) | TS7 (ms) | Typurs RSS (MiB) | TS7 RSS (MiB) | Ratio |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `hono-core` (`dfacf896`) | 1 | Yes (`3` vs `3`) | 51.22 | 89.90 | 167.0 | 141.4 | 0.57x |
-| `date-fns-core` (`717ce0a8`) | 1 | Yes (`0` vs `0`) | 128.47 | 129.49 | 430.2 | 170.4 | 0.99x |
-| `zod-src` (`e3087036`) | 1 | Yes (`0` vs `0`) | 81.29 | 81.40 | 191.6 | 100.4 | 1.00x |
-| `drizzle-orm` (`15454dbe`) | 2 | Yes (`32` vs `32`) | 4,074.98 | 737.36 | 2,198.1 | 1,151.0 | 5.53x |
+| `hono-core` (`dfacf896`) | 1 | Yes (`3` vs `3`) | 43.57 | 100.19 | 145.6 | 141.3 | 0.43x |
+| `drizzle-orm` (`15454dbe`) | 2 | Yes (`32` vs `32`) | 766.91 | 793.56 | 1,372.3 | 1,141.6 | 0.97x |
+| `date-fns-core` (`717ce0a8`) | 1 | Yes (`0` vs `0`) | 148.56 | 145.78 | 425.6 | 169.8 | 1.02x |
+| `zod-src` (`e3087036`) | 1 | Yes (`0` vs `0`) | 96.75 | 90.49 | 190.3 | 100.8 | 1.07x |
 
 The table above uses `6954a9af` as its baseline. A
 [second experiment](results/credo-pair.json) compares consecutive

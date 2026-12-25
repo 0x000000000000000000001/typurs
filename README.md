@@ -35,13 +35,13 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
 
-<details>
+<details open>
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=2a71e3da">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=8b0b3ac1">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=8b0b3ac1">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=b266a690">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=791f63b1">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages, Credo projects, and real-world TypeScript repositories. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=791f63b1">
 </picture>
 
 </details>

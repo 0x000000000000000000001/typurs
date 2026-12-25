@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="1049" viewBox="0 0 920 1049" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="1291" viewBox="0 0 920 1291" role="img" aria-labelledby="title description">
 <title id="title">Median time by workload</title><desc id="description">Each series shows milliseconds for typurs and TypeScript 7, followed by their ratio. Values below 1× favor typurs.</desc>
-<rect x="1" y="1" width="918" height="1047" rx="16" stroke="#2b3847" fill="#0d1117"/>
+<rect x="1" y="1" width="918" height="1289" rx="16" stroke="#2b3847" fill="#0d1117"/>
 <text x="27" y="38" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" font-weight="700" fill="#f0f6fc">Median time by workload</text>
 <text x="27" y="65" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="500" fill="#a3b4c6">Time in ms    ·    Ratios below 1× favor typurs    ·    A dash indicates a single series</text>
 <text x="471" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="650" fill="#f0f6fc">Series A</text>
@@ -153,5 +153,35 @@
 <text x="794" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">94.68</text>
 <text x="883" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.22×</text>
 <rect x="27" y="1008" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="1035" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#a3b4c6">Apple M4 Pro    ·    10 runs per tool per series, except the full Credo project (5)</text>
+<rect x="17" y="1018" width="886" height="32" rx="5" fill="#161f2b"/>
+<text x="27" y="1039" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Real-world pure TypeScript repositories (exact parity)</text>
+<text x="27" y="1073" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">hono-core</text>
+<text x="27" y="1091" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (3/3)</text>
+<text x="423" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">43.57</text>
+<text x="511" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">100.19</text>
+<text x="600" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.43×</text>
+<text x="754" y="1084" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="1103" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1122" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">drizzle-orm</text>
+<text x="27" y="1140" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 2 · Check only · Exact parity (32/32)</text>
+<text x="423" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">766.91</text>
+<text x="511" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">793.56</text>
+<text x="600" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.97×</text>
+<text x="754" y="1133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="1152" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1171" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">date-fns-core</text>
+<text x="27" y="1189" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (0/0)</text>
+<text x="423" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">148.56</text>
+<text x="511" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">145.78</text>
+<text x="600" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.02×</text>
+<text x="754" y="1182" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="1201" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1220" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">zod-src</text>
+<text x="27" y="1238" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (0/0)</text>
+<text x="423" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">96.75</text>
+<text x="511" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">90.49</text>
+<text x="600" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.07×</text>
+<text x="754" y="1231" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="1250" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1277" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#a3b4c6">Apple M4 Pro    ·    10 runs per tool per series, except Credo (5)    ·    Real-world repos: 5 runs after 1 warm-up</text>
 </svg>
