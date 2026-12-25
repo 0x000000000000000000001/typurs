@@ -248,7 +248,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
         erased = method && not implemented
         item =
           { decorators: [], start: index c, at: index c, name: tok, numeric: false, isStatic: false
-          , literalName: false, optional, definite, declared: false, method
+          , literalName: false, optional, definite, declared: false, method, bivariant: false
           , abstract: false, override: false, indexKey: TInfer, computed: TInfer, keyExpr: Nothing
           , parameter: -1, access, readonly: false, accessor: "", constructor: method && constructor, ty: result.node.ty, value: result.node.value
           }
@@ -284,7 +284,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
                       let f = sig.node
                           item =
                             { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
-                            , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, constructor: false
+                            , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false
                             , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
                             , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
                             }
@@ -336,7 +336,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
                    let f = sig.node
                        item =
                          { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
-                         , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, constructor: false
+                         , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false
                          , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
                          , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
                          }
@@ -435,7 +435,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
             item =
               { decorators: if erased then [] else decorators, start: index c, at: index key, name: keyName, numeric: numberKey, isStatic
               , literalName: kind key == "string" || kind key == "number"
-              , optional: optional && not auto, definite, declared, method
+              , optional: optional && not auto, definite, declared, method, bivariant: false
               , abstract, override: override && declareAt < 0, indexKey: TInfer, computed: computed.computed, keyExpr: computed.keyExpr
               , parameter: -1, access, readonly, accessor, constructor: method && constructor, ty: result.node.ty, value: result.node.value
               }

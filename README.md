@@ -28,9 +28,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 ## Performance (young WIP)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=f4c659b7">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=ba59108d">
-  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=ba59108d">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=fd71d723">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=aca71ea0">
+  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=aca71ea0">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
@@ -39,9 +39,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=61aa27e9">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=17a9b699">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=17a9b699">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=ad3a2271">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=a57752bb">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages and Credo projects. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=a57752bb">
 </picture>
 
 </details>
@@ -82,7 +82,7 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 ### Codebase size compared with other native TypeScript rewrites
 
-![Core compiler non-test LOC comparison: typurs (69,287 LOC, 1.0x), TypeScript 7 (244,211 LOC, 3.5x), tsrs (459,748 LOC, 6.6x), and ts-rust (545,538 LOC, 7.9x).](docs/assets/loc-comparison.svg?v=ec4cd44e)
+![Core compiler non-test LOC comparison: typurs (72,143 LOC, 1.0x), TypeScript 7 (244,211 LOC, 3.4x), tsrs (459,748 LOC, 6.4x), and ts-rust (545,538 LOC, 7.6x).](docs/assets/loc-comparison.svg?v=ed1db1aa)
 
 <details>
 <summary>Compare LOC numbers side by side</summary>
@@ -91,10 +91,10 @@ Non-test source lines of code (LOC), separating the core compiler from language 
 
 | Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC |
 | --- | --- | ---: | ---: | ---: |
-| [**typurs**](src/) | PureScript (+ 5.4k Rust runtime FFI) | **63,878** *(69,287 incl. `.rs`)* | **1.0×** | 69,287 *(64,265 on Node)* |
-| [**TypeScript 7 (`tsgo`)**](https://github.com/microsoft/TypeScript) | Go | 244,211 | **~3.5×** *(~3.8× vs `.purs`)* | 316,251 |
-| [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~6.6×** *(~7.2× vs `.purs`)* | 567,417 |
-| [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~7.9×** *(~8.5× vs `.purs`)* | 740,557 |
+| [**typurs**](src/) | PureScript (+ 5.4k Rust runtime FFI) | **66,734** *(72,143 incl. `.rs`)* | **1.0×** | 72,143 *(67,123 on Node)* |
+| [**TypeScript 7 (`tsgo`)**](https://github.com/microsoft/TypeScript) | Go | 244,211 | **~3.4×** *(~3.7× vs `.purs`)* | 316,251 |
+| [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~6.4×** *(~6.9× vs `.purs`)* | 567,417 |
+| [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~7.6×** *(~8.2× vs `.purs`)* | 740,557 |
 
 </details>
 

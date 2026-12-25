@@ -312,6 +312,24 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                 in checked { errors = checked.errors <> A.snoc read.errors err }
               Spread _ lhs ->
                 let stripRest fs = TObject (A.filter (\f -> not (isNamed f && A.elem f.name names)) fs)
+                    flattenInter d t
+                      | d >= 8 = [t]
+                      | otherwise = case resolve defs t of
+                          TIntersection ps -> A.concatMap (flattenInter (d + 1)) ps
+                          other -> [other]
+                    unionArms t = case resolve defs t of
+                      TUnion arms -> Just arms
+                      TIntersection _ ->
+                        let parts = flattenInter 0 t
+                            isUnion = case _ of
+                              TUnion _ -> true
+                              _ -> false
+                        in case A.findIndex isUnion parts of
+                          Just idx | Just (TUnion arms) <- A.index parts idx, A.length arms <= 32 ->
+                            let others = A.take idx parts <> A.drop (idx + 1) parts
+                            in Just (map (\arm -> TIntersection (A.snoc others arm)) arms)
+                          _ -> Nothing
+                      _ -> Nothing
                     unionRest arms =
                       let nonNull = A.filter (\a -> case apparent defs a of
                             TNull -> false
@@ -321,8 +339,8 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                           mapped = A.mapMaybe armFields nonNull
                       in if not (A.null nonNull) && A.length mapped == A.length nonNull
                          then Just (union mapped) else Nothing
-                    result = if isAny ty then ok TAny else case apparent defs ty of
-                      TUnion arms | Just distributed <- unionRest arms -> ok distributed
+                    result = if isAny ty then ok TAny else case unionArms ty of
+                      Just arms | Just distributed <- unionRest arms -> ok distributed
                       _ -> case copiedFields initial.env source ty of
                         -- The constraint need not list all keys supplied
                         -- by the caller. Keep the symbolic remainder when

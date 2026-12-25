@@ -15,7 +15,7 @@ import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Template as Template
 import Typurs.Check.Relation (Use(..), assignable, fieldsOf, intersect, mismatch)
 import Typurs.Check.Scope (Context, Typed, checkNames, fixedArgument)
-import Typurs.Check.Structural (inferSignature, indexCoverage, readBound)
+import Typurs.Check.Structural (inferSignature, indexCoverage, readBound, unfoldForward)
 import Typurs.Check.UnionSignatures as UnionSignatures
 import Typurs.Check.Validation (argumentErrors, typeErrors)
 import Typurs.Check.Rest as Rest
@@ -177,8 +177,18 @@ resultEvidence defs names result expected =
         collect ty = combine defs (inferFrom defs names result ty initial)
     in case result of
       TNamed _ name args | not (A.null args), TUnion arms <- resolve defs context ->
-        let matches (TNamed _ n inputs) = n == name && A.length inputs == A.length args
-            matches _ = false
+        let baseResult = fromMaybe result (unfoldForward defs [] result)
+            baseName = case baseResult of
+              TNamed _ u _ -> u
+              _ -> name
+            matches arm = case fromMaybe arm (unfoldForward defs [] arm) of
+              TNamed _ n inputs ->
+                let sameName = n == name || n == baseName || (Async.recognized name && Async.recognized n)
+                    padded = case Map.lookup n defs of
+                      Just (AliasBody params _ _ _ _) -> A.length inputs >= minimumArity params && A.length params == A.length args
+                      _ -> false
+                in sameName && (A.length inputs == A.length args || padded)
+              _ -> false
             merge x y = union [x, y]
         in if A.any matches arms then foldl (Map.unionWith merge) Map.empty (map collect arms)
            else
@@ -351,7 +361,11 @@ variadicSource _ _ source = source
 -- Only this projection contributes to that member's candidate. Unrelated
 -- type variables and other occurrences of T are checked at applicability.
 inferAt :: Definitions -> Array TypeParam -> Maybe String -> Type -> Type -> Candidates -> Candidates
-inferAt defs names projection = go false 0 []
+inferAt defs names projection = inferScoped defs names projection [] false 0 []
+
+inferScoped :: Definitions -> Array TypeParam -> Maybe String -> Array String -> Boolean -> Int ->
+  Array { pattern :: String, actual :: String } -> Type -> Type -> Candidates -> Candidates
+inferScoped defs names projection locals = go
   where
   mentionsParam =
     if A.null names then const false
@@ -359,14 +373,15 @@ inferAt defs names projection = go false 0 []
       Just p -> mayReferTo (_ == p.name)
       Nothing -> const false
     else mayReferTo (\n -> A.any (\p -> p.name == n) names)
-  capture contra name actual table =
-    if contra then
+  capture contra name actual table
+    | not (A.null locals) && mayReferTo (\n -> A.elem n locals) actual = table
+    | contra =
       let narrower old = assignable defs actual old && not (assignable defs old actual)
       in case Map.lookup name table.inputs of
         _ | inferred actual -> table
         Just old | not (narrower old) -> table
         _ -> table { inputs = Map.insert name actual table.inputs }
-    else case Map.lookup name table.outputs of
+    | otherwise = case Map.lookup name table.outputs of
       Nothing -> table { outputs = Map.insert name actual table.outputs }
       Just old | TNever <- resolve defs old, not (sameType actual TNever) ->
         table { outputs = Map.insert name actual table.outputs }
@@ -485,6 +500,7 @@ inferAt defs names projection = go false 0 []
           , identityMap m, TKeyOf owner <- m.keys ->
             go contra (depth + 1) active (substitute (instantiate params (map _.ty args)) owner) actual table
         TNamed _ alias args, _ | Nothing <- projection
+          , not (sameNamedConstructor pattern actual)
           , Just body <- mappedAlias defs alias args ->
             go contra (depth + 1) active body actual table
         TMapped m, _ | Nothing <- projection, inferred m.rename -> case inferenceDomain names m.keys, m.value of
@@ -553,13 +569,13 @@ inferAt defs names projection = go false 0 []
         -- A promise input accepts the value itself or a thenable. Infer
         -- its inner argument when a promise or union of promises is supplied.
         TUnion [p, TNamed _ "PromiseLike" [u]], _ | render p == render u.ty ->
-          let unwrapArm arm = case resolve defs arm of
-                TNamed _ kind [a] | Async.recognized kind -> a.ty
-                _ -> arm
-              candidate = case resolve defs actual of
-                TNamed _ kind [a] | Async.recognized kind -> a.ty
-                TUnion arms -> union (map unwrapArm arms)
-                _ -> actual
+          let unwrapArm d arm
+                | d >= 16 = arm
+                | otherwise = case resolve defs arm of
+                    TNamed _ kind [a] | Async.recognized kind -> unwrapArm (d + 1) a.ty
+                    TUnion arms -> union (map (unwrapArm (d + 1)) arms)
+                    _ -> arm
+              candidate = unwrapArm 0 actual
           in go contra (depth + 1) active p candidate table
         -- A structured alternative supplies stronger evidence than a
         -- naked variable. For a union of values and containers, infer
@@ -633,13 +649,63 @@ inferAt defs names projection = go false 0 []
         -- Matching constructors expose their type arguments directly.
         -- Expanding both definitions here can generate an unbounded series
         -- of larger structures in a type like Tree<Tree<T>>.
-        TNamed _ x ps, TNamed _ y ts | x == y && A.length ps == A.length ts ->
+        TNamed _ x ps, TNamed _ y ts
+          | (x == y || (Async.recognized x && Async.recognized y)) && A.length ps == A.length ts ->
           foldZip (\m p t -> go contra (depth + 1) active p.ty t.ty m) table ps ts
+        TNamed _ x ps, TNamed _ y ts
+          | x == y && A.length ps /= A.length ts
+          , Just (AliasBody params _ _ _ _) <- Map.lookup x defs
+          , A.length ps >= minimumArity params && A.length ps <= A.length params
+          , A.length ts >= minimumArity params && A.length ts <= A.length params ->
+          let pad xs =
+                let env = instantiate params (map _.ty xs)
+                in map (\p -> fromMaybe TUnknown (Map.lookup p.name env)) params
+          in foldZip (\m p t -> go contra (depth + 1) active p t m) table (pad ps) (pad ts)
+        TNamed _ _ _, TNamed _ _ _
+          | TNamed _ ux ps <- fromMaybe pattern (unfoldForward defs [] pattern)
+          , TNamed _ uy ts <- fromMaybe actual (unfoldForward defs [] actual)
+          , ux == uy, not (A.null ps)
+          , not (unfoldedStructural ux) ->
+          if A.length ps == A.length ts then
+            foldZip (\m p t -> go contra (depth + 1) active p.ty t.ty m) table ps ts
+          else case Map.lookup ux defs of
+            Just (AliasBody params _ _ _ _)
+              | A.length ps >= minimumArity params && A.length ps <= A.length params
+              , A.length ts >= minimumArity params && A.length ts <= A.length params ->
+                let pad xs =
+                      let env = instantiate params (map _.ty xs)
+                      in map (\p -> fromMaybe TUnknown (Map.lookup p.name env)) params
+                in foldZip (\m p t -> go contra (depth + 1) active p t m) table (pad ps) (pad ts)
+            _ ->
+              let pair = { pattern: ux, actual: uy }
+              in if A.elem pair active then table
+                 else structural contra (depth + 1) (A.cons pair active) pattern actual table
+        -- When a structured pattern meets a constrained type parameter
+        -- (including polymorphic `this`), infer from its constraint.
+        _, TNamed _ y []
+          | not (A.any (\p -> p.name == y) names)
+          , Just (Parameter bound) <- Map.lookup y defs, not (inferred bound) ->
+          let pair = { pattern: "#param", actual: y }
+          in if A.elem pair active then table
+             else go contra (depth + 1) (A.cons pair active) pattern bound table
         TNamed _ x _, TNamed _ y _ ->
           let pair = { pattern: x, actual: y }
           in if A.elem pair active then table
              else structural contra (depth + 1) (A.cons pair active) pattern actual table
         _, _ -> structural contra (depth + 1) active pattern actual table
+
+  sameNamedConstructor p a = case p, a of
+    TNamed _ x ps, TNamed _ y ts | x == y && A.length ps == A.length ts && not (A.null ps) ->
+      not (unfoldedStructural x)
+    TNamed _ _ _, TNamed _ _ _ ->
+      case fromMaybe p (unfoldForward defs [] p), fromMaybe a (unfoldForward defs [] a) of
+        TNamed _ ux ps, TNamed _ uy ts ->
+          ux == uy && A.length ps == A.length ts && not (A.null ps) && not (unfoldedStructural ux)
+        _, _ -> false
+    _, _ -> false
+  unfoldedStructural n = case Map.lookup n defs of
+    Just (AliasBody _ body _ _ _) -> structuralAlias body
+    _ -> false
 
   -- Only a free key domain is open. The keys of a record are fixed
   -- even when some property types depend on an inference variable.
@@ -691,6 +757,11 @@ inferAt defs names projection = go false 0 []
       TReadonlyArray _, TTuple _ _ -> true
       TFunction _ _ _, TFunction _ _ _ -> true
       TUnion ps, _ -> A.any (\p -> shapeMatches p source) ps
+      TIntersection ps, _ | not (A.null ps) ->
+        let allOptional p = case inferencePattern defs p of
+              TObject fs -> A.all _.optional fs
+              _ -> false
+        in A.any (\p -> shapeMatches p source) ps && A.all (\p -> allOptional p || shapeMatches p source) ps
       TObject ps, src@(TObject fields) ->
         let mbIdx = if A.length fields >= 8 && A.length ps >= 2 then Just (reuseTypeValue src buildFieldIndex) else Nothing
             discriminantOk p f = case resolve defs p.ty of
@@ -731,7 +802,31 @@ inferAt defs names projection = go false 0 []
   arrayItem _ = Nothing
   structural contra depth active pattern actual table =
     let step = go contra depth active
-    in case inferencePattern defs pattern, resolve defs actual of
+        isMethodField f = case f.kind of
+          MethodKey -> true
+          ClassProperty _ _ info -> info.method
+          _ -> false
+        demoteMethodInputs prev next =
+          if contra || Map.isEmpty next.inputs then next
+          else foldl (\acc p ->
+            if Map.member p.name prev.inputs then acc
+            else case Map.lookup p.name acc.inputs of
+              Just v -> acc { inputs = Map.delete p.name acc.inputs
+                            , shared = if Map.member p.name acc.shared then acc.shared else Map.insert p.name v acc.shared }
+              Nothing -> acc) next names
+        patternShape = case pattern of
+          TIndexed _ _ _ -> inferencePattern (parameters defs names) pattern
+          TConditional _ _ _ _ _ -> inferencePattern (parameters defs names) pattern
+          _ -> inferencePattern defs pattern
+    in case patternShape, resolve defs actual of
+      p@(TNamed _ _ []), _ | naked p -> step p actual table
+      TConditional binder probe _ yes no, _ | not contra, Nothing <- projection, not (isAny actual) ->
+        let sub = if binder == "" then identity else substitute (Map.singleton binder probe)
+            branches = [sub yes, sub no]
+            exact = A.filter (\b -> sameNamedConstructor b actual) branches
+            matched = if not (A.null exact) then exact
+                      else A.filter (\b -> not (naked b) && shapeMatches b actual) branches
+        in foldl (\m b -> step b actual m) table matched
       -- A forwarded interpolation preserves the caller's type variables.
       -- A literal argument instead supplies the text between delimiters.
       TTemplate h ps, TTemplate k qs | Template.sameShape h ps k qs ->
@@ -839,7 +934,9 @@ inferAt defs names projection = go false 0 []
                 -- Optional members include undefined. Flattening a union
                 -- alias here removes the shared alias identity before
                 -- matching the remaining source and target alternatives.
-                Just f -> step (optional p.optional p.ty) (optional f.optional f.ty) m
+                Just f ->
+                  let next = step (optional p.optional p.ty) (optional f.optional f.ty) m
+                  in if isMethodField p then demoteMethodInputs m next else next
                 Nothing -> m
         in foldl member table ps
       TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> step p a table
@@ -860,15 +957,16 @@ inferAt defs names projection = go false 0 []
         Just f -> step pattern f.ty table
         Nothing -> table
       TFunction ns ps p, TFunction ms qs a ->
-        let result = case p of
-              TPredicate _ _ _ _ _ -> step p a table
-              _ -> step p (returnValue a) table
-            -- Locally quantified variables must stay inside the callback.
-            -- Other parameters can still contribute independently.
-            local = instantiate ms (map (const TUnknown) ms)
-            input x y
-              | not (A.null ms) && not (sameType y.ty (substitute local y.ty)) = identity
-              | otherwise = go (not contra) depth active x.ty y.ty
+        let names' = if A.null ns then names else A.filter (\param -> not (A.any (\q -> q.name == param.name) ns)) names
+            locals' = if A.null ms then locals else locals <> map _.name ms
+            recur = if A.null ns && A.null ms then go else inferScoped defs names' projection locals'
+            result = case p of
+              TPredicate _ _ _ _ _ -> (if A.null ns then step else recur contra depth active) p a table
+              _ -> (if A.null ns then step else recur contra depth active) p (returnValue a) table
+            -- Locally quantified variables must stay inside the callback,
+            -- while outer parameters inside nested callback signatures can
+            -- still contribute independently.
+            input x y = recur (not contra) depth active x.ty y.ty
             -- Explicit receivers contribute inference candidates before
             -- runtime arguments, without shifting their positions.
             withReceiver = case A.head ps, A.head qs of
@@ -888,8 +986,7 @@ inferAt defs names projection = go false 0 []
                       tail = A.drop (A.length fixed) ys
                   in input x (x { ty = parameterTuple tail }) (visit fixed)
                 _ -> visit xs
-        in if A.null ns then parametersOf (runtimeParameters ps) (callParameters defs qs)
-           else result
+        in parametersOf (runtimeParameters ps) (callParameters defs qs)
       _, _ -> table
 
 -- A rest parameter may use Array<T> or an alias of it. Normalize it
@@ -1417,6 +1514,16 @@ inferArguments seed expected resultType defs evaluate names params args =
           ObjectLit _ _ -> true
           _ -> false) values
       objectReturns _ = false
+      callReturns (Arrow _ _ _ TInfer _ body) = case A.concatMap returns body of
+        [] -> false
+        values -> A.any isCallReturn values
+        where
+        isCallReturn (Call _ _ _ _) = true
+        isCallReturn (New _ _ _ _) = true
+        isCallReturn (Unary _ "await" inner) = isCallReturn inner
+        isCallReturn (Conditional _ _ a b) = isCallReturn a || isCallReturn b
+        isCallReturn _ = false
+      callReturns _ = false
       -- Primitive constraints keep fresh literals narrow while
       -- inferring a union from the elements of a single array argument.
       narrowElement (TNamed _ n []) = case A.find (\p -> p.name == n) names of
@@ -1603,6 +1710,7 @@ inferArguments seed expected resultType defs evaluate names params args =
         -- A contextual result can distinguish literal returns even
         -- for a callback without untyped parameters.
         _, _ | literalReturns arg, Map.any literalHint resultHints -> Nothing
+        _, _ | callReturns arg, not (Map.isEmpty resultHints) -> Nothing
         -- A factory receiving contextual callbacks may itself return
         -- a callback. Infer its inputs from the other arguments first.
         Call _ _ _ nested, Just p | A.any dependent nested
@@ -1689,7 +1797,7 @@ inferArguments seed expected resultType defs evaluate names params args =
       needsInputs (Arrow _ _ _ _ _ _) = true
       needsInputs obj@(ObjectLit _ _) = dependent obj
       needsInputs _ = false
-      fallback allowLiterals allowObjects p scope = case Map.lookup p.name resultHints of
+      fallback allowLiterals allowObjects allowCalls p scope = case Map.lookup p.name resultHints of
         Just t ->
           let bound = substitute scope p.constraint
               viable fn = inferred bound || assignable defs fn bound
@@ -1713,6 +1821,7 @@ inferArguments seed expected resultType defs evaluate names params args =
           in case resolve defs t of
             literals | allowLiterals, literalHint literals, viable literals -> Just literals
             objChoice | allowObjects, objectShape objChoice, viable objChoice -> Just objChoice
+            callChoice | allowCalls, not (isAny callChoice || sameType callChoice TUnknown || inferred callChoice), viable callChoice -> Just callChoice
             TUnion choices -> case A.mapMaybe input choices of
               [one] -> Just one
               _ -> Nothing
@@ -1722,11 +1831,12 @@ inferArguments seed expected resultType defs evaluate names params args =
       contexts arg evidence =
         let allowLiterals = literalReturns arg
             allowObjects = objectReturns arg
+            allowCalls = callReturns arg
             candidates = Map.union (preferred defs names evidence) resultInputs
             candidate p t = if inferred p.constraint then widenFor defs evidence p.name t else t
             lookup p = case Map.lookup p.name candidates of
               Just t -> candidate p t
-              Nothing -> fromMaybe TInfer (fallback allowLiterals allowObjects p candidates)
+              Nothing -> fromMaybe TInfer (fallback allowLiterals allowObjects allowCalls p candidates)
             table = instantiate names (map lookup names)
             -- Unsolved inputs default to their constraint or unknown,
             -- while unsolved outputs remain open for return inference.
@@ -1741,7 +1851,7 @@ inferArguments seed expected resultType defs evaluate names params args =
                     -- still contributes its own return type.
                     Nothing | Just t <- Map.lookup p.name resultHints, not (isAny t)
                       , inferred p.constraint || assignable defs t (substitute scope p.constraint) -> t
-                    Nothing | Just t <- fallback allowLiterals allowObjects p scope -> t
+                    Nothing | Just t <- fallback allowLiterals allowObjects allowCalls p scope -> t
                     Nothing | not (inferred p.defaultType) -> substitute scope p.defaultType
                     Nothing | not (inferred p.constraint) -> substitute (Map.union scope (map widen candidates)) p.constraint
                     Nothing -> TUnknown

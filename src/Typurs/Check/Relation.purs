@@ -89,10 +89,21 @@ assertionMismatch defs at actual target =
       base _ t@(TLiteral _ _) = widen t
       base _ t@(TEnumMember _ _ _ _) = widen t
       base original _ = original
+      isTargetParam = case resolve defs target of
+        TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> true
+        _ -> false
+      widenUnionParam t = case resolve defs t of
+        TNamed _ name [] | not isTargetParam, Just (Parameter bound) <- Map.lookup name defs
+          , TUnion _ <- resolve defs bound -> resolve defs bound
+        TIntersection parts ->
+          let parts' = map widenUnionParam parts
+          in if A.all identity (A.zipWith sameType parts parts') then t else intersect defs parts'
+        _ -> t
       source = case resolve defs actual of
         TUnion choices -> union (map (\t -> base t (resolve defs t)) choices)
         other -> base actual other
-  in if Structural.comparableWith resolve defs source target then []
+      comparableSource = widenUnionParam source
+  in if Structural.comparableWith resolve defs comparableSource target then []
      else if mutableArray (resolve defs target) && isReadonlyArray (resolve defs source) then
        [readonlyMismatch at (describeType source) (describeType target)]
      else

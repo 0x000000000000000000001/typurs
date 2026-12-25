@@ -5,6 +5,7 @@ import Data.Array as A
 import Data.Foldable (foldM, foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Typurs.Check.Async as Async
 import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel
 import Typurs.Check.Structural (intersectWith)
@@ -16,14 +17,29 @@ import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
 -- In particular, a constraint is not the eventual choice of the caller.
 pending :: Definitions -> Type -> Boolean
 pending defs = case _ of
+  TNamed _ "#outer#this" [] -> case Map.lookup "this" defs of
+    Just (Parameter bound) -> not (sameType bound TNever)
+    _ -> true
   TNamed _ n args -> case Map.lookup n defs of
     Just (Parameter bound) -> not (sameType bound TNever)
     _ -> A.any (pending defs <<< _.ty) args
   TTemplate _ slots -> A.any (pending defs <<< _.ty) slots
-  TConditional _ _ _ _ _ -> true
-  TMapped _ -> true
-  TKeyOf _ -> true
-  TIndexed _ _ _ -> true
+  TConditional binder probe bound yes no ->
+    let localDefs = foldl (flip Map.delete) (if binder == "" then defs else Map.delete binder defs) (map _.name (inferences bound))
+    in pending defs probe || pending localDefs bound || pending localDefs yes || pending localDefs no
+  TMapped m ->
+    let localDefs = Map.delete m.name defs
+    in pending defs m.keys || pending localDefs m.rename || pending localDefs m.value
+  TKeyOf owner -> pending defs owner
+  TIndexed _ owner key ->
+    let isAnyBase = case _ of
+          TAny -> true
+          TIndexed _ o _ -> isAnyBase o
+          _ -> false
+    in if isAnyBase owner then false else pending defs owner || pending defs key
+  TFunction ns ps ret ->
+    let localDefs = foldl (flip Map.delete) defs (map _.name ns)
+    in A.any (pending localDefs <<< _.constraint) ns || A.any (pending localDefs <<< _.ty) ps || pending localDefs ret
   TArray t -> pending defs t
   TReadonlyArray t -> pending defs t
   TSlot _ _ _ _ t -> pending defs t
@@ -59,16 +75,16 @@ replaceInferences f = go
 -- relation. A matching field alone cannot satisfy unrelated requirements.
 inferPattern :: Definitions -> (Type -> Type) -> (Type -> Type) -> Type -> Type -> Substitution
 inferPattern defs expand match pattern actual =
-  go 0 pattern actual Map.empty
+  go 0 [] pattern actual Map.empty
   where
-  go depth pat src table
+  go depth active pat src table
     | depth > 64 = table
     -- Only a subtree containing one of this conditional's infer binders
     -- can contribute a candidate. The final relation below still checks
     -- every member, including constraints unrelated to the captures.
     | depth > 0 && not (hasInference pat) = table
     | otherwise =
-        let collect = go (depth + 1)
+        let collect = go (depth + 1) active
             pairs ps vs = foldZip (\m p v -> collect p v m) table ps vs
             -- A blocked binder is in scope, but contributes no evidence.
             -- Other occurrences can still supply its actual candidate.
@@ -76,6 +92,83 @@ inferPattern defs expand match pattern actual =
             remember name t = Map.insert name (case Map.lookup name table of
               Just prev | not (inferred prev) -> union [prev, t]
               _ -> t) table
+            structural nextActive =
+              let collectS = go (depth + 1) nextActive
+                  pairsS ps vs = foldZip (\m p v -> collectS p v m) table ps vs
+              in case match pat, expand src of
+                TNamed _ "NoInfer" [_], _ -> foldl blocked table (inferences pat)
+                p', TUnion ss | (case p' of
+                  TUnion _ -> false
+                  _ -> true) -> foldl (\m s -> collectS p' s m) table ss
+                TArray p, TArray a -> collectS p a table
+                TReadonlyArray p, TArray a -> collectS p a table
+                TReadonlyArray p, TReadonlyArray a -> collectS p a table
+                TArray p, TTuple { readonly: false } ts -> collectS p (union ts) table
+                TReadonlyArray p, TTuple _ ts -> collectS p (union ts) table
+                TTuple _ ps, TTuple _ vs -> case A.findIndex restSlot ps of
+                  Just pos | Just (TSlot _ _ _ _ param) <- A.index ps pos ->
+                    let trailing = A.length ps - pos - 1
+                        end = A.length vs - trailing
+                        combined = A.take pos vs <> [syntheticTuple false (A.take (end - pos) (A.drop pos vs))] <> A.drop end vs
+                        remove (TSlot _ _ _ _ inner) = inner
+                        remove other = other
+                    in pairsS (map remove ps) (map slotType combined)
+                  _ -> pairsS (map slotType ps) (map slotType vs)
+                TFunction _ ps r, TFunction ns qs t ->
+                  let project = substitute (signatureBounds ns)
+                      qMapped = map (\q -> q { ty = project q.ty }) qs
+                      paramTable = case A.last ps of
+                        Just restP | restP.rest, hasInference restP.ty ->
+                          let fixed = A.dropEnd 1 ps
+                              nFixed = A.length fixed
+                              headTable = pairsS (map _.ty fixed) (map _.ty (A.take nFixed qMapped))
+                              tailTuple = parameterTuple (A.drop nFixed qMapped)
+                          in collectS restP.ty tailTuple headTable
+                        _ -> pairsS (map _.ty ps) (map _.ty qMapped)
+                  in collectS r (project t) paramTable
+                p'@(TFunction _ _ _), TObject fs | Just callField <- A.last (A.filter isCall fs) ->
+                  collectS p' callField.ty table
+                TObject fs, source ->
+                  -- The same property can be declared by several constituents.
+                  -- Merge the declarations before collecting candidates so
+                  -- their types intersect instead of forming a candidate union.
+                  let members = case source of
+                        TIntersection parts -> intersectWith (const expand) defs parts
+                        TNamed _ name [arg] | Async.recognized name -> TObject (Async.fields name arg.ty)
+                        _ -> source
+                      mbIdx = case members of
+                        TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (reuseTypeValue members buildFieldIndex)
+                        _ -> Nothing
+                      field p = case members of
+                        TObject gs -> map _.ty (findFieldIndexed mbIdx gs p)
+                        -- An array, function or primitive with extra properties
+                        -- need not have an object-only intersection shape.
+                        TIntersection _ | isNamed p -> project expand source (TLiteral (show p.name) TString)
+                        _ -> Nothing
+                      capture m p
+                        | not (hasInference p.ty) = m
+                        | otherwise = case field p of
+                            -- Match the optional marker before inferring the
+                            -- value. A standalone undefined is still evidence.
+                            Just ty | p.optional, TUnion parts <- expand ty
+                              , A.any (sameType TUndefined) parts ->
+                                collectS p.ty (union (A.filter (not <<< sameType TUndefined) parts)) m
+                            Just ty -> collectS p.ty ty m
+                            Nothing | p.optional -> foldl blocked m (inferences p.ty)
+                            Nothing -> m
+                  in foldl capture table fs
+                TIntersection ps, t -> foldl (\m p -> collectS p t m) table ps
+                TUnion ps, src' ->
+                  let split = A.partition hasInference ps
+                      dropFixed s = A.any (\fixed -> sameType fixed s) split.no
+                      remaining = case src' of
+                        TUnion ss -> A.filter (not <<< dropFixed) ss
+                        _ -> if dropFixed src' then [] else [src']
+                  in case split.yes, remaining of
+                    _, [] -> table
+                    ones, [s] -> foldl (\m p -> collectS p s m) table ones
+                    ones, ss -> foldl (\m p -> collectS p (union ss) m) table ones
+                _, _ -> table
         in case pat, src of
           TInference _ n _, _ -> remember n src
           -- Reverse keyof inference uses string names. A broad string
@@ -116,68 +209,10 @@ inferPattern defs expand match pattern actual =
           _, TUnion ss | (case pat of
             TUnion _ -> false
             _ -> true) -> foldl (\m s -> collect pat s m) table ss
-          _, _ -> case match pat, expand src of
-            TNamed _ "NoInfer" [_], _ -> foldl blocked table (inferences pat)
-            p', TUnion ss | (case p' of
-              TUnion _ -> false
-              _ -> true) -> foldl (\m s -> collect p' s m) table ss
-            TArray p, TArray a -> collect p a table
-            TReadonlyArray p, TArray a -> collect p a table
-            TReadonlyArray p, TReadonlyArray a -> collect p a table
-            TArray p, TTuple { readonly: false } ts -> collect p (union ts) table
-            TReadonlyArray p, TTuple _ ts -> collect p (union ts) table
-            TTuple _ ps, TTuple _ vs -> case A.findIndex restSlot ps of
-              Just pos | Just (TSlot _ _ _ _ param) <- A.index ps pos ->
-                let trailing = A.length ps - pos - 1
-                    end = A.length vs - trailing
-                    combined = A.take pos vs <> [syntheticTuple false (A.take (end - pos) (A.drop pos vs))] <> A.drop end vs
-                    remove (TSlot _ _ _ _ inner) = inner
-                    remove other = other
-                in pairs (map remove ps) (map slotType combined)
-              _ -> pairs (map slotType ps) (map slotType vs)
-            TFunction _ ps r, TFunction ns qs t ->
-              let project = substitute (signatureBounds ns)
-              in collect r (project t) (pairs (map _.ty ps) (map (project <<< _.ty) qs))
-            TObject fs, source ->
-              -- The same property can be declared by several constituents.
-              -- Merge the declarations before collecting candidates so
-              -- their types intersect instead of forming a candidate union.
-              let members = case source of
-                    TIntersection parts -> intersectWith (const expand) defs parts
-                    _ -> source
-                  mbIdx = case members of
-                    TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (reuseTypeValue members buildFieldIndex)
-                    _ -> Nothing
-                  field p = case members of
-                    TObject gs -> map _.ty (findFieldIndexed mbIdx gs p)
-                    -- An array, function or primitive with extra properties
-                    -- need not have an object-only intersection shape.
-                    TIntersection _ | isNamed p -> project expand source (TLiteral (show p.name) TString)
-                    _ -> Nothing
-                  capture m p
-                    | not (hasInference p.ty) = m
-                    | otherwise = case field p of
-                        -- Match the optional marker before inferring the
-                        -- value. A standalone undefined is still evidence.
-                        Just ty | p.optional, TUnion parts <- expand ty
-                          , A.any (sameType TUndefined) parts ->
-                            collect p.ty (union (A.filter (not <<< sameType TUndefined) parts)) m
-                        Just ty -> collect p.ty ty m
-                        Nothing | p.optional -> foldl blocked m (inferences p.ty)
-                        Nothing -> m
-              in foldl capture table fs
-            TIntersection ps, t -> foldl (\m p -> collect p t m) table ps
-            TUnion ps, src' ->
-              let split = A.partition hasInference ps
-                  dropFixed s = A.any (\fixed -> sameType fixed s) split.no
-                  remaining = case src' of
-                    TUnion ss -> A.filter (not <<< dropFixed) ss
-                    _ -> if dropFixed src' then [] else [src']
-              in case split.yes, remaining of
-                [one], [s] -> collect one s table
-                [one], ss | not (A.null ss) -> collect one (union ss) table
-                _, _ -> table
-            _, _ -> table
+          TNamed _ x _, TNamed _ y _ | x /= y ->
+            if A.any (\a -> a.x == x && a.y == y && sameType a.pat pat) active then table
+            else structural (A.cons { x, y, pat } active)
+          _, _ -> structural active
 
 -- Keep the generic arguments of the original reference for inference.
 -- Expanding both sides to their member lists loses unused parameters,
@@ -232,9 +267,14 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               -- A missing optional field or NoInfer contributes no
               -- candidate. Use its bound only after checking every
               -- occurrence for positive evidence.
+              fallback table p =
+                if not (inferred p.constraint) then p.constraint
+                else case impliedInferenceConstraint defs pat p.name of
+                  Just c | not (mayReferTo (_ == p.name) c) -> substitute table c
+                  _ -> TUnknown
               defaultChoice table p = case Map.lookup p.name table of
-                Just TInfer -> Map.insert p.name (if inferred p.constraint then TUnknown else p.constraint) table
-                Nothing -> Map.insert p.name (if inferred p.constraint then TUnknown else p.constraint) table
+                Just TInfer -> Map.insert p.name (fallback table p) table
+                Nothing -> Map.insert p.name (fallback table p) table
                 _ -> table
               choices = if A.null captures then Map.empty
                         else foldl defaultChoice (inferPattern defs expand match pat subject) captures
@@ -379,9 +419,28 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                 TSlot _ _ true false _, _ -> false
                 _, TSlot _ _ true false _ -> false
                 _, _ -> sameType (slotType a) (slotType b)
+              fastRigidParam a b = case a, b of
+                p1, p2 | p1.rest == p2.rest ->
+                  (not p1.optional || p2.optional) && fastRigid p2.ty p1.ty
+                _, _ -> false
+              fastRigidParams ps1 ps2 = case ps2 of
+                [p2] | p2.rest -> case p2.ty of
+                  TArray elem | isAny elem || sameType elem TUnknown -> true
+                  TReadonlyArray elem | isAny elem || sameType elem TUnknown -> true
+                  TTuple _ slots -> case flattenSlots slots of
+                    Just flat | A.length ps1 == A.length flat ->
+                      A.all identity (A.zipWith (\p1 s -> not p1.rest && fastRigid (slotType s) p1.ty) ps1 flat)
+                    _ -> false
+                  _ -> A.length ps1 == 1 && case A.head ps1 of
+                    Just p1 -> fastRigidParam p1 p2
+                    Nothing -> false
+                _ -> A.length ps1 <= A.length ps2
+                  && A.all identity (A.zipWith fastRigidParam ps1 (A.take (A.length ps1) ps2))
               fastRigid a b = sameType a b || case a, b of
                 _, TAny -> true
                 _, TUnknown -> true
+                TFunction [] ps1 r1, TFunction [] ps2 r2 ->
+                  fastRigid r1 r2 && fastRigidParams ps1 ps2
                 TTuple { readonly: false } _, TArray TUnknown -> true
                 TTuple { readonly: false } _, TArray TAny -> true
                 TTuple _ _, TReadonlyArray TUnknown -> true
@@ -396,6 +455,11 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                       A.all identity (A.zipWith fastRigidSlot fxs fys)
                     _, _ -> false
                 _, _ -> false
+              rigidSelfMatch _ =
+                not distribute && A.null captures && sameType t expanded && case t of
+                  TFunction _ _ _ -> true
+                  TObject _ -> true
+                  _ -> false
               rigidInferMatch _ =
                 not (A.null captures)
                   && not (openTop t)
@@ -404,7 +468,7 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   && fastRigid tested target
           in if definite && knownObject unit then positive false
              else if deferred t || deferred expanded then
-               (if identityFilter unit then t else if fixedMatch unit || rigidInferMatch unit then positive false else original)
+               (if identityFilter unit then t else if fixedMatch unit || rigidSelfMatch unit || rigidInferMatch unit then positive false else original)
              -- Reflexive named comparisons need no member expansion.
              -- A recursively constrained type can contain this very test.
              else if (case evidence, target of

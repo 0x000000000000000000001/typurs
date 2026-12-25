@@ -852,18 +852,18 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
               _ -> a
       typeWeight root = goT 0 root
         where
-        cap = 48
+        cap = 256
         goT a t
           | a >= cap = cap
           | otherwise = case t of
-              TConditional _ c e y n -> goT (goT (goT (goT (a + 6) c) e) y) n
-              TMapped m -> goT (goT (a + 6) m.keys) m.value
-              TObject fs -> A.foldl (\acc f -> if acc >= cap then cap else goT (acc + 1) f.ty) (a + 1) fs
-              TIntersection xs -> A.foldl goT (a + 1) xs
-              TUnion xs -> A.foldl goT (a + 1) xs
-              TFunction _ ps r -> A.foldl (\acc p -> if acc >= cap then cap else goT (acc + 1) p.ty) (goT (a + 2) r) ps
-              TNamed _ _ args -> A.foldl (\acc arg -> if acc >= cap then cap else goT (acc + 1) arg.ty) (a + 1) args
-              TIndexed _ o k -> goT (goT (a + 2) o) k
+              TConditional _ c e y n -> goT (goT (goT (goT (a + 16) c) e) y) n
+              TMapped m -> goT (goT (a + 16) m.keys) m.value
+              TObject fs -> A.foldl (\acc f -> if acc >= cap then cap else goT (acc + 2) f.ty) (a + 2) fs
+              TIntersection xs -> A.foldl goT (a + 2) xs
+              TUnion xs -> A.foldl goT (a + 2) xs
+              TFunction _ ps r -> A.foldl (\acc p -> if acc >= cap then cap else goT (acc + 2) p.ty) (goT (a + 4) r) ps
+              TNamed _ _ args -> A.foldl (\acc arg -> if acc >= cap then cap else goT (acc + 2) arg.ty) (a + 1) args
+              TIndexed _ o k -> goT (goT (a + 4) o) k
               TArray x -> goT (a + 1) x
               TReadonlyArray x -> goT (a + 1) x
               TTuple _ xs -> A.foldl goT (a + 1) xs
@@ -1705,7 +1705,7 @@ statementWithInitializer initializer incoming stmt =
         Just field -> fieldRead env field e
         Nothing -> env
       flow = case env.cold.generator of
-        Just g | not g.explicit -> before { yields = before.yields <> Generators.collect check env stmt }
+        Just g | not g.explicit -> before { yields = before.yields <> Generators.collect check expression env stmt }
         _ -> before
       append errors = flow.errors <> errors
       annotationErrors ty = Scope.checkNames env env.defs (\defs -> typeErrors defs ty)
@@ -1928,7 +1928,7 @@ statementWithInitializer initializer incoming stmt =
     Expression value ->
       let checked = case value of
             Unary at op x | op == "yield" || op == "yield*" ->
-              let suspended = (Generators.suspend check env TInfer true at op x).value
+              let suspended = (Generators.suspend check expression env TInfer true at op x).value
                   recur = Recursion.returns (bindingAt env) env.cold.cycle value suspended.ty
               in suspended { errors = suspended.errors <> recur.errors }
             _ -> testValue (readScope value) value
@@ -2844,13 +2844,23 @@ asyncReturn env at value =
           in if A.null candidate.errors then candidate else inferReturn scope hint expr
         expr -> inferReturn scope hint expr
       checked = case value of
-        _ | not (inferred env.cold.returnHint) -> adopt env env.cold.returnHint value
+        _ | not (inferred env.cold.returnHint) ->
+          let hint = case value of
+                Call _ _ _ _ -> union [env.cold.returnHint, TNamed (-2) "PromiseLike" [{ at: -1, ty: env.cold.returnHint }]]
+                New _ _ _ _ -> union [env.cold.returnHint, TNamed (-2) "PromiseLike" [{ at: -1, ty: env.cold.returnHint }]]
+                _ -> env.cold.returnHint
+          in adopt env hint value
         Conditional _ _ _ _ | not (inferred env.cold.result) -> adopt env env.cold.result value
         Call pos callee@(Member _ (Identifier _ "Promise") "resolve") [] [obj@(ObjectLit _ _)]
           | not (Map.member "Promise" env.values), not (inferred env.cold.result) ->
             infer env (Call pos callee [{at: pos, ty: env.cold.result}] [obj])
-        Call _ _ _ _ | not (inferred env.cold.result) -> expression env env.cold.result value
-        New _ _ _ _ | not (inferred env.cold.result) -> expression env env.cold.result value
+        Call _ _ _ _ | not (inferred env.cold.result) ->
+          let asyncTarget = union [env.cold.result, TNamed (-2) "PromiseLike" [{ at: -1, ty: env.cold.result }]]
+          in expression env asyncTarget value
+        New _ _ _ _ | not (inferred env.cold.result) ->
+          let asyncTarget = union [env.cold.result, TNamed (-2) "PromiseLike" [{ at: -1, ty: env.cold.result }]]
+          in expression env asyncTarget value
+        Unary _ "await" _ | not (inferred env.cold.result) -> expression env env.cold.result value
         _ | contextual -> check env Assignment at env.cold.result value
         _ -> infer env value
       result = Async.unwrap (resolve env.defs) union at 1058 checked.ty
@@ -2915,20 +2925,42 @@ signature :: Maybe Type -> Use -> Boolean -> Context -> Maybe Recursion.Cycle ->
 signature assigned use explicitResult parent cycle origin spec typeParams raw result body target =
   let at = spec.at
       capture = Scope.captureParameters parent typeParams
-      env = if spec.dynamicThis then capture.env { defs = Map.delete "this" capture.env.defs } else capture.env
-      rawTarget = resolve env.defs (capture.enter target)
+      outerThis = if spec.dynamicThis then case Map.lookup "this" capture.env.defs of
+        Just def@(Parameter _) ->
+          let key = "#outerThis#" <> show origin
+              toOuter = substitute (Map.singleton "this" (TNamed (-4) key []))
+              fromOuter = substitute (Map.singleton key (TNamed (-4) "this" []))
+              remapBinding b =
+                if mayReferTo (_ == "this") b.ty || mayReferTo (_ == "this") b.declared
+                  then b { ty = toOuter b.ty, declared = toOuter b.declared }
+                  else b
+              remapRead g = if mayReferTo (_ == "this") g.ty then g { ty = toOuter g.ty } else g
+          in Just { key, def, toOuter, fromOuter, remapBinding, remapRead }
+        _ -> Nothing
+        else Nothing
+      env = case outerThis of
+        Just ot -> capture.env
+          { defs = Map.insert ot.key ot.def (Map.delete "this" capture.env.defs)
+          , values = map ot.remapBinding capture.env.values
+          , reads = map ot.remapRead capture.env.reads }
+        Nothing -> if spec.dynamicThis then capture.env { defs = Map.delete "this" capture.env.defs } else capture.env
+      targetDefs = env.defs
+      enteredTarget = case outerThis of
+        Just ot -> ot.toOuter (capture.enter target)
+        Nothing -> capture.enter target
+      rawTarget = resolve targetDefs enteredTarget
       rawArity = A.length (runtimeParameters raw)
       rawHasRest = A.any _.rest (runtimeParameters raw)
       collectCalls d t
         | d >= 8 = []
-        | otherwise = case resolve env.defs t of
+        | otherwise = case resolve targetDefs t of
             f@(TFunction _ _ _) -> [f]
             TObject fs -> A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs
             TIntersection parts -> A.concatMap (collectCalls (d + 1)) parts
             _ -> []
       coversArity = case _ of
         TFunction _ ps _ ->
-          let rps = expandRest env.defs (runtimeParameters ps)
+          let rps = expandRest targetDefs (runtimeParameters ps)
           in rawHasRest || A.any _.rest rps || rawArity <= A.length rps
         _ -> false
       combineOverloads sigs = case sigs of
@@ -2950,10 +2982,12 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                       | otherwise -> s
                     other -> other) ms
                   sameGenerics = A.all (case _ of
-                    TFunction ns _ _ -> A.length ns == A.length fns
-                    _ -> false) aligned
+                    TFunction ns _ _ -> A.length ns == A.length fns &&
+                      (let sub = instantiate ns (map (\p -> TNamed (-1) p.name []) fns)
+                       in A.all identity (A.zipWith (\a b -> sameType (substitute sub a.constraint) b.constraint) ns fns))
+                    _ -> false) ms
                   expanded = map (case _ of
-                    TFunction _ ps _ -> expandRest env.defs (runtimeParameters ps)
+                    TFunction _ ps _ -> expandRest targetDefs (runtimeParameters ps)
                     _ -> []) aligned
                   maxLen = foldl (\acc ps -> max acc (A.length ps)) 0 expanded
                   paramAt i =
@@ -2968,9 +3002,9 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                         name = fromMaybe "" (map _.name (A.head choices))
                     in { at: -1, name, ty: union (map _.ty choices), optional: opt, rest: isRest, pattern: Nothing }
                   mergedParams = if maxLen == 0 then [] else map paramAt (A.range 0 (maxLen - 1))
-                  rets = A.mapMaybe (case _ of
+                  rets = A.nubByEq sameType (A.mapMaybe (case _ of
                     TFunction _ _ r -> Just r
-                    _ -> Nothing) aligned
+                    _ -> Nothing) aligned)
                   -- Keep `this` parameter if every signature starts with one.
                   thisParam = case A.head fps of
                     Just tp | tp.name == "this" ->
@@ -2981,17 +3015,17 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                             _ -> Nothing) aligned
                       in if A.length tps == A.length aligned then [tp { ty = union tps }] else []
                     _ -> []
-              in if not sameGenerics && not (A.null fns) then Nothing
-                 else Just (TFunction (if sameGenerics then fns else []) (thisParam <> mergedParams) (intersectTypes rets))
+              in if not sameGenerics then Nothing
+                 else Just (TFunction fns (thisParam <> mergedParams) (intersectTypes rets))
             _ -> Nothing
       extractContext d t
         | d >= 8 = Nothing
-        | otherwise = case resolve env.defs t of
+        | otherwise = case resolve targetDefs t of
             f@(TFunction _ _ _) -> Just f
             TObject fs -> combineOverloads (A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs)
             TIntersection parts -> combineOverloads (A.concatMap (collectCalls (d + 1)) parts)
             TUnion parts ->
-              let nonNullish = A.filter (\p -> case resolve env.defs p of
+              let nonNullish = A.filter (\p -> case resolve targetDefs p of
                     TUndefined -> false
                     TNull -> false
                     _ -> true) parts
@@ -3001,12 +3035,12 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                    [one] -> Just one
                    _ -> case A.head armSigs of
                      Just (TFunction fns fps _) ->
-                       let fRts = expandRest env.defs (runtimeParameters fps)
+                       let fRts = expandRest targetDefs (runtimeParameters fps)
                            sameSig = case _ of
                              TFunction ns ps _ | A.length ns == A.length fns ->
-                               let rts = expandRest env.defs (runtimeParameters ps)
+                               let rts = expandRest targetDefs (runtimeParameters ps)
                                in A.length rts == A.length fRts &&
-                                  A.all identity (A.zipWith (\a b -> a.optional == b.optional && a.rest == b.rest && sameType a.ty b.ty) fRts rts)
+                                  A.all identity (A.zipWith (\a b -> a.optional == b.optional && a.rest == b.rest && sameType (resolve targetDefs a.ty) (resolve targetDefs b.ty)) fRts rts)
                              _ -> false
                            rets = A.mapMaybe (case _ of
                              TFunction _ _ r -> Just r
@@ -3014,12 +3048,19 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                        in if A.all sameSig armSigs then Just (TFunction fns fps (union rets)) else Nothing
                      _ -> Nothing
             t'@(TIndexed _ _ _) ->
-              let app = apparent env.defs t'
+              let app = apparent targetDefs t'
               in if sameType app t' then Nothing else extractContext (d + 1) app
             _ -> Nothing
       function = fromMaybe rawTarget (extractContext 0 rawTarget)
+      directReturnBody = case body of
+        [Return _ (Call _ _ _ _)] -> true
+        [Return _ (New _ _ _ _)] -> true
+        [Return _ (ObjectLit _ _)] -> true
+        [Return _ (ArrayLit _ _)] -> true
+        [Return _ (Arrow _ _ _ _ _ _)] -> true
+        _ -> false
       adoptReturnGenerics = case function of
-        TFunction ns _ _ | A.null typeParams && not (A.any (inferred <<< _.ty) raw) && inferred result && not (A.null ns) ->
+        TFunction ns _ _ | A.null typeParams && not (A.any (inferred <<< _.ty) raw) && inferred result && not (A.null ns) && directReturnBody ->
           let freshName i p = "#ctx" <> show at <> "." <> show i <> "#" <> p.name
               freshIds = A.mapWithIndex freshName ns
               ren = instantiate ns (map (\n -> TNamed (-1) n []) freshIds)
@@ -3154,7 +3195,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
               declared = if typedByCaller then contextualParameter check linked pattern ty
                          else destructure check inferInputs linked "parameter" pattern ty (Missing p.at)
           in declared { errors = scope.errors <> optErr <> declared.errors }
-      generator = if spec.generator then Just (Generators.signature defs spec.async at result target) else Nothing
+      generator = if spec.generator then Just (Generators.signature defs spec.async at result enteredTarget) else Nothing
       -- An annotated generator checks each return immediately. An inferred
       -- callback instead compares the completed generator at its use site.
       invalidReturn = case result of
@@ -3302,7 +3343,11 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                   | otherwise = loop (n - 1) (step t)
             in if A.null localDefs then ty else loop (A.length localDefs) ty
       exposed = inlineLocals actual
-  in { ty: capture.leave names bound.params exposed
+      leftTy = capture.leave names bound.params exposed
+      finalTy = case outerThis of
+        Just ot -> ot.fromOuter leftTy
+        Nothing -> leftTy
+  in { ty: finalTy
      , errors: parameterErrors env.defs names <> validity <> A.concat (A.mapWithIndex issues ps) <> returnCheck <> locals.errors <> annotation <> map move checked.errors <> missing
      }
 
@@ -3474,7 +3519,19 @@ narrow env expr positive = case expr of
               let combined = foldl (\acc b -> (Evolving.merge acc b) { assigned = acc.assigned && b.assigned }) head tail
               in Scope.refined current name combined
             _ -> current
-    in foldl merge env common
+        mergedValues = foldl merge env common
+        mergeReads current = case A.uncons edges of
+          Nothing -> current
+          Just { head, tail } ->
+            let carry acc fact =
+                  let rest = A.mapMaybe (\e -> map _.ty (A.find (\g -> g.path == fact.path) e.reads)) tail
+                  in if A.length rest /= A.length tail then acc
+                     else
+                       let combined = union (A.cons fact.ty rest)
+                       in if A.any (\g -> g.path == fact.path && sameType g.ty combined) acc.reads then acc
+                          else Scope.remember acc fact.path combined
+            in foldl carry current (A.reverse head.reads)
+    in mergeReads mergedValues
   _ -> Scope.narrow env expr positive
 
 -- Boolean literal tokens determine which edges can execute. A
@@ -3850,9 +3907,12 @@ checkReceiver env use at target receiver inherited expr =
           fieldContext = case context of
             TNamed at name args | hasArgThis -> TNamed at name (map (\a -> a { ty = protectThis a.ty }) args)
             _ -> context
+          fieldDefs = if not hasArgThis then env.defs else case Map.lookup "this" env.defs of
+            Just entry -> Map.insert "#outer#this" entry env.defs
+            Nothing -> Map.insert "#outer#this" (Parameter TUnknown) env.defs
           -- A non-primitive guard contributes no contextual members.
           -- Preserve it in the actual target for the assignment check.
-          fields = case fieldsOf env.defs fieldContext of
+          fields = case fieldsOf fieldDefs fieldContext of
             Just fs -> fs
             Nothing | Just _ <- marker, TIntersection ts <- resolve env.defs fieldContext ->
               let objectGuard TNonPrimitive = true
@@ -4007,8 +4067,18 @@ checkReceiver env use at target receiver inherited expr =
                       let allArmTypes = A.mapMaybe (\t -> map (\f -> optional f.optional f.ty) (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)) choices
                       in not (A.null allArmTypes) && A.length allArmTypes == A.length choices && assignable env.defs checked.ty (union allArmTypes)
                   _, _ -> false
-                checkedErrors = if deferredToUnion
-                  then A.filter (\d -> not (d.at == p.at && A.elem d.code [2322, 2739, 2740, 2741])) checked.errors
+                methodTargetOk = case ObjectKeys.contextual env.defs contextualTargets p of
+                  Just f -> case f.kind of
+                    MethodKey -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
+                    ComputedMethod _ -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
+                    ClassProperty _ _ info | info.method -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
+                    _ -> false
+                  Nothing -> false
+                checkedErrors =
+                  if deferredToUnion then
+                    A.filter (\d -> not (d.at == p.at && A.elem d.code [2322, 2739, 2740, 2741])) checked.errors
+                  else if methodTargetOk then
+                    A.filter (\d -> not (d.at == p.at && d.code == 2322)) checked.errors
                   else checked.errors
                 ty = case use of
                   _ | assertion -> checked.ty
@@ -4832,10 +4902,14 @@ expressionWith owner env context expr =
             _, _, _ -> check (beforeWrite env changes (first e)) Argument (first e) target e
       in with fn.errors (invoke context env arg at callee access.receiver fn types args)
     Unary at op operand | op == "yield" || op == "yield*" ->
-      (Generators.suspend check env context false at op operand).value
+      (Generators.suspend check expression env context false at op operand).value
     Unary at "delete" operand -> Optional.remove check env at operand
     Unary at "await" operand ->
-      let value = eval operand
+      let awaitHint = case operand of
+            Call _ _ _ _ | not (inferred context) -> union [context, TNamed (-2) "PromiseLike" [{ at: -1, ty: context }]]
+            New _ _ _ _ | not (inferred context) -> union [context, TNamed (-2) "PromiseLike" [{ at: -1, ty: context }]]
+            _ -> TInfer
+          value = if inferred awaitHint then eval operand else expression env awaitHint operand
           scope = if env.cold.async || env.fn == 0 then []
                   else [diagnostic at 1308 "'await' expressions are only allowed within async functions and at the top levels of modules."]
       in with (scope <> value.errors) (Async.unwrap (resolve env.defs) union at 1320 value.ty)

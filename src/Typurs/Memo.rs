@@ -1021,7 +1021,7 @@ mod memo_store {
             if cache.epoch != cur_epoch {
                 cache.map.clear();
                 cache.epoch = cur_epoch;
-            } else if cache.map.len() >= 16384 {
+            } else if cache.map.len() >= 4096 {
                 cache.map.clear();
             }
             cache.map.insert(ptr, (Stored::new(ty.clone()), h));
@@ -1218,7 +1218,7 @@ pub fn reuseTypeFlag<T: Deref + Clone + 'static>(site: i64, input: T, compute: i
     if let Some(v) = memo_store::with_read(cur_epoch, |m| m.type_flags.get(&key).map(|e| e.value)) { return v; }
     let (input_keep, value) = (Stored::new(input.clone()), compute(input));
     memo_store::with_mut(cur_epoch, |m| {
-        if m.type_flags.len() >= 16384 { m.type_flags.clear(); }
+        if m.type_flags.len() >= 4096 { m.type_flags.clear(); }
         m.type_flags.insert(key, memo_store::TypeFlagEntry { _input: input_keep, value });
     });
     value
@@ -1358,8 +1358,8 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
             &mut m.resolutions,
             key,
             memo_store::ResEntry { _defs: defs_keep, input: input_keep, obs, result: result_keep },
-            8192,
-            6144,
+            4096,
+            3072,
             6,
             |&(d, _)| d == defs_ptr,
         );
@@ -1420,9 +1420,9 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
                 obs,
                 result: result_keep,
             },
-            8192,
-            6144,
-            6,
+            2048,
+            1536,
+            4,
             |&(d, _, _)| d == defs_ptr,
         );
     });
@@ -1465,7 +1465,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     return Some(entry.result.get::<T>());
                 }
             }
-            if depth <= 16 {
+            if depth < 32 {
                 for entry in bucket.iter().rev() {
                     let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) else {
                         continue;
@@ -1524,8 +1524,8 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                 obs,
                 result: result_keep,
             },
-            8192,
-            6144,
+            4096,
+            3072,
             6,
             |&(d, _, _, _)| d == defs_ptr,
         );
@@ -1568,7 +1568,7 @@ pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static
                 return Some(entry.result.get::<T>());
             }
         }
-        if depth <= 16 {
+        if depth < 32 {
             for entry in bucket.iter().rev() {
                 let delta = if depth > entry.depth { (depth - entry.depth) as usize } else { 0 };
                 let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
@@ -1617,9 +1617,9 @@ pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static
                 obs,
                 result: result_keep,
             },
-            8192,
-            6144,
-            8,
+            4096,
+            3072,
+            6,
             |&(d, _)| d == defs_ptr,
         );
     });
@@ -1665,7 +1665,7 @@ pub fn reuseComparisonImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
                 return Some(entry.value);
             }
         }
-        if depth <= 16 {
+        if depth < 32 {
             for entry in bucket.iter().rev() {
                 let delta = if depth > entry.depth { (depth - entry.depth) as usize } else { 0 };
                 let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) else {
@@ -1716,9 +1716,9 @@ pub fn reuseComparisonImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
                 obs,
                 value,
             },
-            8192,
-            6144,
-            8,
+            2048,
+            1536,
+            4,
             |&(d, _, _, _)| d == defs_ptr,
         );
     });
@@ -1751,7 +1751,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
     let found = memo_store::with_lookup_and_ctx(
         cur_epoch,
         |m, ctx| {
-            if depth <= 16 {
+            if depth < 40 {
                 if is_canonical_direct && !m.shared_ctx_free.is_empty() {
                     if let Some(entry) = m.shared_ctx_free.get(&ctx_key) {
                         if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
@@ -1846,8 +1846,8 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
         let defs_keep = Stored::new(defs);
         let src_keep = Stored::new(src.clone());
         let dst_keep = Stored::new(dst.clone());
-        let can_shared = is_canonical_direct && obs.is_context_free() && depth <= 16;
-        let can_rel_ctx = depth <= 16 && if is_canonical_direct { !obs.near_limit } else { obs.is_context_free() };
+        let can_shared = is_canonical_direct && obs.is_context_free() && depth < 40;
+        let can_rel_ctx = depth < 40 && if is_canonical_direct { !obs.near_limit } else { obs.is_context_free() };
         if can_shared {
             if is_cmp_pair {
                 let nh = *named_hash.get_or_insert_with(|| pair_hash(cur_epoch, &src, &dst, hash_ty));
@@ -1855,10 +1855,10 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     _defs: defs_keep.clone(), src: src_keep.clone(), dst: dst_keep.clone(),
                     obs: obs.clone(), cond_depth: 0, depth, value,
                 };
-                push_bounded(&mut m.shared_named_ctx, (defs_ptr, mode_bits, nh), entry, 8192, 3072, 6, |&(d, _, _)| d == defs_ptr);
+                push_bounded(&mut m.shared_named_ctx, (defs_ptr, mode_bits, nh), entry, 4096, 2048, 6, |&(d, _, _)| d == defs_ptr);
             }
             let entry = memo_store::SharedCtxEntry { _defs: defs_keep, src: src_keep, dst: dst_keep, obs, cond_depth: 0, depth, value };
-            insert_bounded(&mut m.shared_ctx_free, ctx_key, entry, 16384, 12288, |&(d, _, _, _)| d == defs_ptr);
+            insert_bounded(&mut m.shared_ctx_free, ctx_key, entry, 8192, 6144, |&(d, _, _, _)| d == defs_ptr);
         } else if can_rel_ctx {
             if is_cmp_pair {
                 let nh = *named_hash.get_or_insert_with(|| pair_hash(cur_epoch, &src, &dst, hash_ty));
@@ -1866,10 +1866,10 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     _defs: defs_keep.clone(), src: src_keep.clone(), dst: dst_keep.clone(),
                     obs: obs.clone(), depth, value,
                 };
-                push_bounded(&mut m.rel_named_ctx, (defs_ptr, mode_bits, nh), entry, 8192, 3072, 6, |&(d, _, _)| d == defs_ptr);
+                push_bounded(&mut m.rel_named_ctx, (defs_ptr, mode_bits, nh), entry, 4096, 2048, 6, |&(d, _, _)| d == defs_ptr);
             }
             let entry = memo_store::RelCtxEntry { _defs: defs_keep, src: src_keep, dst: dst_keep, obs, depth, value };
-            insert_bounded(&mut m.rel_ctx_free, ctx_key, entry, 16384, 12288, |&(d, _, _, _)| d == defs_ptr);
+            insert_bounded(&mut m.rel_ctx_free, ctx_key, entry, 8192, 6144, |&(d, _, _, _)| d == defs_ptr);
         } else if !is_sub || value {
             insert_bounded(
                 &mut m.rel_map,
@@ -1881,8 +1881,8 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     obs,
                     value,
                 },
-                16384,
-                12288,
+                2048,
+                1536,
                 |&(d, _, _, _)| d == defs_ptr,
             );
         }
@@ -1956,7 +1956,7 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
     let found = memo_store::with_lookup_and_ctx(
         cur_epoch,
         |m, ctx| {
-            if cond_depth <= 16 && depth <= 16 {
+            if cond_depth < 32 && depth < 40 {
                 if !m.shared_ctx_free.is_empty() {
                     if let Some(entry) = m.shared_ctx_free.get(&shared_key) {
                         if disjoint_path(&path, &entry.obs) {
@@ -2038,7 +2038,7 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
         let defs_keep = Stored::new(defs);
         let src_keep = Stored::new(src.clone());
         let dst_keep = Stored::new(dst.clone());
-        let can_ctx = obs.is_context_free() && cond_depth <= 16 && depth <= 16;
+        let can_ctx = obs.is_context_free() && cond_depth < 32 && depth < 40;
         if can_ctx {
             if is_cmp_pair {
                 let nh = *pair_hash_opt.get_or_insert_with(|| pair_hash(cur_epoch, &src, &dst, hash_ty));
@@ -2054,8 +2054,8 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                         depth,
                         value,
                     },
-                    8192,
-                    3072,
+                    4096,
+                    2048,
                     6,
                     |&(d, _, _)| d == defs_ptr,
                 );
@@ -2072,8 +2072,8 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     depth,
                     value,
                 },
-                16384,
-                12288,
+                8192,
+                6144,
                 |&(d, _, _, _)| d == defs_ptr,
             );
         } else if !is_sub || value {
@@ -2090,9 +2090,9 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static>(
                     obs,
                     value,
                 },
-                8192,
-                6144,
-                6,
+                2048,
+                1536,
+                4,
                 |&(d, _, _, _)| d == defs_ptr,
             );
         }

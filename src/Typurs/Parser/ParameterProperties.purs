@@ -25,7 +25,7 @@ property p
       in Just
         { decorators: [], start: p.start, at: param.at, name: param.name, numeric: false, isStatic: false
         , parameter: p.start, access: p.access, readonly: p.readonly, override: p.override
-        , optional, literalName: false, definite: false, declared: false, method: false, constructor: false, abstract: false
+        , optional, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false, abstract: false
         , accessor: "", indexKey: TInfer, computed: TInfer, keyExpr: Nothing, ty: param.ty, value: Missing param.at
         }
 

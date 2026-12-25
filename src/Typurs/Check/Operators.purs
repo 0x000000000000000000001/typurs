@@ -38,17 +38,20 @@ includesBigInt defs = visit []
 unary :: Definitions -> String -> Type -> Type
 unary defs op operand = case op of
   "nonNull" ->
-    let present t = case resolve defs t of
-          TNull -> TNever
-          TUndefined -> TNever
-          TUnknown -> TNonNullUnknown
-          TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> TIntersection [t, TObject []]
-          TIndexed _ _ _ -> TIntersection [t, TObject []]
-          TConditional _ _ _ _ _ -> TIntersection [t, TObject []]
-          _ -> t
-    in case resolve defs operand of
-      TUnion ts -> union (map present ts)
-      _ -> present operand
+    let present d t
+          | d >= 8 = t
+          | otherwise = case resolve defs t of
+              TNull -> TNever
+              TUndefined -> TNever
+              TUnknown -> TNonNullUnknown
+              TUnion inner ->
+                let next = union (map (present (d + 1)) inner)
+                in if sameType next (TUnion inner) then t else next
+              TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> TIntersection [t, TObject []]
+              TIndexed _ _ _ -> TIntersection [t, TObject []]
+              TConditional _ _ _ _ _ -> TIntersection [t, TObject []]
+              _ -> t
+    in present 0 operand
   "!" -> case resolve defs operand of
     TNever -> TBoolean
     _ | not (reaches defs "&&" operand) -> TLiteral "true" TBoolean
@@ -316,17 +319,34 @@ readReceiver :: Definitions -> Type -> Type
 readReceiver defs = readReceiverWith apparent resolve defs
 
 readReceiverWith :: (Definitions -> Type -> Type) -> (Definitions -> Type -> Type) -> Definitions -> Type -> Type
-readReceiverWith app res defs ty = case app defs ty of
-  t@(TIndexed _ _ key) -> case resolve defs key of
-    TLiteral _ _ -> app defs (constraintSource defs t)
-    TUnique _ _ -> app defs (constraintSource defs t)
-    _ -> t
-  TConditional binder probe test yes TNever
-    | binder /= "", sameArgument (substitute (Map.singleton binder probe) yes) probe -> readReceiverWith app res defs test
-  t@(TMapped _) -> case Mapped.sequenceBound defs (resolve defs) ty of
-    Just seq -> seq
-    Nothing -> t
-  t -> t
+readReceiverWith app res defs = go 0
+  where
+  go d ty
+    | d >= 8 = ty
+    | otherwise = case app defs ty of
+        t@(TIndexed _ _ key) -> case resolve defs key of
+          TLiteral _ _ -> app defs (constraintSource defs t)
+          TUnique _ _ -> app defs (constraintSource defs t)
+          _ -> t
+        TConditional binder probe test yes TNever
+          | binder /= "", sameArgument (substitute (Map.singleton binder probe) yes) probe -> go (d + 1) test
+        TConditional binder probe bound yes no | not (hasInference bound) ->
+          let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+              y0 = subst yes
+              n0 = subst no
+              y1 = if sameType y0 probe then bound else y0
+          in go (d + 1) (union [y1, n0])
+        cond@(TConditional binder probe bound yes no) ->
+          let probeBound = app defs probe
+          in if sameType probeBound probe then cond
+             else
+               let reduced = res defs (TConditional binder probeBound bound yes no)
+               in if isAny reduced || sameType reduced TUnknown || sameType reduced cond then cond
+                  else go (d + 1) reduced
+        t@(TMapped _) -> case Mapped.sequenceBound defs (resolve defs) ty of
+          Just seq -> seq
+          Nothing -> t
+        t -> t
 
 -- Union construction preserves names. An alias can therefore hide
 -- the absorbing any constituent until lookup. Collapse it before
@@ -379,7 +399,11 @@ memberType env obj receiver (TFunction names ps result@(TNamed site _ _))
         Identifier _ "super" | Just binding <- Map.lookup "this" env.values -> binding.ty
         _ -> receiver
   in receiverType self (TFunction names ps self)
-memberType _ _ receiver ty = receiverType receiver ty
+memberType env obj receiver ty =
+  let self = case obj of
+        Identifier _ "super" | Just binding <- Map.lookup "this" env.values -> binding.ty
+        _ -> receiver
+  in receiverType self ty
 
 member :: Context -> Boolean -> Int -> Expr -> Type -> String -> Typed
 member = memberFor false
@@ -591,7 +615,7 @@ memberFor writing env strict at obj root name =
           in case (if name /= "" && not privateId then fieldsOfMember defs name ty else fieldsOf defs ty) of
             Just fs ->
               let direct = accessResolved (depth + 1) ty (TObject fs)
-              in if A.null direct.errors then direct else fallback unit
+              in if A.null direct.errors || A.any (\d -> d.code /= 2339) direct.errors then direct else fallback unit
             _ -> fallback unit
         TNamed _ key [] | Just (Parameter TInfer) <- Map.lookup key defs -> error unit
         _ | TEnumMember _ _ _ base <- apparentType -> case Library.member base name of

@@ -629,6 +629,7 @@ classText context s instances values c =
       -- a new receiver, but their nested object types still can.
       inaccessible nested ty = case ty of
         TNamed at name _ | at == Shape.receiverSite -> nested && name == c.name
+        TNamed _ "this" [] -> nested
         TNamed _ _ args -> A.any (inaccessible nested <<< _.ty) args
         TObject fields -> A.any (inaccessible true <<< _.ty) fields
         TFunction _ ps result -> inaccessible nested result || A.any (inaccessible nested <<< _.ty) ps

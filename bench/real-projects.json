@@ -133,7 +133,9 @@
       "commit": "15454dbe49d827c6081f3d0231e2e7985e517295",
       "dir": "drizzle-orm",
       "workdir": ".",
-      "project": "drizzle-orm/tsconfig.build.json"
+      "project": "drizzle-orm/tsconfig.build.json",
+      "install": "pnpm --pm-on-fail=ignore dlx pnpm@10.6.3 install --frozen-lockfile --ignore-scripts",
+      "overlay": "bench/overlays/drizzle-orm"
     },
     {
       "name": "vscode",
@@ -143,7 +145,8 @@
       "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301",
       "dir": "vscode",
       "workdir": "src",
-      "project": "tsconfig.json"
+      "project": "tsconfig.json",
+      "install": "npm ci --ignore-scripts --no-audit --no-fund"
     }
   ]
 }

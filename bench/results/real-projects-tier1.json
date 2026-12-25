@@ -14,7 +14,7 @@
     },
     "typurs": {
       "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
-      "sha256": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
+      "sha256": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
     }
   },
   "projects": [
@@ -27,31 +27,31 @@
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 129.97,
+          "medianWallMs": 129.49,
           "samplesWallMs": [
-            129.97,
-            127.65,
-            129.45,
-            130.29,
-            142.24
+            126.56,
+            123.91,
+            130.19,
+            129.49,
+            139.54
           ],
-          "medianPeakRssMiB": 170.09,
-          "medianInstructions": 5819007791
+          "medianPeakRssMiB": 170.38,
+          "medianInstructions": 5663013927
         },
         "typurs": {
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 120.25,
+          "medianWallMs": 128.47,
           "samplesWallMs": [
-            110.93,
-            122.33,
-            120.25,
-            129.74,
-            115.73
+            119.19,
+            123.51,
+            131.24,
+            128.47,
+            140.97
           ],
-          "medianPeakRssMiB": 443.14,
-          "medianInstructions": 6676396164
+          "medianPeakRssMiB": 430.17,
+          "medianInstructions": 7136313378
         }
       },
       "exactDiagnosticParity": true
@@ -69,16 +69,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 89.29,
+          "medianWallMs": 89.9,
           "samplesWallMs": [
-            89.29,
-            90.16,
-            88.78,
-            88.5,
-            92.55
+            88.67,
+            89.9,
+            91.63,
+            89.94,
+            88.79
           ],
-          "medianPeakRssMiB": 141.17,
-          "medianInstructions": 3730189033
+          "medianPeakRssMiB": 141.42,
+          "medianInstructions": 3673454392
         },
         "typurs": {
           "status": 2,
@@ -88,16 +88,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 60.73,
+          "medianWallMs": 51.22,
           "samplesWallMs": [
-            60.11,
-            60.73,
-            58.87,
-            62.41,
-            63.76
+            51.75,
+            51.22,
+            51.29,
+            51.08,
+            50.79
           ],
-          "medianPeakRssMiB": 201.94,
-          "medianInstructions": 2101634394
+          "medianPeakRssMiB": 167,
+          "medianInstructions": 1835391773
         }
       },
       "exactDiagnosticParity": true
@@ -111,31 +111,31 @@
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 78.96,
+          "medianWallMs": 81.4,
           "samplesWallMs": [
-            79.04,
-            78.4,
-            78.96,
-            77.37,
-            80.04
+            81.53,
+            80.93,
+            82.88,
+            79.73,
+            81.4
           ],
-          "medianPeakRssMiB": 101.27,
-          "medianInstructions": 2430871905
+          "medianPeakRssMiB": 100.36,
+          "medianInstructions": 2327531397
         },
         "typurs": {
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 70.25,
+          "medianWallMs": 81.29,
           "samplesWallMs": [
-            70.57,
-            70.25,
-            68.52,
-            67.1,
-            72.86
+            81.49,
+            81.83,
+            81.29,
+            80.77,
+            81.26
           ],
-          "medianPeakRssMiB": 188.19,
-          "medianInstructions": 2136310058
+          "medianPeakRssMiB": 191.58,
+          "medianInstructions": 2796904827
         }
       },
       "exactDiagnosticParity": true

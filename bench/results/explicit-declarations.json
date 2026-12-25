@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
+    "typurs": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
   },
   "eligible": 355,
   "tested": 355,
@@ -69,10 +69,6 @@
         "case.ts(117,40) TS2304",
         "case.ts(119,35) TS2345",
         "case.ts(123,46) TS2304",
-        "case.ts(129,15) TS7006",
-        "case.ts(134,15) TS7006",
-        "case.ts(140,32) TS7006",
-        "case.ts(141,33) TS7006",
         "case.ts(158,12) TS2556",
         "case.ts(160,32) TS2554",
         "case.ts(161,40) TS2554",
@@ -81,6 +77,7 @@
         "case.ts(180,11) TS2322",
         "case.ts(205,11) TS2322",
         "case.ts(207,14) TS18048",
+        "case.ts(211,7) TS2322",
         "case.ts(272,41) TS2536",
         "case.ts(273,11) TS7053",
         "case.ts(273,37) TS7053",
@@ -98,7 +95,6 @@
       "category": "typursRejected",
       "diagnostics": [
         "case.ts(30,7) TS2322",
-        "case.ts(32,7) TS2322",
         "case.ts(34,55) TS2345",
         "case.ts(34,7) TS2322",
         "case.ts(34,71) TS2345",
@@ -1806,11 +1802,7 @@
           "case.ts(154,25) TS2554",
           "case.ts(155,21) TS2345",
           "case.ts(156,8) TS2554",
-          "case.ts(168,1) TS2322",
-          "case.ts(86,26) TS18046",
-          "case.ts(86,30) TS18046",
-          "case.ts(87,26) TS18046",
-          "case.ts(87,30) TS18046"
+          "case.ts(168,1) TS2322"
         ]
       }
     },
@@ -2608,7 +2600,6 @@
           "case.ts(44,5) TS2322",
           "case.ts(46,5) TS2322",
           "case.ts(47,5) TS2322",
-          "case.ts(48,5) TS2322",
           "case.ts(51,5) TS2322",
           "case.ts(52,5) TS2322",
           "case.ts(60,5) TS2322",
@@ -3654,16 +3645,11 @@
           "case.ts(140,22) TS2540",
           "case.ts(141,10) TS2339",
           "case.ts(16,5) TS2322",
-          "case.ts(161,9) TS2322",
-          "case.ts(162,9) TS2322",
           "case.ts(163,5) TS2322",
           "case.ts(164,5) TS2322",
           "case.ts(21,5) TS2322",
           "case.ts(22,9) TS2322",
-          "case.ts(23,9) TS2322",
           "case.ts(254,48) TS2322",
-          "case.ts(28,5) TS2322",
-          "case.ts(291,43) TS2322",
           "case.ts(292,43) TS2322",
           "case.ts(33,5) TS2322",
           "case.ts(34,9) TS2322",

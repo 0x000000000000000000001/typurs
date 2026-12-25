@@ -203,6 +203,7 @@ test: typecheck build
 	node test/phase3-compatibility.mjs
 	node test/phase4-declarations.mjs
 	node test/tier1-compatibility.mjs
+	node test/tier2-compatibility.mjs
 	$(PURUST) --spago-test --output output/test --dev --main ScannerTest -o bin/scanner-test.new
 	mv bin/scanner-test.new bin/scanner-test
 	./bin/scanner-test
@@ -401,6 +402,7 @@ compare: build reference
 	node test/phase3-compatibility.mjs tools/.cache/tsc
 	node test/phase4-declarations.mjs tools/.cache/tsc
 	node test/tier1-compatibility.mjs tools/.cache/tsc
+	node test/tier2-compatibility.mjs tools/.cache/tsc
 	node test/splitcheck.mjs
 	node test/regexp.mjs tools/.cache/tsc
 	node test/sourcemap.mjs tools/.cache/tsc

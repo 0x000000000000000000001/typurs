@@ -3,7 +3,7 @@
 // for pinned real-world pure TypeScript projects (no JSX/TSX).
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -190,8 +190,18 @@ async function main() {
 
   if (cmd === 'prepare') {
     for (const p of projects) {
-      if (p.suiteDir) ensureCheckout(join(CACHE_ROOT, 'suite'), catalog.suite.repo, catalog.suite.commit);
-      else ensureCheckout(join(CACHE_ROOT, p.dir), p.repo, p.commit);
+      if (p.suiteDir) {
+        ensureCheckout(join(CACHE_ROOT, 'suite'), catalog.suite.repo, catalog.suite.commit);
+      } else {
+        const dest = join(CACHE_ROOT, p.dir);
+        ensureCheckout(dest, p.repo, p.commit);
+        if (p.install && !existsSync(join(dest, 'node_modules'))) {
+          execFileSync('sh', ['-lc', p.install], { cwd: dest, stdio: 'inherit' });
+        }
+        if (p.overlay) {
+          cpSync(resolve(ROOT, p.overlay), dest, { recursive: true, force: true });
+        }
+      }
       process.stderr.write(`prepared ${p.name}\n`);
     }
     return;

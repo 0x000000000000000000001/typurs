@@ -9,7 +9,7 @@ import Data.Foldable (foldl)
 import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (sameDeclarationType, fixedField, fieldLabel)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Typurs.Check.ClassShape (constructSignature, baseConstructor, constructSignatures, mixinSignature, constructor)
+import Typurs.Check.ClassShape (constructSignature, baseConstructor, constructSignatures, mixinSignature, constructor, receiverSite)
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable, assignableMember, fieldsOf)
 import Typurs.Check.Scope (Context, lookupParent, parentReference)
@@ -83,9 +83,15 @@ interfaceErrors env at name body
   parts (TIntersection ts) = A.concatMap parts ts
   parts ty = [ty]
   checkMerged merged =
-    let all = parts merged
+    let normalizeReceiverTy = case _ of
+          TFunction ns ps (TNamed site _ _) | site == receiverSite -> TFunction ns ps (TNamed (-1) "this" [])
+          TIntersection ts -> TIntersection (map normalizeReceiverTy ts)
+          TNamed site _ _ | site == receiverSite -> TNamed (-1) "this" []
+          other -> other
+        normalizeThisField f = f { ty = normalizeReceiverTy f.ty }
+        all = parts merged
         allOwn = A.concatMap (case _ of
-          TObject fs -> map (resolveField (resolve defs)) fs
+          TObject fs -> map (normalizeThisField <<< resolveField (resolve defs)) fs
           _ -> []) all
         inheritedFrom f = case f.kind of
           ClassProperty _ _ info | info.declaredBy /= name && info.declaredBy /= "" -> Just info.declaredBy
@@ -122,15 +128,29 @@ interfaceErrors env at name body
         add state { base, fromClass, classFields } =
           let fields = case classFields of
                 Just fs -> fs
-                Nothing -> fromMaybe [] (fieldsOf defs base)
+                Nothing -> map normalizeThisField (fromMaybe [] (fieldsOf defs base))
               -- Own call and construct signatures add overloads. They
               -- never replace or constrain inherited signatures.
               compareField acc field | isCall field || isConstruct field = acc
-              compareField acc field = case A.find (sameField field) own of
-                Just actual ->
+              compareField acc field = case A.filter (sameField field) own of
+                [actual] ->
                   if fromClass then acc
                   else acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
-                Nothing -> case A.find (sameField field <<< _.field) state.inherited of
+                matches | not (A.null matches) ->
+                  if fromClass then acc
+                  else
+                    let isMethod f = case f.kind of
+                          MethodKey -> true
+                          ClassProperty _ _ info -> info.method
+                          _ -> false
+                        failed =
+                          if A.all isMethod matches then
+                            case A.head matches of
+                              Just first -> incompatible (first { optional = A.all _.optional matches, ty = intersectTypes (map _.ty matches) }) field
+                              Nothing -> false
+                          else A.any (\actual -> incompatible actual field) matches
+                    in acc { bad = acc.bad || not (isPublic field) || failed }
+                _ -> case A.find (sameField field <<< _.field) state.inherited of
                   Just other | fixedField field ->
                     if identical other.field field then
                       let record e = if sameField field e.field && not (A.elem state.owner e.owners)

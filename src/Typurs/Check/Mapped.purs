@@ -1,4 +1,4 @@
-module Typurs.Check.Mapped (reduce, reduceMember, primitive, readonly, sequenceBound, indexTemplate, indexValues, uniformIndex, genericIndex, parameterRead, knownMember, preservesKeys, filtersKeys, identitySource) where
+module Typurs.Check.Mapped (reduce, reduceMember, primitive, readonly, sequenceBound, indexTemplate, indexValues, uniformIndex, genericIndex, parameterRead, knownMember, preservesKeys, filtersKeys, filteredKeyDomain, identitySource) where
 
 import Prelude
 import Data.Array as A
@@ -501,15 +501,40 @@ preservesKeys m = case m.rename of
   _ -> inferred m.rename
 
 -- A key-remapping filter only keeps the original key or maps it to never.
-filtersKeys :: Mapped -> Boolean
-filtersKeys m = preservesKeys m || kept m.rename
+filtersKeys :: (Definitions -> Type -> Type) -> Definitions -> Mapped -> Boolean
+filtersKeys resolve defs m = preservesKeys m || kept 0 (resolve inner m.rename)
   where
-  kept TNever = true
-  kept (TNamed _ name []) = name == m.name
-  kept (TConditional _ _ test yes no) =
-    not (A.any (\p -> p.name == m.name) (inferences test)) && kept yes && kept no
-  kept (TUnion parts) = A.all kept parts
-  kept _ = false
+  inner = Map.insert m.name (Parameter m.keys) defs
+  kept depth _ | depth >= 8 = false
+  kept _ TNever = true
+  kept _ (TNamed _ name []) = name == m.name
+  kept depth (TConditional binder probe test yes no) =
+    let scope = if binder == "" then Map.empty else Map.singleton binder probe
+        y' = if binder == "" then yes else substitute scope yes
+        n' = if binder == "" then no else substitute scope no
+    in not (A.any (\p -> p.name == m.name) (inferences test))
+       && kept (depth + 1) (resolve inner y') && kept (depth + 1) (resolve inner n')
+  kept depth (TUnion parts) = A.all (kept (depth + 1) <<< resolve inner) parts
+  kept _ _ = false
+
+-- Upper bound on `keyof owner` when `owner` is a key-filtering mapped type
+-- or an intersection containing key-filtering mapped types (such as `Simplify<A & B>`).
+filteredKeyDomain :: (Definitions -> Type -> Type) -> (Definitions -> Type -> Type) -> Definitions -> Type -> Maybe Type
+filteredKeyDomain resolve apparent defs owner = case apparent defs owner of
+  TMapped m | filtersKeys resolve defs m, not (isAny m.keys), not (sameType m.keys TUnknown) ->
+    Just m.keys
+  TIntersection parts ->
+    let step part = case apparent defs part of
+          TObject [] -> Just TNever
+          TNonNullUnknown -> Just TNever
+          TMapped m | filtersKeys resolve defs m, not (isAny m.keys), not (sameType m.keys TUnknown) ->
+            Just m.keys
+          _ -> Nothing
+        results = map (\p -> case step p of
+          Just k -> { changed: true, ty: k }
+          Nothing -> { changed: false, ty: TKeyOf p }) parts
+    in if A.any _.changed results then Just (union (map _.ty results)) else Nothing
+  _ -> Nothing
 
 atKey :: Mapped -> Type -> Type
 atKey m key = optional (mappedOptional m.optional false) (substitute (Map.singleton m.name key) m.value)

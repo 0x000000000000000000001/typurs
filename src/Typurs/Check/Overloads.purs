@@ -80,18 +80,25 @@ collect body =
 implementation :: (Array Param -> Array Param) -> Definitions -> Int -> Array Int -> Type -> Type -> Array Diagnostic
 implementation expand defs bodyAt positions public body =
   let actual = eraseSignature body
-      accepts signature = case actual, eraseSignature signature of
-        TFunction _ ps result, TFunction _ qs expected ->
-          let thisArg = case A.head ps, A.head qs of
-                Just p, Just q | p.name == "this" && q.name == "this" -> assignable defs q.ty p.ty
-                _, _ -> true
-              arguments params = TFunction [] (expand params) TVoid
-              output = case expected of
-                TVoid -> true
-                _ -> assignable defs (returnValue expected) (returnValue result) ||
-                     assignable defs (returnValue result) (returnValue expected)
-          in thisArg && output && assignable defs (arguments ps) (arguments qs)
-        _, _ -> true
+      accepts signature =
+        let checkPair scope ps result qs expected =
+              let thisArg = case A.head ps, A.head qs of
+                    Just p, Just q | p.name == "this" && q.name == "this" -> assignable scope q.ty p.ty
+                    _, _ -> true
+                  arguments params = TFunction [] (expand params) TVoid
+                  output = case expected of
+                    TVoid -> true
+                    _ -> assignable scope (returnValue expected) (returnValue result) ||
+                         assignable scope (returnValue result) (returnValue expected)
+              in thisArg && output && assignable scope (arguments ps) (arguments qs)
+            erasedOk = case actual, eraseSignature signature of
+              TFunction _ ps result, TFunction _ qs expected -> checkPair defs ps result qs expected
+              _, _ -> true
+            scopedOk = case actual, signature of
+              TFunction _ ps result, TFunction names qs expected | not (A.null names) ->
+                checkPair (parameters defs names) ps result qs expected
+              _, _ -> false
+        in erasedOk || scopedOk
       signatures = case public of
         TIntersection ts -> ts
         TObject fs -> map _.ty (A.filter isCall fs)

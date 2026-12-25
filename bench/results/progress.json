@@ -7,12 +7,12 @@
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
+    "typurs": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
   },
-  "gained": 313,
+  "gained": 314,
   "lost": 0,
   "transitions": {
-    "differentDiagnostics -> agreement": 313
+    "differentDiagnostics -> agreement": 314
   },
   "improvements": [
     "compiler/abstractPropertyInConstructor.ts",
@@ -152,6 +152,7 @@
     "compiler/propertiesAndIndexers.ts",
     "compiler/propertiesAndIndexersForNumericNames.ts",
     "compiler/quickinfoTypeAtReturnPositionsInaccurate.ts",
+    "compiler/reactReduxLikeDeferredInferenceAllowsAssignment.ts",
     "compiler/recursiveBaseCheck2.ts",
     "compiler/recursiveBaseConstructorCreation3.ts",
     "compiler/recursiveTypeRelations.ts",
@@ -335,23 +336,23 @@
   "diagnostics": {
     "missing": {
       "previous": 706,
-      "current": 250,
+      "current": 248,
       "added": 0,
-      "removed": 456
+      "removed": 458
     },
     "extra": {
       "previous": 891,
-      "current": 245,
-      "added": 17,
-      "removed": 663
+      "current": 234,
+      "added": 19,
+      "removed": 676
     },
     "newlyMissing": []
   },
   "rejectedDifferences": {
-    "missingOnly": 10,
+    "missingOnly": 11,
     "extraOnly": 8,
-    "locationsOnly": 1,
-    "mixed": 54
+    "locationsOnly": 2,
+    "mixed": 51
   },
   "emission": {
     "fixed": [],

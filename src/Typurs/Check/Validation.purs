@@ -9,6 +9,7 @@ import Data.String.CodeUnits as CU
 import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Traversable (traverse)
 import Typurs.Check.Bindings (namedFieldErrors, fieldLabel, sameDeclarationType)
 import Typurs.Check.Conditional as Conditional
 import Typurs.Check.Qualified as Qualified
@@ -16,6 +17,7 @@ import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Relation (assignable, constraintError)
+import Typurs.Check.Structural (conditionalUpper) as Structural
 import Typurs.Check.Standard as Standard
 import Typurs.Check.Template as Template
 import Typurs.Check.TypedArrays as TypedArrays
@@ -77,6 +79,9 @@ constraintSource defs = go 0
     follow _ _ = Nothing
   go _ t@(TNamed _ name []) | Just (Parameter bound) <- Map.lookup name defs
     , Just refined <- recursive t bound = refined
+  go depth t@(TIndexed _ owner key) | depth < 64
+    , Just direct <- project (apparent defs) (apparent defs (go (depth + 1) owner)) (apparent defs key)
+    , Just refined <- recursive t direct = refined
   go depth t@(TNamed _ "NonNullable" [arg])
     | depth < 64, not (Map.member "NonNullable" defs) =
         let present part = case resolve defs part of
@@ -602,9 +607,10 @@ indexedErrors defs at base key =
     | domain k = true
     | otherwise = case apparent defs k of
         TNever -> true
-        TKeyOf owner | TMapped m <- resolve defs owner, Mapped.filtersKeys m
-          , not (isAny m.keys), not (sameType m.keys TUnknown) ->
-            isKeyOf defs base m.keys || filtered (depth + 1) m.keys
+        TKeyOf owner ->
+          assignable defs base owner || case Mapped.filteredKeyDomain resolve apparent defs owner of
+            Just dom -> isKeyOf defs base dom || filtered (depth + 1) dom
+            Nothing -> false
         TConditional binder input test yes no | binder /= "" ->
           (kept binder yes && kept binder no && not (A.any (\p -> p.name == binder) (inferences test)) &&
             (isKeyOf defs base input || filtered (depth + 1) input ||
@@ -669,6 +675,38 @@ indexedErrors defs at base key =
     TLiteral literal _ | TUnion parts <- resolve defs base, conflictingMember defs (unquote literal) parts ->
       [diagnostic at 2339 ("Property '" <> unquote literal <> "' does not exist on type '" <> describeType base <> "'.")]
     _ | TNamed _ _ [] <- k, Just _ <- Mapped.parameterRead defs (resolve defs) (resolve defs base) k -> []
+    -- A remapped key computed from a parameter bounded by the mapped
+    -- type's own key domain always indexes that mapped type, including
+    -- through identity-mapped wrappers such as Simplify<T>.
+    _ | (let unwrapMapped d ty
+               | d >= 8 = Nothing
+               | otherwise = case resolve defs ty of
+                   TMapped m | not (inferred m.rename) -> Just m
+                   TMapped m | inferred m.rename, TKeyOf inner <- m.keys -> unwrapMapped (d + 1) inner
+                   TIntersection parts -> case A.filter (\p -> case resolve defs p of
+                     TObject [] -> false
+                     _ -> true) parts of
+                     [one] -> unwrapMapped (d + 1) one
+                     _ -> Nothing
+                   _ -> Nothing
+             paramNames ty = case ty of
+               TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> [n]
+               TNamed _ _ args -> A.concatMap (paramNames <<< _.ty) args
+               TIndexed _ o ix -> paramNames o <> paramNames ix
+               TUnion ts -> A.concatMap paramNames ts
+               TIntersection ts -> A.concatMap paramNames ts
+               TTemplate _ ss -> A.concatMap (paramNames <<< _.ty) ss
+               TConditional b p t y n -> paramNames p <> paramNames t <> A.filter (_ /= b) (paramNames y <> paramNames n)
+               _ -> []
+             resolvedK = resolve defs k
+             fitsParam m pName = case Map.lookup pName defs of
+               Just (Parameter bound) ->
+                 (sameType bound m.keys || assignable defs bound m.keys)
+                   && sameType resolvedK (resolve defs (substitute (Map.singleton m.name (TNamed (-1) pName [])) m.rename))
+               _ -> false
+         in case unwrapMapped 0 base of
+              Just m -> A.any (fitsParam m) (A.nub (paramNames k))
+              Nothing -> false) -> []
     -- In a homomorphic mapped type over an array/tuple parameter,
     -- the mapped key K ranges over numeric element indices.
     _ | TNamed _ kName [] <- k, Just (Parameter (TKeyOf target)) <- Map.lookup kName defs
@@ -682,6 +720,9 @@ indexedErrors defs at base key =
     -- for example the length of a tuple parameter or an indexed enum key.
     _ | Just _ <- project (apparent defs) (apparent defs (constraintSource defs base)) (apparent defs k) -> []
     _ | Just _ <- project (apparent defs) (apparent defs (constraintSource defs base)) (apparent defs (constraintSource defs k)) -> []
+    _ | baseUpper <- Structural.conditionalUpper resolve defs 0 (apparent defs (constraintSource defs base))
+      , not (sameType baseUpper base)
+      , Just _ <- project (apparent defs) baseUpper (apparent defs k) -> []
     _ | TConditional binder probe test yes no <- resolve defs base, not (hasInference test)
       , branch <- if binder == "" then identity else substitute (Map.singleton binder probe)
       , Just _ <- project (resolve defs) (resolve defs (branch yes)) (apparent defs k)
@@ -1201,56 +1242,68 @@ validateType proof defs ty = case ty of
         inferConflicts =
           let clash p = A.any (\q -> q.name == p.name && not (sameDeclarationType defs p.constraint q.constraint)) names
           in A.mapMaybe (\p -> if clash p then Just (diagnostic (p.at + 1) 2838 ("All declarations of '" <> p.name <> "' must have identical constraints.")) else Nothing) names
+        negDefs = case probe of
+          TNamed _ n [] | A.null names, Just (Parameter prior) <- Map.lookup n distributed
+            , TUnion arms <- resolve distributed prior ->
+              let remaining = A.filter (\arm -> not (assignable distributed arm bound)) arms
+              in if not (A.null remaining) && A.length remaining < A.length arms
+                   then Map.insert n (Parameter (union remaining)) distributed
+                   else distributed
+          _ -> distributed
     in inspect probe <> inspect pattern <> inferConflicts
-       <> validateType yesProof inner yes <> validateType proof distributed no
+       <> validateType yesProof inner yes <> validateType proof negDefs no
   TInference at _ _ -> [diagnostic at 1338 "'infer' declarations are only permitted in the 'extends' clause of a conditional type."]
   TMapped m ->
     let inner = Map.insert m.name (Parameter m.keys) defs
         renamed = not (inferred m.rename)
         key = if renamed then m.rename else m.keys
         at = if renamed then m.renameAt else m.at + 2
-        explicitIntersection (TIntersection _) = true
-        explicitIntersection _ = false
-        narrowed scope (TNamed _ name []) | Just (Parameter _) <- Map.lookup name scope = true
-        narrowed _ _ = false
         check depth branch scope facts t
           | depth > 64 = false
-          | A.any (\f -> sameType t f.probe && check (depth + 1) true scope (A.filter (\g -> not (sameType g.probe f.probe)) facts) f.bound) facts = true
-          | otherwise = case apparent scope (constraintSource scope t) of
-              TUnion choices -> A.all (check (depth + 1) branch scope facts) choices
-              -- An intersection is a valid property key when any constituent
-              -- constrains it to string | number | symbol.
-              TIntersection parts ->
-                A.any (check (depth + 1) true scope facts) parts
-              -- A deferred distributive alias keeps its original binder
-              -- in both arms. Check the mapped key supplied by the caller,
-              -- respecting any infer declaration shadowing that binder.
-              TConditional binder probe bound yes no ->
-                let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
-                    tested = subst bound
-                    names = inferences tested
-                    positive = if A.any (\p -> p.name == binder) names then yes else subst yes
-                    posFacts = if A.null names then A.cons { probe, bound: tested } facts else facts
-                in check (depth + 1) true (trueBranch scope probe tested names) posFacts positive &&
-                     check (depth + 1) true scope facts (subst no)
-              TEnumMember _ _ _ _ -> true
-              t1 -> validKey t1
+          | validKey t = true
+          | A.any (\f -> validKey f.bound && sameType t f.probe) facts = true
+          | otherwise =
+              let cs = constraintSource scope t
+                  byType = validKey cs || case apparent scope cs of
+                    TUnion choices -> A.all (check (depth + 1) branch scope facts) choices
+                    -- An intersection is a valid property key when any constituent
+                    -- constrains it to string | number | symbol.
+                    TIntersection parts ->
+                      A.any (check (depth + 1) true scope facts) parts
+                    -- A deferred distributive alias keeps its original binder
+                    -- in both arms. Check the mapped key supplied by the caller,
+                    -- respecting any infer declaration shadowing that binder.
+                    TConditional binder probe bound yes no ->
+                      let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+                          tested = subst bound
+                          names = inferences tested
+                          positive = if A.any (\p -> p.name == binder) names then yes else subst yes
+                          negative = subst no
+                          posFacts = if A.null names then A.cons { probe, bound: tested } facts else facts
+                      in (validKey positive || check (depth + 1) true (trueBranch scope probe tested names) posFacts positive) &&
+                           (validKey negative || check (depth + 1) true scope facts negative)
+                    TEnumMember _ _ _ _ -> true
+                    t1 -> validKey t1
+              in byType || A.any (\f -> not (validKey f.bound) && sameType t f.probe && check (depth + 1) true scope (A.filter (\g -> not (sameType g.probe f.probe)) facts) f.bound) facts
         errors = if check 0 false (if renamed then inner else defs) [] key then [] else
           [diagnostic at 2322 ("Type '" <> describeType key <> "' is not assignable to type 'string | number | symbol'.")]
         outer = unbind [m.name] proof
         -- A homomorphic tuple map visits the elements, not the array's
         -- methods or length. A remapping may visit those other keys.
-        element owner = case apparent defs owner of
-          TArray t -> Just t
-          TReadonlyArray t -> Just t
-          TTuple _ slots -> Just (tupleElement slots)
-          _ -> Nothing
+        element d owner
+          | d >= 8 = Nothing
+          | otherwise = case apparent defs owner of
+              TArray t -> Just t
+              TReadonlyArray t -> Just t
+              TTuple _ slots -> Just (tupleElement slots)
+              TUnion parts | not (A.null parts) -> map union (traverse (element (d + 1)) parts)
+              _ -> Nothing
         evidence = case m.keys of
-          TKeyOf owner | not renamed, Just bound <- element owner ->
+          TKeyOf owner | not renamed, Just bound <- element 0 owner ->
             A.cons { probe: TIndexed m.at owner (TNamed m.at m.name []), bound } outer
           _ -> outer
         valueScope = case m.keys of
-          TKeyOf owner | not renamed, Just _ <- element owner ->
+          TKeyOf owner | not renamed, Just _ <- element 0 owner ->
             let arrayIndex = TUnion [TNumber, TTemplate "`${" [{ headAt: -1, ty: TNumber, tail: "}`" }]]
             in Map.insert m.name (Parameter (TIntersection [m.keys, arrayIndex])) defs
           _ -> inner

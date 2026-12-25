@@ -3,38 +3,42 @@
   "tested": 4923,
   "previous": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "289b5b2ad37a907aaac52c6e9220e410928432567d0bacf9fe70f2abc9afa5c8"
+    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
+    "typurs": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
   },
-  "gained": 0,
+  "gained": 1,
   "lost": 0,
-  "transitions": {},
-  "improvements": [],
+  "transitions": {
+    "differentDiagnostics -> agreement": 1
+  },
+  "improvements": [
+    "compiler/reactReduxLikeDeferredInferenceAllowsAssignment.ts"
+  ],
   "regressions": [],
   "newFalseAccepts": [],
   "missedErrors": {},
   "diagnostics": {
     "missing": {
       "previous": 250,
-      "current": 250,
+      "current": 248,
       "added": 0,
-      "removed": 0
+      "removed": 2
     },
     "extra": {
       "previous": 245,
-      "current": 245,
-      "added": 0,
-      "removed": 0
+      "current": 234,
+      "added": 3,
+      "removed": 14
     },
     "newlyMissing": []
   },
   "rejectedDifferences": {
-    "missingOnly": 10,
+    "missingOnly": 11,
     "extraOnly": 8,
-    "locationsOnly": 1,
-    "mixed": 54
+    "locationsOnly": 2,
+    "mixed": 51
   }
 }

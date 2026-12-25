@@ -62,7 +62,7 @@ isConstructor m = m.constructor && not m.isStatic
 -- live on the prototype and remain available through super.
 instanceMember :: String -> Boolean -> ClassMember -> FieldKind
 instanceMember owner readonly m = ClassProperty owner m.access
-  { declaredBy: owner, readonly, method: m.method, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic, write: TInfer, writeAccess: m.access }
+  { declaredBy: owner, readonly, method: m.method, bivariant: m.bivariant, accessor: m.accessor /= "", abstract: m.abstract, isStatic: m.isStatic, write: TInfer, writeAccess: m.access }
 
 -- Synthetic type site for the implicit polymorphic class receiver.
 -- Keep it distinct from class instances constructed inside the method.

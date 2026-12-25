@@ -99,7 +99,7 @@ data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | Rea
   -- A property can accept values of a different type from the one it
   -- returns. Field.ty remains its read type for structural comparisons.
   | AccessorKey { key :: Type, write :: Type, getter :: Boolean, otherAt :: Int }
-  | ClassProperty String String { declaredBy :: String, readonly :: Boolean, method :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean, write :: Type, writeAccess :: String }
+  | ClassProperty String String { declaredBy :: String, readonly :: Boolean, method :: Boolean, bivariant :: Boolean, accessor :: Boolean, abstract :: Boolean, isStatic :: Boolean, write :: Type, writeAccess :: String }
   | ClassConstructor ConstructorAccess
   -- Constructor metadata follows imports and value aliases. The remaining
   -- names must be implemented by the first concrete subclass.
@@ -180,7 +180,7 @@ type ClassMember =
   -- For a parameter property, the first modifier token precedes the name.
   , parameter :: Int, access :: String, readonly :: Boolean, accessor :: String
   , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type, keyExpr :: Maybe Expr
-  , literalName :: Boolean, definite :: Boolean, declared :: Boolean, method :: Boolean, constructor :: Boolean, ty :: Type, value :: Expr
+  , literalName :: Boolean, definite :: Boolean, declared :: Boolean, method :: Boolean, bivariant :: Boolean, constructor :: Boolean, ty :: Type, value :: Expr
   }
 
 -- Truthiness diagnostics include the parentheses around a condition.

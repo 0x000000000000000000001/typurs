@@ -5,6 +5,7 @@ import Data.Array as A
 import Data.Set as Set
 import Data.Foldable (foldl)
 import Data.FoldableWithIndex (foldlWithIndex)
+import Data.Traversable (traverse)
 import Data.FunctorWithIndex (mapWithIndex)
 import Data.List (List(..))
 import Data.Map as Map
@@ -427,7 +428,7 @@ initialize env at name annotation checked =
             _ -> source.ty
           snapshot = captureQueries (const (Just shape)) annotation
       in put env name (b { ty = snapshot, declared = snapshot })
-    TNamed _ _ _ | TUnion _ <- resolve env.defs annotation -> apply unit
+    _ | not (inferred annotation), TUnion _ <- resolve env.defs annotation -> apply unit
     _ -> env
 
 -- Function declarations are hoisted. A function expression instead
@@ -611,28 +612,52 @@ defineClassWithBase cb env cls assigned =
         TNamed _ parent [] | cb.isMixin, Just b <- Map.lookup parent env.values ->
             TIntersection [substitute (Map.singleton cls.name ty) own, b.ty]
         _ -> own
-      entry = case Map.lookup cls.name env.defs of
-        Just (AliasBody names old first level true) | level == env.level ->
-          let merged = mergeParameters env.defs names cls.params
-              members = if assigned && not cls.ambient then mergeClassMembers ty old else mergeClassMembers old ty
-          in AliasBody merged.params members first env.level true
-        _ -> AliasBody cls.params ty cls.at env.level false
+      priorIface = case Map.lookup cls.name env.defs of
+        Just (AliasBody names old first level true) | level == env.level -> Just { names, old, first }
+        _ -> Nothing
+      entry = case priorIface of
+        Just p ->
+          let merged = mergeParameters env.defs p.names cls.params
+              members = if assigned && not cls.ambient then mergeClassMembers ty p.old else mergeClassMembers p.old ty
+          in AliasBody merged.params members p.first env.level true
+        Nothing -> AliasBody cls.params ty cls.at env.level false
       defs0 = Map.insert cls.name entry env.defs
       defs1 = if cls.name == "" then defs0 else Map.insert ("@class#" <> cls.name) StaticParameter defs0
+      bodyObjectFields = case _ of
+        TObject fs -> Just fs
+        TIntersection parts -> case A.head parts of
+          Just (TObject fs) -> Just fs
+          _ -> Nothing
+        _ -> Nothing
       baseEntry = case entry, ty, cb.baseParent of
-        AliasBody _ (TObject subFields) _ _ false, TObject _, TNamed _ bpName bpArgs
-          | not (isAny cb.base) ->
-            let ownRaw = inst.own
+        AliasBody _ entryBody _ _ _, TObject _, TNamed _ bpName bpArgs
+          | not (isAny cb.base), Just subFields <- bodyObjectFields entryBody ->
+            let ifaceExtra = case priorIface of
+                  Nothing -> []
+                  Just p ->
+                    let flat (TIntersection ts) = A.concatMap flat ts
+                        flat t = [t]
+                        partFields = case _ of
+                          TObject fs -> Just fs
+                          TNamed _ n _ | unwrapBaseName env.defs 0 n == cb.bpOrigin -> Just []
+                          other -> fieldsOf env.defs other
+                    in case traverse partFields (flat p.old) of
+                      Just fss -> A.concat fss
+                      Nothing -> [{ at: -1, numeric: false, kind: IndexKey false TString, name: "", optional: false, ty: TAny }]
+                ownRaw = if A.null ifaceExtra then inst.own else inst.own <> ifaceExtra
                 plainOwn = A.all isNamed ownRaw
             in case Map.lookup cb.bpOrigin env.defs of
-              Just (AliasBody _ (TObject bfs) _ _ false) | plainOwn ->
+              Just (AliasBody _ bpBody _ _ _) | plainOwn, Just bfs <- bodyObjectFields bpBody ->
                 let bSet = fieldSet bfs (A.length ownRaw)
                     mkMarker f = { at: -1, numeric: false, kind: NamedKey, name: f.name, optional: hasField bSet f, ty: TVoid }
                 in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker ownRaw)]
               _ -> cb.baseParent
         _, _, _ -> cb.baseParent
+      baseParams = case entry of
+        AliasBody ps _ _ _ _ -> ps
+        _ -> cls.params
       defs = if cls.name == "" || inferred cb.baseParent then defs1
-             else Map.insert ("@base#" <> cls.name) (AliasBody cls.params baseEntry cls.at env.level false) defs1
+             else Map.insert ("@base#" <> cls.name) (AliasBody baseParams baseEntry cls.at env.level false) defs1
       nextEnv = if A.null cb.parentSites then env { defs = defs }
                 else env { defs = defs, cold = env.cold { classBases = Map.insert cls.at cb.parentSites env.cold.classBases } }
   in bind nextEnv cls.at (if cls.ambient then "ambient-class" else "class") cls.name value assigned
@@ -1716,7 +1741,15 @@ forgetRead env expr =
         Fixed parent _ -> touches written parent
         Dynamic parent n at -> written == Root n at || touches written parent
         _ -> false
-  in case accessPath env expr of
+      writePath e = case accessPath env e of
+        Just p -> Just p
+        Nothing -> case e of
+          Cast _ inner _ -> writePath inner
+          Satisfies _ inner _ -> writePath inner
+          Member _ owner prop -> map (flip Fixed prop) (writePath owner)
+          Index _ owner _ -> map (\p -> Dynamic p "" (-1)) (writePath owner)
+          _ -> Nothing
+  in case writePath expr of
     Just path -> retainReads env (A.filter (\g -> not (touches path g.path)) env.reads)
     Nothing -> retainReads env []
 
@@ -2195,11 +2228,14 @@ narrowBy env expr positive predicate = case expr of
               in if A.all identity (A.zipWith sameType choices parts) then arm
                  else union (map narrowed parts)
           TConditional binder probe bound yes no | not (hasInference bound) ->
-            let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
-                choices = [subst yes, subst no]
-                parts = map (go 1) choices
-            in if A.all identity (A.zipWith sameType choices parts) then arm
-               else union parts
+            let direct = f arm
+            in if not (sameType direct arm) then direct
+               else
+                 let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+                     choices = [subst yes, subst no]
+                     parts = map (go 1) choices
+                 in if A.all identity (A.zipWith sameType choices parts) then arm
+                    else union parts
           _ -> f arm
         go d ty = case resolve env.defs ty of
           TUnion types | d < 8 ->
@@ -2208,18 +2244,19 @@ narrowBy env expr positive predicate = case expr of
                then ty else union next
           _ -> filterArm ty
     in go 0 t
-  updateAliasWith ctx at name narrowOne =
+  updateAliasWithDirect ctx at name narrowOne narrowFull =
     let linked b fact = case fact.path of
           Discriminant path site | b.at == site -> Just path
           _ -> Nothing
         current = case A.null ctx.reads of
           false | Just b <- Map.lookup name ctx.values, b.storage == "const"
             , Just path <- A.findMap (linked b) ctx.reads ->
-            guardPath at false path narrowOne
+            guardPathDirect at false path narrowOne narrowFull
           _ -> ctx
-    in updateWith current at name (distribute narrowOne)
+    in updateWith current at name narrowFull
+  updateAliasWith ctx at name narrowOne = updateAliasWithDirect ctx at name narrowOne (distribute narrowOne)
   updateAlias = updateAliasWith env
-  guardPath at throughOptional path narrowOne =
+  guardPathDirect at throughOptional path narrowOne narrowFull =
     let scope = case path of
           Fixed (Root name site) key | Just binding <- Map.lookup name env.values
             , binding.at == site -> update at name (guardField throughOptional narrowOne key binding.declared)
@@ -2228,11 +2265,12 @@ narrowBy env expr positive predicate = case expr of
               remember env parent (guardField throughOptional narrowOne key owner owner)
           _ -> env
     in case pathType env path of
-      Just source | not (isAny source) -> remember scope path (distribute narrowOne source)
+      Just source | not (isAny source) -> remember scope path (narrowFull source)
       _ -> scope
-  guardRead subject narrowOne = case accessPath env subject of
-    Just path -> guardPath (first subject) false path narrowOne
+  guardReadDirect subject narrowOne narrowFull = case accessPath env subject of
+    Just path -> guardPathDirect (first subject) false path narrowOne narrowFull
     Nothing -> env
+  guardRead subject narrowOne = guardReadDirect subject narrowOne (distribute narrowOne)
   -- The declared member of an interface takes precedence over its
   -- inherited signature. Tuples instead use a positional projection.
   fieldType key arm = case fieldsOf env.defs arm of
@@ -2314,10 +2352,10 @@ narrowBy env expr positive predicate = case expr of
            else if A.all identity (A.zipWith sameType parts narrowed) then t
            else intersectTypes narrowed
       _ -> if viable t || not (prior unit) then t else TNever
-  refineField narrowOne name t = case fieldsOf env.defs t of
+  refineField narrowFull name t = case fieldsOf env.defs t of
     Just fs -> case fieldNamed name fs of
       Just field ->
-        let constrained = distribute narrowOne (optional field.optional field.ty)
+        let constrained = narrowFull (optional field.optional field.ty)
         in case constrained of
           TNever -> TNever
           _ -> TObject (map (\f -> if sameField f field then f { ty = constrained, optional = false } else f) fs)
@@ -2347,12 +2385,18 @@ narrowBy env expr positive predicate = case expr of
           Just _
             | Just before <- fieldsOf ctx.defs t
             , Just after <- fieldsOf ctx.defs target
-            , A.length after > A.length before
-            , A.all (\f -> isNamed f && A.any (sameField f) after) before
             , A.null before || A.any (\f -> isNamed f && not (A.any (sameField f) before)) after ->
-                assignable ctx.defs target t
-          _ -> false
-        refineOne t
+                if A.length after > A.length before
+                   && A.all (\f -> isNamed f && A.any (sameField f) after) before
+                   && assignable ctx.defs target t
+                then Just target
+                else if not (A.null before) then Just (TIntersection [t, target])
+                else Nothing
+          _ -> Nothing
+        -- Like TS7 `getNarrowedTypeWorker`, first narrow union arms by direct
+        -- subtype/assignability; only intersect unrelated object/deferred arms
+        -- when no constituent matched directly.
+        refineOne allowFallback t
           | isAny t, keep && narrowsAny = target
           | isAny t = t
           | not keep, TUnknown <- resolve ctx.defs t = case target of
@@ -2376,9 +2420,9 @@ narrowBy env expr positive predicate = case expr of
               if keep then t else TNever
           | TBoolean <- t, TLiteral value TBoolean <- target, not keep =
               TLiteral (if value == "true" then "false" else "true") TBoolean
-          | assignable ctx.defs t target =
-              if addsMembers t then (if keep then target else t)
-              else if keep then t else TNever
+          | assignable ctx.defs t target = case addsMembers t of
+              Just narrowed -> if keep then narrowed else t
+              Nothing -> if keep then t else TNever
           | keep, Nothing <- predicate, TNamed (-2) "Function" [] <- target = case resolve ctx.defs t of
               TUnknown -> target
               TNonPrimitive -> target
@@ -2394,12 +2438,16 @@ narrowBy env expr positive predicate = case expr of
               TIndexed _ _ _ -> TIntersection [t, target]
               _ -> TNever
           | keep && assignable ctx.defs target t = target
-          | keep, Just _ <- predicate, TObject _ <- resolve ctx.defs t, isObjectOrArray (resolve ctx.defs target) =
+          | allowFallback, keep, Just _ <- predicate, TObject _ <- resolve ctx.defs t, isObjectOrArray (resolve ctx.defs target) =
               TIntersection [t, target]
-          | keep, Just _ <- predicate, isDeferredNarrowable (resolve ctx.defs t) =
+          | allowFallback, keep, Just _ <- predicate, isDeferredNarrowable (resolve ctx.defs t) =
               TIntersection [t, target]
           | keep = TNever
           | otherwise = t
+        refineDirect = refineOne false
+        refineFull t = case distribute refineDirect t of
+          TNever | keep, Just _ <- predicate -> distribute (refineOne true) t
+          other -> other
         isObjectOrArray = case _ of
           TObject _ -> true
           TArray _ -> true
@@ -2417,14 +2465,14 @@ narrowBy env expr positive predicate = case expr of
           let present t = case resolve ctx.defs t of
                 TNull -> TNever
                 TUndefined -> TNever
-                _ -> refineField refineOne key t
+                _ -> refineField refineFull key t
           in updateWith ctx at name (distribute present)
       Chain _ _ inner@(Member _ (Optional _) _)
         | Nothing <- predicate, Just path <- accessPath ctx inner ->
-        guardPath (first inner) true path refineOne
+        guardPathDirect (first inner) true path refineDirect refineFull
       Chain _ _ inner | keep /= assignable ctx.defs TUndefined target -> reached ctx inner
       Unary _ "nonNull" child -> refineIn ctx child keep target
-      Identifier at name -> updateAliasWith ctx at name refineOne
-      Member _ _ _ -> guardRead subject refineOne
-      Index _ _ _ -> guardRead subject refineOne
+      Identifier at name -> updateAliasWithDirect ctx at name refineDirect refineFull
+      Member _ _ _ -> guardReadDirect subject refineDirect refineFull
+      Index _ _ _ -> guardReadDirect subject refineDirect refineFull
       _ -> ctx

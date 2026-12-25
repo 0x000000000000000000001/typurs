@@ -36,7 +36,12 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
       value = infer (scope.env { initializing = start }) collection
       loop = if ofValues then "for...of" else "for...in"
       forInKey defs ty = case resolve defs ty of
-        TMapped _ -> resolve defs (TNamed (-1) "Extract" [{ at: -1, ty: TKeyOf ty }, { at: -1, ty: TString }])
+        TMapped _ ->
+          let key = resolve defs (TKeyOf ty)
+              raw = TNamed (-1) "Extract" [{ at: -1, ty: key }, { at: -1, ty: TString }]
+          in case resolve defs raw of
+               TConditional "@element" _ _ _ _ | not (Map.member "Extract" defs) -> raw
+               reduced -> reduced
         _ -> TString
       element = if ofValues then consume env async collectionAt collection value.ty
                 else { ty: forInKey env.defs value.ty, errors: forInErrors env.defs collectionAt value.ty }

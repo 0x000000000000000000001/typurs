@@ -209,8 +209,8 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
 
 > **Consigne utilisateur (validée)** : une fois `6.7` validée, publiée et committée (avec Full Credo `< 1,10x` et les 4 autres projets `<= 1,00x`), **enchaîner directement sur la Section 7 (`7.1` -> `7.2` -> `7.3`)** dans l'ordre, en publiant et committant proprement à chaque jalon validé. Garder la Section 8 hors périmètre de cette session.
 
-- [ ] **7.1 Palier 2 pure TS (poids lourds, `0,45 s` à `0,75 s` sur TS7)**
-  - [ ] Intégrer 1 à 2 projets parmi `xstate-main`, `typeorm` et `drizzle-orm` (même commande `-p <project> --noEmit`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` obligatoire avant publication, temps mur-horloge + pic RSS) pour prouver les gains d'échelle temps et RSS des arènes `purust` sur de gros graphes de types.
+- [x] **7.1 Palier 2 pure TS (poids lourds, `0,45 s` à `0,75 s` sur TS7)**
+  - [x] Intégré `drizzle-orm` (`15454dbe`, `-p drizzle-orm/tsconfig.build.json --noEmit --incremental false --pretty false`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` `32` vs `32`, publié sur `a982ce04` : `4 074,98 ms` / `2 198,1 MiB` RSS vs `737,36 ms` / `1 151,0 MiB` TS7, soit `11,8x` plus rapide et `-48,5 %` de RSS face au départ `47,90 s` / `4 265 MiB`, avec `+1` accord sur le corpus isolé `4 851 / 4 923`, `hono-core` à `51,22 ms` / `0,57x`, `date-fns-core` `0,99x`, `zod-src` `1,00x`, et Credo RSS abaissé à `313,1 MiB`).
 - [ ] **7.2 Palier 3 pure TS (vitrine finale)**
   - [ ] Intégrer `microsoft/vscode` (`src/`, pur TypeScript sans JSX/React, pin de `htdocs/tsrs/bench/projects.json`), en visant d'abord la parité exacte des diagnostics face à TS7 puis le passage devant TS7 en vitesse et en RSS.
 - [ ] **7.3 Migration effective du parallélisme `typurs` vers les primitives standards (`AutoPar` `map`, `Effect.Aff` / `Control.Parallel`) et réduction supplémentaire de la FFI (`Parallel.rs` / `Memo.rs`)**

@@ -1,4 +1,4 @@
-module Typurs.Check.ClassOverloads (validate) where
+module Typurs.Check.ClassOverloads (OverloadCheck, validate, validateParts) where
 
 import Prelude
 import Data.Array as A
@@ -6,31 +6,36 @@ import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
 import Typurs.Check.ClassShape (isConstructor, sameMethod, signatureOnly)
 import Typurs.Check.Relation (assignable, assignableMember)
-import Typurs.Check.Types (Definitions, diagnostic, inferred, resolve)
+import Typurs.Check.Types (Definitions, diagnostic, eraseSignature, inferred, isAny, resolve, sameType)
+import Typurs.Memo (sameTypeRef)
 import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, FieldKind(..), Type(..))
 
+type OverloadCheck = { weight :: Int, run :: Definitions -> Array Diagnostic }
+
 -- An implementation can ignore arguments and accept either a narrower
--- or wider parameter type. The returns still have to overlap, except for
--- a void overload whose caller deliberately ignores the result.
+-- or wider parameter type. Like TypeScript's isImplementationCompatibleWithOverload,
+-- erase both signatures' own type parameters before comparing return types
+-- (in either direction, except void) and parameter lists.
 compatible :: Definitions -> ClassMember -> ClassMember -> Boolean
-compatible defs impl sig = case impl.ty, sig.ty of
-  TFunction _ _ result, TFunction names ps expected ->
-    let target = { at: sig.at, name: sig.name, ty: TFunction names ps TVoid
+compatible defs impl sig = case eraseSignature impl.ty, eraseSignature sig.ty of
+  erasedImpl@(TFunction _ _ result), TFunction _ ps expected ->
+    let target = { at: sig.at, name: sig.name, ty: TFunction [] ps TVoid
                  , numeric: false, optional: false, kind: MethodKey }
         returns = case expected of
           TVoid -> true
-          _ -> isConstructor sig || inferred expected || assignable defs expected result || assignable defs result expected
-    in returns && assignableMember defs impl.ty target
+          _ | isConstructor sig || inferred expected || isAny result || isAny expected
+              || sameTypeRef expected result || sameType expected result -> true
+          _ -> assignable defs expected result || assignable defs result expected
+    in returns && assignableMember defs erasedImpl target
   _, _ -> true
 
--- Only consecutive signatures belong to an implementation. The last
--- signature identifies a missing body; the first incompatible one owns
--- TS2394. An ambient or abstract declaration has no body obligation.
-validate :: Definitions -> ClassDecl -> Array Diagnostic
-validate defs cls = if cls.ambient then [] else
+-- Split overload validation into independent per-method checks so large
+-- classes with many overloaded methods can check groups in parallel.
+validateParts :: ClassDecl -> Array OverloadCheck
+validateParts cls = if cls.ambient then [] else
   let constructors = A.filter isConstructor cls.members
       repeated = if A.length (A.filter (not <<< signatureOnly) constructors) < 2 then [] else
-        map (\m -> diagnostic m.start 2392 "Multiple constructor implementations are not allowed.") constructors
+        [{ weight: 1, run: \_ -> map (\m -> diagnostic m.start 2392 "Multiple constructor implementations are not allowed.") constructors }]
       position m = if isConstructor m then m.start else m.at
       -- A body fixes the group's modifiers. Without a body the first
       -- signature is the reference, including for abstract overloads.
@@ -43,22 +48,30 @@ validate defs cls = if cls.ambient then [] else
         Nothing -> []
         Just prev -> case next of
           Just impl | sameMethod prev impl && not (signatureOnly impl) ->
-            let mismatch = case A.find (not <<< compatible defs impl) pending of
-                  Just bad -> [diagnostic (position bad) 2394 "This overload signature is not compatible with its implementation signature."]
-                  Nothing -> []
-            in A.concatMap (modifiers impl) pending <> mismatch
+            let modErrs = A.concatMap (modifiers impl) pending
+                runGroup defs =
+                  let mismatch = case A.find (not <<< compatible defs impl) pending of
+                        Just bad -> [diagnostic (position bad) 2394 "This overload signature is not compatible with its implementation signature."]
+                        Nothing -> []
+                  in modErrs <> mismatch
+                genericReturnArity = case impl.ty of
+                  TFunction _ _ (TNamed _ _ args) -> A.length args
+                  _ -> 0
+                w = if genericReturnArity > 0 then 40 + 20 * genericReturnArity + 16 * A.length pending else 4 + 4 * A.length pending
+            in [{ weight: w, run: runGroup }]
           _ | Just { head, tail } <- A.uncons pending ->
-            A.concatMap (modifiers head) tail <> missing prev next
+            let modErrs = A.concatMap (modifiers head) tail
+            in [{ weight: 1, run: \defs -> modErrs <> missing defs prev next }]
           _ -> []
-      invalidComputed m = case m.computed of
+      invalidComputed defs m = case m.computed of
         TQuery _ _ _ -> case resolve defs m.computed of
           TLiteral _ _ -> false
           TUnique _ _ -> false
           TEnumMember _ _ _ _ -> false
           _ -> true
         _ -> false
-      missing prev next = case next of
-          _ | prev.abstract || prev.optional || invalidComputed prev -> []
+      missing defs prev next = case next of
+          _ | prev.abstract || prev.optional || invalidComputed defs prev -> []
           _ | isConstructor prev -> [diagnostic prev.start 2390 "Constructor implementation is missing."]
           Just impl | impl.method && impl.name == prev.name && impl.isStatic /= prev.isStatic ->
             if prev.isStatic then [diagnostic impl.at 2387 "Function overload must be static."]
@@ -69,8 +82,14 @@ validate defs cls = if cls.ambient then [] else
       step state m | m.parameter >= 0 = state
       step state m = case A.last state.pending of
         Just prev | required m && sameMethod prev m -> state { pending = A.snoc state.pending m }
-        _ -> { pending: if required m then [m] else [], errors: state.errors <> finish state.pending (Just m) }
-      grouped = foldl step {pending: [], errors: []} cls.members
-  in repeated <> grouped.errors <> finish grouped.pending Nothing
+        _ -> { pending: if required m then [m] else [], parts: state.parts <> finish state.pending (Just m) }
+      grouped = foldl step { pending: [], parts: [] } cls.members
+  in repeated <> grouped.parts <> finish grouped.pending Nothing
   where
   required m = signatureOnly m && not m.declared
+
+-- Only consecutive signatures belong to an implementation. The last
+-- signature identifies a missing body; the first incompatible one owns
+-- TS2394. An ambient or abstract declaration has no body obligation.
+validate :: Definitions -> ClassDecl -> Array Diagnostic
+validate defs cls = A.concatMap (\p -> p.run defs) (validateParts cls)

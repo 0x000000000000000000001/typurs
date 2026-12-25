@@ -1,0 +1,82 @@
+{
+  "command": "bench",
+  "flags": [
+    "--noEmit",
+    "--incremental",
+    "false",
+    "--pretty",
+    "false"
+  ],
+  "binaries": {
+    "tsc": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/tools/.cache/tsc",
+      "sha256": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55"
+    },
+    "typurs": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
+      "sha256": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
+    }
+  },
+  "projects": [
+    {
+      "name": "drizzle-orm",
+      "tier": 2,
+      "commit": "15454dbe49d827c6081f3d0231e2e7985e517295",
+      "results": {
+        "tsc": {
+          "status": 2,
+          "diagnosticCount": 32,
+          "sampleDiagnostics": [
+            "drizzle-orm/src/gel-core/query-builders/delete.ts(239,11) TS2416",
+            "drizzle-orm/src/gel-core/query-builders/delete.ts(98,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/insert.ts(198,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/insert.ts(401,11) TS2416",
+            "drizzle-orm/src/gel-core/query-builders/update.ts(280,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/update.ts(554,11) TS2416",
+            "drizzle-orm/src/mysql-core/query-builders/insert.ts(176,18) TS2430",
+            "drizzle-orm/src/mysql-core/query-builders/insert.ts(322,11) TS2416",
+            "drizzle-orm/src/mysql2/session.ts(281,17) TS2416",
+            "drizzle-orm/src/pg-core/query-builders/delete.ts(107,18) TS2430"
+          ],
+          "medianWallMs": 737.36,
+          "samplesWallMs": [
+            775.91,
+            755.96,
+            716.18,
+            700.74,
+            737.36
+          ],
+          "medianPeakRssMiB": 1151.02,
+          "medianInstructions": 44836019505
+        },
+        "typurs": {
+          "status": 2,
+          "diagnosticCount": 32,
+          "sampleDiagnostics": [
+            "drizzle-orm/src/gel-core/query-builders/delete.ts(239,11) TS2416",
+            "drizzle-orm/src/gel-core/query-builders/delete.ts(98,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/insert.ts(198,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/insert.ts(401,11) TS2416",
+            "drizzle-orm/src/gel-core/query-builders/update.ts(280,18) TS2430",
+            "drizzle-orm/src/gel-core/query-builders/update.ts(554,11) TS2416",
+            "drizzle-orm/src/mysql-core/query-builders/insert.ts(176,18) TS2430",
+            "drizzle-orm/src/mysql-core/query-builders/insert.ts(322,11) TS2416",
+            "drizzle-orm/src/mysql2/session.ts(281,17) TS2416",
+            "drizzle-orm/src/pg-core/query-builders/delete.ts(107,18) TS2430"
+          ],
+          "medianWallMs": 4074.98,
+          "samplesWallMs": [
+            4085.06,
+            4074.98,
+            4029.22,
+            4145.31,
+            4038.13
+          ],
+          "medianPeakRssMiB": 2198.08,
+          "medianInstructions": 163410821440
+        }
+      },
+      "exactDiagnosticParity": true
+    }
+  ]
+}

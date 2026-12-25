@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (SignatureMode(..), apparentWith, readBound, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, comparableWith, assignableMemberWith, intersectWith, intersectFor, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage) where
+module Typurs.Check.Structural (SignatureMode(..), apparentWith, conditionalUpper, readBound, unfoldForward, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, comparableWith, assignableMemberWith, intersectWith, intersectFor, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -21,7 +21,7 @@ import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.TypeModel
 import Typurs.Check.Template as Template
 import Typurs.Check.Web as Web
-import Typurs.Memo (markAssumed, markNearLimit, reuseMapKeyObserved, reuseRelation, reuseScopedRelation, reuseSubRelation, reuseSubScopedRelation, reuseTypeFlag, reuseTypeValue, sameTypeRef)
+import Typurs.Memo (markAssumed, markNearLimit, reuseMapKeyObserved, reuseRelation, reuseScopedRelation, reuseStep, reuseSubRelation, reuseSubScopedRelation, reuseTypeFlag, reuseTypeValue, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (parseNumber)
 import Typurs.Syntax (Field, FieldKind(..), Param, TypeParam, Type(..))
@@ -305,17 +305,17 @@ type ScopedEval = Definitions -> Int -> Array String -> Type -> Type -> Boolean
 assignableUsing :: Maybe (String -> Resolver) -> Resolver -> Definitions -> Type -> Type -> Boolean
 assignableUsing projection resolve initial =
   let relation = case projection of
-        Just select -> Project (-1) [] select Nothing
+        Just select -> Project (-1) [] select Nothing resolve
         Nothing -> Direct
   in compareAs relation resolve initial 0 [] Strict
 
-assignableConditional :: Int -> Array String -> (String -> Resolver) -> ScopedEval -> Resolver -> Definitions -> Type -> Type -> Boolean
-assignableConditional condDepth condPath select evalFn resolve defs =
-  compareAs (Project condDepth condPath select (Just evalFn)) resolve defs 0 [] Strict
+assignableConditional :: Int -> Array String -> (String -> Resolver) -> ScopedEval -> Resolver -> Resolver -> Definitions -> Type -> Type -> Boolean
+assignableConditional condDepth condPath select evalFn rootRes resolve defs =
+  compareAs (Project condDepth condPath select (Just evalFn) rootRes) resolve defs 0 [] Strict
 
-evalConditionalCore :: Int -> Array String -> (String -> Resolver) -> ScopedEval -> Resolver -> Definitions -> Int -> SignatureMode -> Type -> Type -> Boolean
-evalConditionalCore condDepth condPath select evalFn resolve defs depth mode =
-  compareAsCore (Project condDepth condPath select (Just evalFn)) resolve defs depth [] mode
+evalConditionalCore :: Int -> Array String -> (String -> Resolver) -> ScopedEval -> Resolver -> Resolver -> Definitions -> Int -> SignatureMode -> Type -> Type -> Boolean
+evalConditionalCore condDepth condPath select evalFn rootRes resolve defs depth mode =
+  compareAsCore (Project condDepth condPath select (Just evalFn) rootRes) resolve defs depth [] mode
 
 -- Assertions test both structural directions. Within one direction the
 -- target still determines the required members, but unions need only
@@ -337,7 +337,7 @@ methodTarget :: FieldKind -> SignatureMode
 methodTarget = case _ of
   MethodKey -> Method
   ComputedMethod _ -> Method
-  ClassProperty _ _ info | info.method -> Method
+  ClassProperty _ _ info | info.method || info.bivariant -> Method
   _ -> Strict
 
 -- Under strictFunctionTypes the exception for a method belongs to the
@@ -401,8 +401,8 @@ renamedPair defs a0 b0 step = case a0, b0, step of
 -- finite, explicitly nested input, whose arguments get smaller.
 -- Require strict growth on BOTH sides over two successive expansions.
 -- Each level still checks its sibling properties and variance constraints.
-expanding :: Definitions -> RelationPath -> Type -> Type -> Boolean
-expanding defs path src dst
+expanding :: Resolver -> Definitions -> RelationPath -> Type -> Type -> Boolean
+expanding rootRes defs path src dst
   | A.null path = false
   | otherwise =
       if not (hasNamedArgs src || hasNamedArgs dst) then false
@@ -438,11 +438,21 @@ expanding defs path src dst
     _ -> false
   nonShrinkingRepeat p (TNamed _ x xs) (TNamed _ y ys)
     | not (A.null xs) && not (isMappedAlias x) =
-        let hasNameMatch = A.any (\step -> case step of
+        let hasPairMatch = A.any (\step -> case step of
               Compared _ (TNamed _ ax axs) (TNamed _ by _) -> ax == x && by == y && not (A.null axs)
               Projected (TNamed _ ax axs) (TNamed _ by _) -> ax == x && by == y && not (A.null axs)
               _ -> false) p
-        in if not hasNameMatch then false
+            canIndep = not (A.null ys) && not (isMappedAlias y) && A.length p >= 3
+            hasIndepCandidate = canIndep
+              && A.any (\step -> case step of
+                   Compared _ (TNamed _ ax axs) _ -> ax == x && not (A.null axs)
+                   Projected (TNamed _ ax axs) _ -> ax == x && not (A.null axs)
+                   _ -> false) p
+              && A.any (\step -> case step of
+                   Compared _ _ (TNamed _ by bys) -> by == y && not (A.null bys)
+                   Projected _ (TNamed _ by bys) -> by == y && not (A.null bys)
+                   _ -> false) p
+        in if not hasPairMatch && not hasIndepCandidate then false
            else
              let curL = argDepth 12 src
                  curR = argDepth 12 dst
@@ -452,15 +462,37 @@ expanding defs path src dst
                      && argDepth 12 a <= curL
                      && (A.null ys || (not (A.null bys) && argDepth 12 b <= curR))
                  matchesStep _ _ = false
-                 count i hits
+                 countPair i hits
                    | hits >= needHits = true
                    | otherwise = case A.index p i of
                        Nothing -> false
                        Just step -> case step of
-                         Compared _ a b | matchesStep a b -> count (i + 1) (hits + 1)
-                         Projected a b | matchesStep a b -> count (i + 1) (hits + 1)
-                         _ -> count (i + 1) hits
-             in count 0 0
+                         Compared _ a b | matchesStep a b -> countPair (i + 1) (hits + 1)
+                         Projected a b | matchesStep a b -> countPair (i + 1) (hits + 1)
+                         _ -> countPair (i + 1) hits
+                 countIndep i hl hr
+                   | hl >= 3 && hr >= 3 = true
+                   | otherwise = case A.index p i of
+                       Nothing -> false
+                       Just step -> case step of
+                         Compared _ a b ->
+                           let hl' = case a of
+                                 TNamed _ ax axs | hl < 3 && ax == x && not (A.null axs) && argDepth 12 a <= curL -> hl + 1
+                                 _ -> hl
+                               hr' = case b of
+                                 TNamed _ by bys | hr < 3 && by == y && not (A.null bys) && argDepth 12 b <= curR -> hr + 1
+                                 _ -> hr
+                           in countIndep (i + 1) hl' hr'
+                         Projected a b ->
+                           let hl' = case a of
+                                 TNamed _ ax axs | hl < 3 && ax == x && not (A.null axs) && argDepth 12 a <= curL -> hl + 1
+                                 _ -> hl
+                               hr' = case b of
+                                 TNamed _ by bys | hr < 3 && by == y && not (A.null bys) && argDepth 12 b <= curR -> hr + 1
+                                 _ -> hr
+                           in countIndep (i + 1) hl' hr'
+                         _ -> countIndep (i + 1) hl hr
+             in (hasPairMatch && countPair 0 0) || (hasIndepCandidate && countIndep 0 0 0)
   nonShrinkingRepeat _ _ _ = false
   isLiteralArg (TLiteral _ _) = true
   isLiteralArg _ = false
@@ -484,9 +516,11 @@ expanding defs path src dst
         in check 0 false false
   growsTagged _ _ _ _ = false
   pairGrows left right a b =
-    (grows left a && (sameType right b || grows right b))
-      || (sameType left a && grows right b)
-      || growsTagged left right a b
+    let lArgs = hasNamedArgs left
+        rArgs = hasNamedArgs right
+    in (rArgs && sameType left a && grows right b)
+         || (lArgs && (rArgs || sameType right b) && grows left a && (sameType right b || grows right b))
+         || (lArgs && rArgs && growsTagged left right a b)
   -- Two mutually recursive generic types (e.g. A(0) -> B(0) -> A(1) -> B(1))
   -- can each strictly grow once on the same cycle before either grows twice.
   mutualGrowth limit = scan 0
@@ -623,8 +657,8 @@ expanding defs path src dst
                 _, _, _, _ -> grewL && (grewR || sameType right b)
           in check 0 false false
         else if allAnyArgs b && noNeverArgs a then
-          let paramAllowsWrap idx = case declaredVariances defs n of
-                Just vs -> case A.index vs idx of
+          let paramAllowsWrap idx = case declaredVariances rootRes defs n of
+                Just info -> case A.index info.vars idx of
                   Just VCov -> true
                   Just VBivar -> true
                   Just VIndep -> true
@@ -670,9 +704,11 @@ expanding defs path src dst
               _, _ -> larger
         in check 0 false
   grows _ _ = false
-  matchesInner inner t = case inner, t of
-    TNamed _ m ys, TNamed _ n xs -> n == m && A.length xs == A.length ys && sameType t inner
-    _, _ -> sameType t inner
+  matchesInner inner t = case inner of
+    TNamed _ m ys -> case t of
+      TNamed _ n xs -> n == m && A.length xs == A.length ys && sameType t inner
+      _ -> false
+    _ -> sameType t inner
   containsTerm depth _ _ | depth > 12 = false
   containsTerm depth outer inner =
     let below t = matchesInner inner t || containsTerm (depth + 1) t inner
@@ -748,21 +784,32 @@ composeVariance VBivar _ = VBivar
 composeVariance VCov v = v
 composeVariance VContra v = flipVariance v
 
+type CachedVar =
+  { var :: ParamVariance
+  , unreliable :: Boolean
+  }
+
 type VarCache =
-  { cache :: Map.Map String ParamVariance
+  { cache :: Map.Map String CachedVar
   , deps :: Set.Set String
   }
 
 type VarianceResult =
   { var :: ParamVariance
+  , unreliable :: Boolean
   , rem :: Int
   , cycled :: Boolean
   , global :: VarCache
-  , local :: Map.Map String ParamVariance
+  , local :: Map.Map String CachedVar
+  }
+
+type DeclaredVarianceInfo =
+  { vars :: Array ParamVariance
+  , reliable :: Boolean
   }
 
 type ObservedVariances =
-  { value :: Maybe (Array ParamVariance)
+  { value :: Maybe DeclaredVarianceInfo
   , deps :: Array String
   }
 
@@ -792,13 +839,24 @@ type ObservedClassThis =
   , deps :: Array String
   }
 
-classThisSummary :: Definitions -> String -> Maybe ClassThisSummary
-classThisSummary defs y = (reuseMapKeyObserved 3 defs y sameObservedDefs computeClassThisSummary).value
+classThisSummary :: Resolver -> Definitions -> String -> Maybe ClassThisSummary
+classThisSummary rootRes defs y = (reuseMapKeyObserved 3 defs y sameObservedDefs (computeClassThisSummary rootRes)).value
 
-computeClassThisSummary :: Definitions -> String -> ObservedClassThis
-computeClassThisSummary defs y = case Map.lookup y defs of
-  Just (AliasBody ps (TObject fs) _ _ false) ->
-    if not (A.all isNamed fs) then
+classBodyFields :: Type -> Maybe (Array Field)
+classBodyFields = case _ of
+  TObject fs -> Just fs
+  TIntersection parts -> case A.head parts of
+    Just (TObject fs) -> Just fs
+    _ -> Nothing
+  _ -> Nothing
+
+computeClassThisSummary :: Resolver -> Definitions -> String -> ObservedClassThis
+computeClassThisSummary rootRes defs y = case Map.lookup y defs of
+  Just (AliasBody ps body _ _ _) | Just fs <- classBodyFields body ->
+    let extraThis = case body of
+          TIntersection parts -> A.any (mayReferTo (_ == "this")) (A.drop 1 parts)
+          _ -> false
+    in if extraThis || not (A.all isNamed fs) then
       { value: Just { plain: false, fieldCount: A.length fs, unverifiedThis: [] }, deps: [y] }
     else
       let paramNames = Set.fromFoldable (map _.name ps)
@@ -808,7 +866,7 @@ computeClassThisSummary defs y = case Map.lookup y defs of
               let localBound = if A.null ns then Set.empty else Set.fromFoldable (map _.name ns)
                   mentionsOuterParam t = not (Set.isEmpty paramNames) && mayReferTo (\n -> Set.member n paramNames && not (Set.member n localBound)) t
               in not (A.any (mayReferTo (_ == "this") <<< _.ty) mps) && not (mentionsOuterParam ret)
-            ClassProperty _ _ info, TFunction ns mps ret | info.method ->
+            ClassProperty _ _ info, TFunction ns mps ret | info.method || info.bivariant ->
               let localBound = if A.null ns then Set.empty else Set.fromFoldable (map _.name ns)
                   mentionsOuterParam t = not (Set.isEmpty paramNames) && mayReferTo (\n -> Set.member n paramNames && not (Set.member n localBound)) t
               in not (A.any (mayReferTo (_ == "this") <<< _.ty) mps) && not (mentionsOuterParam ret)
@@ -821,7 +879,7 @@ computeClassThisSummary defs y = case Map.lookup y defs of
             in if not tyThis && not writeThis then acc
                else if writeThis then acc { unverified = A.snoc acc.unverified f.name }
                else
-                 let res = measureVarianceBudget defs false (Set.singleton y) y 0 4096 acc.global acc.local "this" (TObject [f])
+                 let res = measureVarianceBudget rootRes defs false false (Set.singleton y) y 0 4096 acc.global acc.local "this" (TObject [f])
                      ok = res.var == VIndep || res.var == VCov || (res.var == VBivar && bivarSafe f)
                  in { unverified: if ok then acc.unverified else A.snoc acc.unverified f.name
                     , global: res.global, local: res.local }
@@ -830,13 +888,28 @@ computeClassThisSummary defs y = case Map.lookup y defs of
          , deps: Set.toUnfoldable done.global.deps }
   _ -> { value: Nothing, deps: [y] }
 
-declaredVariances :: Definitions -> String -> Maybe (Array ParamVariance)
-declaredVariances defs x = (reuseMapKeyObserved 2 defs x sameObservedDefs computeDeclaredVariances).value
+declaredVariances :: Resolver -> Definitions -> String -> Maybe DeclaredVarianceInfo
+declaredVariances rootRes defs x = (reuseMapKeyObserved 2 defs x sameObservedDefs (computeDeclaredVariances rootRes)).value
 
-computeDeclaredVariances :: Definitions -> String -> ObservedVariances
-computeDeclaredVariances defs x = case Map.lookup x defs of
-  Just (AliasBody ps body _ _ iface) | not (A.null ps) && (iface || case body of
-    TNamed _ _ _ -> not (isSimpleForward ps body) && isWrappedObject 0 body
+hasDataTarget :: Type -> String -> Boolean
+hasDataTarget body pName = hasData body
+  where
+  hasData = case _ of
+    TObject fs -> A.any (\f -> isNamed f && not (mayReferTo (_ == "this") f.ty) && mayReferTo (_ == pName) f.ty) fs
+    TIntersection parts -> A.any hasData parts
+    _ -> false
+
+isSimpleForward :: Array TypeParam -> Type -> Boolean
+isSimpleForward ps = case _ of
+  TNamed at _ fargs -> at /= -2 && A.length fargs == A.length ps && A.all identity (A.zipWith (\p a -> case a.ty of
+    TNamed _ an [] -> p.name == an
+    _ -> false) ps fargs)
+  _ -> false
+
+computeDeclaredVariances :: Resolver -> Definitions -> String -> ObservedVariances
+computeDeclaredVariances rootRes defs x = case Map.lookup x defs of
+  Just (AliasBody ps body _ _ iface) | not (A.null ps) && (case body of
+    TNamed _ _ _ -> not (isSimpleForward ps body) && (iface || isWrappedObject 0 body)
     _ -> true) ->
       let allowCondInvar = iface || case body of
             TObject _ -> true
@@ -844,18 +917,16 @@ computeDeclaredVariances defs x = case Map.lookup x defs of
             TNamed _ _ _ -> isWrappedObject 0 body
             _ -> false
           step acc p =
-            let res = measureVarianceBudget defs allowCondInvar (Set.singleton x) x 0 8192 acc.global acc.local p.name body
-            in { vars: A.snoc acc.vars res.var, global: res.global, local: res.local }
-          done = A.foldl step { vars: [], global: { cache: Map.empty, deps: Set.singleton x }, local: Map.empty } ps
-          value = if A.all (eq VUnmeas) done.vars then Nothing else Just done.vars
+            let res = measureVarianceBudget rootRes defs allowCondInvar (hasDataTarget body p.name) (Set.singleton x) x 0 8192 acc.global acc.local p.name body
+            in { vars: A.snoc acc.vars res.var
+               , reliable: acc.reliable && not res.unreliable && res.var /= VUnmeas && res.var /= VAnyCov
+               , global: res.global
+               , local: res.local }
+          done = A.foldl step { vars: [], reliable: allowCondInvar, global: { cache: Map.empty, deps: Set.singleton x }, local: Map.empty } ps
+          value = if A.all (eq VUnmeas) done.vars then Nothing else Just { vars: done.vars, reliable: done.reliable }
       in { value, deps: Set.toUnfoldable done.global.deps }
   _ -> { value: Nothing, deps: [x] }
   where
-  isSimpleForward ps = case _ of
-    TNamed _ _ fargs -> A.length fargs == A.length ps && A.all identity (A.zipWith (\p a -> case a.ty of
-      TNamed _ an [] -> p.name == an
-      _ -> false) ps fargs)
-    _ -> false
   isWrappedObject d t
     | d >= 4 = false
     | otherwise = case t of
@@ -867,29 +938,30 @@ computeDeclaredVariances defs x = case Map.lookup x defs of
           _ -> false
         _ -> false
 
-measureVarianceBudget :: Definitions -> Boolean -> Set.Set String -> String -> Int -> Int -> VarCache -> Map.Map String ParamVariance -> String -> Type -> VarianceResult
-measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 target ty
-  | rem <= 0 = { var: VUnmeas, rem: 0, cycled: false, global: global0, local: local0 }
-  | depth >= 64 = { var: VUnmeas, rem, cycled: false, global: global0, local: local0 }
+measureVarianceBudget :: Resolver -> Definitions -> Boolean -> Boolean -> Set.Set String -> String -> Int -> Int -> VarCache -> Map.Map String CachedVar -> String -> Type -> VarianceResult
+measureVarianceBudget rootRes defs allowCondInvar ownerData seen owner depth rem global0 local0 target ty
+  | rem <= 0 = { var: VUnmeas, unreliable: true, rem: 0, cycled: false, global: global0, local: local0 }
+  | depth >= 64 = { var: VUnmeas, unreliable: true, rem, cycled: false, global: global0, local: local0 }
   | otherwise =
       let rem1 = rem - 1
-          foldVars :: forall a. (Int -> VarCache -> Map.Map String ParamVariance -> a -> VarianceResult) -> ParamVariance -> Int -> Boolean -> VarCache -> Map.Map String ParamVariance -> Array a -> VarianceResult
-          foldVars f acc0 r0 cyc0 g0 l0 xs = loop 0 acc0 r0 cyc0 g0 l0
+          foldVars :: forall a. (Int -> VarCache -> Map.Map String CachedVar -> a -> VarianceResult) -> ParamVariance -> Boolean -> Int -> Boolean -> VarCache -> Map.Map String CachedVar -> Array a -> VarianceResult
+          foldVars f acc0 u0 r0 cyc0 g0 l0 xs = loop 0 acc0 u0 r0 cyc0 g0 l0
             where
             n = A.length xs
-            loop i acc r cyc g l
+            loop i acc u r cyc g l
               | acc == VUnmeas || r <= 0 = ret VUnmeas r cyc g l
-              | i >= n = ret acc r cyc g l
+              | i >= n = withUnrel u (ret acc r cyc g l)
               | otherwise = case A.index xs i of
-                  Nothing -> ret acc r cyc g l
+                  Nothing -> withUnrel u (ret acc r cyc g l)
                   Just x ->
                     let next = f r g l x
                         comb = combineVariance acc next.var
+                        u' = u || next.unreliable
                         cyc' = cyc || next.cycled
                     in if comb == VUnmeas || next.rem <= 0 then ret VUnmeas next.rem cyc' next.global next.local
-                       else loop (i + 1) comb next.rem cyc' next.global next.local
-          go r g l t = measureVarianceBudget defs allowCondInvar seen owner (depth + 1) r g l target t
-          goTarget tgt r g l t = measureVarianceBudget defs allowCondInvar seen owner (depth + 1) r g l tgt t
+                       else loop (i + 1) comb u' next.rem cyc' next.global next.local
+          go r g l t = measureVarianceBudget rootRes defs allowCondInvar ownerData seen owner (depth + 1) r g l target t
+          goTarget tgt r g l t = measureVarianceBudget rootRes defs allowCondInvar false seen owner (depth + 1) r g l tgt t
           isCallbackParam d g t
             | d >= 8 = { hit: false, g }
             | otherwise = case t of
@@ -903,11 +975,12 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                 TUnion [one, TUndefined] -> isCallbackParam (d + 1) g one
                 TUnion [TUndefined, one] -> isCallbackParam (d + 1) g one
                 _ -> { hit: false, g }
+          mayTouchTarget t = mayReferTo (_ == target) t || (ownerData && hasThisMention t)
           eraseLocals ns =
             if A.null ns then identity
             else
               let env = Map.fromFoldable (map (\p -> Tuple p.name TAny) ns)
-              in \t -> if mayReferTo (_ == target) t then substitute env t else t
+              in \t -> if mayTouchTarget t then substitute env t else t
           measureCallbackFn r g l ns ps retTy =
             if A.any (\p -> p.name == target) ns then ret VIndep r false g l
             else
@@ -915,42 +988,68 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                   rv = go r g l (er retTy)
                   rv' = composeVariance VBivar rv.var
               in if rv' == VUnmeas || rv.rem <= 0 then ret VUnmeas rv.rem rv.cycled rv.global rv.local
-                 else foldVars (\r' g' l' p -> go r' g' l' (er p.ty)) rv' rv.rem rv.cycled rv.global rv.local ps
+                 else foldVars (\r' g' l' p -> go r' g' l' (er p.ty)) rv' rv.unreliable rv.rem rv.cycled rv.global rv.local ps
           measureMethodFn r g l ns ps retTy =
             if A.any (\p -> p.name == target) ns then ret VIndep r false g l
             else
               let er = eraseLocals ns
                   rv = go r g l (er retTy)
-              in if rv.var == VUnmeas || rv.rem <= 0 then ret VUnmeas rv.rem rv.cycled rv.global rv.local
-                 else foldVars (\r' g' l' p ->
-                   if not (mayReferTo (_ == target) p.ty) then ret VIndep r' false g' l'
-                   else
-                     let pty = er p.ty
-                     in if p.name == "this" then
-                       let pv = go r' g' l' pty
-                       in pv { var = flipVariance pv.var }
-                     else case pty of
-                       TFunction cns cps cret | not (isPredRet cret) -> measureCallbackFn r' g' l' cns cps cret
-                       _ ->
-                         let cb = isCallbackParam 0 g' pty
-                         in if cb.hit then ret VUnmeas r' false cb.g l'
-                            else
-                              let pv = go r' cb.g l' pty
-                              in pv { var = composeVariance VBivar pv.var }) rv.var rv.rem rv.cycled rv.global rv.local ps
+                  localConstraintTouches = not (A.null ns) && A.any (\q -> mayTouchTarget q.constraint) ns
+                  res = if rv.var == VUnmeas || rv.rem <= 0 then ret VUnmeas rv.rem rv.cycled rv.global rv.local
+                    else foldVars (\r' g' l' p ->
+                      if not (mayTouchTarget p.ty) then ret VIndep r' false g' l'
+                      else
+                        let pty = er p.ty
+                            wrapRest v = if p.rest then markUnrel v else v
+                        in if p.name == "this" then
+                          let pv = go r' g' l' pty
+                          in wrapRest (pv { var = flipVariance pv.var })
+                        else case pty of
+                          TFunction cns cps cret | not (isPredRet cret) -> wrapRest (measureCallbackFn r' g' l' cns cps cret)
+                          _ ->
+                            let cb = isCallbackParam 0 g' pty
+                            in if cb.hit then ret VUnmeas r' false cb.g l'
+                               else
+                                 let pv = go r' cb.g l' pty
+                                 in wrapRest (pv { var = composeVariance VBivar pv.var })) rv.var (rv.unreliable || localConstraintTouches) rv.rem rv.cycled rv.global rv.local ps
+              in if localConstraintTouches then markUnrel res else res
           isPredRet (TPredicate _ _ _ _ _) = true
           isPredRet _ = false
       in case ty of
           TNamed _ n [] | n == target -> ret VCov rem1 false global0 local0
           TNamed _ _ [] -> ret VIndep rem1 false global0 local0
           TNamed _ other args ->
-            if not (A.any (mayReferTo (_ == target) <<< _.ty) args) then ret VIndep rem1 false global0 local0
+            if not (A.any (mayTouchTarget <<< _.ty) args) then ret VIndep rem1 false global0 local0
             else if Set.member other seen then ret VIndep rem1 (other /= owner) global0 local0
             else
-              let g0 = addDep other global0
-              in case Map.lookup other defs of
-                Just (AliasBody qs otherBody _ _ _) ->
-                  if A.length args <= A.length qs && A.length args >= minimumArity qs then
-                    let seen' = Set.insert other seen
+              let followFwd d cur g =
+                    let g1 = addDep cur g
+                    in case Map.lookup cur defs of
+                      Just (AliasBody curPs curBody _ _ _)
+                        | d < 8, isSimpleForward curPs curBody
+                        , TNamed _ tgt _ <- curBody
+                        , not (Set.member tgt seen) ->
+                          case Map.lookup tgt defs of
+                            Just (AliasBody nextPs _ _ _ _) | A.length nextPs == A.length curPs ->
+                              followFwd (d + 1) tgt g1
+                            _ -> { name: cur, entry: Just (AliasBody curPs curBody 0 0 false), g: g1 }
+                      entry -> { name: cur, entry, g: g1 }
+                  fwd = followFwd 0 other global0
+                  resolvedOther = fwd.name
+                  g0 = fwd.g
+              in if Set.member resolvedOther seen then ret VIndep rem1 (resolvedOther /= owner) g0 local0
+                 else case fwd.entry of
+                Just (AliasBody qs otherBody _ _ otherIface) ->
+                  let sameAsOwner = case Map.lookup owner defs of
+                        Just (AliasBody _ ob _ _ _) -> sameTypeRef ob otherBody
+                        _ -> false
+                      sameAsSeen = not sameAsOwner && Set.size seen > 1 && A.any (\s -> case Map.lookup s defs of
+                        Just (AliasBody _ sb _ _ _) -> sameTypeRef sb otherBody
+                        _ -> false) (Set.toUnfoldable seen :: Array String)
+                  in if sameAsOwner then ret VIndep rem1 false g0 local0
+                  else if sameAsSeen then ret VIndep rem1 true g0 local0
+                  else if A.length args <= A.length qs && A.length args >= minimumArity qs then
+                    let seen' = Set.insert resolvedOther (Set.insert other seen)
                         inst = if A.length args == A.length qs then Nothing else Just (instantiate qs (map _.ty args))
                         argAt i q = case A.index args i of
                           Just arg -> Just arg.ty
@@ -967,10 +1066,11 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                 Nothing -> false
                               Nothing -> false
                           _ -> false
-                        -- When a non-object type alias (e.g. `Update<T, { k: F<X> }>`) is
-                        -- applied to a concrete fixed-key object literal mentioning `target`,
-                        -- instantiating the alias lets `keyof { k: F<X> }` see that the keys
-                        -- are constant and independent of `target`.
+                        -- When a non-object type alias (e.g. `Update<T, { k: F<X> }>` or
+                        -- `KnownKeysOnly<T, DBQueryConfig<...>>`) is applied to a fixed-key
+                        -- object or alias mentioning `target`, or `ExtractObjectValues` is
+                        -- applied to a remapped mapped type, instantiating lets `keyof` /
+                        -- indexed access inspect the actual shape.
                         hasConcreteObjectArg = case otherBody of
                           TObject _ -> false
                           _ -> A.any (\a -> case a.ty of
@@ -981,34 +1081,59 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                   _ -> true) fs
                                 && mayReferTo (_ == target) a.ty
                             _ -> false) args
+                        hasMappedBody = case _ of
+                          TMapped _ -> true
+                          TIntersection parts -> A.any (\p -> case p of
+                            TMapped _ -> true
+                            _ -> false) parts
+                          _ -> false
+                        hasKeyOfFixedArg = hasMappedBody otherBody
+                          && A.any (\a -> mayReferTo (_ == target) a.ty && keyOfIndependent 0 seen' target a.ty) args
+                        hasRemappedEovArg = case otherBody of
+                          TIndexed _ (TNamed _ p1 []) (TKeyOf (TNamed _ p2 [])) | p1 == p2 ->
+                            case args of
+                              [a0] -> case a0.ty of
+                                TMapped m -> not (inferred m.rename) && mayReferTo (_ == target) a0.ty
+                                _ -> false
+                              _ -> false
+                          _ -> false
+                        hasThisProjectionArg = ownerData && depth <= 20 && case otherBody of
+                          TObject _ -> false
+                          TFunction _ _ _ -> false
+                          TConditional _ _ _ _ (TNamed _ "Omit" _) -> false
+                          _ -> not (mentionsName owner otherBody)
+                            && A.any identity (A.mapWithIndex (\i q -> case argAt i q of
+                              Just (TNamed _ "this" []) -> indexesParam q.name otherBody
+                              _ -> false) qs)
                         nArgs = A.length qs
-                        loopArgs i acc r cyc g l
+                        loopArgs i acc u r cyc g l
                           | acc == VUnmeas || r <= 0 = ret VUnmeas r cyc g l
-                          | i >= nArgs = ret acc r cyc g l
+                          | i >= nArgs = withUnrel u (ret acc r cyc g l)
                           | otherwise = case A.index qs i of
                               Just q -> case argAt i q of
                                 Just argTy ->
-                                  if not (mayReferTo (_ == target) argTy) then loopArgs (i + 1) acc r cyc g l
+                                  if not (mayTouchTarget argTy) then loopArgs (i + 1) acc u r cyc g l
                                   else
                                     let av = go r g l argTy
                                         cyc1 = cyc || av.cycled
-                                    in if av.var == VIndep then loopArgs (i + 1) acc av.rem cyc1 av.global av.local
+                                    in if av.var == VIndep then loopArgs (i + 1) acc (u || av.unreliable) av.rem cyc1 av.global av.local
                                        else if av.var == VUnmeas || av.rem <= 0 then ret VUnmeas av.rem cyc1 av.global av.local
                                        else
-                                         let key = other <> "\x00" <> q.name
+                                         let key = resolvedOther <> "\x00" <> q.name
                                              ov = case Map.lookup key av.global.cache of
-                                               Just v -> ret v (av.rem - 1) false av.global av.local
+                                               Just cv -> withUnrel cv.unreliable (ret cv.var (av.rem - 1) false av.global av.local)
                                                Nothing -> case Map.lookup key av.local of
-                                                 Just v -> ret v (av.rem - 1) true av.global av.local
+                                                 Just cv -> withUnrel cv.unreliable (ret cv.var (av.rem - 1) true av.global av.local)
                                                  Nothing ->
-                                                   let res = measureVarianceBudget defs allowCondInvar seen' other (depth + 1) av.rem av.global av.local q.name otherBody
+                                                   let res = measureVarianceBudget rootRes defs allowCondInvar (hasDataTarget otherBody q.name) seen' resolvedOther (depth + 1) av.rem av.global av.local q.name otherBody
+                                                       cv = { var: res.var, unreliable: res.unreliable }
                                                        g' = if (res.var == VUnmeas || not res.cycled) && res.rem > 0
-                                                            then res.global { cache = Map.insert key res.var res.global.cache }
+                                                            then res.global { cache = Map.insert key cv res.global.cache }
                                                             else res.global
                                                        l' = if res.cycled && res.var /= VUnmeas && res.rem > 0
-                                                            then Map.insert key res.var res.local
+                                                            then Map.insert key cv res.local
                                                             else res.local
-                                                   in ret res.var res.rem res.cycled g' l'
+                                                   in withUnrel res.unreliable (ret res.var res.rem res.cycled g' l')
                                              isNakedTarget = case argTy of
                                                TNamed _ an [] -> an == target
                                                _ -> false
@@ -1019,16 +1144,77 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                                  else VUnmeas
                                                else composeVariance ov.var av.var
                                              comb = combineVariance acc composed
+                                             u2 = u || av.unreliable || ov.unreliable || composed == VAnyCov
                                              cyc2 = cyc1 || ov.cycled
                                          in if comb == VUnmeas || ov.rem <= 0 then ret VUnmeas ov.rem cyc2 ov.global ov.local
-                                            else loopArgs (i + 1) comb ov.rem cyc2 ov.global ov.local
+                                            else loopArgs (i + 1) comb u2 ov.rem cyc2 ov.global ov.local
                                 Nothing -> ret VUnmeas r cyc g l
                               Nothing -> ret VUnmeas r cyc g l
                     in if distAnyCollapse then ret VIndep rem1 false g0 local0
-                       else if hasConcreteObjectArg then
+                       else if hasThisProjectionArg then
                          let env = fromMaybe (instantiate qs (map _.ty args)) inst
-                         in measureVarianceBudget defs allowCondInvar seen' other (depth + 1) rem1 g0 local0 target (substitute env otherBody)
-                       else loopArgs 0 VIndep rem1 false g0 local0
+                         in measureVarianceBudget rootRes defs allowCondInvar ownerData seen' owner (depth + 1) rem1 g0 local0 target (substitute env otherBody)
+                       else if hasConcreteObjectArg || hasKeyOfFixedArg || hasRemappedEovArg then
+                         let env = fromMaybe (instantiate qs (map _.ty args)) inst
+                         in measureVarianceBudget rootRes defs allowCondInvar false seen' resolvedOther (depth + 1) rem1 g0 local0 target (substitute env otherBody)
+                       else
+                         let res = loopArgs 0 VIndep false rem1 false g0 local0
+                             -- When a conditional type alias receives an erased `any`
+                             -- argument (e.g. from a generic method's local type param)
+                             -- and evaluates to `any`, `never`, or a non-nullish union
+                             -- containing `{}`, every instantiation is mutually
+                             -- assignable regardless of the remaining arguments.
+                             isCondAlias = not otherIface && case otherBody of
+                               TConditional _ _ _ _ _ -> true
+                               _ -> false
+                             tryAnyCondCollapse _ =
+                               let defsOwner = case Map.lookup owner defs of
+                                     Just (AliasBody ownerPs _ _ _ _) ->
+                                       A.foldl (\d p -> Map.insert p.name (Parameter p.constraint) d) defs ownerPs
+                                     _ -> defs
+                                   defs1 = if Map.member target defsOwner then defsOwner
+                                           else Map.insert target (Parameter TUnknown) defsOwner
+                                   defs' = Map.insert "@in-variance-eval" StaticParameter defs1
+                                   evalRes = rootRes defs' (TNamed (-1) resolvedOther args)
+                                   isEmptyObj = case _ of
+                                     TObject [] -> true
+                                     TIntersection ps -> not (A.null ps) && A.all isEmptyObj ps
+                                     _ -> false
+                                   isNonNullish d t
+                                     | d >= 6 = false
+                                     | otherwise = case t of
+                                         TObject _ -> true
+                                         TMapped _ -> true
+                                         TArray _ -> true
+                                         TReadonlyArray _ -> true
+                                         TTuple _ _ -> true
+                                         TFunction _ _ _ -> true
+                                         TString -> true
+                                         TNumber -> true
+                                         TBoolean -> true
+                                         TBigInt -> true
+                                         TSymbol -> true
+                                         TNonPrimitive -> true
+                                         TLiteral _ _ -> true
+                                         TNever -> true
+                                         TIntersection ps -> A.any (isNonNullish (d + 1)) ps
+                                         TUnion ps -> not (A.null ps) && A.all (isNonNullish (d + 1)) ps
+                                         TNamed _ n _ -> case Map.lookup n defs' of
+                                           Just (AliasBody _ b _ _ _) -> isNonNullish (d + 1) b
+                                           Nothing -> n == "Record" || n == "Array" || n == "ReadonlyArray"
+                                           _ -> false
+                                         _ -> false
+                                   isTopNonNullish = case evalRes of
+                                     TUnion arms -> A.any isEmptyObj arms && A.all (isNonNullish 0) arms
+                                     t -> isEmptyObj t
+                               in if isAny evalRes then ret VBivar res.rem false res.global res.local
+                                  else if sameType evalRes TNever then ret VIndep res.rem false res.global res.local
+                                  else if isTopNonNullish then ret VBivar res.rem false res.global res.local
+                                  else res
+                         in if allowCondInvar && depth > 0 && not (Map.member "@in-variance-eval" defs)
+                               && (res.var == VUnmeas || res.var == VInvar) && isCondAlias && A.any (isAny <<< _.ty) args
+                            then tryAnyCondCollapse unit
+                            else res
                   else ret VUnmeas rem1 false g0 local0
                 _ ->
                   if other == "Record" && A.length args == 2 then
@@ -1039,24 +1225,35 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                         in if c1 == VUnmeas || kv.rem <= 0 then ret VUnmeas 0 kv.cycled kv.global kv.local
                            else
                              let vv = go kv.rem kv.global kv.local v.ty
-                             in ret (combineVariance c1 (composeVariance VCov vv.var)) vv.rem (kv.cycled || vv.cycled) vv.global vv.local
+                             in withUnrel (kv.unreliable || vv.unreliable)
+                                  (ret (combineVariance c1 (composeVariance VCov vv.var)) vv.rem (kv.cycled || vv.cycled) vv.global vv.local)
                       _, _ -> ret VUnmeas 0 false g0 local0
                   else if (Async.recognized other || other == "Array" || other == "ReadonlyArray"
-                           || other == "Partial" || other == "Readonly" || other == "Required"
                            || other == "NonNullable" || other == "Awaited") && A.length args == 1 then
                     case A.index args 0 of
                       Just a0 -> go rem1 g0 local0 a0.ty
                       Nothing -> ret VUnmeas 0 false g0 local0
+                  else if (other == "Partial" || other == "Readonly") && A.length args == 1 then
+                    case A.index args 0 of
+                      Just a0 ->
+                        let av = go rem1 g0 local0 a0.ty
+                        in withUnrel (av.var /= VIndep) av
+                      Nothing -> ret VUnmeas 0 false g0 local0
                   else if Standard.collection other then
-                    foldVars (\r g l a -> go r g l a.ty) VIndep rem1 false g0 local0 args
+                    foldVars (\r g l a -> go r g l a.ty) VIndep false rem1 false g0 local0 args
                   else if (other == "Pick" || other == "Omit" || other == "Exclude") && A.length args == 2 then
                     case A.index args 0, A.index args 1 of
                       Just t0, Just k0 ->
-                        let kv = if mayReferTo (_ == target) k0.ty then go rem1 g0 local0 k0.ty else ret VIndep rem1 false g0 local0
-                        in if kv.var == VIndep && kv.rem > 0 then
-                             let tv = go kv.rem kv.global kv.local t0.ty
-                             in tv { cycled = kv.cycled || tv.cycled }
-                           else fallbackCond kv.rem kv.cycled kv.global kv.local
+                        let kv = if mayTouchTarget k0.ty then go rem1 g0 local0 k0.ty else ret VIndep rem1 false g0 local0
+                        in if kv.var == VUnmeas || kv.rem <= 0 then fallbackCond kv.rem kv.cycled kv.global kv.local
+                           else
+                             let kVar = if other == "Omit" then kv.var else flipVariance kv.var
+                                 tv = if mayTouchTarget t0.ty then go kv.rem kv.global kv.local t0.ty else ret VIndep kv.rem false kv.global kv.local
+                                 comb = combineVariance kVar tv.var
+                                 cy = kv.cycled || tv.cycled
+                                 omitUnrel = other == "Omit" && tv.var /= VIndep
+                             in if comb == VUnmeas || tv.rem <= 0 then fallbackCond tv.rem cy tv.global tv.local
+                                else withUnrel (kv.unreliable || tv.unreliable || omitUnrel) (ret comb tv.rem cy tv.global tv.local)
                       _, _ -> fallbackCond rem1 false g0 local0
                   else if Iterators.generic other then
                     case A.index args 0, A.index args 1, A.index args 2 of
@@ -1067,18 +1264,39 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                              let rv = go yv.rem yv.global yv.local r0.ty
                                  c1 = combineVariance yv.var rv.var
                                  cy1 = yv.cycled || rv.cycled
+                                 u1 = yv.unreliable || rv.unreliable
                              in if c1 == VUnmeas || rv.rem <= 0 then ret VUnmeas 0 cy1 rv.global rv.local
                                 else
                                   let nv = go rv.rem rv.global rv.local n0.ty
-                                  in ret (combineVariance c1 (composeVariance VBivar nv.var)) nv.rem (cy1 || nv.cycled) nv.global nv.local
+                                  in withUnrel (u1 || nv.unreliable) (ret (combineVariance c1 (composeVariance VBivar nv.var)) nv.rem (cy1 || nv.cycled) nv.global nv.local)
                       Just y0, Just r0, Nothing ->
                         let yv = go rem1 g0 local0 y0.ty
                         in if yv.var == VUnmeas || yv.rem <= 0 then ret VUnmeas 0 yv.cycled yv.global yv.local
                            else
                              let rv = go yv.rem yv.global yv.local r0.ty
-                             in ret (combineVariance yv.var rv.var) rv.rem (yv.cycled || rv.cycled) rv.global rv.local
+                             in withUnrel (yv.unreliable || rv.unreliable) (ret (combineVariance yv.var rv.var) rv.rem (yv.cycled || rv.cycled) rv.global rv.local)
                       Just y0, Nothing, Nothing -> go rem1 g0 local0 y0.ty
                       _, _, _ -> ret VUnmeas 0 false g0 local0
+                  else if other == "ReturnType" && A.length args == 1 then
+                    case A.index args 0 of
+                      Just a0 -> case a0.ty of
+                        TFunction ns _ retTy ->
+                          if A.any (\p -> p.name == target) ns then ret VIndep rem1 false g0 local0
+                          else go rem1 g0 local0 (eraseLocals ns retTy)
+                        TIndexed _ (TNamed _ "this" []) (TLiteral raw TString) | target /= "this" && depth <= 20 ->
+                          let mName = unquote raw
+                              mKey = "@ret#" <> owner <> "\x00" <> mName
+                          in if Set.member mKey seen then ret VIndep rem1 false g0 local0
+                             else case ownerMethod mName of
+                               Just m ->
+                                 if A.any (\p -> p.name == target) m.ns then ret VIndep rem1 false g0 local0
+                                 else measureVarianceBudget rootRes defs allowCondInvar ownerData (Set.insert mKey seen) owner (depth + 1) rem1 g0 local0 target (eraseLocals m.ns m.retTy)
+                               Nothing -> ret VIndep rem1 false g0 local0
+                        otherArg ->
+                          let av = go rem1 g0 local0 otherArg
+                          in if av.var == VIndep then av
+                             else ret VUnmeas rem1 false av.global av.local
+                      Nothing -> ret VUnmeas 0 false g0 local0
                   -- An unbound type name (neither an AliasBody in `defs` nor a built-in/library
                   -- generic, e.g. a forward cycle reference on Pass 1) is never
                   -- expanded by `Types.resolve` and is compared solely by name in
@@ -1087,27 +1305,32 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                        && Standard.typeArity other == 0
                        && not (Web.generic other)
                        && not (TypedArrays.generic other)
-                       && not (A.elem other ["ThisType", "NoInfer", "Extract", "ReturnType", "InstanceType", "Parameters", "ConstructorParameters", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"]) then
+                       && not (A.elem other ["Required", "ThisType", "NoInfer", "Extract", "ReturnType", "InstanceType", "Parameters", "ConstructorParameters", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"]) then
                     ret VIndep rem1 false g0 local0
                   else ret VUnmeas rem1 false g0 local0
           TArray t -> go rem1 global0 local0 t
           TReadonlyArray t -> go rem1 global0 local0 t
-          TTuple _ slots -> foldVars (\r g l s -> go r g l (slotType s)) VIndep rem1 false global0 local0 slots
-          TUnion ts -> foldVars go VIndep rem1 false global0 local0 ts
-          TIntersection ts -> foldVars go VIndep rem1 false global0 local0 ts
+          TTuple _ slots -> foldVars (\r g l s -> go r g l (slotType s)) VIndep false rem1 false global0 local0 slots
+          TUnion ts -> foldVars go VIndep false rem1 false global0 local0 ts
+          TIntersection ts -> foldVars go VIndep false rem1 false global0 local0 ts
           TFunction ns ps retTy ->
             if A.any (\p -> p.name == target) ns then ret VIndep rem1 false global0 local0
             else
               let er = eraseLocals ns
                   rv = go rem1 global0 local0 (er retTy)
-              in if rv.var == VUnmeas || rv.rem <= 0 then ret VUnmeas 0 rv.cycled rv.global rv.local
-                 else foldVars (\r g l p -> let pv = go r g l (er p.ty) in pv { var = flipVariance pv.var }) rv.var rv.rem rv.cycled rv.global rv.local ps
+                  localConstraintTouches = not (A.null ns) && A.any (\q -> mayTouchTarget q.constraint) ns
+                  res = if rv.var == VUnmeas || rv.rem <= 0 then ret VUnmeas 0 rv.cycled rv.global rv.local
+                    else foldVars (\r g l p ->
+                      let pv = go r g l (er p.ty)
+                          flipped = pv { var = flipVariance pv.var }
+                      in if p.rest then markUnrel flipped else flipped) rv.var (rv.unreliable || localConstraintTouches) rv.rem rv.cycled rv.global rv.local ps
+              in if localConstraintTouches then markUnrel res else res
           TObject fs ->
             let fieldVar r g l f = case f.kind of
                   MethodKey -> case f.ty of
                     TFunction ns ps retTy -> measureMethodFn r g l ns ps retTy
                     _ -> go r g l f.ty
-                  ClassProperty _ _ info | info.method -> case f.ty of
+                  ClassProperty _ _ info | info.method || info.bivariant -> case f.ty of
                     TFunction ns ps retTy -> measureMethodFn r g l ns ps retTy
                     _ -> go r g l f.ty
                   AccessorKey a ->
@@ -1115,14 +1338,16 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                     in if gv.var == VUnmeas || gv.rem <= 0 then ret VUnmeas 0 gv.cycled gv.global gv.local
                        else
                          let wv = go gv.rem gv.global gv.local a.write
-                         in ret (combineVariance gv.var (flipVariance wv.var)) wv.rem (gv.cycled || wv.cycled) wv.global wv.local
+                         in withUnrel (gv.unreliable || wv.unreliable)
+                              (ret (combineVariance gv.var (flipVariance wv.var)) wv.rem (gv.cycled || wv.cycled) wv.global wv.local)
                   IndexKey _ k ->
                     let kv = go r g l k
                         c1 = flipVariance kv.var
                     in if c1 == VUnmeas || kv.rem <= 0 then ret VUnmeas 0 kv.cycled kv.global kv.local
                        else
                          let vv = go kv.rem kv.global kv.local f.ty
-                         in ret (combineVariance c1 vv.var) vv.rem (kv.cycled || vv.cycled) vv.global vv.local
+                         in withUnrel (kv.unreliable || vv.unreliable)
+                              (ret (combineVariance c1 vv.var) vv.rem (kv.cycled || vv.cycled) vv.global vv.local)
                   NamedKey -> go r g l f.ty
                   ReadonlyKey -> go r g l f.ty
                   ClassProperty _ _ _ -> go r g l f.ty
@@ -1136,11 +1361,13 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                     TFunction ns ps retTy -> measureMethodFn r g l ns ps retTy
                     _ -> go r g l f.ty
                   _ -> if mayReferTo (_ == target) f.ty then ret VUnmeas 0 false g l else ret VIndep r false g l
-            in foldVars fieldVar VIndep rem1 false global0 local0 fs
+            in foldVars fieldVar VIndep false rem1 false global0 local0 fs
           TMapped m ->
             let fallbackMapped r cy g l =
-                  if allowCondInvar && depth > 0 && r > 0 then ret VInvar r cy g l
+                  if allowCondInvar && depth > 0 && r > 0 then markUnrel (ret VInvar r cy g l)
                   else ret VUnmeas r cy g l
+                renameTouch = not (inferred m.rename) && mayReferTo (_ == target) m.rename
+                tagMapped kvVar res = if kvVar /= VIndep || renameTouch then markUnrel res else res
             in if m.name == target then ret VIndep rem1 false global0 local0
             else if m.optional == "-?" then fallbackMapped rem1 false global0 local0
             else if not (inferred m.rename) then
@@ -1156,12 +1383,12 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                               cy2 = cy1 || vk.cycled
                           in if (vk.var /= VCov && vk.var /= VIndep) || vk.rem <= 0 then fallbackMapped vk.rem cy2 vk.global vk.local
                              else if not (mayReferTo (_ == target) m.value) then
-                               ret kv.var vk.rem cy2 vk.global vk.local
+                               tagMapped kv.var (withUnrel kv.unreliable (ret kv.var vk.rem cy2 vk.global vk.local))
                              else
                                let vt = go vk.rem vk.global vk.local m.value
                                    cy3 = cy2 || vt.cycled
                                in if (vt.var /= VCov && vt.var /= VIndep) || vt.rem <= 0 then fallbackMapped vt.rem cy3 vt.global vt.local
-                                  else ret (combineVariance kv.var vt.var) vt.rem cy3 vt.global vt.local
+                                  else tagMapped kv.var (withUnrel (kv.unreliable || vt.unreliable) (ret (combineVariance kv.var vt.var) vt.rem cy3 vt.global vt.local))
               else if mayReferTo (_ == target) m.rename || (mayReferTo (_ == m.name) m.rename && mayReferTo (_ == target) m.keys) then
                 fallbackMapped rem1 false global0 local0
               else
@@ -1173,7 +1400,7 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                          comb = combineVariance c1 vv.var
                          cy = kv.cycled || vv.cycled
                      in if comb == VUnmeas || vv.rem <= 0 then fallbackMapped vv.rem cy vv.global vv.local
-                        else ret comb vv.rem cy vv.global vv.local
+                        else tagMapped kv.var (withUnrel (kv.unreliable || vv.unreliable) (ret comb vv.rem cy vv.global vv.local))
             else
               let kv = go rem1 global0 local0 m.keys
                   c1 = flipVariance kv.var
@@ -1183,7 +1410,12 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                        comb = combineVariance c1 vv.var
                        cy = kv.cycled || vv.cycled
                    in if comb == VUnmeas || vv.rem <= 0 then fallbackMapped vv.rem cy vv.global vv.local
-                      else ret comb vv.rem cy vv.global vv.local
+                      else tagMapped kv.var (withUnrel (kv.unreliable || vv.unreliable) (ret comb vv.rem cy vv.global vv.local))
+          TIndexed _ _ _ | Just fty <- projectThisField ty ->
+            go rem1 global0 local0 fty
+          TIndexed _ (TMapped m) (TKeyOf m2)
+            | not (inferred m.rename) && sameType (TMapped m) m2 ->
+              markUnrel (ret VCov rem1 false global0 local0)
           TIndexed _ (TNamed _ other args) (TLiteral raw TString)
             | not (Set.member other seen)
             , Just (AliasBody qs (TObject fs) _ _ _) <- Map.lookup other defs
@@ -1191,19 +1423,20 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
             , Just field <- fieldNamed (unquote raw) fs ->
                 let seen' = Set.insert other seen
                     nArgs = A.length args
-                    loopArgs i acc r cyc g l
+                    loopArgs i acc u r cyc g l
                       | acc == VUnmeas || r <= 0 = ret VUnmeas 0 cyc g l
-                      | i >= nArgs = ret acc r cyc g l
+                      | i >= nArgs = withUnrel u (ret acc r cyc g l)
                       | otherwise = case A.index qs i, A.index args i of
                           Just q, Just arg ->
-                            if not (mayReferTo (_ == target) arg.ty) then loopArgs (i + 1) acc r cyc g l
+                            if not (mayTouchTarget arg.ty) then loopArgs (i + 1) acc u r cyc g l
                             else
                               let av = go r g l arg.ty
                                   cyc1 = cyc || av.cycled
-                              in if av.var == VIndep then loopArgs (i + 1) acc av.rem cyc1 av.global av.local
+                              in if av.var == VIndep then loopArgs (i + 1) acc (u || av.unreliable) av.rem cyc1 av.global av.local
                                  else if av.var == VUnmeas || av.rem <= 0 then ret VUnmeas 0 cyc1 av.global av.local
                                  else
-                                   let ov = measureVarianceBudget defs allowCondInvar seen' other (depth + 1) av.rem av.global av.local q.name field.ty
+                                   let fieldBody = if methodTarget field.kind == Method then TObject [field] else field.ty
+                                       ov = measureVarianceBudget rootRes defs allowCondInvar false seen' other (depth + 1) av.rem av.global av.local q.name fieldBody
                                        isNakedArg = case arg.ty of
                                          TNamed _ an [] -> an == target
                                          _ -> false
@@ -1214,18 +1447,23 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                            else VUnmeas
                                          else composeVariance ov.var av.var
                                        comb = combineVariance acc composed
+                                       u2 = u || av.unreliable || ov.unreliable || composed == VAnyCov
                                        cyc2 = cyc1 || ov.cycled
                                    in if comb == VUnmeas || ov.rem <= 0 then ret VUnmeas ov.rem cyc2 ov.global ov.local
-                                      else loopArgs (i + 1) comb ov.rem cyc2 ov.global ov.local
+                                      else loopArgs (i + 1) comb u2 ov.rem cyc2 ov.global ov.local
                           _, _ -> ret VUnmeas 0 cyc g l
-                in loopArgs 0 VIndep rem1 false (addDep other global0) local0
+                in loopArgs 0 VIndep false rem1 false (addDep other global0) local0
           TKeyOf (TObject fs) ->
             foldVars (\r g l f -> case f.kind of
-              IndexKey _ k -> let kv = go r g l k in kv { var = flipVariance kv.var }
-              _ -> ret VIndep r false g l) VIndep rem1 false global0 local0 fs
+              IndexKey _ k ->
+                let kv = go r g l k
+                in withUnrel (kv.var /= VIndep) (kv { var = flipVariance kv.var })
+              _ -> ret VIndep r false g l) VIndep false rem1 false global0 local0 fs
+          TKeyOf t | keyOfIndependent 0 seen target t ->
+            ret VIndep rem1 false global0 local0
           TKeyOf t ->
             let kv = go rem1 global0 local0 t
-            in kv { var = flipVariance kv.var }
+            in withUnrel (kv.var /= VIndep) (kv { var = flipVariance kv.var })
           TIndexed _ (TObject fs) (TLiteral raw TString)
             | Just field <- fieldNamed (unquote raw) fs ->
                 go rem1 global0 local0 field.ty
@@ -1237,20 +1475,28 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                      comb = combineVariance bv.var kv.var
                      cy = bv.cycled || kv.cycled
                  in if comb == VUnmeas || kv.rem <= 0 then fallbackCond kv.rem cy kv.global kv.local
-                    else ret comb kv.rem cy kv.global kv.local
+                    else withUnrel (bv.unreliable || kv.unreliable) (ret comb kv.rem cy kv.global kv.local)
           TPredicate _ _ _ _ predTy -> go rem1 global0 local0 predTy
-          TConditional binder probe test yes no
-            | not (mayReferTo (_ == target) probe) && not (mayReferTo (_ == target) test) ->
+          TConditional _ _ _ yes no
+            | not (mayTouchTarget yes) && not (mayTouchTarget no) && sameType yes no ->
+              ret VIndep rem1 false global0 local0
+          TConditional binder rawProbe rawTest yes no
+            | (let probe = fromMaybe rawProbe (projectThisField rawProbe)
+                   test = fromMaybe rawTest (projectThisField rawTest)
+                   testIndep = not (mayTouchTarget test) || case test of
+                     TKeyOf u -> keyOfIndependent 0 seen target u
+                     _ -> false
+               in not (mayTouchTarget probe) && testIndep) ->
                 if binder == target then ret VIndep rem1 false global0 local0
                 else
-                  let yv = if A.any (\p -> p.name == target) (inferences test) then ret VIndep rem1 false global0 local0 else go rem1 global0 local0 yes
+                  let yv = if A.any (\p -> p.name == target) (inferences rawTest) then ret VIndep rem1 false global0 local0 else go rem1 global0 local0 yes
                   in if yv.var == VUnmeas || yv.rem <= 0 then fallbackCond yv.rem yv.cycled yv.global yv.local
                      else
                        let nv = go yv.rem yv.global yv.local no
                            comb = combineVariance yv.var nv.var
                            cy = yv.cycled || nv.cycled
                        in if comb == VUnmeas || nv.rem <= 0 then fallbackCond nv.rem cy nv.global nv.local
-                          else ret comb nv.rem cy nv.global nv.local
+                          else withUnrel (yv.unreliable || nv.unreliable) (ret comb nv.rem cy nv.global nv.local)
           TConditional binder probe test yes no
             | not (mayReferTo (_ == target) test), A.null (inferences test)
             , (let kept = if binder == "" then probe else TNamed (-1) binder []
@@ -1396,10 +1642,10 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                 cy2 = cy || pv.cycled
                             in if pv.var == VUnmeas || pv.rem <= 0 then fallbackCond pv.rem cy2 pv.global pv.local
                                else ret VBivar pv.rem cy2 pv.global pv.local
-                          else if allowCondInvar && depth > 0 then ret VBivar nv.rem cy nv.global nv.local
+                          else if allowCondInvar && depth > 0 then withUnrel (yv.unreliable || nv.unreliable) (ret VBivar nv.rem cy nv.global nv.local)
                           else if isDistNaked then ret VAnyCov nv.rem cy nv.global nv.local
                           else ret VUnmeas 0 cy nv.global nv.local
-                        else ret combined nv.rem cy nv.global nv.local
+                        else withUnrel (yv.unreliable || nv.unreliable) (ret combined nv.rem cy nv.global nv.local)
           -- Inside an object/class/interface member, a conditional whose
           -- check or extends clause depends on `target` fails both directional
           -- variance probes in TS7 and is measured as invariant rather than
@@ -1408,11 +1654,115 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
             ret VInvar rem1 false global0 local0
           _ -> if mayReferTo (_ == target) ty then ret VUnmeas rem1 false global0 local0 else ret VIndep rem1 false global0 local0
   where
-  ret v r c g l = { var: v, rem: r, cycled: c, global: g, local: l }
+  ret v r c g l = { var: v, unreliable: v == VUnmeas || v == VAnyCov, rem: r, cycled: c, global: g, local: l }
+  markUnrel res = res { unreliable = true }
+  withUnrel u res = if u then res { unreliable = true } else res
   fallbackCond r cy g l =
-    if allowCondInvar && depth > 0 && r > 0 then ret VInvar r cy g l
+    if allowCondInvar && depth > 0 && r > 0 then markUnrel (ret VInvar r cy g l)
     else ret VUnmeas 0 cy g l
   addDep k g = g { deps = Set.insert k g.deps }
+  hasThisMention t = target /= "this" && mayReferTo (_ == "this") t
+  ownerMethod nm = case Map.lookup owner defs of
+    Just (AliasBody _ ownerBody _ _ _) -> findIn ownerBody
+    _ -> Nothing
+    where
+    findIn = case _ of
+      TObject fs -> case fieldNamed nm fs of
+        Just f -> case f.ty of
+          TFunction ns _ retTy -> Just { ns, retTy }
+          _ -> Nothing
+        _ -> Nothing
+      TIntersection parts -> A.findMap findIn parts
+      _ -> Nothing
+  ownerField nm = case Map.lookup owner defs of
+    Just (AliasBody _ ownerBody _ _ _) -> findIn ownerBody
+    _ -> Nothing
+    where
+    findIn = case _ of
+      TObject fs -> case fieldNamed nm fs of
+        Just f | not (mayReferTo (_ == "this") f.ty) -> Just f.ty
+        _ -> Nothing
+      TIntersection parts -> A.findMap findIn parts
+      _ -> Nothing
+  projectThisField = case _ of
+    TIndexed _ (TNamed _ "this" []) (TLiteral raw TString) | target /= "this" ->
+      ownerField (unquote raw)
+    TIndexed _ inner (TLiteral raw TString) | target /= "this" ->
+      case projectThisField inner of
+        Just (TObject fs) -> map _.ty (fieldNamed (unquote raw) fs)
+        Just innerTy -> Just (TIndexed (-1) innerTy (TLiteral raw TString))
+        Nothing -> Nothing
+    _ -> Nothing
+  indexesParam pName = goIdx 0
+    where
+    goIdx d _ | d >= 6 = false
+    goIdx d t = case t of
+      TIndexed _ (TNamed _ n []) (TLiteral _ TString) -> n == pName
+      TIndexed _ o k -> goIdx (d + 1) o || goIdx (d + 1) k
+      TNamed _ _ as -> A.any (goIdx (d + 1) <<< _.ty) as
+      TIntersection xs -> A.any (goIdx (d + 1)) xs
+      TUnion xs -> A.any (goIdx (d + 1)) xs
+      TConditional _ p te y n -> goIdx (d + 1) p || goIdx (d + 1) te || goIdx (d + 1) y || goIdx (d + 1) n
+      TMapped m -> goIdx (d + 1) m.keys || goIdx (d + 1) m.value || (not (inferred m.rename) && goIdx (d + 1) m.rename)
+      TArray x -> goIdx (d + 1) x
+      TReadonlyArray x -> goIdx (d + 1) x
+      TTuple _ xs -> A.any (goIdx (d + 1) <<< slotType) xs
+      TObject fs -> A.any (goIdx (d + 1) <<< _.ty) fs
+      TFunction _ ps r -> goIdx (d + 1) r || A.any (goIdx (d + 1) <<< _.ty) ps
+      _ -> false
+  keyOfIndependent kDepth kSeen kTarget kTy
+    | kDepth >= 8 = false
+    | not (mayReferTo (_ == kTarget) kTy) = true
+    | otherwise = case kTy of
+        TObject fs -> A.all (\f -> case f.kind of
+          IndexKey _ k -> not (mayReferTo (_ == kTarget) k)
+          ComputedKey _ q -> not (mayReferTo (_ == kTarget) q)
+          ComputedMethod q -> not (mayReferTo (_ == kTarget) q)
+          _ -> true) fs
+        TIntersection ts ->
+          let hasUnion d u
+                | d >= 4 = true
+                | otherwise = case u of
+                    TUnion _ -> true
+                    TIntersection xs -> A.any (hasUnion (d + 1)) xs
+                    TNamed _ n _ -> case Map.lookup n defs of
+                      Just (AliasBody _ b _ _ _) -> hasUnion (d + 1) b
+                      _ -> false
+                    _ -> false
+          in not (A.any (hasUnion 0) ts) && A.all (keyOfIndependent (kDepth + 1) kSeen kTarget) ts
+        TUnion ts -> A.all (keyOfIndependent (kDepth + 1) kSeen kTarget) ts
+        TMapped m ->
+          not (mayReferTo (_ == kTarget) m.keys)
+            && (inferred m.rename || not (mayReferTo (_ == kTarget) m.rename))
+        TConditional _ p te y n ->
+          not (mayReferTo (_ == kTarget) p)
+            && not (mayReferTo (_ == kTarget) te)
+            && keyOfIndependent (kDepth + 1) kSeen kTarget y
+            && keyOfIndependent (kDepth + 1) kSeen kTarget n
+        TNamed _ other args ->
+          if Set.member other kSeen then true
+          else case Map.lookup other defs of
+            Just (AliasBody qs otherBody _ _ _)
+              | A.length args <= A.length qs && A.length args >= minimumArity qs ->
+                let inst = if A.length args == A.length qs then Nothing else Just (instantiate qs (map _.ty args))
+                    argAt i q = case A.index args i of
+                      Just a -> Just a.ty
+                      Nothing -> inst >>= Map.lookup q.name
+                    kSeen' = Set.insert other kSeen
+                in A.all identity (A.mapWithIndex (\i q -> case argAt i q of
+                  Just aTy | mayReferTo (_ == kTarget) aTy -> keyOfIndependent (kDepth + 1) kSeen' q.name otherBody
+                  _ -> true) qs)
+            Nothing | (other == "Omit" || other == "Pick") && A.length args == 2 ->
+              case A.index args 0, A.index args 1 of
+                Just t0, Just k0 ->
+                  not (mayReferTo (_ == kTarget) k0.ty) && keyOfIndependent (kDepth + 1) kSeen kTarget t0.ty
+                _, _ -> false
+            Nothing | (other == "Partial" || other == "Required" || other == "Readonly") && A.length args == 1 ->
+              case A.index args 0 of
+                Just t0 -> keyOfIndependent (kDepth + 1) kSeen kTarget t0.ty
+                Nothing -> false
+            _ -> false
+        _ -> false
   mentionsName nm = goM 0
     where
     goM d _ | d >= 4 = false
@@ -1471,18 +1821,19 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
                                  else
                                    let key = other <> "\x00" <> q.name
                                        ov = case Map.lookup key inner.global.cache of
-                                         Just v -> ret v (inner.rem - 1) false inner.global inner.local
+                                         Just cv -> withUnrel cv.unreliable (ret cv.var (inner.rem - 1) false inner.global inner.local)
                                          Nothing -> case Map.lookup key inner.local of
-                                           Just v -> ret v (inner.rem - 1) true inner.global inner.local
+                                           Just cv -> withUnrel cv.unreliable (ret cv.var (inner.rem - 1) true inner.global inner.local)
                                            Nothing ->
-                                             let res = measureVarianceBudget defs allowCondInvar seen' other (depth + 1) inner.rem inner.global inner.local q.name otherBody
+                                             let res = measureVarianceBudget rootRes defs allowCondInvar false seen' other (depth + 1) inner.rem inner.global inner.local q.name otherBody
+                                                 cv = { var: res.var, unreliable: res.unreliable }
                                                  g' = if (res.var == VUnmeas || not res.cycled) && res.rem > 0
-                                                      then res.global { cache = Map.insert key res.var res.global.cache }
+                                                      then res.global { cache = Map.insert key cv res.global.cache }
                                                       else res.global
                                                  l' = if res.cycled && res.var /= VUnmeas && res.rem > 0
-                                                      then Map.insert key res.var res.local
+                                                      then Map.insert key cv res.local
                                                       else res.local
-                                             in ret res.var res.rem res.cycled g' l'
+                                             in withUnrel res.unreliable (ret res.var res.rem res.cycled g' l')
                                        cy' = inner.cycled || ov.cycled
                                    in if (ov.var == VCov || ov.var == VInvar) && ov.rem > 0 then
                                         checkArgs (i + 1) true ov.rem cy' ov.global ov.local
@@ -1499,7 +1850,11 @@ measureVarianceBudget defs allowCondInvar seen owner depth rem global0 local0 ta
             Just x ->
               let res = goC d rc cycc gc lc x
               in if res.ok then res else loopA (i + 1) res.rem res.cycled res.global res.local
-data RelationMode = Direct | DirectCustom | Project Int (Array String) (String -> Resolver) (Maybe ScopedEval) | Comparable
+data RelationMode = Direct | DirectCustom | Project Int (Array String) (String -> Resolver) (Maybe ScopedEval) Resolver | Comparable
+
+rootResolver :: RelationMode -> Resolver -> Resolver
+rootResolver (Project _ _ _ _ rootRes) _ = rootRes
+rootResolver _ resolve = resolve
 
 comparing :: RelationMode -> Boolean
 comparing Comparable = true
@@ -1514,7 +1869,8 @@ unfoldForward :: Definitions -> Array String -> Type -> Maybe Type
 unfoldForward defs seen = case _ of
   TNamed _ name args
     | A.length seen < 8, not (A.elem name seen)
-    , Just (AliasBody ps target@(TNamed tAt tName tArgs) _ _ false) <- Map.lookup name defs
+    , Just (AliasBody ps target@(TNamed tAt tName tArgs) _ level isIface) <- Map.lookup name defs
+    , not isIface || level < 0
     , tAt /= -2, tName /= name, not (A.elem tName seen)
     , A.length args >= minimumArity ps
     , not (A.any (\p -> p.modifier /= "" || p.name == tName) ps)
@@ -1522,8 +1878,9 @@ unfoldForward defs seen = case _ of
         let next = if A.null ps then target else substitute (instantiate ps (map _.ty args)) target
         in if not (A.null tArgs) then
              case Map.lookup tName defs of
-               Just (AliasBody _ tBody _ _ tIface) | tIface || isObjOrInter tBody ->
+               Just (AliasBody _ tBody _ _ tIface) | tIface || isObjOrInter tBody || level < 0 ->
                  Just (fromMaybe next (unfoldForward defs (A.cons name seen) next))
+               _ | level < 0 -> Just next
                _ -> unfoldForward defs (A.cons name seen) next
            else
              unfoldForward defs (A.cons name seen) next
@@ -1536,6 +1893,56 @@ unfoldForward defs seen = case _ of
     TObject _ -> true
     TIntersection _ -> true
     _ -> false
+
+-- Follow forwarding alias target names without instantiating or substituting
+-- type arguments, matching `unfoldForward`'s exact conditions.
+unfoldForwardName :: Definitions -> Array String -> String -> Int -> Maybe String
+unfoldForwardName defs seen0 name0 nArgs0 = step 0 seen0 name0 nArgs0
+  where
+  isObjOrInter = case _ of
+    TObject _ -> true
+    TIntersection _ -> true
+    _ -> false
+  step d seen name nArgs
+    | d >= 8 = Nothing
+    | d > 0 && A.elem name seen = Nothing
+    | Just (AliasBody ps (TNamed tAt tName tArgs) _ level isIface) <- Map.lookup name defs
+    , not isIface || level < 0
+    , tAt /= -2, tName /= name
+    , d == 0 || not (A.elem tName seen)
+    , nArgs >= minimumArity ps
+    , not (A.any (\p -> p.modifier /= "" || p.name == tName) ps) =
+        case Map.lookup tName defs of
+          Just (Parameter _) -> Nothing
+          mbTarget ->
+            let nextSeen = if d == 0 then [name] else A.cons name seen
+                nextArity = A.length tArgs
+            in if not (A.null tArgs) then
+                 case mbTarget of
+                   Just (AliasBody _ tBody _ _ tIface) | tIface || isObjOrInter tBody || level < 0 ->
+                     Just (fromMaybe tName (step (d + 1) nextSeen tName nextArity))
+                   _ | level < 0 -> Just tName
+                   _ -> step (d + 1) nextSeen tName nextArity
+               else
+                 step (d + 1) nextSeen tName nextArity
+    | otherwise = Nothing
+
+unfoldForwardStep :: Definitions -> Int -> Array String -> Type -> Type
+unfoldForwardStep defs _ _ ty = fromMaybe ty (unfoldForward defs [] ty)
+
+unfoldForwardCached :: Definitions -> Type -> Maybe Type
+unfoldForwardCached defs ty = case ty of
+  TNamed _ name args
+    | Just (AliasBody ps (TNamed tAt tName _) _ level isIface) <- Map.lookup name defs
+    , not isIface || level < 0
+    , tAt /= -2, tName /= name
+    , A.length args >= minimumArity ps ->
+        let res = reuseStep 4 defs 0 [] ty unfoldForwardStep
+        in if sameTypeRef res ty then Nothing
+           else case res of
+             TNamed _ rn _ | rn == name -> Nothing
+             _ -> Just res
+  _ -> Nothing
 
 -- Follow only transparent aliases with no type arguments. Generic
 -- instantiations and distinct declarations retain the full comparison.
@@ -1562,11 +1969,26 @@ sameReference defs = sameRef 0
       if (i == -2) == (j == -2) && a == b && A.length as == A.length bs
          && allZip (\p q -> sameRef (d + 1) p.ty q.ty) as bs
       then true
-      else case unfoldForward defs [] x, unfoldForward defs [] y of
-        Just ux, Just uy -> sameRef (d + 1) ux uy
-        Just ux, Nothing -> sameRef (d + 1) ux y
-        Nothing, Just uy -> sameRef (d + 1) x uy
-        Nothing, Nothing -> false
+      else if (i == -2) == (j == -2) && a == b && A.length as /= A.length bs then
+        case Map.lookup a defs of
+          Just (AliasBody ps _ _ _ _)
+            | A.length as <= A.length ps && A.length bs <= A.length ps
+            , A.length as >= minimumArity ps && A.length bs >= minimumArity ps ->
+              let l = instantiate ps (map _.ty as)
+                  r = instantiate ps (map _.ty bs)
+              in A.all (\p -> case Map.lookup p.name l, Map.lookup p.name r of
+                   Just lv, Just rv -> sameRef (d + 1) lv rv
+                   _, _ -> false) ps
+          _ -> false
+      else
+        let hx = fromMaybe a (unfoldForwardName defs [] a (A.length as))
+            hy = fromMaybe b (unfoldForwardName defs [] b (A.length bs))
+        in if hx /= hy || (hx == a && hy == b) then false
+           else case unfoldForwardCached defs x, unfoldForwardCached defs y of
+             Just ux, Just uy -> sameRef (d + 1) ux uy
+             Just ux, Nothing -> sameRef (d + 1) ux y
+             Nothing, Just uy -> sameRef (d + 1) x uy
+             Nothing, Nothing -> false
     TArray p, TArray q -> sameRef (d + 1) p q
     TReadonlyArray p, TReadonlyArray q -> sameRef (d + 1) p q
     TTuple p xs, TTuple q ys -> p.readonly == q.readonly && sameElements (sameRef (d + 1)) xs ys
@@ -1630,6 +2052,7 @@ exactSame depth a b = case a, b of
     ClassProperty id1 acc1 i1, ClassProperty id2 acc2 i2 ->
       id1 == id2 && acc1 == acc2 && i1.declaredBy == i2.declaredBy
         && i1.readonly == i2.readonly && i1.method == i2.method
+        && i1.bivariant == i2.bivariant
         && i1.accessor == i2.accessor && i1.abstract == i2.abstract
         && i1.isStatic == i2.isStatic && i1.writeAccess == i2.writeAccess
         && exactSame (depth + 1) i1.write i2.write
@@ -1695,9 +2118,16 @@ projectedMethod resolve defs depth t
   | otherwise = case t of
       TNamed _ name args | Just (AliasBody ps body _ _ _) <- Map.lookup name defs ->
         projectedMethod resolve defs (depth + 1) (substitute (instantiate ps (map _.ty args)) body)
-      TIndexed _ owner key
-        | TObject fs <- resolve defs owner, TLiteral raw _ <- resolve defs key
-        , Just f <- readField (unquote raw) fs -> methodTarget f.kind == Method
+      TIndexed _ owner key | TLiteral raw _ <- resolve defs key ->
+        let ownerFields = case apparentWith resolve defs owner of
+              TObject fs -> Just fs
+              TIntersection parts -> case intersectWith resolve defs parts of
+                TObject fs -> Just fs
+                _ -> Nothing
+              _ -> Nothing
+        in case ownerFields >>= readField (unquote raw) of
+             Just f -> methodTarget f.kind == Method
+             Nothing -> false
       _ -> false
 
 -- An interface may be reopened later. Its named fields therefore cannot
@@ -1800,6 +2230,9 @@ objectUsesReceiver _ = false
 instantiateReceiver :: Resolver -> Definitions -> Type -> Type -> Type
 instantiateReceiver resolve defs owner raw = case owner, raw of
   TNamed _ _ _, TObject _ | reuseTypeFlag 4 raw objectUsesReceiver -> bindFields owner raw
+  TConditional _ _ _ _ _, TIntersection ts -> case receiverParts resolve defs raw 0 ts of
+    Just updated -> TIntersection updated
+    Nothing -> raw
   _, TIntersection ts -> case receiverParts resolve defs owner 0 ts of
     Just updated -> TIntersection updated
     Nothing -> raw
@@ -1846,16 +2279,19 @@ receiverParts resolve defs owner depth parts
     let sentinel = TNamed (-1) "#outer#this" []
         protect = replaceSingle "this" sentinel
         restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+        maskedDefs = case Map.lookup "this" defs of
+          Just entry -> Map.insert "#outer#this" entry defs
+          Nothing -> Map.insert "#outer#this" (Parameter TUnknown) defs
     in case part of
       -- A raw object inside a non-nominal intersection cannot declare its own
       -- polymorphic 'this'; any 'this' inside it belongs to an enclosing class.
       TObject _ | not nominalOwner -> Nothing
       TNamed at name args | partArgThis part ->
         let masked = TNamed at name (map (\a -> a { ty = protect a.ty }) args)
-        in case resolve defs masked of
+        in case resolve maskedDefs masked of
           obj@(TObject _) | reuseTypeFlag 4 obj objectUsesReceiver ->
             Just (restore (bindFields (protect owner) obj))
-          TIntersection nested | Just fields <- receiverParts resolve defs (protect owner) (depth + 1) nested ->
+          TIntersection nested | Just fields <- receiverParts resolve maskedDefs (protect owner) (depth + 1) nested ->
             Just (restore (TIntersection fields))
           _ -> Nothing
       _ -> case resolve defs part of
@@ -2072,19 +2508,24 @@ resolved projection resolve defs depth path mode src dst =
             sentinel = TNamed (-1) "#outer#this" []
             protect = replaceSingle "this" sentinel
             restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+            maskedDefs = case Map.lookup "this" defs of
+              Just entry -> Map.insert "#outer#this" entry defs
+              Nothing -> Map.insert "#outer#this" (Parameter TUnknown) defs
             maskedT = case t of
               TNamed at name args -> TNamed at name (map (\a -> a { ty = protect a.ty }) args)
               _ -> t
-        in restore (instantiateReceiver resolve defs (protect own) (resolve defs maskedT))
+        in restore (instantiateReceiver resolve maskedDefs (protect own) (resolve maskedDefs maskedT))
       target =
         if hasArgThis dst then resolveProtected dst
         else instantiateReceiver resolve defs (owner dst) (resolve defs dst)
       viaMethod = case target of
         TFunction _ _ _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
+        TIntersection _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
+        TIndexed _ _ _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
         _ -> mode
       raw = resolve defs src
       resolveMember name = case projection of
-        Project _ _ select _ -> select name
+        Project _ _ select _ _ -> select name
         _ -> resolve
       ordinary _ =
         let expanded =
@@ -2195,7 +2636,7 @@ resolved projection resolve defs depth path mode src dst =
     source@(TNamed _ name []), TMapped m
       | Just (Parameter _) <- Map.lookup name defs
       , TKeyOf base <- m.keys, sameType source base
-      , Mapped.filtersKeys m, m.optional /= "-?" ->
+      , Mapped.filtersKeys resolve defs m, m.optional /= "-?" ->
         let fresh = "#mapped" <> show depth
             key = TNamed (-1) fresh []
             inner = Map.insert fresh (Parameter m.keys) defs
@@ -2485,9 +2926,9 @@ compareAs projection resolve defs depth path mode src dst
             StrictParam -> 768
       in if A.null path then
            case projection of
-             Project condDepth condPath _ (Just evalFn) | condDepth >= 0 && condDepth < 64 ->
+             Project condDepth condPath _ (Just evalFn) _ | condDepth >= 0 && condDepth < 64 ->
                reuseScopedRelation defs (condDepth * 2048 + modeBits + depth) condPath src dst evalFn
-             Project _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
+             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
              _ ->
                let projBits = case projection of
                      DirectCustom -> 2048
@@ -2498,10 +2939,10 @@ compareAs projection resolve defs depth path mode src dst
            compareAsCore projection resolve defs depth path mode src dst
          else
            case projection of
-             Project condDepth condPath _ (Just evalFn) | condDepth >= 0 && condDepth < 64 ->
+             Project condDepth condPath _ (Just evalFn) _ | condDepth >= 0 && condDepth < 64 ->
                reuseSubScopedRelation defs (condDepth * 2048 + modeBits + depth) condPath src dst evalFn
                  (\_ -> compareAsCore projection resolve defs depth path mode src dst)
-             Project _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
+             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
              _ ->
                let projBits = case projection of
                      DirectCustom -> 2048
@@ -2546,28 +2987,77 @@ simplifyNamedArgs resolve defs = case _ of
 -- Extract the domain and template of a mapped type (or built-in `Record<K, V>`)
 -- eligible for comparison against a target type parameter.
 mappedForParam :: Definitions -> Type -> Maybe { param :: String, keys :: Type, value :: Type }
-mappedForParam defs = case _ of
-  TMapped m | inferred m.rename && not (mappedOptional m.optional false) ->
-    Just { param: m.name, keys: m.keys, value: m.value }
-  TNamed _ "Record" [k, v] | not (Map.member "Record" defs) ->
-    Just { param: "", keys: k.ty, value: v.ty }
-  TNamed _ name args
-    | Just (AliasBody ps (TMapped m) _ _ false) <- Map.lookup name defs
-    , inferred m.rename && not (mappedOptional m.optional false) ->
-    let sub = instantiate ps (map _.ty args)
-        keys' = if Map.isEmpty sub then m.keys else substitute sub m.keys
-        val' = if Map.isEmpty sub then m.value else substitute (Map.delete m.name sub) m.value
-    in Just { param: m.name, keys: keys', value: val' }
-  _ -> Nothing
+mappedForParam defs = go 0
+  where
+  go depth ty
+    | depth >= 8 = Nothing
+    | otherwise = case ty of
+        TMapped m | inferred m.rename && not (mappedOptional m.optional false) ->
+          Just { param: m.name, keys: m.keys, value: m.value }
+        TNamed _ "Record" [k, v] | not (Map.member "Record" defs) ->
+          Just { param: "", keys: k.ty, value: v.ty }
+        TNamed _ name args
+          | Just (AliasBody ps body _ _ false) <- Map.lookup name defs
+          , A.length args <= A.length ps && A.length args >= minimumArity ps ->
+            case body of
+              TMapped m | inferred m.rename && not (mappedOptional m.optional false) ->
+                let sub = instantiate ps (map _.ty args)
+                    keys' = if Map.isEmpty sub then m.keys else substitute sub m.keys
+                    val' = if Map.isEmpty sub then m.value else substitute (Map.delete m.name sub) m.value
+                in Just { param: m.name, keys: keys', value: val' }
+              TNamed _ _ _ ->
+                let sub = instantiate ps (map _.ty args)
+                in go (depth + 1) (if Map.isEmpty sub then body else substitute sub body)
+              _ -> Nothing
+        _ -> Nothing
 
 requiredArg :: Definitions -> Type -> Maybe Type
-requiredArg defs = case _ of
-  TNamed _ "Required" [arg] | not (Map.member "Required" defs) -> Just arg.ty
-  TNamed _ aliasName aliasArgs
-    | Just (AliasBody ps (TNamed _ "Required" [arg]) _ _ false) <- Map.lookup aliasName defs
-    , not (Map.member "Required" defs) ->
-      Just (substitute (instantiate ps (map _.ty aliasArgs)) arg.ty)
-  _ -> Nothing
+requiredArg defs = go 0
+  where
+  go depth ty
+    | depth >= 8 = Nothing
+    | otherwise = case ty of
+        TNamed _ "Required" [arg] | not (Map.member "Required" defs) -> Just arg.ty
+        TNamed _ aliasName aliasArgs
+          | Just (AliasBody ps body@(TNamed _ _ _) _ _ false) <- Map.lookup aliasName defs
+          , A.length aliasArgs <= A.length ps && A.length aliasArgs >= minimumArity ps ->
+            let sub = instantiate ps (map _.ty aliasArgs)
+            in go (depth + 1) (if Map.isEmpty sub then body else substitute sub body)
+        _ -> Nothing
+
+reduceGroundConds :: Resolver -> Definitions -> Int -> Type -> Type -> Maybe { src :: Type, dst :: Type }
+reduceGroundConds resolve defs depth src dst =
+  let isCond = case _ of
+        TConditional "" _ _ _ _ -> true
+        _ -> false
+  in if not (isCond src) && not (isCond dst) then Nothing
+     else
+       let isGroundPrim = case _ of
+             TLiteral _ _ -> true
+             TBoolean -> true
+             TString -> true
+             TNumber -> true
+             TBigInt -> true
+             TSymbol -> true
+             TUndefined -> true
+             TNull -> true
+             TVoid -> true
+             TNever -> true
+             TUnion ts -> A.all isGroundPrim ts
+             _ -> false
+           step = case _ of
+             TConditional "" probe test yes no | not (hasInference test) ->
+               let p' = resolve defs probe
+                   t' = resolve defs test
+               in if isGroundPrim p' && isGroundPrim t' then
+                    Just (if compareTypes Direct resolve defs depth [] p' t' then yes else no)
+                  else Nothing
+             _ -> Nothing
+       in case step src, step dst of
+            Just s', Just d' -> Just { src: s', dst: d' }
+            Just s', Nothing -> Just { src: s', dst }
+            Nothing, Just d' -> Just { src, dst: d' }
+            Nothing, Nothing -> Nothing
 
 compareAsCore :: Comparison
 compareAsCore projection resolve defs depth path mode src0 dst0
@@ -2593,18 +3083,21 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       _, _ | primitiveMatch src dst -> true
       TNamed _ x [], TNamed _ y [] | sameTypeRef src dst || x == y || origin defs 0 x == origin defs 0 y -> true
       TNamed i x as, TNamed j y bs
-        | sameTypeRef src dst || ((i == -2) == (j == -2) && x == y &&
-            ((A.length as == A.length bs && allZip (\a b -> sameReference defs a.ty b.ty || exactSame 0 a.ty b.ty) as bs)
-             || (A.length as /= A.length bs && case Map.lookup x defs of
-                  Just (AliasBody ps _ _ _ _)
-                    | A.length as <= A.length ps && A.length bs <= A.length ps
-                    , A.length as >= minimumArity ps && A.length bs >= minimumArity ps ->
-                      let a = instantiate ps (map _.ty as)
-                          b = instantiate ps (map _.ty bs)
-                      in A.all (\p -> case Map.lookup p.name a, Map.lookup p.name b of
-                           Just l, Just r -> sameReference defs l r || exactSame 0 l r
-                           _, _ -> false) ps
-                  _ -> false))) -> true
+        | sameTypeRef src dst || sameReference defs src dst || (x /= y && (i == -2) == (j == -2) &&
+            (let ox = if A.null as then origin defs 0 x else x
+                 oy = if A.null bs then origin defs 0 y else y
+             in ox == oy &&
+                ((A.length as == A.length bs && allZip (\a b -> sameReference defs a.ty b.ty || exactSame 0 a.ty b.ty) as bs)
+                 || (A.length as /= A.length bs && case Map.lookup ox defs of
+                      Just (AliasBody ps _ _ _ _)
+                        | A.length as <= A.length ps && A.length bs <= A.length ps
+                        , A.length as >= minimumArity ps && A.length bs >= minimumArity ps ->
+                          let a = instantiate ps (map _.ty as)
+                              b = instantiate ps (map _.ty bs)
+                          in A.all (\p -> case Map.lookup p.name a, Map.lookup p.name b of
+                               Just l, Just r -> sameReference defs l r || exactSame 0 l r
+                               _, _ -> false) ps
+                      _ -> false)))) -> true
       TNamed _ x _, TNamed _ y _
         | (x == "Partial" || x == "Readonly" || y == "Required" || y == "Readonly")
         , optionalityConflict defs src dst -> false
@@ -2621,13 +3114,13 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       -- nominal variance and recursion tracking remain visible.
       TNamed _ x [], TNamed _ y _
         | Just (Parameter rawBound) <- Map.lookup x defs
-        , bound@(TNamed _ base _) <- fromMaybe rawBound (unfoldForward defs [] rawBound)
+        , bound@(TNamed _ base _) <- fromMaybe rawBound (unfoldForwardCached defs rawBound)
         , Just (AliasBody _ _ _ _ _) <- Map.lookup base defs
         , Just (AliasBody _ _ _ _ _) <- Map.lookup y defs ->
           compareAs projection resolve defs (depth + 1) path mode bound dst
       TIndexed _ owner key, TNamed _ y _
         | Just rawBound <- readBound resolve defs owner key
-        , bound@(TNamed _ base _) <- fromMaybe rawBound (unfoldForward defs [] rawBound)
+        , bound@(TNamed _ base _) <- fromMaybe rawBound (unfoldForwardCached defs rawBound)
         , Just (AliasBody _ _ _ _ _) <- Map.lookup base defs
         , Just (AliasBody _ _ _ _ _) <- Map.lookup y defs ->
           compareAs projection resolve defs (depth + 1) path mode bound dst
@@ -2663,7 +3156,8 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       TFunction _ _ _, TFunction _ _ _ ->
         sameTypeRef src dst || sameSignature src dst || exactSame 0 src dst || relate projection resolve defs (depth + 1) path mode src dst
       TObject _, TObject _ | sameTypeRef src dst || exactSame 0 src dst -> true
-      TConditional _ _ _ _ _, TConditional _ _ _ _ _ | sameTypeRef src dst || sameType src dst -> true
+      TIndexed _ _ _, TIndexed _ _ _ | sameTypeRef src dst || sameType src dst -> true
+      TConditional b1 _ _ _ _, TConditional b2 _ _ _ _ | sameTypeRef src dst || (b1 == b2 && sameType src dst) -> true
       TUnion xs, TUnion ys | sameTypeRef src dst || sameArguments xs ys || exactSame 0 src dst -> true
       _, TIntersection _ | sameTypeRef src dst || sameConstituents 0 src dst -> true
       -- A constituent of an intersection already proves membership
@@ -2719,11 +3213,15 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                 _, TNever -> t
                 _, TVoid -> t
                 _, _ -> src
+              isEmptyObj = case _ of
+                TObject [] -> true
+                _ -> false
               matches arm = case t, arm of
                 TObject _, TNull -> false
                 TObject _, TUndefined -> false
                 _, _ -> compareAs projection resolve defs (depth + 1) path mode source arm
-          in A.any matches (preferInstance resolve defs source ts)
+          in (A.any isEmptyObj ts && matches (TObject []))
+             || A.any matches (preferInstance resolve defs source ts)
              || coversDiscriminants resolve defs src (compareAs projection resolve defs (depth + 1) path mode) t ts
              || boundFits projection resolve defs (depth + 1) path mode t dst
       -- A self-referential static signature can mention its own constructor.
@@ -2779,14 +3277,28 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                                       _ -> case project (resolve defs) uApp kf of
                                         Just ut -> compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) (stripUndef ut) expected
                                         Nothing -> false
-                                  inExcl = case mp.excl of
+                                  definiteInExcl = case resolve defs mp.excl of
+                                    TLiteral raw TString -> unquote raw == f.name
+                                    TUnion ks -> A.any (\k -> case resolve defs k of
+                                      TLiteral raw TString -> unquote raw == f.name
+                                      _ -> false) ks
+                                    TKeyOf u -> case apparentWith resolve defs u of
+                                      TObject ufs -> case fieldNamed f.name ufs of
+                                        Just uf -> not uf.optional
+                                        Nothing -> false
+                                      _ -> false
+                                    _ -> false
+                                  inExcl = definiteInExcl || case mp.excl of
                                     TKeyOf _ -> true
                                     _ -> compareTypes Direct resolve defs (depth + 1) path kf mp.excl
+                                  hasInOther = A.any (\u -> case apparentWith resolve defs u of
+                                    TObject ufs -> not (isNothing (fieldNamed f.name ufs))
+                                    _ -> false) otherParts
                                   fromOther = not (A.null otherParts) && A.all otherOk otherParts
-                              in if inExcl then
-                                   (not inDom || mappedOk) && fromOther && (inDom || A.any (\u -> case apparentWith resolve defs u of
-                                     TObject ufs -> not (isNothing (fieldNamed f.name ufs))
-                                     _ -> false) otherParts)
+                              in if definiteInExcl then
+                                   fromOther && hasInOther
+                                 else if inExcl then
+                                   (not inDom || mappedOk) && fromOther && (inDom || hasInOther)
                                  else inDom && mappedOk
                       in A.all checkField ys
                     Nothing -> false
@@ -2827,20 +3339,105 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                  dx = Map.lookup x defs
                  dy = if x == y then dx else Map.lookup y defs
                  mayUnfold = case _ of
-                   Just (AliasBody _ (TNamed tAt _ _) _ _ false) -> tAt /= -2
+                   Just (AliasBody _ (TNamed tAt _ _) _ level isIface) -> tAt /= -2 && (not isIface || level < 0)
                    _ -> false
                  unfoldIntersectionSrc _ = case dx of
-                   Just (AliasBody ps body@(TIntersection _) _ _ false) | not (comparing projection) && not (A.null ps) ->
+                   Just (AliasBody ps body@(TIntersection _) _ _ false) | x /= y && not (comparing projection) && not (A.null ps) ->
                      Just (substitute (instantiate ps (map _.ty as)) body)
                    _ -> Nothing
+                 unfoldCondAlias t = case t of
+                   TNamed _ n args -> case Map.lookup n defs of
+                     Just (AliasBody ps (TConditional binder probe (TLiteral raw litBase) yes no) _ _ false)
+                       | A.length args <= A.length ps && A.length args >= minimumArity ps ->
+                         let env = instantiate ps (map _.ty args)
+                             pVal = case substitute env probe of
+                               lit@(TLiteral _ _) -> lit
+                               other -> resolve defs other
+                             litEq a b = case litBase of
+                               TString -> a == b || unquote a == unquote b
+                               _ -> a == b
+                             matchesBase = case litBase, pVal of
+                               TBoolean, TLiteral argRaw TBoolean -> Just argRaw
+                               TString, TLiteral argRaw TString -> Just argRaw
+                               TNumber, TLiteral argRaw TNumber -> Just argRaw
+                               _, _ -> Nothing
+                         in case matchesBase of
+                              Just argRaw ->
+                                let branch = if litEq argRaw raw then yes else no
+                                    env' = if binder == "" then env else Map.insert binder pVal env
+                                in case substitute env' branch of
+                                     res@(TNamed _ _ _) -> Just res
+                                     _ -> Nothing
+                              Nothing -> Nothing
+                     _ -> Nothing
+                   _ -> Nothing
+                 unfoldIndexedAlias t = case t of
+                   TNamed _ n args -> case Map.lookup n defs of
+                     Just (AliasBody ps (TIndexed _ owner@(TIntersection _) key@(TLiteral _ TString)) _ _ false)
+                       | A.length args <= A.length ps && A.length args >= minimumArity ps ->
+                         let env = instantiate ps (map _.ty args)
+                             instOwner = if Map.isEmpty env then owner else substitute env owner
+                             instKey = if Map.isEmpty env then key else substitute env key
+                             isPlainPart d = case _ of
+                               _ | d >= 6 -> false
+                               TNamed _ pn _ -> case Map.lookup pn defs of
+                                 Just (Parameter _) -> false
+                                 _ -> true
+                               TObject _ -> true
+                               TIntersection ps' -> A.all (isPlainPart (d + 1)) ps'
+                               TIndexed _ o (TLiteral _ TString) -> isPlainPart (d + 1) o
+                               _ -> false
+                         in case instOwner of
+                              TIntersection parts
+                                | not (A.null parts)
+                                , not (A.any usesReceiver (A.drop 1 parts))
+                                , A.all (isPlainPart 0) parts ->
+                                  case project (resolve defs) instOwner instKey of
+                                    Just res@(TNamed _ _ _) ->
+                                      Just (if usesReceiver res then bindFields instOwner res else res)
+                                    _ -> Nothing
+                              _ -> Nothing
+                     _ -> Nothing
+                   _ -> Nothing
                  unfoldBoth _ =
-                   let uSrc = if mayUnfold dx then unfoldForward defs [] src else unfoldIntersectionSrc unit
-                       uDst = if mayUnfold dy then unfoldForward defs [] dst else Nothing
+                   let uSrcF = if mayUnfold dx then unfoldForwardCached defs src else Nothing
+                       uDstF = if mayUnfold dy then unfoldForwardCached defs dst else Nothing
+                       uSrcC = case uSrcF of
+                         Just _ -> Nothing
+                         Nothing -> case unfoldCondAlias src of
+                           Just r -> Just r
+                           Nothing -> unfoldIndexedAlias src
+                       uDstC = case uDstF of
+                         Just _ -> Nothing
+                         Nothing -> case unfoldCondAlias dst of
+                           Just r -> Just r
+                           Nothing -> unfoldIndexedAlias dst
+                       uSrc = case uSrcF of
+                         Just _ -> uSrcF
+                         Nothing -> case uSrcC of
+                           Just _ -> uSrcC
+                           Nothing -> unfoldIntersectionSrc unit
+                       uDst = case uDstF of
+                         Just _ -> uDstF
+                         Nothing -> uDstC
+                       nextPath = if isNothing uSrcC && isNothing uDstC then path else seen
                    in case uSrc, uDst of
-                     Just s', Just d' -> Just (compareAs projection resolve defs (depth + 1) path mode s' d')
-                     Just s', Nothing -> Just (compareAs projection resolve defs (depth + 1) path mode s' dst)
-                     Nothing, Just d' -> Just (compareAs projection resolve defs (depth + 1) path mode src d')
+                     Just s', Just d' -> Just (compareAs projection resolve defs (depth + 1) nextPath mode s' d')
+                     Just s', Nothing -> Just (compareAs projection resolve defs (depth + 1) nextPath mode s' dst)
+                     Nothing, Just d' -> Just (compareAs projection resolve defs (depth + 1) nextPath mode src d')
                      Nothing, Nothing -> Nothing
+                 sameNamedCtor t1 t2 = case t1, t2 of
+                   TNamed _ nx as1, TNamed _ ny bs1 ->
+                     fromMaybe nx (unfoldForwardName defs [] nx (A.length as1))
+                       == fromMaybe ny (unfoldForwardName defs [] ny (A.length bs1))
+                   _, _ -> false
+                 homomorphicTarget _
+                   | isNothing dy = case y, bs of
+                       "Omit", [tb, _] | sameNamedCtor src tb.ty -> check src tb.ty
+                       "Partial", [tb] | sameNamedCtor src tb.ty -> check src tb.ty
+                       "Readonly", [tb] | sameNamedCtor src tb.ty -> check src tb.ty
+                       _, _ -> false
+                   | otherwise = false
                  explicitVariance _ = case dx of
                    Just (AliasBody ps body _ _ iface) | A.any (\p -> p.modifier /= "" && (iface || not (forwardingAlias body))) ps ->
                      let a = instantiate ps (map _.ty as)
@@ -2868,34 +3465,47 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                  selfMappedAlias _ = case dx of
                    Just (AliasBody _ body@(TMapped _) _ _ false) -> mayReferTo (_ == x) body
                    _ -> false
+                 -- Per TS7 (relater.go), alias variance probing only applies to
+                 -- conditional type aliases while they remain deferred (an
+                 -- argument references an unresolved type parameter). Concrete
+                 -- instantiations reduce directly to their target branch instead
+                 -- of structurally comparing their unreduced input types.
+                 concreteCondAlias _ = case dx of
+                   Just (AliasBody _ (TConditional _ _ _ _ _) _ _ false) ->
+                     let isParamName n = case Map.lookup (if n == "#outer#this" then "this" else n) defs of
+                           Just (Parameter _) -> true
+                           _ -> false
+                         hasParam = mayReferTo isParamName
+                     in not (A.any (hasParam <<< _.ty) as) && not (A.any (hasParam <<< _.ty) bs)
+                   _ -> false
                  measuredShortcut _ =
-                   let sameNamedCtor t1 t2 = case fromMaybe t1 (unfoldForward defs [] t1), fromMaybe t2 (unfoldForward defs [] t2) of
-                         TNamed _ nx _, TNamed _ ny _ -> nx == ny
-                         _, _ -> false
-                   in if (A.null as && A.null bs) || selfMappedAlias unit then false
+                   let passIf ok = if ok then Just true else Nothing
+                   in if (A.null as && A.null bs) || selfMappedAlias unit || concreteCondAlias unit then Nothing
                    else if x == "Record" && isNothing dx && A.length as == 2 && A.length bs == 2 then
-                     case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
+                     passIf (case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
                        Just ka, Just va, Just kb, Just vb -> check kb.ty ka.ty && check va.ty vb.ty
-                       _, _, _, _ -> false
+                       _, _, _, _ -> false)
                    else if x == "Omit" && isNothing dx && A.length as == 2 && A.length bs == 2 then
-                     case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
+                     passIf (case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
                        Just ta, Just ka, Just tb, Just kb | sameNamedCtor ta.ty tb.ty ->
                          (sameType ka.ty kb.ty || (not (isAny (resolve defs ka.ty)) && check ka.ty kb.ty))
                            && check ta.ty tb.ty
-                       _, _, _, _ -> false
+                       _, _, _, _ -> false)
                    else if x == "Pick" && isNothing dx && A.length as == 2 && A.length bs == 2 then
-                     case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
+                     passIf (case A.index as 0, A.index as 1, A.index bs 0, A.index bs 1 of
                        Just ta, Just ka, Just tb, Just kb | sameNamedCtor ta.ty tb.ty ->
                          (sameType ka.ty kb.ty || (not (isAny (resolve defs kb.ty)) && check kb.ty ka.ty))
                            && check ta.ty tb.ty
-                       _, _, _, _ -> false
+                       _, _, _, _ -> false)
                    else if (x == "Partial" || x == "Readonly") && isNothing dx && A.length as == 1 && A.length bs == 1 then
-                     case A.index as 0, A.index bs 0 of
+                     passIf (case A.index as 0, A.index bs 0 of
                        Just ta, Just tb | sameNamedCtor ta.ty tb.ty -> check ta.ty tb.ty
-                       _, _ -> false
-                   else case declaredVariances defs x of
-                     Just vs ->
-                       let nVs = A.length vs
+                       _, _ -> false)
+                   else case declaredVariances (rootResolver projection resolve) defs x of
+                     Just info ->
+                       let vs = info.vars
+                           nVs = A.length vs
+                           canReject = info.reliable && not (comparing projection)
                            maybeCallback d t
                              | d >= 4 = true
                              | otherwise = case t of
@@ -2907,46 +3517,67 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                                  TUnion [TUndefined, one] -> maybeCallback (d + 1) one
                                  _ -> false
                            fitsPair v l r
-                             | sameReference defs l r || sameType l r = true
+                             | sameReference defs l r || sameType l r = Just true
                              | otherwise = case v of
-                                 VUnmeas -> false
-                                 VIndep -> true
-                                 VBivar -> (comparing projection || not (maybeCallback 0 l && maybeCallback 0 r)) && (check l r || check r l)
-                                 VCov -> check l r
-                                 VContra -> check r l
-                                 VInvar -> check l r && check r l
-                                 VAnyCov -> isAny r || isAny (resolve defs r)
+                                 VUnmeas -> Nothing
+                                 VIndep -> Just true
+                                 VBivar ->
+                                   if not (comparing projection) && maybeCallback 0 l && maybeCallback 0 r then Nothing
+                                   else Just (check l r || check r l)
+                                 VCov ->
+                                   if check l r then Just true
+                                   else if sameType (resolve defs r) TVoid then Nothing
+                                   else Just false
+                                 VContra ->
+                                   if check r l then Just true
+                                   else if sameType (resolve defs l) TVoid then Nothing
+                                   else Just false
+                                 VInvar ->
+                                   if check l r && check r l then Just true
+                                   else if sameType (resolve defs r) TVoid || sameType (resolve defs l) TVoid then Nothing
+                                   else Just false
+                                 VAnyCov -> if isAny r || isAny (resolve defs r) then Just true else Nothing
                        in if A.length as == nVs && A.length bs == nVs then
                             let unmeasOk i
                                   | i >= nVs = true
                                   | otherwise = case A.index vs i, A.index as i, A.index bs i of
                                       Just VUnmeas, Just la, Just lb ->
-                                        (sameReference defs la.ty lb.ty || sameType la.ty lb.ty) && unmeasOk (i + 1)
+                                        (sameReference defs la.ty lb.ty || sameType la.ty lb.ty || (isAny (resolve defs la.ty) && isAny (resolve defs lb.ty))) && unmeasOk (i + 1)
                                       Just _, Just _, Just _ -> unmeasOk (i + 1)
                                       _, _, _ -> false
                                 loopIdx i
-                                  | i >= nVs = true
+                                  | i >= nVs = Just true
                                   | otherwise = case A.index vs i, A.index as i, A.index bs i of
                                       Just VUnmeas, _, _ -> loopIdx (i + 1)
-                                      Just v, Just la, Just lb -> fitsPair v la.ty lb.ty && loopIdx (i + 1)
-                                      _, _, _ -> false
-                            in unmeasOk 0 && loopIdx 0
+                                      Just v, Just la, Just lb -> case fitsPair v la.ty lb.ty of
+                                        Just true -> loopIdx (i + 1)
+                                        Just false -> if canReject then Just false else Nothing
+                                        Nothing -> Nothing
+                                      _, _, _ -> Nothing
+                            in if unmeasOk 0 then loopIdx 0 else Nothing
                           else case dx of
                             Just (AliasBody ps _ _ _ _) | A.length ps == nVs ->
                               let a = instantiate ps (map _.ty as)
                                   b = instantiate ps (map _.ty bs)
                                   unmeasOk = A.all identity (A.zipWith (\p v -> case v, Map.lookup p.name a, Map.lookup p.name b of
-                                    VUnmeas, Just l, Just r -> sameReference defs l r || sameType l r
+                                    VUnmeas, Just l, Just r -> sameReference defs l r || sameType l r || (isAny (resolve defs l) && isAny (resolve defs r))
                                     VUnmeas, _, _ -> false
                                     _, _, _ -> true) ps vs)
-                                  fits p v = case v, Map.lookup p.name a, Map.lookup p.name b of
-                                    VIndep, _, _ -> true
-                                    VUnmeas, _, _ -> true
-                                    _, Just l, Just r -> fitsPair v l r
-                                    _, _, _ -> false
-                              in unmeasOk && A.all identity (A.zipWith fits ps vs)
-                            _ -> false
-                     Nothing -> false
+                                  evalIdx i
+                                    | i >= nVs = Just true
+                                    | otherwise = case A.index ps i, A.index vs i of
+                                        Just _, Just VUnmeas -> evalIdx (i + 1)
+                                        Just _, Just VIndep -> evalIdx (i + 1)
+                                        Just p, Just v -> case Map.lookup p.name a, Map.lookup p.name b of
+                                          Just l, Just r -> case fitsPair v l r of
+                                            Just true -> evalIdx (i + 1)
+                                            Just false -> if canReject then Just false else Nothing
+                                            Nothing -> Nothing
+                                          _, _ -> Nothing
+                                        _, _ -> Nothing
+                              in if unmeasOk then evalIdx 0 else Nothing
+                            _ -> Nothing
+                     Nothing -> Nothing
                  originForward d n
                    | d >= 8 = n
                    | otherwise = case Map.lookup n defs of
@@ -2960,8 +3591,9 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                    let curOrig = originForward 0 cur
                    in case Map.lookup ("@base#" <> curOrig) defs, Map.lookup curOrig defs of
                      Just (AliasBody baseParams (TIntersection [TNamed nSub bpName bpArgs, TSlot { at: nBase } _ _ _ _, TObject markers]) _ _ false)
-                     , Just (AliasBody curParams (TObject curFields) _ _ false)
-                       | A.length curFields == nSub && A.length curArgs <= A.length baseParams && A.length curArgs >= minimumArity baseParams ->
+                     , Just (AliasBody curParams curBody _ _ _)
+                       | Just curFields <- classBodyFields curBody
+                       , A.length curFields == nSub && A.length curArgs <= A.length baseParams && A.length curArgs >= minimumArity baseParams ->
                          let env = instantiate baseParams (map _.ty curArgs)
                              instParent = if Map.isEmpty env then TNamed (-1) bpName bpArgs else substitute env (TNamed (-1) bpName bpArgs)
                          in case instParent of
@@ -3016,14 +3648,15 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                                in if step.nextName == yOrig then
                                     Just { instArgs: step.nextArgs, lastNBase: step.nBase, ovSet: ov' }
                                   else case Map.lookup step.nextName defs of
-                                    Just (AliasBody _ (TObject midFs) _ _ false) | A.length midFs == step.nBase ->
+                                    Just (AliasBody _ midBody _ _ _) | Just midFs <- classBodyFields midBody, A.length midFs == step.nBase ->
                                       walk (hops + 1) step.nextName step.nextArgs ov'
                                     _ -> Nothing
                      in case walk 0 x as Set.empty of
                        Nothing -> false
-                       Just info -> case classThisSummary defs yOrig, Map.lookup (originForward 0 x) defs, Map.lookup yOrig defs of
-                         Just sum, Just (AliasBody subPs (TObject subFs) _ _ false), Just (AliasBody dstPs (TObject dstFs) _ _ false)
-                           | sum.plain && sum.fieldCount == info.lastNBase ->
+                       Just info -> case classThisSummary (rootResolver projection resolve) defs yOrig, Map.lookup (originForward 0 x) defs, Map.lookup yOrig defs of
+                         Just sum, Just (AliasBody subPs subBody _ _ _), Just (AliasBody dstPs dstBody _ _ _)
+                           | Just subFs <- classBodyFields subBody, Just dstFs <- classBodyFields dstBody
+                           , sum.plain && sum.fieldCount == info.lastNBase ->
                              let instBase = TNamed (-1) yOrig info.instArgs
                                  dstNorm = if y == yOrig then dst else TNamed (-1) yOrig bs
                                  namesSet = A.foldl (flip Set.insert) info.ovSet sum.unverifiedThis
@@ -3037,7 +3670,7 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                      Just step | A.length bs <= A.length step.baseParams && A.length bs >= minimumArity step.baseParams ->
                        let envR = instantiate step.baseParams (map _.ty bs)
                            instParentR = if Map.isEmpty envR then TNamed (-1) step.bpName step.bpArgs else substitute envR (TNamed (-1) step.bpName step.bpArgs)
-                       in case instParentR, classThisSummary defs step.nextName of
+                       in case instParentR, classThisSummary (rootResolver projection resolve) defs step.nextName of
                          TNamed _ _ nextArgsR, Just sum | sum.plain && sum.fieldCount == step.nBase ->
                            let instL = TNamed (-1) step.nextName step.nextArgs
                                instR = TNamed (-1) step.nextName nextArgsR
@@ -3052,11 +3685,13 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                    _ -> false
                  stepResolved _
                    | x /= y && isCondEntry dx && not (isCondEntry dy) =
-                       let s' = resolve defs src
+                       let rawS = resolve defs src
+                           s' = if A.any (usesReceiver <<< _.ty) as then rawS else instantiateReceiver resolve defs src rawS
                        in if sameType s' src then resolved projection resolve defs (depth + 1) seen mode src dst
                           else compareAs projection resolve defs (depth + 1) seen mode s' dst
                    | x /= y && isCondEntry dy && not (isCondEntry dx) =
-                       let d' = resolve defs dst
+                       let rawD = resolve defs dst
+                           d' = if A.any (usesReceiver <<< _.ty) bs then rawD else instantiateReceiver resolve defs dst rawD
                        in if sameType d' dst then resolved projection resolve defs (depth + 1) seen mode src dst
                           else compareAs projection resolve defs (depth + 1) seen mode src d'
                    | otherwise = resolved projection resolve defs (depth + 1) seen mode src dst
@@ -3065,21 +3700,33 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                     Just ok -> ok
                     Nothing ->
                       (not (A.null as || A.null bs) && markAssumed (A.any (renamedPair defs src dst) path))
-                      || expanding defs path src dst
+                      || expanding (rootResolver projection resolve) defs path src dst
+                      || homomorphicTarget unit
                       || baseDelegatedSub unit
                       || stepResolved unit
                 else if mayUnfold dx then
                   (not (A.null as || A.null bs) && markAssumed (A.any (renamedPair defs src dst) path))
-                  || (explicitVariance unit && implicitVariance unit && measuredShortcut unit)
-                  || case unfoldBoth unit of
-                    Just ok -> ok
-                    Nothing ->
-                      explicitVariance unit && (expanding defs path src dst || (implicitVariance unit && (baseDelegatedSame unit || stepResolved unit)))
+                  || (explicitVariance unit && implicitVariance unit && case measuredShortcut unit of
+                        Just ok -> ok
+                        Nothing -> case unfoldBoth unit of
+                          Just ok -> ok
+                          Nothing -> expanding (rootResolver projection resolve) defs path src dst || baseDelegatedSame unit || stepResolved unit)
                 else
                   (not (A.null as || A.null bs) && markAssumed (A.any (renamedPair defs src dst) path))
-                  || (explicitVariance unit && (expanding defs path src dst || (implicitVariance unit && (measuredShortcut unit || case unfoldBoth unit of
+                  || (explicitVariance unit && (expanding (rootResolver projection resolve) defs path src dst || (implicitVariance unit && case measuredShortcut unit of
                         Just ok -> ok
-                        Nothing -> baseDelegatedSame unit || stepResolved unit))))
+                        Nothing ->
+                          let uSrcS = case unfoldCondAlias src of
+                                Just r -> Just r
+                                Nothing -> unfoldIndexedAlias src
+                              uDstS = case unfoldCondAlias dst of
+                                Just r -> Just r
+                                Nothing -> unfoldIndexedAlias dst
+                          in case uSrcS, uDstS of
+                            Just s', Just d' -> compareAs projection resolve defs (depth + 1) seen mode s' d'
+                            Just s', Nothing -> compareAs projection resolve defs (depth + 1) seen mode s' dst
+                            Nothing, Just d' -> compareAs projection resolve defs (depth + 1) seen mode src d'
+                            Nothing, Nothing -> baseDelegatedSame unit || stepResolved unit)))
       -- Intersecting inherited fields can produce several instantiations
       -- of the same interface. Record the intersection pair on the path so
       -- polymorphic 'this' members terminate coinductively, and keep a witness
@@ -3096,9 +3743,16 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
               A.any (\part -> namedPart part && compareAs projection resolve defs (depth + 1) seen mode part dst) parts
         in onPath pair path || partFits || case A.find applied parts of
              Just left | not (A.null args) ->
-               expanding defs path left dst ||
+               expanding (rootResolver projection resolve) defs path left dst ||
                  resolved projection resolve defs (depth + 1) (A.cons (Projected left dst) seen) mode src dst
              _ -> resolved projection resolve defs (depth + 1) seen mode src dst
+      TQuery _ _ _, _ ->
+        let pair = Compared depth src dst
+            seen = A.cons pair path
+            s' = resolve defs src
+        in onPath pair path ||
+           if sameType s' src then resolved projection resolve defs (depth + 1) seen mode src dst
+           else compareAs projection resolve defs (depth + 1) seen mode s' dst
       TIntersection _, TIntersection _ ->
         let pair = Compared depth src dst
             seen = A.cons pair path
@@ -3110,8 +3764,14 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
         let pair = Compared depth src dst
             seen = A.cons pair path
         in onPath pair path || markAssumed (A.any (renamedPair defs src dst) path) ||
-           expanding defs path src dst ||
+           expanding (rootResolver projection resolve) defs path src dst ||
            resolved projection resolve defs (depth + 1) seen mode src dst
+      -- Reduce a non-distributive conditional whose probe and test resolve to
+      -- ground primitive/literal types while preserving the nominal identity
+      -- of the chosen branch (avoiding expanding wrappers like `IsPrimaryKey`
+      -- or binding polymorphic `this` to the unevaluated conditional).
+      _, _ | depth < 64, Just pair' <- reduceGroundConds resolve defs (depth + 1) src dst ->
+        compareAs projection resolve defs (depth + 1) path mode pair'.src pair'.dst
       -- Distribute a deferred conditional over its branches before expanding a
       -- nominal target class/interface so each branch preserves variance and
       -- coinductive path shortcuts against the target declaration.
@@ -3125,7 +3785,7 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
             _ -> true) ->
           case resolve defs src of
             s'@(TConditional _ _ _ _ _) ->
-              let target = fromMaybe dst (unfoldForward defs [] dst)
+              let target = fromMaybe dst (unfoldForwardCached defs dst)
               in relate projection resolve defs (depth + 1) path mode s' target
             s' ->
               compareAs projection resolve defs (depth + 1) path mode s' dst
@@ -3444,7 +4104,10 @@ wholeEnum defs ts = case A.head ts of
   same _ _ = false
 
 apparentWith :: Resolver -> Definitions -> Type -> Type
-apparentWith resolve defs = go []
+apparentWith resolve defs = apparentWithPath [] resolve defs
+
+apparentWithPath :: Array String -> Resolver -> Definitions -> Type -> Type
+apparentWithPath initPath resolve defs = go initPath
   where
   stripNullish ty = case resolve defs ty of
     TNull -> TNever
@@ -3454,18 +4117,16 @@ apparentWith resolve defs = go []
   go path t
     | A.length path >= 16 = t
     | otherwise = case resolve defs t of
+        ref@(TNamed _ "Awaited" [arg]) | not (Map.member "Awaited" defs) && not (A.elem "#awaited" path) ->
+          let argBound = go (A.cons "#awaited" path) arg.ty
+          in if sameType argBound arg.ty then ref
+             else go (A.cons "#awaited" path) (resolve defs (TNamed (-1) "Awaited" [{ at: -1, ty: argBound }]))
         ref@(TNamed _ name _) -> case Map.lookup name defs of
           Just (Parameter bound) | not (inferred bound) && not (A.elem name path) -> go (A.cons name path) bound
           _ -> ref
-        idx@(TIndexed _ o k) -> case readBound resolve defs o k of
+        idx@(TIndexed _ o k) -> case readBoundWith (A.cons "#idx" path) resolve defs o k of
           Just bound | not (sameType bound idx) -> go (A.cons "#idx" path) bound
           _ -> idx
-        TConditional binder probe bound yes no | not (hasInference bound) ->
-          let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
-              y0 = subst yes
-              n0 = subst no
-              y1 = if sameType y0 probe then bound else y0
-          in go (A.cons "#cond" path) (union [y1, n0])
         TIntersection parts | A.any (\p -> case resolve defs p of
             TObject [] -> true
             TNonNullUnknown -> true
@@ -3476,19 +4137,47 @@ apparentWith resolve defs = go []
                 _ -> true) parts
           in case rest of
             [one] ->
-              let b = go (A.cons "#nn" path) one
+              let nextPath = A.cons "#nn" path
+                  b = conditionalUpperWith nextPath resolve defs 0 (go nextPath one)
                   stripped = stripNullish b
               in if sameType b stripped then TIntersection parts else stripped
             _ -> TIntersection parts
         ty -> ty
 
+conditionalUpper :: Resolver -> Definitions -> Int -> Type -> Type
+conditionalUpper resolve defs d t = conditionalUpperWith [] resolve defs d t
+
+conditionalUpperWith :: Array String -> Resolver -> Definitions -> Int -> Type -> Type
+conditionalUpperWith path resolve defs d t
+  | d >= 8 || A.length path >= 16 = t
+  | otherwise = case t of
+      TConditional binder probe bound yes no | not (hasInference bound) ->
+        let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+            y0 = subst yes
+            n0 = subst no
+            y1 = if sameType y0 probe then bound else y0
+        in conditionalUpperWith path resolve defs (d + 1) (apparentWithPath path resolve defs (union [y1, n0]))
+      cond@(TConditional binder probe bound yes no) ->
+        let probeBound = apparentWithPath path resolve defs probe
+        in if sameType probeBound probe then cond
+           else
+             let reduced = resolve defs (TConditional binder probeBound bound yes no)
+             in if isAny reduced || sameType reduced TUnknown || sameType reduced cond then cond
+                else conditionalUpperWith path resolve defs (d + 1) (apparentWithPath path resolve defs reduced)
+      other -> other
+
 -- A read through a constrained parameter has the corresponding property
 -- as an upper bound. Keep the symbolic access itself for inference and
 -- for writes, where the actual specialization may require a narrower type.
 readBound :: Resolver -> Definitions -> Type -> Type -> Maybe Type
-readBound resolve defs owner key =
-  let base = apparentWith resolve defs owner
-      rawKey = apparentWith resolve defs key
+readBound resolve defs owner key = readBoundWith [] resolve defs owner key
+
+readBoundWith :: Array String -> Resolver -> Definitions -> Type -> Type -> Maybe Type
+readBoundWith path resolve defs owner key
+  | A.length path >= 16 = Nothing
+  | otherwise =
+  let base = conditionalUpperWith path resolve defs 0 (apparentWithPath path resolve defs owner)
+      rawKey = apparentWithPath path resolve defs key
       validMappedKeys own m = case resolve defs m.keys of
         TKeyOf _ -> true
         TNamed _ kn [] | Just (Parameter kb) <- Map.lookup kn defs ->
@@ -3497,18 +4186,40 @@ readBound resolve defs owner key =
       peelMappedKey d k
         | d >= 6 = k
         | otherwise = case k of
-            TKeyOf inner -> case apparentWith resolve defs inner of
-              TMapped m | Mapped.filtersKeys m && validMappedKeys inner m -> peelMappedKey (d + 1) (resolve defs m.keys)
+            TKeyOf inner -> case Mapped.filteredKeyDomain resolve (apparentWithPath path resolve) defs inner of
+              Just dom | not (sameType dom k) ->
+                case apparentWithPath path resolve defs inner of
+                  TMapped m | not (validMappedKeys inner m) -> k
+                  _ -> peelMappedKey (d + 1) (resolve defs dom)
               _ -> k
+            TUnion parts -> union (map (peelMappedKey (d + 1)) parts)
             other -> other
-      matchesOwner k = case k of
-        TKeyOf inner -> sameType inner owner || case peelMappedKey 0 k of
-          TKeyOf peeled -> sameType peeled owner
-          _ -> false
+      matchesKey k = case k of
+        TKeyOf inner -> sameType inner owner
+        TIntersection parts -> A.any matchesKey parts
+        TUnion parts -> not (A.null parts) && A.all matchesKey parts
+        TConditional binder probe _ yes no ->
+          let armOk a = sameType a TNever || matchesKey a || (binder /= "" && sameType a (TNamed (-1) binder []) && matchesKey probe)
+          in armOk yes && armOk no
+        _ -> false
+      matchesOwner k = case resolve defs k of
+        TKeyOf inner -> sameType inner owner || matchesKey (peelMappedKey 0 k) ||
+          (not (sameType base owner) && case resolve defs inner of
+            TIndexed _ io ik | Just innerBound <- writeBound resolve defs io ik
+              , not (sameType innerBound inner) ->
+                compareTypes Direct resolve defs 0 [] base innerBound
+            _ -> false)
+        TUnion parts | not (A.null parts) -> A.all matchesOwner parts
+        TIntersection parts -> A.any matchesOwner parts
+        TConditional binder probe _ yes no ->
+          let armOk a = sameType a TNever || matchesOwner a || (binder /= "" && sameType a (TNamed (-1) binder []) && matchesOwner probe)
+          in armOk yes && armOk no
         _ -> false
       keyOfOwner = case rawKey of
         TKeyOf _ | matchesOwner rawKey -> Just owner
         TIntersection parts | A.any matchesOwner parts -> Just owner
+        TUnion parts | not (A.null parts) && A.all matchesOwner parts -> Just owner
+        TConditional _ _ _ _ _ | matchesOwner rawKey -> Just owner
         _ -> Nothing
       index = case rawKey of
         TKeyOf _ -> peelMappedKey 0 rawKey
@@ -3516,15 +4227,22 @@ readBound resolve defs owner key =
           Just t -> peelMappedKey 0 t
           Nothing -> rawKey
         other -> other
+      stringIndexOf d t
+        | d >= 8 = Nothing
+        | otherwise = case resolve defs t of
+            TObject fs -> map _.ty (indexField (resolve defs) TString fs)
+            TIntersection parts -> case A.mapMaybe (stringIndexOf (d + 1)) parts of
+              [] -> Nothing
+              ts -> Just (intersectTypes ts)
+            TUnion parts | not (A.null parts) -> map union (traverse (stringIndexOf (d + 1)) parts)
+            _ -> Nothing
       indexedFallback = case keyOfOwner of
         Just _ ->
           case base of
             TMapped m | inferred m.rename && validMappedKeys owner m ->
               Just (optional (mappedOptional m.optional false) (substitute (Map.singleton m.name key) m.value))
             _ -> case Mapped.indexValues defs (resolve defs) owner of
-              TUnknown -> case base of
-                TObject fs -> map _.ty (indexField (resolve defs) TString fs)
-                _ -> Nothing
+              TUnknown -> stringIndexOf 0 base
               values -> Just values
         Nothing -> Nothing
   in if sameType index TNever then Just TNever
@@ -3533,7 +4251,11 @@ readBound resolve defs owner key =
        _ | sameType base owner && sameType index key -> indexedFallback
        _ -> case project (resolve defs) base index of
          Just t -> Just t
-         Nothing -> indexedFallback
+         Nothing -> case index of
+           TIntersection parts -> case A.mapMaybe (project (resolve defs) base) parts of
+             [] -> indexedFallback
+             ts -> Just (intersectTypes ts)
+           _ -> indexedFallback
 
 -- A writable projection needs a declared property on the constraint.
 -- A string index signature alone cannot guarantee a particular key in T.
@@ -3564,17 +4286,18 @@ writeBound resolve defs owner key =
         in case apparentWith resolve defs key of
           TUnion keys -> map intersectTypes (traverse projectKey keys)
           k -> projectKey k
-  in case owner of
-    TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs ->
-      projectOn (apparentWith resolve defs owner)
+  in case resolve defs owner of
+    resParam@(TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs ->
+      projectOn (apparentWith resolve defs resParam)
     TIndexed _ innerOwner innerKey ->
       writeBound resolve defs innerOwner innerKey >>= \boundOwner ->
         projectOn (resolve defs boundOwner)
     TIntersection parts ->
       let appParts = map (apparentWith resolve defs) parts
       in projectOn (intersectWith resolve defs appParts)
-    _ | TConditional _ _ bound _ _ <- resolve defs owner, not (hasInference bound) ->
-      projectOn (apparentWith resolve defs owner)
+    resCond@(TConditional _ _ _ _ _) ->
+      let boundOwner = conditionalUpper resolve defs 0 resCond
+      in if sameType boundOwner resCond then Nothing else projectOn boundOwner
     _ -> Nothing
 
 -- An unresolved distributive conditional can be checked as a target
@@ -3602,10 +4325,64 @@ conditionalTargets defs (TConditional binder probe test yes no) =
     _ -> true
 conditionalTargets _ _ = Nothing
 
+containsIndexedType :: Type -> Type -> Boolean
+containsIndexedType needle = go
+  where
+  go t = case t of
+    TIndexed _ b k -> sameType t needle || go b || go k
+    TNamed _ _ args -> A.any (go <<< _.ty) args
+    TKeyOf o -> go o
+    TMapped m -> go m.keys || go m.rename || go m.value
+    TConditional _ p t0 y0 n0 -> go p || go t0 || go y0 || go n0
+    TArray x -> go x
+    TReadonlyArray x -> go x
+    TTemplate _ ps -> A.any (go <<< _.ty) ps
+    TSlot _ _ _ _ x -> go x
+    TTuple _ xs -> A.any go xs
+    TUnion xs -> A.any go xs
+    TIntersection xs -> A.any go xs
+    TObject fs -> A.any (go <<< _.ty) fs
+    TFunction _ ps ret -> go ret || A.any (go <<< _.ty) ps
+    _ -> false
+
+replaceIndexedType :: Type -> Type -> Type -> Type
+replaceIndexedType needle replacement = go
+  where
+  go t = case t of
+    TIndexed at b k -> if sameType t needle then replacement else TIndexed at (go b) (go k)
+    TNamed at n args -> TNamed at n (map (\a -> a { ty = go a.ty }) args)
+    TKeyOf o -> TKeyOf (go o)
+    TMapped m -> TMapped (m { keys = go m.keys, rename = go m.rename, value = go m.value })
+    TConditional b p t0 y0 n0 -> TConditional b (go p) (go t0) (go y0) (go n0)
+    TArray x -> TArray (go x)
+    TReadonlyArray x -> TReadonlyArray (go x)
+    TTemplate h ps -> TTemplate h (map (\p -> p { ty = go p.ty }) ps)
+    TSlot at n o r x -> TSlot at n o r (go x)
+    TTuple ro xs -> TTuple ro (map go xs)
+    TUnion xs -> TUnion (map go xs)
+    TIntersection xs -> TIntersection (map go xs)
+    TObject fs -> TObject (map (mapField go) fs)
+    TFunction ns ps ret -> TFunction ns (map (\p -> p { ty = go p.ty }) ps) (go ret)
+    other -> other
+
 relate :: Comparison
 relate projection resolve defs depth path mode src dst =
   let check a b = compareTypes projection resolve defs depth path a b
       signature a b = compareAs projection resolve defs depth path mode a b
+      conditionalTargetsOk probe test targets =
+        let yesOk t = check src t || case probe of
+              TIndexed _ _ _ | not (sameType probe test), containsIndexedType probe t ->
+                let fresh = "#narrow" <> show depth
+                    prior = apparentWith resolve defs probe
+                    narrowed = if isAny prior || sameType prior TUnknown || inferred prior then test
+                               else TIntersection [prior, test]
+                in compareTypes projection resolve (Map.insert fresh (Parameter narrowed) defs) (depth + 1) path src
+                     (replaceIndexedType probe (TNamed (-1) fresh []) t)
+              _ -> false
+        in case targets of
+          [t] -> yesOk t
+          [t, f] -> yesOk t && check src f
+          _ -> A.all (check src) targets
       -- The overload matrix compares erased signatures on both sides.
       -- A single pair still uses contextual instantiation below.
       several predicate fields = scan 0 false
@@ -3949,31 +4726,80 @@ relate projection resolve defs depth path mode src dst =
     _, TAny -> true
     _, TUnknown -> true
     TNever, _ -> true
-    TConditional _ _ _ _ _, TConditional _ _ _ _ _ | sameType src dst -> true
+    TConditional b1 _ _ _ _, TConditional b2 _ _ _ _ | b1 == b2 && sameType src dst -> true
     TConditional b1 p1 t1 y1 n1, TConditional b2 p2 t2 y2 n2
-      | (let isDist b p = b /= "" && case p of
+      | (let nakedParam = case _ of
                TNamed _ n [] -> case Map.lookup n defs of
-                 Just (Parameter _) -> true
-                 _ -> false
-               _ -> false
+                 Just (Parameter _) -> Just n
+                 _ -> Nothing
+               _ -> Nothing
+             np1 = nakedParam p1
+             np2 = nakedParam p2
+             inlineDist1 = b1 == "" && not (isNothing np1)
+             inlineDist2 = b2 == "" && not (isNothing np2)
+             dist1 = b1 /= "" || inlineDist1
+             dist2 = b2 /= "" || inlineDist2
              s1 = if b1 == "" then Map.empty else Map.singleton b1 p1
              s2 = if b2 == "" then Map.empty else Map.singleton b2 p2
-             dist1 = isDist b1 p1
-             dist2 = isDist b2 p2
              compatibleProbe =
                check p1 p2 || case p1 of
                  TIndexed _ _ _ -> check p2 (apparentWith resolve defs p1)
                  TObject _ -> check p2 p1
                  _ -> false
-             sameBranch = sameType (substitute s1 t1) (substitute s2 t2)
-               && ((not dist1 && not dist2
-                    && sameType (substitute s1 y1) (substitute s2 y2)
-                    && sameType (substitute s1 n1) (substitute s2 n2)
-                    && compatibleProbe)
-                   || (dist1 == dist2 && sameType p1 p2
+             rt1 = substitute s1 t1
+             rt2 = substitute s2 t2
+             sameTest = sameType rt1 rt2 ||
+               (not (hasInference rt1) && not (hasInference rt2) &&
+                 let r1 = resolve defs rt1
+                     r2 = resolve defs rt2
+                 in sameType r1 r2
+                    || (not (isAny r1) && not (isAny r2)
+                        && compareTypes Direct resolve defs (depth + 1) path r1 r2
+                        && compareTypes Direct resolve defs (depth + 1) path r2 r1))
+             checkWithDist bound subLeft subRight =
+               let fresh = "#dist#" <> show depth
+                   freshTy = TNamed (-1) fresh []
+                   defs' = Map.insert fresh (Parameter bound) defs
+                   chk l r = compareAs projection resolve defs' (depth + 1) path mode l r
+               in chk (subLeft freshTy y1) (subRight freshTy y2)
+                  && chk (subLeft freshTy n1) (subRight freshTy n2)
+             sameBranch = sameTest
+               && (if inlineDist1 && inlineDist2 then
+                     sameType p1 p2
                        && not (hasInference t1) && not (hasInference t2)
-                       && check (substitute s1 y1) (substitute s2 y2)
-                       && check (substitute s1 n1) (substitute s2 n2)))
+                       && check y1 y2 && check n1 n2
+                   else if inlineDist1 then
+                     not (hasInference t1) && not (hasInference t2)
+                       && (sameType p1 p2 || (not dist2 && (check p1 p2 || check p2 p1)))
+                       && let k1 = fromMaybe "" np1
+                              bound = if dist2 then p1 else p2
+                          in checkWithDist bound (\ft t -> substitute (Map.singleton k1 ft) t) (\_ t -> substitute s2 t)
+                   else if inlineDist2 then
+                     not (hasInference t1) && not (hasInference t2)
+                       && (sameType p1 p2 || (not dist1 && (check p1 p2 || check p2 p1)))
+                       && let k2 = fromMaybe "" np2
+                          in checkWithDist p2 (\_ t -> substitute s1 t) (\ft t -> substitute (Map.singleton k2 ft) t)
+                   else
+                     (not dist1 && not dist2
+                      && sameType (substitute s1 y1) (substitute s2 y2)
+                      && sameType (substitute s1 n1) (substitute s2 n2)
+                      && compatibleProbe)
+                     || (dist1 && dist2 && sameType p1 p2
+                         && not (hasInference t1) && not (hasInference t2)
+                         && check (substitute s1 y1) (substitute s2 y2)
+                         && check (substitute s1 n1) (substitute s2 n2))
+                     || (dist1 && not dist2
+                         && not (hasInference t1) && not (hasInference t2)
+                         && (check p1 p2 || check p2 p1)
+                         && let s1' = Map.singleton b1 p2
+                            in check (substitute s1' y1) (substitute s2 y2)
+                               && check (substitute s1' n1) (substitute s2 n2))
+                     || (not dist1 && dist2
+                         && not (hasInference t1) && not (hasInference t2)
+                         && (check p1 p2 || check p2 p1)
+                         && let s2' = Map.singleton b2 p1
+                            in check (substitute s1 y1) (substitute s2' y2)
+                               && check (substitute s1 n1) (substitute s2' n2)))
          in sameBranch) -> true
     -- With matching mapped domains, a capture of the whole property
     -- type ranges over the source's values. Check the template under a
@@ -4070,42 +4896,6 @@ relate projection resolve defs depth path mode src dst =
                 TSlot _ _ _ _ _ -> { p: probe, b: testedBound }
                 _ -> { p, b }
             _, _ -> { p: probe, b: testedBound }
-          containsIndexed needle = go
-            where
-            go t = case t of
-              TIndexed _ b k -> sameType t needle || go b || go k
-              TNamed _ _ args -> A.any (go <<< _.ty) args
-              TKeyOf o -> go o
-              TMapped m -> go m.keys || go m.rename || go m.value
-              TConditional _ p t0 y0 n0 -> go p || go t0 || go y0 || go n0
-              TArray x -> go x
-              TReadonlyArray x -> go x
-              TTemplate _ ps -> A.any (go <<< _.ty) ps
-              TSlot _ _ _ _ x -> go x
-              TTuple _ xs -> A.any go xs
-              TUnion xs -> A.any go xs
-              TIntersection xs -> A.any go xs
-              TObject fs -> A.any (go <<< _.ty) fs
-              TFunction _ ps ret -> go ret || A.any (go <<< _.ty) ps
-              _ -> false
-          replaceType needle replacement = go
-            where
-            go t = case t of
-              TIndexed at b k -> if sameType t needle then replacement else TIndexed at (go b) (go k)
-              TNamed at n args -> TNamed at n (map (\a -> a { ty = go a.ty }) args)
-              TKeyOf o -> TKeyOf (go o)
-              TMapped m -> TMapped (m { keys = go m.keys, rename = go m.rename, value = go m.value })
-              TConditional b p t0 y0 n0 -> TConditional b (go p) (go t0) (go y0) (go n0)
-              TArray x -> TArray (go x)
-              TReadonlyArray x -> TReadonlyArray (go x)
-              TTemplate h ps -> TTemplate h (map (\p -> p { ty = go p.ty }) ps)
-              TSlot at n o r x -> TSlot at n o r (go x)
-              TTuple ro xs -> TTuple ro (map go xs)
-              TUnion xs -> TUnion (map go xs)
-              TIntersection xs -> TIntersection (map go xs)
-              TObject fs -> TObject (map (mapField go) fs)
-              TFunction ns ps ret -> TFunction ns (map (\p -> p { ty = go p.ty }) ps) (go ret)
-              other -> other
           narrowedPos _ = case unwrapped.p of
             TNamed _ name [] | Just (Parameter prior) <- Map.lookup name defs
               , not (sameType unwrapped.p unwrapped.b), not (mayReferTo (_ == name) unwrapped.b)
@@ -4113,13 +4903,13 @@ relate projection resolve defs depth path mode src dst =
                 let narrowed = if inferred prior then unwrapped.b else TIntersection [prior, unwrapped.b]
                 in { defs: Map.insert name (Parameter narrowed) defs, ty: positive }
             TIndexed _ _ _ | not (sameType unwrapped.p unwrapped.b)
-              , containsIndexed unwrapped.p positive ->
+              , containsIndexedType unwrapped.p positive ->
                 let fresh = "#narrow" <> show depth
                     prior = apparentWith resolve defs unwrapped.p
                     narrowed = if isAny prior || sameType prior TUnknown || inferred prior then unwrapped.b
                                else TIntersection [prior, unwrapped.b]
                 in { defs: Map.insert fresh (Parameter narrowed) defs
-                   , ty: replaceType unwrapped.p (TNamed (-1) fresh []) positive }
+                   , ty: replaceIndexedType unwrapped.p (TNamed (-1) fresh []) positive }
             _ -> { defs, ty: positive }
           isClosedUnit d t
             | d >= 8 = false
@@ -4149,7 +4939,16 @@ relate projection resolve defs depth path mode src dst =
                    && not (sameType instantiated TNever)
                    && not (sameType instantiated src)
                    && check instantiated dst
-      in if retainedValue && (sameType negative TNever || check negative dst) then true
+      in if comparing projection then
+           let bi = boundInfo unit
+               posT = not (sameType positive TNever)
+               negT = not (sameType negative TNever)
+               np = narrowedPos unit
+           in (not posT && not negT)
+              || (posT && compareTypes projection resolve np.defs (depth + 1) path np.ty dst)
+              || (negT && check negative dst)
+              || distConstraint bi
+         else if retainedValue && (sameType negative TNever || check negative dst) then true
          else
            let bi = boundInfo unit
                posOk = retainedValue
@@ -4157,14 +4956,23 @@ relate projection resolve defs depth path mode src dst =
                  || (let np = narrowedPos unit
                      in compareTypes projection resolve np.defs (depth + 1) path np.ty dst)
                negOk _ = sameType negative TNever
-                 || (bi.hasBound && compareTypes projection resolve defs (depth + 1) path bi.bound test)
-                 || check negative dst
+                 || (case probe of
+                      TNamed _ name [] | Just (Parameter prior) <- Map.lookup name defs
+                        , TUnion arms <- resolve defs prior ->
+                          let remaining = A.filter (\arm -> not (compareTypes Direct resolve defs (depth + 1) path arm test)) arms
+                          in A.null remaining
+                             || (A.length remaining < A.length arms
+                                 && mayReferTo (_ == name) negative
+                                 && compareTypes projection resolve (Map.insert name (Parameter (union remaining)) defs) (depth + 1) path negative dst)
+                             || check negative dst
+                      _ -> (bi.hasBound && compareTypes projection resolve defs (depth + 1) path bi.bound test)
+                           || check negative dst)
            in (posOk && negOk unit) || distConstraint bi
     TConditional binder probe test yes no, _ ->
       let scope = if binder == "" then Map.empty else Map.singleton binder probe
           bound = apparentWith resolve defs probe
           hasBound = not (sameType probe bound) && not (isAny bound) && not (sameType bound TUnknown) && not (inferred bound)
-          inferredBounds = case bound, test of
+          matchRestTuple bTy tTy = case bTy, tTy of
             TTuple _ ps, TTuple _ [TInference _ h _, TSlot _ _ false true (TInference _ r _)]
               | Just hd <- A.head ps, not (restSlot hd) ->
                 let tailSlots = A.drop 1 ps
@@ -4175,10 +4983,20 @@ relate projection resolve defs depth path mode src dst =
                                  _ -> TArray (slotType s)
                                _ -> TTuple { at: -1, starts: [], readonly: false } tailSlots
                 in Map.fromFoldable [Tuple h (slotType hd), Tuple r restTy]
+            TArray el, TTuple _ [_, TSlot _ _ false true (TInference _ r _)] ->
+              Map.singleton r (TArray el)
+            TReadonlyArray el, TTuple _ [_, TSlot _ _ false true (TInference _ r _)] ->
+              Map.singleton r (TReadonlyArray el)
             _, _ -> Map.empty
-          paramBound p =
-            if not (inferred p.constraint) then p.constraint
-            else fromMaybe (fromMaybe TUnknown (impliedInferenceConstraint defs test p.name)) (Map.lookup p.name inferredBounds)
+          inferredBounds = case bound, test of
+            TFunction _ [p] _, TFunction _ [t] _ | p.rest && t.rest ->
+              matchRestTuple (apparentWith resolve defs p.ty) t.ty
+            _, _ -> matchRestTuple bound test
+          paramBound p = case Map.lookup p.name inferredBounds of
+            Just b | inferred p.constraint || compareTypes Direct resolve defs (depth + 1) path b p.constraint -> b
+            _ ->
+              if not (inferred p.constraint) then p.constraint
+              else fromMaybe TUnknown (impliedInferenceConstraint defs test p.name)
           defs' = foldl (\m p -> Map.insert p.name (Parameter (paramBound p)) m) defs (inferences test)
           positive = substitute scope yes
           negative = substitute scope no
@@ -4195,6 +5013,18 @@ relate projection resolve defs depth path mode src dst =
                 TEnumMember _ _ _ _ -> true
                 TUnion parts -> not (A.null parts) && A.all (isClosedUnit (d + 1)) parts
                 _ -> false
+          deadPositive = hasBound && not (hasInference test)
+            && not (comparableWith resolve defs bound test)
+          alwaysPositive = hasBound && not deadPositive
+            && sameType (resolve defs (TConditional binder bound test (TLiteral "1" TNumber) TNever)) (TLiteral "1" TNumber)
+          positiveConstraint _ =
+            if not alwaysPositive then false
+            else
+              let instantiated = resolve defs (TConditional binder bound test yes no)
+              in not (isAny instantiated)
+                   && not (sameType instantiated TNever)
+                   && not (sameType instantiated src)
+                   && check instantiated dst
           distConstraint _ =
             if binder == "" || not hasBound || not (isClosedUnit 0 bound) then false
             else
@@ -4203,13 +5033,25 @@ relate projection resolve defs depth path mode src dst =
                    && not (sameType instantiated TNever)
                    && not (sameType instantiated src)
                    && check instantiated dst
-      in (compareTypes projection resolve defs' (depth + 1) path positive dst && check negative dst) || distConstraint unit
-    _, TConditional binder probe _ yes no | comparing projection ->
+      in if comparing projection then
+           let posT = not deadPositive && not (sameType positive TNever)
+               negT = not alwaysPositive && not (sameType negative TNever)
+           in (not posT && not negT)
+              || (posT && compareTypes projection resolve defs' (depth + 1) path positive dst)
+              || (negT && check negative dst)
+              || positiveConstraint unit
+              || distConstraint unit
+         else ((deadPositive || compareTypes projection resolve defs' (depth + 1) path positive dst) && check negative dst)
+              || positiveConstraint unit
+              || distConstraint unit
+    _, TConditional binder probe test yes no | comparing projection ->
       let scope = if binder == "" then Map.empty else Map.singleton binder probe
-      in check src (substitute scope yes) || check src (substitute scope no)
-    _, TConditional _ _ _ _ _
+          inferredDefs = foldl (\m p -> Map.insert p.name (Parameter (if inferred p.constraint then TUnknown else p.constraint)) m) defs (inferences test)
+      in compareTypes projection resolve inferredDefs (depth + 1) path src (substitute scope yes)
+         || check src (substitute scope no)
+    _, TConditional _ probe test _ _
       | not (isAny src), Just targets <- conditionalTargets defs dst
-      , A.all (check src) targets -> true
+      , conditionalTargetsOk probe test targets -> true
     TUnion xs, TUnion ys | Just a <- wholeEnum defs xs, Just b <- wholeEnum defs ys ->
       compatibleEnum defs a b
     _, TUnion ts | not (comparing projection), A.length ts > 16, Just included <- literalSubset resolve defs src ts -> included
@@ -4230,14 +5072,21 @@ relate projection resolve defs depth path mode src dst =
         _ -> A.any (\t -> signature (eraseSignature t) target) signatures
     TIntersection ts, TObject gs
       | A.any isCall gs
-      , A.all (\g -> isCall g || isNamed g && not (isNothing (Library.member (Library.reference "Function") g.name))) gs
-      , Just signatures <- overloadList resolve defs ts ->
-        let matchField g
-              | isCall g = check (TIntersection signatures) g.ty
-              | Just member <- Library.member (Library.reference "Function") g.name = check member (optional g.optional g.ty)
-              | otherwise = g.optional
-        in A.all matchField gs
-    TFunction _ _ _, TIntersection ts | Just signatures <- overloadList resolve defs ts ->
+      , Just callAndProps <- splitCallableIntersection resolve defs ts ->
+        let calls = A.filter isCall gs
+            nonCalls = A.filter (not <<< isCall) gs
+            callOk = A.all (\g -> check callAndProps.callable g.ty) calls
+            propsOk = A.null nonCalls || check callAndProps.props (TObject nonCalls) ||
+              A.all (\g -> case g.kind of
+                _ | isNamed g, Just member <- Library.member (Library.reference "Function") g.name ->
+                    check member (optional g.optional g.ty)
+                _ -> g.optional) nonCalls
+        in callOk && propsOk
+    TFunction _ _ _, TIntersection ts
+      | Just signatures <- overloadList resolve defs ts
+      , mode == Method || not (A.any (\t -> case t of
+          TFunction ns _ _ -> not (A.null ns)
+          _ -> false) signatures) ->
       let generic (TFunction ns _ _) = not (A.null ns)
           generic _ = false
           source = eraseSignature src
@@ -4299,6 +5148,8 @@ relate projection resolve defs depth path mode src dst =
                   in not (A.null checked) && not (check (TObject merged) (TObject checked))
                 _ -> false
           in not concreteConflict && A.any (\t -> signature t dst) ts
+    TIndexed _ owner key, TNever | Just ty <- readBound resolve defs owner key -> check ty TNever
+    TNamed _ name [], TNever | Just (Parameter bound) <- Map.lookup name defs, not (inferred bound) -> check bound TNever
     _, TNever -> false
     TInfer, _ -> true
     TAny, _ -> true
@@ -4372,17 +5223,17 @@ relate projection resolve defs depth path mode src dst =
     TLiteral _ base, TObject ys | comparing projection -> boxed base ys
     -- Every key guaranteed by the constraint also exists on a
     -- specialization. Check literals before widening them to primitives.
-    TKeyOf x, TKeyOf y -> render x == render y || case resolve defs x of
-      TMapped m | Mapped.filtersKeys m, not (isAny m.keys), not (sameType m.keys TUnknown) -> check m.keys dst
-      _ -> false
-    TKeyOf x, _ | TMapped m <- resolve defs x, Mapped.filtersKeys m
-      , not (isAny m.keys), not (sameType m.keys TUnknown), check m.keys dst -> true
-    _, TKeyOf owner@(TNamed _ name []) | validKey src, Just (Parameter _) <- Map.lookup name defs
+    TKeyOf x, TKeyOf y -> render x == render y || check y x || case Mapped.filteredKeyDomain resolve (apparentWith resolve) defs x of
+      Just dom -> check dom dst
+      Nothing -> false
+    TKeyOf x, _ | Just dom <- Mapped.filteredKeyDomain resolve (apparentWith resolve) defs x
+      , check dom dst -> true
+    _, TKeyOf owner | validKey src
       , bound <- apparentWith resolve defs owner, not (sameType owner bound) ->
         check src (keyType (resolve defs) bound)
     -- Test the write constraint before widening a literal source.
     TIndexed _ x i, TIndexed _ y j | check i j && (sameType x y || check x y) -> true
-    _, TIndexed _ owner key | Just ty <- writeBound resolve defs owner key -> check src ty
+    _, TIndexed _ owner key | Just ty <- writeBound resolve defs owner key -> signature src ty
     _, TIndexed _ owner key | comparing projection, Just ty <- readBound resolve defs owner key -> check src ty
     TIndexed _ _ _, TIndexed _ _ _ -> false
     TLiteral _ t, _ -> check t dst
@@ -4411,6 +5262,8 @@ relate projection resolve defs depth path mode src dst =
       (x == y || y == "PromiseLike") && check a.ty b.ty
     TNamed _ x [_], TNonPrimitive | Async.recognized x -> true
     TNamed _ x [_], TObject ys | Async.recognized x -> boxed src ys
+    TObject _, TNamed _ y [b] | Async.recognized y && (Library.isLibrary dst || not (Map.member y defs)) ->
+      check src (TObject (Async.fields y b.ty))
     TNamed _ x _, TNamed _ y _ | x == y -> true
     -- Independent type parameters are unrelated, even when both
     -- are unconstrained. Only a declared bound can connect them.
@@ -4421,6 +5274,15 @@ relate projection resolve defs depth path mode src dst =
         in case resolve defs bound of
           TUnion parts -> A.any (\part -> parameter part && check part dst) parts
           other -> parameter other && check other dst
+    TNamed _ "Awaited" [a], TNamed _ "Awaited" [b] | not (Map.member "Awaited" defs) ->
+      check a.ty b.ty
+    TNamed _ "Awaited" [arg], _ | not (Map.member "Awaited" defs) ->
+      let bound = apparentWith resolve defs src
+      in check arg.ty dst || (if sameType bound src then comparing projection else check bound dst)
+    _, TNamed _ "Awaited" [_] | comparing projection && not (Map.member "Awaited" defs) -> true
+    _, TNamed _ name [] | comparing projection
+      , Just (Parameter bound) <- Map.lookup name defs ->
+        inferred bound || check bound src
     TNamed _ name _, _ -> case Map.lookup name defs of
       Just (Parameter bound) | comparing projection && inferred bound -> true
       Just (Parameter bound) | not (inferred bound) ->
@@ -4548,7 +5410,8 @@ relate projection resolve defs depth path mode src dst =
             Nothing -> true
             Just t -> inferred p.constraint || compareTypes projection resolve scoped depth path t (substitute sub p.constraint)
           runWith sub =
-            compareAs projection resolve scoped depth path mode (substitute sub (TFunction [] ps result)) (TFunction [] args returns)
+            let scoped' = A.foldl (\m p -> if Map.member p.name sub || not (Map.member p.name m) then m else Map.delete p.name m) scoped names
+            in compareAs projection resolve scoped' depth path mode (substitute sub (TFunction [] ps result)) (TFunction [] args returns)
       in enoughArguments &&
          if A.all (allowed table) names then runWith table
          else
@@ -4567,14 +5430,20 @@ relate projection resolve defs depth path mode src dst =
                       else m) table names
                 in A.all (allowed relaxed) names && runWith relaxed
               else false
+    TFunction _ raw _, TFunction _ other expected
+      | Just r <- A.last other, r.rest, TUnion arms <- resolve defs r.ty, not (A.null arms)
+      , (case A.last raw of
+          Just sr -> sr.rest
+          Nothing -> false)
+        || not (A.any (\a -> case resolve defs a of
+            TTuple { readonly: true } _ -> true
+            _ -> false) arms) ->
+        let prefix = A.take (A.length other - 1) other
+        in A.all (\arm -> compareAs projection resolve defs (depth + 1) path mode src (TFunction [] (A.snoc prefix (r { ty = arm })) expected)) arms
     TFunction _ raw result, TFunction _ _ _
       | Just r <- A.last raw, r.rest, TUnion arms <- resolve defs r.ty, not (A.null arms) ->
         let prefix = A.take (A.length raw - 1) raw
         in A.any (\arm -> compareAs projection resolve defs (depth + 1) path mode (TFunction [] (A.snoc prefix (r { ty = arm })) result) dst) arms
-    TFunction _ _ _, TFunction _ other expected
-      | Just r <- A.last other, r.rest, TUnion arms <- resolve defs r.ty, not (A.null arms) ->
-        let prefix = A.take (A.length other - 1) other
-        in A.all (\arm -> compareAs projection resolve defs (depth + 1) path mode src (TFunction [] (A.snoc prefix (r { ty = arm })) expected)) arms
     TFunction _ raw result, TFunction _ other expected ->
       let ps = positional resolve defs (runtimeParameters raw)
           qs = positional resolve defs (runtimeParameters other)
@@ -4642,12 +5511,32 @@ relate projection resolve defs depth path mode src dst =
       in tail && receiver && (unboundedTargetRest || allParams 0)
         && (case result, expected of
               _, TVoid -> true
+              _, _ | TVoid <- resolve defs expected -> true
               TPredicate _ n i a x, TPredicate _ m j b y ->
                 a == b && (n == "this") == (m == "this") && i == j &&
                   (inferred y || not (inferred x) && check x y)
               _, TPredicate _ _ _ assertion _ -> assertion
               _, _ -> check (returnValue result) expected || mode == Callback && check expected (returnValue result))
     _, _ -> false
+
+splitCallableIntersection :: Resolver -> Definitions -> Array Type -> Maybe { callable :: Type, props :: Type }
+splitCallableIntersection resolve defs ts =
+  let collect state part = case resolve defs part of
+        fn@(TFunction _ _ _) -> state { fns = A.snoc state.fns fn }
+        TObject fs ->
+          let calls = map _.ty (A.filter isCall fs)
+              others = A.filter (not <<< isCall) fs
+          in state { fns = state.fns <> calls, fields = state.fields <> others }
+        TIntersection nested -> foldl collect state nested
+        _ -> state { hasOther = true }
+      res = foldl collect { fns: [], fields: [], hasOther: false } ts
+  in if res.hasOther || A.null res.fns then Nothing
+     else
+       let callable = case res.fns of
+             [one] -> one
+             many -> TIntersection many
+           props = TObject (mergeFieldsAll res.fields)
+       in Just { callable, props }
 
 -- Count distinct call signatures, not intersection constituents. Two
 -- names for the same declaration do not introduce a second overload.

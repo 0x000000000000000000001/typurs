@@ -390,16 +390,19 @@ hashStepType ty = go 0 (-2128831035) ty
       let len = A.length fields
           h1 = mix (mix h 32) len
       in if len == 0 then h1
-         else if len <= 32 then
+         else if len <= 64 then
            if depth < 3 then hashFields (depth + 1) 0 (min len 4) h1 fields else h1
          else mix h1 (typePtrHash t)
     Syntax.TFunction tparams params ret ->
       let tlen = A.length tparams
           plen = A.length params
           h1 = mix h 33
-      in if tlen == 0 && plen <= 8 then
-           let h2 = mix h1 plen
-           in if depth < 3 then go (depth + 1) (hashParams (depth + 1) 0 (min plen 4) h2 params) ret else h2
+      in if tlen <= 8 && plen <= 8 then
+           let h2 = mix (mix h1 tlen) plen
+           in if depth < 3 then
+                let h3 = if tlen > 0 then hashTParams (depth + 1) 0 (min tlen 4) h2 tparams else h2
+                in go (depth + 1) (hashParams (depth + 1) 0 (min plen 4) h3 params) ret
+              else h2
          else mix h1 (typePtrHash t)
     Syntax.TEnumMember a k _ _ -> mixStr (mixStr (mix h 34) a) k
     Syntax.TQuery at name parts -> mixStrArr (mixStr (mix (mix h 35) at) name) parts
@@ -435,6 +438,11 @@ hashStepType ty = go 0 (-2128831035) ty
     | i >= lim = h
     | otherwise = case A.index ps i of
         Just p -> hashParams d (i + 1) lim (go d (mixBool (mixBool h p.optional) p.rest) p.ty) ps
+        Nothing -> h
+  hashTParams d i lim h tps
+    | i >= lim = h
+    | otherwise = case A.index tps i of
+        Just tp -> hashTParams d (i + 1) lim (go d (go d (mixStr (mixStr h tp.name) tp.modifier) tp.constraint) tp.defaultType) tps
         Nothing -> h
 
 allZip :: forall a. (a -> a -> Boolean) -> Array a -> Array a -> Boolean
@@ -507,13 +515,18 @@ eqStepType = go 0
           go (depth + 1) t1 t2 && allZip (\p q -> go (depth + 1) p.ty q.ty) xs ys
         Syntax.TObject f1, Syntax.TObject f2 ->
           let l1 = A.length f1
-          in l1 == A.length f2 && (l1 == 0 || (l1 <= 32 && allZip (\p q ->
+          in l1 == A.length f2 && (l1 == 0 || (l1 <= 64 && allZip (\p q ->
                p.optional == q.optional && p.numeric == q.numeric && p.name == q.name
                  && eqFieldKind depth p.kind q.kind && go (depth + 1) p.ty q.ty) f1 f2))
         Syntax.TFunction tp1 ps1 r1, Syntax.TFunction tp2 ps2 r2 ->
-          let pl1 = A.length ps1
-          in A.null tp1 && A.null tp2 && pl1 == A.length ps2 && pl1 <= 8
+          let tl1 = A.length tp1
+              pl1 = A.length ps1
+          in tl1 == A.length tp2 && tl1 <= 8 && pl1 == A.length ps2 && pl1 <= 8
                && go (depth + 1) r1 r2
+               && (tl1 == 0 || allZip (\p q ->
+                    p.name == q.name && p.modifier == q.modifier
+                      && go (depth + 1) p.constraint q.constraint
+                      && go (depth + 1) p.defaultType q.defaultType) tp1 tp2)
                && allZip (\p q ->
                     p.optional == q.optional && p.rest == q.rest && p.name == q.name
                       && isNothing p.pattern && isNothing q.pattern && go (depth + 1) p.ty q.ty) ps1 ps2

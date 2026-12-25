@@ -30,15 +30,21 @@ propertyField defs name fields = case fieldNamed name fields of
   Nothing -> indexField (resolve defs) (TLiteral (show name) TString) fields
 
 isKeyOf :: Definitions -> Type -> Type -> Boolean
-isKeyOf defs owner key = case apparent defs key of
-  TKeyOf t -> render t == render (resolve defs owner)
-  TConditional binder check _ yes TNever
-    | sameType yes check || (binder /= "" && sameType yes (TNamed (-1) binder [])) ->
-      isKeyOf defs owner check
-  TConditional binder check _ TNever no
-    | sameType no check || (binder /= "" && sameType no (TNamed (-1) binder [])) ->
-      isKeyOf defs owner check
-  _ -> false
+isKeyOf defs owner key = case key of
+  TKeyOf t | render (resolve defs t) == render (resolve defs owner) -> true
+  _ -> case apparent defs key of
+    TKeyOf t -> render (resolve defs t) == render (resolve defs owner)
+    TConditional binder check _ yes TNever
+      | sameType yes check || (binder /= "" && sameType yes (TNamed (-1) binder [])) ->
+        isFilteredKey check
+    TConditional binder check _ TNever no
+      | sameType no check || (binder /= "" && sameType no (TNamed (-1) binder [])) ->
+        isFilteredKey check
+    _ -> false
+  where
+  isFilteredKey check = isKeyOf defs owner check || case resolve defs owner of
+    TMapped m | Mapped.preservesKeys m -> sameType (resolve defs check) (resolve defs m.keys)
+    _ -> false
 
 -- Keep the syntactic method/property distinction for declaration checks.
 -- Once the key is resolved, lookups only need its type and writability.
@@ -80,10 +86,16 @@ deferred defs = case _ of
 projectionOwner :: (Definitions -> Type -> Type) -> Definitions -> Type -> Type
 projectionOwner expand defs (TIntersection parts) =
   let groups = A.partition (deferred defs) parts
-      concreteNo = A.filter (\p -> case expand defs p of
-        TNonPrimitive -> false
-        _ -> true) groups.no
-      effectiveNo = if A.null concreteNo then groups.no else concreteNo
+      effectiveNo = case groups.no of
+        [] -> []
+        [_] -> groups.no
+        xs ->
+          let keepExpanded p = case expand defs p of
+                TNonPrimitive -> Nothing
+                TAny | TNamed _ n _ <- p, not (Map.member n defs) -> Just p
+                e -> Just e
+              concrete = A.mapMaybe keepExpanded xs
+          in if A.null concrete then xs else concrete
       refine f
         | isNamed f =
             let key = if f.numeric then TLiteral f.name TNumber else TLiteral (show f.name) TString
@@ -111,14 +123,29 @@ objectProduct defs parts =
   choice (TUnion _) = true
   choice (TNamed _ name []) | Just (AliasBody [] (TUnion _) _ _ _) <- Map.lookup name defs = true
   choice _ = false
+  isMappedAlias d = case _ of
+    _ | d >= 6 -> false
+    TMapped _ -> true
+    TIntersection xs -> A.any (isMappedAlias (d + 1)) xs
+    TConditional _ _ _ y n -> isMappedAlias (d + 1) y && isMappedAlias (d + 1) n
+    TNamed _ n _ -> case Map.lookup n defs of
+      Just (AliasBody _ body _ _ false) -> isMappedAlias (d + 1) body
+      Nothing -> n == "Record"
+      _ -> false
+    _ -> false
   expand depth t
     | depth >= 64 = Nothing
     | otherwise = case t of
         -- A synthetic class member may give its getter and setter
         -- different visibility. Keep those access checks on the owner.
         TObject fs | A.all isPublic fs -> Just [[t]]
+        TMapped _ -> Just [[t]]
+        TNever -> Just []
+        TNamed _ "Record" [_, _] | not (Map.member "Record" defs) -> Just [[t]]
         TNamed _ name _ | Just (AliasBody _ (TObject fs) _ _ _) <- Map.lookup name defs ->
           if A.all isPublic fs then Just [[t]] else Nothing
+        TNamed _ name _ | Just (AliasBody _ body _ _ false) <- Map.lookup name defs, isMappedAlias 0 body ->
+          Just [[t]]
         TNamed _ name [] | Just (AliasBody [] ty _ _ _) <- Map.lookup name defs -> expand (depth + 1) ty
         TUnion xs ->
           let append i acc = case A.index xs i of
@@ -443,7 +470,7 @@ expandNamed matching depth path defs t = case t of
       case lookupType defs name of
         Just (AliasBody ps body _ _ _) | isContextFreeBody defs ps body ->
           if A.null ps && A.null args && isResolvedLeaf body then body
-          else reuseExpansion defs name (ComparisonInput false 0 [] t) sameComparisonType expandApplication
+          else reuseExpansion defs name (ComparisonInput false depth path t) sameComparisonType expandApplication
         _ -> reuseExpansion defs name (ComparisonInput matching depth path t) sameComparisonType expandApplication
     else reuseExpansion defs name (ComparisonInput matching depth path t) sameComparisonType expandApplication
   TNonNullUnknown -> TObject []
@@ -471,7 +498,7 @@ evalConditionalRelation defs flags condPath src dst =
         | rem0 >= 512 = rem0 - 512
         | rem0 >= 256 = rem0 - 256
         | otherwise = rem0
-  in Structural.evalConditionalCore condDepth condPath (selectConditional condDepth condPath) evalConditionalRelation (expandNamed false condDepth condPath) defs depth mode src dst
+  in Structural.evalConditionalCore condDepth condPath (selectConditional condDepth condPath) evalConditionalRelation resolve (expandNamed false condDepth condPath) defs depth mode src dst
 
 evalStepStatic :: Definitions -> Int -> Array String -> Type -> Type
 evalStepStatic defs flags path ty =
@@ -488,11 +515,11 @@ evalConditionalStatic defs flags path ty =
       compatible subject target = case target of
         TNamed _ _ _ ->
           reuseComparison 1 defs subject (ComparisonInput false (depth + 1) path target) sameComparisonType compareTarget
-        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject target
+        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolve resolveInner defs subject target
       objects subject target expanded = case target of
         TNamed _ _ _ ->
           reuseComparison 2 defs subject (ComparisonInput matching (depth + 1) path target) sameComparisonType compareApplication
-        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject expanded
+        _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolve resolveInner defs subject expanded
       expand t = expandNamed matching (depth + 1) path defs t
       match t = expandNamed true (depth + 1) path defs t
       prepare = Structural.distributedSubject project resolveInner defs
@@ -505,13 +532,13 @@ compareApplication defs subject (ComparisonInput matching depth path target) =
   let resolveInner = expandNamed false depth path
       project = selectConditional depth path
       expanded = expandNamed matching depth path defs target
-  in Structural.assignableConditional depth path project evalConditionalRelation resolveInner defs subject expanded
+  in Structural.assignableConditional depth path project evalConditionalRelation resolve resolveInner defs subject expanded
 
 compareTarget :: Definitions -> Type -> ComparisonInput -> Boolean
 compareTarget defs subject (ComparisonInput _ depth path target) =
   let resolveInner = expandNamed false depth path
       project = selectConditional depth path
-  in Structural.assignableConditional depth path project evalConditionalRelation resolveInner defs subject target
+  in Structural.assignableConditional depth path project evalConditionalRelation resolve resolveInner defs subject target
 
 -- Propagate the selection through transparent aliases and non-null
 -- intersections after the cycle check. Nested operations on arguments,
@@ -527,20 +554,31 @@ resolveUsing select matching initial active defs input = step select initial Map
         compatible subject target = case target of
           TNamed _ _ _ ->
             reuseComparison 1 defs subject (ComparisonInput false (depth + 1) path target) sameComparisonType compareTarget
-          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject target
+          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolve resolveInner defs subject target
         objects subject target expanded = case target of
           TNamed _ _ _ ->
             reuseComparison 2 defs subject (ComparisonInput matching (depth + 1) path target) sameComparisonType compareApplication
-          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolveInner defs subject expanded
+          _ -> Structural.assignableConditional (depth + 1) path project evalConditionalRelation resolve resolveInner defs subject expanded
         expand t = expandNamed matching (depth + 1) path defs t
         match t = expandNamed true (depth + 1) path defs t
         prepare = Structural.distributedSubject project resolveInner defs
         finish = case selection of
           PreserveReference -> identity
           _ -> \t -> case t of
-            TNamed _ _ _ ->
-              let r = expand t
-              in if usesReceiver r then receiverType t r else r
+            TNamed at name args
+              | name /= "this" && name /= "#outer#this"
+              , Just (AliasBody _ _ _ _ _) <- Map.lookup name defs ->
+                let argHasThis = not (A.null args) && A.any (usesReceiver <<< _.ty) args
+                    sentinel = TNamed (-1) "#outer#this" []
+                    protect = replaceSingle "this" sentinel
+                    restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+                    r = if argHasThis
+                        then expand (TNamed at name (map (\a -> a { ty = protect a.ty }) args))
+                        else expand t
+                    bound = if usesReceiver r
+                            then receiverType (if argHasThis then protect t else t) r
+                            else r
+                in if argHasThis then restore bound else bound
             _ -> expand t
     in Conditional.reduce defs { expand, match, finish, compatible, objects, prepare } original ty
   -- A distributive binder is local to the alias. An argument supplied
@@ -589,6 +627,7 @@ resolveUsing select matching initial active defs input = step select initial Map
   -- Keep the declaration behind an indexed read available to conditional
   -- inference. A symbolic owner or key must retain the original projection.
   projected depth env path owner key = case owner of
+    TNamed _ "#outer#this" [] -> Nothing
     TNamed _ n [] | not (Map.member n env), Just (Parameter _) <- Map.lookup n defs -> Nothing
     _ ->
       let k = go (depth + 1) env path key
@@ -625,7 +664,9 @@ resolveUsing select matching initial active defs input = step select initial Map
             _ -> expandFor (depth + 1) env path owner
       in case resolvedOwner of
       TNamed _ _ _ -> Nothing
+      TConditional _ _ _ _ _ | isAny k -> Just TAny
       TConditional _ _ _ _ _ -> Nothing
+      TIndexed _ _ _ | isAny k -> Just TAny
       TIndexed _ _ _ -> Nothing
       obj -> case k of
         TNamed _ _ _ -> Mapped.parameterRead defs (go (depth + 1) Map.empty path) obj k
@@ -639,12 +680,19 @@ resolveUsing select matching initial active defs input = step select initial Map
                           Nothing -> true
                           Just _ -> false
                         _ -> false
-                      hasNamedField = case _ of
-                        part@(TObject fs) -> case k of
-                          TLiteral raw _ -> case readFieldObj part (unquote raw) fs of
-                            Just _ -> true
-                            Nothing -> false
-                          _ -> false
+                      hasNamedField part = case access part of
+                        objPart@(TObject fs) ->
+                          let hasKey d keyTy
+                                | d >= 4 = false
+                                | otherwise = case keyTy of
+                                    TLiteral raw _ -> case readFieldObj objPart (unquote raw) fs of
+                                      Just _ -> true
+                                      Nothing -> false
+                                    TUnion ks -> not (A.null ks) && A.all (hasKey (d + 1)) ks
+                                    TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs, not (inferred bound) ->
+                                      hasKey (d + 1) (go (depth + 1) Map.empty path bound)
+                                    _ -> false
+                          in hasKey 0 k
                         _ -> false
                   in A.any unresolvedMapped parts && not (A.any hasNamedField parts)
                 _ -> false
@@ -700,6 +748,33 @@ resolveUsing select matching initial active defs input = step select initial Map
       let operand = stringOperand (depth + 1) Map.empty path
       in intersectTypes [operand x, operand y]
     value -> value
+  -- Homomorphic built-in mapped types (`Pick`, `Omit`, `Partial`,
+  -- `Required`, `Readonly`) evaluate `T[P]` against `T`, which binds
+  -- polymorphic `this` on a nominal `T` on the resulting object members.
+  bindMappedReceiver depth env path rawTarget transform =
+    let matT = if Map.isEmpty env then rawTarget else materialize env rawTarget
+        hasArgThis = case matT of
+          TNamed _ _ oargs | not (A.null oargs) -> A.any (usesReceiver <<< _.ty) oargs
+          _ -> false
+        sentinel = TNamed (-1) "#outer#this" []
+        protect = replaceSingle "this" sentinel
+        restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+        resolved = case matT of
+          TNamed at oName oArgs | hasArgThis ->
+            go (depth + 1) Map.empty path (TNamed at oName (map (\a -> a { ty = protect a.ty }) oArgs))
+          _ -> go (depth + 1) env path rawTarget
+        mapped = transform resolved
+        hasObjThis = case _ of
+          TObject fs -> A.any (usesReceiver <<< _.ty) fs
+          other -> usesReceiver other
+        bound = case matT of
+          TNamed _ oName _
+            | oName /= "this" && oName /= "#outer#this"
+            , Map.member oName defs
+            , hasObjThis mapped ->
+              replaceSingle "this" (if hasArgThis then protect matT else matT) mapped
+          _ -> mapped
+    in if hasArgThis then restore bound else bound
   isPreserve PreserveReference = true
   isPreserve _ = false
   isCacheableArg = case _ of
@@ -741,7 +816,7 @@ resolveUsing select matching initial active defs input = step select initial Map
             -- argument is read separately when checking an object literal.
             "ThisType", [_] -> TObject []
             "NoInfer", [t] -> if matching then materialize env ty else go depth env path t.ty
-            "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
+            "Readonly", [t] -> Mapped.readonly (bindMappedReceiver depth env path t.ty identity)
             _, _
               | Standard.typeArity name > 0 ->
                   withGlobalAugment env name args (Standard.application name (map (materialize env <<< _.ty) args))
@@ -790,6 +865,7 @@ resolveUsing select matching initial active defs input = step select initial Map
                    else if deterministic then go depth next path body
                    else TAny
             _ -> TAny
+      | name == "#outer#this" -> ty
       | otherwise -> case lookupType defs name of
           Just (Parameter _) -> ty
           Just StaticParameter -> TAny
@@ -831,10 +907,13 @@ resolveUsing select matching initial active defs input = step select initial Map
                       TSlot _ _ _ _ inner -> isConcreteIdx (d + 1) e inner
                       TNamed _ _ as -> not (A.null as) && A.any (isConcreteIdx (d + 1) e <<< _.ty) as
                       _ -> false
-                    simplifyIdxVal rd d pth e t | rd >= 3 = materialize e t
+                    simplifyIdxVal rd d _ e t | rd >= 3 || d >= 32 = materialize e t
                     simplifyIdxVal rd d pth e t = case t of
-                      TIndexed _ o (TLiteral _ TString) | isConcreteOwner e o ->
-                        go (d + 1) e pth t
+                      TIndexed _ o k@(TLiteral _ TString) | isConcreteOwner e o ->
+                        case projected (d + 1) e pth o k of
+                          Just item@(TNamed _ _ _) -> item
+                          Just item -> go (d + 1) Map.empty pth item
+                          Nothing -> materialize e t
                       TUnion ts | A.any (isConcreteIdx (rd + 1) e) ts ->
                         union (map (simplifyIdxVal (rd + 1) d pth e) ts)
                       TTuple ro ts | A.any (isConcreteIdx (rd + 1) e) ts ->
@@ -907,7 +986,23 @@ resolveUsing select matching initial active defs input = step select initial Map
             "ReadonlyArray", [t] -> TReadonlyArray (materialize env t.ty)
             _, [_] | Async.recognized name -> materialize env ty
             "Awaited", [t] | depth < 64 ->
-              (Async.unwrap (go (depth + 1) Map.empty path) union 0 0 (materialize env t.ty)).ty
+              let expand = go (depth + 1) Map.empty path
+                  unwrapAwaited d ty'
+                    | d >= 64 = ty'
+                    | otherwise = case expand ty' of
+                        ref@(TNamed _ n []) | Just (Parameter _) <- Map.lookup n defs ->
+                          TNamed (-1) "Awaited" [{ at: -1, ty: ref }]
+                        cond@(TConditional _ _ _ _ _) | Conditional.pending defs cond ->
+                          TNamed (-1) "Awaited" [{ at: -1, ty: cond }]
+                        idx@(TIndexed _ _ _) | Conditional.pending defs idx ->
+                          TNamed (-1) "Awaited" [{ at: -1, ty: idx }]
+                        mapped@(TMapped _) | Conditional.pending defs mapped ->
+                          TNamed (-1) "Awaited" [{ at: -1, ty: mapped }]
+                        TUnion arms -> union (map (unwrapAwaited (d + 1)) arms)
+                        other ->
+                          let unwrapped = (Async.unwrap expand union 0 0 other).ty
+                          in if sameType unwrapped other then unwrapped else unwrapAwaited (d + 1) unwrapped
+              in unwrapAwaited 0 (materialize env t.ty)
             _, _ | depth >= 64 -> TAny
             _, [t, excluded] | name == "Exclude" || name == "Extract" ->
               let v = TNamed (-1) "@element" []
@@ -918,7 +1013,7 @@ resolveUsing select matching initial active defs input = step select initial Map
               go (depth + 1) Map.empty path (TIntersection [materialize env t.ty, TObject []])
             _, [t] | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
               Template.intrinsic union name (stringOperand (depth + 1) env path t.ty)
-            "Readonly", [t] -> Mapped.readonly (go (depth + 1) env path t.ty)
+            "Readonly", [t] -> Mapped.readonly (bindMappedReceiver depth env path t.ty identity)
             "Record", [k, t] -> recordType (go (depth + 1) Map.empty path) (materialize env k.ty) (materialize env t.ty)
             _, [fn] | A.elem name ["ReturnType", "InstanceType", "Parameters", "ConstructorParameters"] ->
               let expand = go (depth + 1) Map.empty path
@@ -933,26 +1028,32 @@ resolveUsing select matching initial active defs input = step select initial Map
                     value -> value
                   subject t = case expand t of
                     TIndexed _ owner index ->
-                      fromMaybe t (project expand (bound owner) (bound index))
+                      fromMaybe t (map (\res -> if usesReceiver res then receiverType owner res else res) (project expand (bound owner) (bound index)))
                     value -> value
               in case extract subject (materialize env fn.ty) of
                 Just result -> expand result
                 Nothing -> TAny
             _, [t] | name == "Partial" || name == "Required" ->
-              case projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) env path t.ty) of
-                TObject fields -> TObject (map (\f -> f { optional = name == "Partial" }) fields)
-                other -> other
+              bindMappedReceiver depth env path t.ty \resolved ->
+                case projectionOwner (resolveAt false (depth + 1) path) defs resolved of
+                  TObject fields -> TObject (map (\f -> f { optional = name == "Partial" }) fields)
+                  other -> other
             _, [t, k] | name == "Pick" || name == "Omit" ->
-              let owner = projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) env path t.ty)
-                  -- An object rest binding retains its Omit<T, K>
-                  -- declaration, while reads see the remaining members
-                  -- guaranteed by T's current constraint.
-                  visible = case owner of
-                    TNamed _ n [] | name == "Omit", depth < 64
-                      , Just (Parameter constraint) <- Map.lookup n defs, not (inferred constraint) ->
-                        go (depth + 1) Map.empty path constraint
-                    _ -> owner
-              in selectFields (go (depth + 1) Map.empty path) (name == "Pick") visible (materialize env k.ty)
+              let matK = materialize env k.ty
+              in bindMappedReceiver depth env path t.ty \resolved ->
+                let owner = projectionOwner (resolveAt false (depth + 1) path) defs resolved
+                    -- An object rest binding retains its Omit<T, K>
+                    -- declaration, while reads see the remaining members
+                    -- guaranteed by T's current constraint.
+                    visible = case owner of
+                      TNamed _ n [] | name == "Omit", depth < 64
+                        , Just (Parameter constraint) <- Map.lookup n defs, not (inferred constraint) ->
+                          projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) Map.empty path constraint)
+                      TIndexed _ o key | name == "Omit", depth < 64
+                        , Just bound <- Structural.readBound (resolveAt false (depth + 1) path) defs o key ->
+                          projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) Map.empty path bound)
+                      _ -> owner
+                in selectFields (go (depth + 1) Map.empty path) (name == "Pick") visible matK
             _, _ | Standard.typeArity name > 0 -> Standard.application name (map (materialize env <<< _.ty) args)
             _, _ | Web.generic name -> Web.application name (map (materialize env <<< _.ty) args)
             _, _ | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
@@ -1006,6 +1107,7 @@ resolveUsing select matching initial active defs input = step select initial Map
               | otherwise = case expand k of
                   TNever -> true
                   TIntersection parts -> A.any (emptyDomain (d + 1)) parts
+                  TUnion parts -> not (A.null parts) && A.all (emptyDomain (d + 1)) parts
                   TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs ->
                     emptyDomain (d + 1) bound
                   _ -> false
@@ -1017,14 +1119,28 @@ resolveUsing select matching initial active defs input = step select initial Map
             generic = case raw.keys of
               TKeyOf (TNamed _ name []) -> Map.member name env
               _ -> false
-            reduceOne o g = case shape of
-              SelectMember key -> fromMaybe (Mapped.reduce o expand g raw m) (Mapped.reduceMember key o expand g raw m)
-              SelectOwnMember key -> fromMaybe (Mapped.reduce o expand g raw m) (Mapped.reduceMember key o expand g raw m)
-              _ -> Mapped.reduce o expand g raw m
+            reduceOne o mCur g = case shape of
+              SelectMember key -> fromMaybe (Mapped.reduce o expand g raw mCur) (Mapped.reduceMember key o expand g raw mCur)
+              SelectOwnMember key -> fromMaybe (Mapped.reduce o expand g raw mCur) (Mapped.reduceMember key o expand g raw mCur)
+              _ -> Mapped.reduce o expand g raw mCur
+            armMapped part = case raw.keys of
+              TKeyOf (TNamed _ name []) | Map.member name env ->
+                case materialize (Map.insert name (AliasArgument part Map.empty []) env) ty of
+                  TMapped mPart -> mPart
+                  _ -> m
+              _ -> m
+            isEmptyMapped m' =
+              if inferred m'.rename then emptyDomain 0 m'.keys
+              else emptyDomain 0 m'.rename
+                || (emptyDomain 0 m'.keys && not (Conditional.pending (Map.delete m'.name defs) m'.rename))
         in case owner of
-             TUnion parts | generic -> union (map (\part -> reduceOne (expand part) true) parts)
-             _ -> case reduceOne owner generic of
-               res@(TMapped m') | inferred m'.rename && emptyDomain 0 m'.keys -> TObject []
+             TUnion parts | generic -> union (map (\part ->
+               let resolvedPart = expand part
+               in case reduceOne resolvedPart (armMapped resolvedPart) true of
+                 TMapped m' | isEmptyMapped m' -> TObject []
+                 res -> res) parts)
+             _ -> case reduceOne owner m generic of
+               TMapped m' | isEmptyMapped m' -> TObject []
                res -> res
       other -> other
     TConditional _ _ _ _ _ | depth >= 64 -> TAny
@@ -1074,10 +1190,11 @@ resolveUsing select matching initial active defs input = step select initial Map
       Just item -> go (depth + 1) Map.empty path item
     TUnion ts -> TUnion (components defs true (members env ts))
     TIntersection ts ->
-      let parts = components defs false (members env ts)
-          -- Intersecting with {} removes null and undefined. Reduce a
-          -- concrete projection before testing individual union arms.
-          nonNull t = case step shape (depth + 1) Map.empty path t of
+      let -- Intersecting with {} removes null and undefined. Reduce a
+          -- concrete projection before testing individual union arms,
+          -- preserving `env` so homomorphic mapped types like
+          -- `Simplify<T> = { [K in keyof T]: T[K] } & {}` stay generic.
+          nonNull envCur t = case step shape (depth + 1) envCur path t of
             TNull -> TNever
             TUndefined -> TNever
             TUnion choices -> union (map restrict choices)
@@ -1092,16 +1209,35 @@ resolveUsing select matching initial active defs input = step select initial Map
             t -> t
           isDirectNever = case _ of
             TNever -> true
-            TNamed _ n [] -> case Map.lookup n defs of
+            TNamed site n [] | site /= -2 -> case Map.lookup n defs of
               Just (AliasBody [] TNever _ _ _) -> true
               _ -> false
             _ -> false
-      in if A.any isDirectNever parts then TNever
-         else if A.any isAny parts then TAny
-         else case parts of
-           [t, TObject []] | depth < 64 -> nonNull t
-           [TObject [], t] | depth < 64 -> nonNull t
-           _ -> fromMaybe (TIntersection parts) (objectProduct defs parts)
+          hasLiteral d t
+            | d >= 4 = false
+            | otherwise = case t of
+                TLiteral _ _ -> true
+                TEnumMember _ _ _ _ -> true
+                TUnion us -> A.any (hasLiteral (d + 1)) us
+                _ -> false
+      in case ts of
+        [t, TObject []] | depth < 64 -> nonNull env t
+        [TObject [], t] | depth < 64 -> nonNull env t
+        _ ->
+          let rawParts = components defs false (members env ts)
+              hasCond = depth < 64 && A.any (\p -> case p of
+                TConditional _ _ _ _ _ -> true
+                _ -> false) rawParts
+              reduceCond = case _ of
+                c@(TConditional _ _ _ _ _) -> step Expand (depth + 1) Map.empty path c
+                p -> p
+              parts = if hasCond then components defs false (map reduceCond rawParts) else rawParts
+          in if A.any isDirectNever parts then TNever
+             else if A.any isAny parts && not (A.any (hasLiteral 0) parts) then TAny
+             else case parts of
+               [t, TObject []] | depth < 64 -> nonNull Map.empty t
+               [TObject [], t] | depth < 64 -> nonNull Map.empty t
+               _ -> fromMaybe (TIntersection parts) (objectProduct defs parts)
     _ -> materialize env ty
 
 -- Template substitutions, numeric coercion and concatenation also

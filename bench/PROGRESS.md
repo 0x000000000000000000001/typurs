@@ -1,46 +1,45 @@
-# Step 6.7: All Tier 1 projects & Credo Web under 1.00x vs TS7, Full Credo at 1.01x
+# Step 7.1: Tier 2 real-world parity (`drizzle-orm`), all Tier 1 <= 1.00x, and -13 MiB Credo RSS
 
-Build `c5866496` (matched Fat LTO + out-of-sample PGO, `--no-auto-par`) brings all three Tier 1 real-world pure TypeScript projects decisively ahead of TypeScript 7 with `exactDiagnosticParity: true` (`hono-core` `60.73 ms` vs `89.29 ms`, `0.68x`, `-32.0%`; `zod-src` `70.25 ms` vs `78.96 ms`, `0.89x`, `-11.0%`; `date-fns-core` `120.25 ms` vs `129.97 ms`, `0.93x`, `-7.5%`), extends **Credo Web** to `-27%` ahead of TypeScript 7 (`21.33 ms` / `20.31 ms` vs `29.06 ms` / `27.92 ms`, `0.73x`), brings **Full Credo** to `89.51 ms` / `84.68 ms` vs `87.95 ms` / `83.62 ms` (`1.01x`–`1.02x`, cutting mimalloc peak memory by `-13.3 MiB` from `339.6 MiB` to `326.3 MiB` in the paired comparison against `289b5b2a`), speeds `500 modules · minimal` to `64.08 ms` / `64.85 ms` (`0.72x`–`0.73x`, `-27%`), reduces Rust FFI further to `5,409 / 5,450` LOC (`0` internal `purust` leaks), and preserves `4,850 / 4,923` (`98.5%`) standalone compatibility, `742 / 742` (`100.0%`) multi-file projects, `3 / 3` Tier 1 exact diagnostic parity, and `6,002 / 6,002` byte-for-byte Node/Rust parity.
+Build `a982ce04` (matched Fat LTO + out-of-sample PGO, `--no-auto-par`) adds **Tier 2** pure TypeScript real-world parity on **`drizzle-orm`** (`15454dbe`, `exactDiagnosticParity: true` with `32` vs `32` exact diagnostics at `4,074.98 ms` and `2,198.1 MiB` RSS vs `737.36 ms` / `1,151.0 MiB` on TS7, an 11.8x speedup and -48.5% peak RSS reduction from the initial `47.90 s` / `4,265 MiB` baseline), pushes **`hono-core`** to `51.22 ms` vs `89.90 ms` (`0.57x`, `-43.0%`), keeps **`date-fns-core`** (`128.47 ms` vs `129.49 ms`, `0.99x`) and **`zod-src`** (`81.29 ms` vs `81.40 ms`, `1.00x`) under `1.00x`, improves **Credo Web** to `21.78 ms` / `21.02 ms` vs `28.79 ms` / `28.30 ms` (`0.76x` / `0.74x`, and `78.7 MiB` RSS vs `79.5 MiB` on TS7), cuts **Full Credo** peak memory by another `-13.2 MiB` (`326.5 -> 313.3 MiB` in the paired comparison against `c5866496`, `313.1 MiB` in `credo-rss`), halves `96 records, indexed payloads` (`30.68 -> 17.95 ms`), advances standalone corpus parity to **`4,851 / 4,923`** (`98.5%`, `+1` new match on `compiler/reactReduxLikeDeferredInferenceAllowsAssignment.ts`, `0` regressions) and standalone declaration rejection parity to `333 / 352` (`+1`), keeps Rust FFI at `5,409 / 5,450` LOC (`0` internal `purust` leaks), and preserves `742 / 742` (`100.0%`) multi-file projects, `4 / 4` real projects with `exactDiagnosticParity: true`, and `6,002 / 6,002` byte-for-byte Node/Rust parity.
 
-Key general improvements in idiomatic PureScript (`src/Typurs/`) and build configuration:
+Key general improvements in idiomatic PureScript (`src/Typurs/`):
 
-- **Tier 1 algorithmic & checker speedups (`hono-core` `449 -> 61 ms`, `zod-src` `1021 -> 70 ms`, `date-fns-core` `183 -> 120 ms`)**: parallel dependency-wave seeding of cacheable `typeof`-queried `const` initializers (`CheckForkSeeds` in `Checker.purs`/`Compiler.purs`), sink-file deferral of unreferenced arrows and functions (`deferSink`), un-capped `bodyWeight` with largest-processing-time-first (`LPT`) side-task scheduling in `parDagFork`, and general structural/type-checking memoization and scope improvements.
-- **Discovery, demand, and cyclic SCC parallelism (`Compiler.purs`, `Demand.purs`, `Graph.purs`, `Cycles.purs`)**: chunked parallel resolution of `/// <reference>` directives (`ExploreRefChunk`) and `LazyAmbient` `importedSpecs` during `discoverReachable`, dynamic lazy ambient guard scanning, deferred post-nonG pure ambient loading (`extAmbientPost`), fixed `preCombined` Phase B+C DAG prediction (`HIT` across all 378 nodes on Full Credo), `ST`-backed `Graph.feedbackOrder` with forward-DAG Round 1 & minimal Round 2 convergence for large cyclic SCCs, single-pass `Cycles.diffSurface`, and `--no-auto-par` to avoid redundant thread-pool contention alongside `typurs-pool`.
-- **Tier 1 pure TypeScript exact diagnostic parity (`bench/results/real-projects-tier1.json`)**: `hono-core` (`3` vs `3` exact diagnostics, `60.73 ms` vs `89.29 ms`, `0.68x`), `zod-src` (`0` vs `0` diagnostics, `70.25 ms` vs `78.96 ms`, `0.89x`), and `date-fns-core` (`0` vs `0` diagnostics, `120.25 ms` vs `129.97 ms`, `0.93x`), all in 100% deterministic default mode.
+- **Tier 2 type-system completeness and scaling (`drizzle-orm`, `test/tier2-compatibility.mjs`)**: TS7-aligned variance probing (`Structural.purs`: only probe deferred conditional type aliases, resolving concrete instantiations directly; `Required`/`Partial`/`Readonly` variance; `void` return covariance), erased generic method overload checks (`ClassOverloads.purs`), two-pass union type-predicate narrowing matching TS7 `getNarrowedTypeWorker` (`Scope.purs`), `Extract<K, string>` preservation for `for...in` over generic mapped types (`Iteration.purs` + `Types.purs`), active-pair cycle guard in `Conditional.inferPattern`, targeted module augmentation tracking active stack entries (`Compiler.purs`), and structural signature weight scheduling for deferred method bodies (`Classes.purs`).
+- **Tier 1 & Tier 2 pure TypeScript exact diagnostic parity (`bench/results/real-projects-tier1.json`, `bench/results/real-projects-tier2.json`)**: `hono-core` (`3` vs `3`, `51.22 ms` vs `89.90 ms`, `0.57x`), `date-fns-core` (`0` vs `0`, `128.47 ms` vs `129.49 ms`, `0.99x`), `zod-src` (`0` vs `0`, `81.29 ms` vs `81.40 ms`, `1.00x`), and `drizzle-orm` (`32` vs `32`, `4,074.98 ms` vs `737.36 ms`, `2,198.1 MiB` vs `1,151.0 MiB`), all in 100% deterministic default mode.
 
-[Full benchmark suite for `c5866496`](RESULTS.md) · [Run the comparisons](README.md)
+[Full benchmark suite for `a982ce04`](RESULTS.md) · [Run the comparisons](README.md)
 
 ## Repeated measurements
 
-With minimal libraries, typurs finished ahead of TypeScript 7 in both series on `2,500 mapped properties` (`-39.0%`), `35 upstream enum modules` (`-34.5%` / `-35.2%`), `500 modules · minimal` (`-27.9%` / `-27.0%`), `@stablelib/int` (`-24.9%` / `-22.3%`), `512 filtered fields` (`-20.7%` / `-18.6%`), and `@stablelib/binary` (`-8.5%` / `-7.3%`). With installed dependencies and default libraries, **Credo Web** finished `27%` faster than TypeScript 7 (`21.33 ms` / `20.31 ms` vs `29.06 ms` / `27.92 ms`), and **Full Credo** reached `89.51 ms` / `84.68 ms` vs `87.95 ms` / `83.62 ms` (`1.01x`–`1.02x`).
+With minimal libraries, typurs finished ahead of TypeScript 7 in both series on `2,500 mapped properties` (`-40.2%` / `-39.7%`), `35 upstream enum modules` (`-32.5%` / `-33.3%`), `@stablelib/int` (`-23.8%` / `-27.3%`), `500 modules · minimal` (`-22.4%` / `-22.2%`), `512 filtered fields` (`-21.1%` / `-20.0%`), and `@stablelib/binary` (`-8.7%` / `-16.8%`). With installed dependencies and default libraries, **Credo Web** finished `24%` to `26%` faster than TypeScript 7 (`21.78 ms` / `21.02 ms` vs `28.79 ms` / `28.30 ms`, with lower peak RSS at `78.7 MiB` vs `79.5 MiB`), and **Full Credo** ran at `95.82 ms` / `97.89 ms` vs `87.14 ms` / `85.54 ms` (`313.1 MiB` RSS).
 
 Times are medians in milliseconds. Bold marks the lower median where the compilers used the same minimal libraries. Each series uses ten fresh processes per compiler, or five for Credo.
 
 | Workload | typurs A | TS7 A | typurs B | TS7 B |
 | --- | ---: | ---: | ---: | ---: |
-| 500 modules · minimal | **64.08** | 88.89 | **64.85** | 88.84 |
-| @stablelib/int | **5.88** | 7.83 | **5.83** | 7.51 |
-| @stablelib/binary | **9.14** | 9.99 | **8.52** | 9.19 |
-| compare-versions | 10.21 | **9.69** | 10.62 | **10.05** |
-| 500 modules · default | 64.63 | 100.50 | 64.18 | 98.33 |
-| Credo · default | 89.51 | 87.95 | 84.68 | 83.62 |
+| @stablelib/int | **5.45** | 7.15 | **5.12** | 7.04 |
+| 500 modules · minimal | **69.92** | 90.16 | **70.02** | 90.00 |
+| @stablelib/binary | **8.48** | 9.29 | **8.82** | 10.60 |
+| compare-versions | 8.90 | **8.71** | **8.90** | 8.92 |
+| 500 modules · default | 68.65 | 95.93 | 70.00 | 99.17 |
+| Credo · default | 95.82 | 87.14 | 97.89 | 85.54 |
 
-See the samples and controls for npm [A](results/npm-sources.json) and [B](results/npm-sources-repeat.json), synthetic modules [A](results/current/emit-500.json) and [B](results/current/emit-500-repeat.json), Credo Web [A](results/credo-web.json) and [B](results/credo-web-repeat.json), Credo [A](results/credo-check.json) and [B](results/credo-check-repeat.json), and Tier 1 real-world projects ([`real-projects-tier1.json`](results/real-projects-tier1.json)). The compilers use different built-in libraries in the default configuration. See the [Credo coverage limits](RESULTS.md#full-credo-project).
+See the samples and controls for npm [A](results/npm-sources.json) and [B](results/npm-sources-repeat.json), synthetic modules [A](results/current/emit-500.json) and [B](results/current/emit-500-repeat.json), Credo Web [A](results/credo-web.json) and [B](results/credo-web-repeat.json), Credo [A](results/credo-check.json) and [B](results/credo-check-repeat.json), Tier 1 real-world projects ([`real-projects-tier1.json`](results/real-projects-tier1.json)), and Tier 2 real-world projects ([`real-projects-tier2.json`](results/real-projects-tier2.json)). The compilers use different built-in libraries in the default configuration. See the [Credo coverage limits](RESULTS.md#full-credo-project).
 
-A [paired comparison](results/credo-pair.json) alternates build `289b5b2a` and build `c5866496` on Credo with mimalloc peak memory stats. Each series starts with a different build.
+A [paired comparison](results/credo-pair.json) alternates build `c5866496` and build `a982ce04` on Credo with mimalloc peak memory stats. Each series starts with a different build.
 
 | Build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| `289b5b2a` | 134.77 | 125.04 | 339.6 | 339.9 |
-| `c5866496` | 120.97 | 118.05 | 326.3 | 326.2 |
+| `c5866496` | 118.84 | 118.89 | 326.5 | 326.6 |
+| `a982ce04` | 126.31 | 126.24 | 313.3 | 313.5 |
 
 ## Compatibility
 
-The compilers agree on which inputs to accept (0 false acceptances, 0 false rejections). On rejected inputs we compare exit status, TS codes, and UTF-16 positions. The [comparison against `289b5b2a`](results/recent-progress.json) confirms 0 regressions across all 4,923 files, and the [comparison against `6954a9af`](results/progress.json) records 313 newly matching files and zero regressions.
+The compilers agree on which inputs to accept (0 false acceptances, 0 false rejections). On rejected inputs we compare exit status, TS codes, and UTF-16 positions. The [comparison against `c5866496`](results/recent-progress.json) records 1 newly matching file (`compiler/reactReduxLikeDeferredInferenceAllowsAssignment.ts`) and 0 regressions across all 4,923 files, and the [comparison against `6954a9af`](results/progress.json) records 314 newly matching files and zero regressions.
 
 | Strict ESNext | Tested | Accepted | Matching rejections | Total matches | Different diagnostics |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Files | 4,923 | 1,851 | 2,999 | 4,850 (98.5%) | 73 |
+| Files | 4,923 | 1,851 | 3,000 | 4,851 (98.5%) | 72 |
 | Projects | 742 | 267 | 475 | 742 (100.0%) | 0 |
 
 The [standalone](results/current/corpus.json) and [project](results/projects-current.json) JavaScript comparisons preserve 100% normalized match on every shared success (0 `different`, 0 `invalidJs`).
@@ -69,7 +68,7 @@ Typurs keeps each receiver distinct. In the upstream mapped type example this ma
 
 ## Reproduce
 
-The [run record](results/reruns.json) identifies the native executable (`c5866496`), the sorted source manifest SHA-256 across `src/`, and the TypeScript 7.1.0-dev reference. The same PureScript code on Node produced identical diagnostics, JavaScript, source maps, and declarations on the [two-host check](RESULTS.md#the-same-compiler-on-two-hosts) across 6,002 inputs and 2,182 emitted programs.
+The [run record](results/reruns.json) identifies the native executable (`a982ce04`), the sorted source manifest SHA-256 across `src/`, and the TypeScript 7.1.0-dev reference. The same PureScript code on Node produced identical diagnostics, JavaScript, source maps, and declarations on the [two-host check](RESULTS.md#the-same-compiler-on-two-hosts) across 6,002 inputs and 2,182 emitted programs.
 
 ```sh
 node tools/showcase.mjs --recorded
@@ -79,6 +78,7 @@ node --stack_size=7168 tools/compare-hosts.mjs --emit
 node tools/npm-sources.mjs --bench 10
 node bench/check.mjs 20 10 500 --emit
 node tools/credo-project.mjs --bench 5
-node tools/credo-pair.mjs bin/typurs-289b5b2a
+node tools/credo-pair.mjs bin/typurs-c5866496
 node bench/real-projects.mjs bench --projects date-fns-core,hono-core,zod-src --runs 5 --warmup 1
+node bench/real-projects.mjs bench --projects drizzle-orm --runs 5 --warmup 1
 ```

@@ -5,10 +5,10 @@
   "units": 2066,
   "eligible": 742,
   "tested": 742,
-  "jobs": 8,
+  "jobs": 6,
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "c5866496f6ba7d8bb9f3787a3558e0f53d2be5ed3a47b62568b50f5f53ff451f"
+    "typurs": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
   },
   "stats": {
     "validMatch": 267,

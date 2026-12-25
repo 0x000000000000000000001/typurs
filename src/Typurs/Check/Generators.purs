@@ -17,6 +17,7 @@ import Typurs.Syntax (Diagnostic, Expr(..), Stmt(..), Type(..))
 
 type Evidence = { item :: Type, input :: Type, exact :: Boolean }
 type Check = Context -> Use -> Int -> Type -> Expr -> Typed
+type Infer = Context -> Type -> Expr -> Typed
 
 unknown :: Channels
 unknown = { yielded: TAny, returned: TAny, input: TUnknown }
@@ -156,6 +157,7 @@ protocol defs async annotation at ty =
     TIntersection ts -> case A.uncons (A.mapMaybe (protocol defs async annotation at) ts) of
       Just {head, tail} -> Just (foldl overlap head tail)
       Nothing -> fieldsOf defs ty >>= fields
+    TNever -> Nothing
     _ | not async && deferredBound defs ty (TReadonlyArray TAny) -> builtin (TIndexed (-1) ty TNumber)
     _ -> Nothing
 
@@ -238,9 +240,9 @@ signature defs async at result target =
 -- A suspension sends a value out and receives a different type back.
 -- Delegation forwards next arguments and evaluates to the delegate's
 -- completion value, never to its element type.
-suspend :: Check -> Context -> Type -> Boolean -> Int -> String -> Expr ->
+suspend :: Check -> Infer -> Context -> Type -> Boolean -> Int -> String -> Expr ->
   { value :: Typed, evidence :: Evidence }
-suspend check env context discarded at op operand =
+suspend check inferExpr env context discarded at op operand =
   let delegate = op == "yield*"
       whereAt = first operand
       evaluate target = check env Assignment whereAt target operand
@@ -291,10 +293,14 @@ suspend check env context discarded at op operand =
               describeType types.input <> "', but the containing generator will always send '" <> describeType sent <> "'.")]
       in answer types.yielded types.input false types.returned (raw.errors <> source.errors <> output <> input)
     Just g ->
-      let hint = if (g.explicit && not env.cold.async) || contextual operand then g.types.yielded else TInfer
-          raw = evaluate hint
+      let callHint = env.cold.async && g.explicit && not (inferred g.types.yielded) && case operand of
+            Call _ _ _ _ -> true
+            New _ _ _ _ -> true
+            _ -> false
+          hint = if (g.explicit && not env.cold.async) || contextual operand then g.types.yielded else TInfer
+          raw = if callHint then inferExpr env g.types.yielded operand else evaluate hint
           adopted = if env.cold.async then Async.unwrap (resolve env.defs) union whereAt 1320 raw.ty else ok raw.ty
-          output = if g.explicit && inferred hint then mismatch env.defs Assignment whereAt adopted.ty g.types.yielded else []
+          output = if g.explicit && inferred hint && A.null adopted.errors then mismatch env.defs Assignment whereAt adopted.ty g.types.yielded else []
           exact = case operand of
             Cast _ _ _ -> true
             _ -> not g.explicit && not (inferred g.types.yielded) &&
@@ -311,13 +317,13 @@ suspend check env context discarded at op operand =
 -- Collect evidence only for inferred generators, in each statement's
 -- lexical flow scope. Nested statements are collected by their own flow
 -- and nested functions are independent generators.
-collect :: Check -> Context -> Stmt -> Array Evidence
-collect check env stmt =
+collect :: Check -> Infer -> Context -> Stmt -> Array Evidence
+collect check inferExpr env stmt =
   let infer e = (check env Assignment (first e) TInfer e).ty
       walk e = visit TInfer e
       visit target expr = case expr of
         Unary at op x | op == "yield" || op == "yield*" ->
-          A.cons (suspend check env target true at op x).evidence (walk x)
+          A.cons (suspend check inferExpr env target true at op x).evidence (walk x)
         Unary _ _ x -> walk x
         Binary _ _ "=" lhs rhs -> walk lhs <> visit (infer lhs) rhs
         Binary _ _ _ x y -> walk x <> walk y

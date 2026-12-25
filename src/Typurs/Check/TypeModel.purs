@@ -1121,6 +1121,7 @@ indexField expand key fs =
 -- its undefined branch left. Leave generic and oversized products
 -- symbolic so lookup can defer them without alias expansion.
 intersectTypes :: Array Type -> Type
+intersectTypes [a] = a
 intersectTypes [a, b] = meet 0 a b
   where
   domain = case _ of
@@ -1886,7 +1887,9 @@ wrapSubstFree env = case env of
     else SubstFree (withTypeMemo (\_ -> foldl (\acc v -> Set.union acc (collectTypeNamesGo unit v)) Set.empty m)) env
   SubstAlias m ->
     if Map.isEmpty m then SubstEmpty
-    else SubstFree (withTypeMemo (\_ -> foldl (\acc (AliasArgument t _ _) -> Set.union acc (collectTypeNamesGo unit t)) Set.empty m)) env
+    else
+      let values = map (\(AliasArgument t parent _) -> if Map.isEmpty parent then t else materialize parent t) m
+      in SubstFree (withTypeMemo (\_ -> foldl (\acc v -> Set.union acc (collectTypeNamesGo unit v)) Set.empty values)) env
   _ -> env
 
 substMentions :: SubstEnv -> String -> Boolean
@@ -1901,7 +1904,8 @@ substMentions env target = case env of
     else withTypeMemo (\_ -> Map.any (mentionsTypeNameGo target) m)
   SubstAlias m ->
     if Map.isEmpty m then false
-    else withTypeMemo (\_ -> Map.any (\(AliasArgument t _ _) -> mentionsTypeNameGo target t) m)
+    else Map.any (\(AliasArgument t parent _) ->
+      mentionsTypeName target (if Map.isEmpty parent then t else materialize parent t)) m
   SubstMask _ inner -> substMentions inner target
   SubstMaskMany _ inner -> substMentions inner target
   SubstRename ren inner ->
