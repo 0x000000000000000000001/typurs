@@ -15,6 +15,10 @@ const checkOnly = process.argv.includes("--check");
 if (!checkOnly) mkdirSync(OUT_DIR, { recursive: true });
 
 const read = name => JSON.parse(readFileSync(join(RESULTS_DIR, "..", name + ".json"), "utf8"));
+const readOptional = name => {
+  const path = join(RESULTS_DIR, "..", name + ".json");
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+};
 const baseline = read("current/emit-500");
 const inputs = [
   ["emit-500", "500 independent modules", "Synthetic · Check + emit JavaScript", true],
@@ -73,6 +77,36 @@ const projects = [
   workload("credo-web", "Credo Web", "Check + emit JS and declarations", true),
   workload("credo-check", "Credo", "Check the full project", true),
 ];
+function medianList(values, expected, label) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const value = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  assert.ok(Number.isFinite(value) && value > 0 && Math.abs(value - expected) < 0.015, `Invalid median for ${label}`);
+  return expected;
+}
+const realProjects = ["real-projects-tier1", "real-projects-tier2", "real-projects-tier3"]
+  .map(readOptional)
+  .filter(report => report &&
+    report.binaries?.typurs?.sha256 === baseline.binaries.typurs &&
+    report.binaries?.tsc?.sha256 === baseline.binaries.tsc)
+  .flatMap(report => (report.projects ?? []).filter(p =>
+    p.exactDiagnosticParity === true &&
+    p.results?.typurs?.medianWallMs > 0 &&
+    p.results?.tsc?.medianWallMs > 0)
+    .map(p => {
+      const typurs = medianList(p.results.typurs.samplesWallMs, p.results.typurs.medianWallMs, p.name);
+      const tsc = medianList(p.results.tsc.samplesWallMs, p.results.tsc.medianWallMs, p.name);
+      const ratio = typurs / tsc;
+      const diags = `${p.results.typurs.diagnosticCount}/${p.results.tsc.diagnosticCount}`;
+      return {
+        label: p.name,
+        action: `Tier ${p.tier} · Check only · Exact parity (${diags})`,
+        series: [{ typurs, tsc, ratio, saving: 100 * (1 - ratio) }],
+        rounds: p.results.typurs.samplesWallMs.length,
+        ratio,
+      };
+    }))
+  .sort((a, b) => a.ratio - b.ratio);
 const repeated = minimal.filter(d => d.series.length === 2);
 const wins = repeated.filter(d => d.minSaving > 0);
 assert.ok(repeated.every(d => d.rounds === baseline.rounds));
@@ -146,7 +180,8 @@ function highlights(mode) {
 }
 function comparison(mode) {
   const title = "Median time by workload";
-  const height = 265 + 49 * (minimal.length + projects.length);
+  const extraSection = realProjects.length > 0 ? 46 : 0;
+  const height = 265 + extraSection + 49 * (minimal.length + projects.length + realProjects.length);
   const desc = "Each series shows milliseconds for typurs and TypeScript 7, followed by their ratio. Values below 1× favor typurs.";
   const { c, text, rect, finish } = canvas(mode, title, desc, height);
   text(27, 38, title, 24, c.ink, 700);
@@ -186,7 +221,9 @@ function comparison(mode) {
   }
   section("Minimal libraries", minimal);
   section("Installed dependencies and default libraries", projects);
-  text(27, height - 14, `${machine}    ·    ${baseline.rounds} runs per tool per series, except the full Credo project (${projects[1].rounds})`, 14);
+  if (realProjects.length > 0) section("Real-world pure TypeScript repositories (exact parity)", realProjects);
+  const realNote = realProjects.length > 0 ? `    ·    Real-world repos: ${realProjects[0].rounds} runs after 1 warm-up` : "";
+  text(27, height - 14, `${machine}    ·    ${baseline.rounds} runs per tool per series, except Credo (${projects[1].rounds})${realNote}`, 14);
   return finish();
 }
 
