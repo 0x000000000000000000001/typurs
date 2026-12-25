@@ -12,6 +12,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
+import Data.Tuple (Tuple(..))
 import Typurs.Check.Implicit as Implicit
 import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (functionScoped, mergedFieldErrors, mergeParameters, valueConflict, variableTypeErrors)
@@ -55,7 +56,58 @@ type Binding =
 -- union. The same index in each column denotes the same constituent.
 type Column = { at :: Int, name :: String, types :: Array Type }
 type Correlations = Map.Map String { tag :: Column, siblings :: Array Column }
-type Globals = { kinds :: Map.Map String String, correlations :: Correlations }
+type ValueSeed =
+  { values :: Map.Map String Binding
+  , queryValues :: Map.Map String Binding
+  }
+
+type Globals = { kinds :: Map.Map String String, correlations :: Correlations, seed :: Maybe ValueSeed }
+
+hasQueryNode :: Type -> Boolean
+hasQueryNode = case _ of
+  TQuery _ _ _ -> true
+  TInstantiation t args -> hasQueryNode t || A.any (hasQueryNode <<< _.ty) args
+  TNamed _ _ args -> A.any (hasQueryNode <<< _.ty) args
+  TConditional _ c b y n -> hasQueryNode c || hasQueryNode b || hasQueryNode y || hasQueryNode n
+  TInference _ _ b -> hasQueryNode b
+  TMapped m -> hasQueryNode m.keys || hasQueryNode m.rename || hasQueryNode m.value
+  TTemplate _ ps -> A.any (hasQueryNode <<< _.ty) ps
+  TSlot _ _ _ _ t -> hasQueryNode t
+  TTuple _ xs -> A.any hasQueryNode xs
+  TReadonlyArray t -> hasQueryNode t
+  TArray t -> hasQueryNode t
+  TPredicate _ _ _ _ t -> hasQueryNode t
+  TKeyOf t -> hasQueryNode t
+  TIndexed _ t k -> hasQueryNode t || hasQueryNode k
+  TUnion ts -> A.any hasQueryNode ts
+  TIntersection ts -> A.any hasQueryNode ts
+  TObject fs -> A.any (hasQueryNode <<< _.ty) fs
+  TFunction ns ps r -> A.any (\p -> hasQueryNode p.constraint || hasQueryNode p.defaultType) ns || A.any (hasQueryNode <<< _.ty) ps || hasQueryNode r
+  _ -> false
+
+makeValueSeed :: forall r. Map.Map String String -> Array { name :: String, ty :: Type, origin :: LiteralOrigin, typeOnly :: Boolean | r } -> ValueSeed
+makeValueSeed kinds vals =
+  let step acc b
+        | b.typeOnly = acc
+        | otherwise =
+            let mk storage lvl ty =
+                  { at: 0, ty, declared: ty, repeated: [], storage, explicit: true, origin: b.origin, arrayState: Ordinary, assigned: true, level: lvl, fn: 0 }
+                base = case Map.lookup b.name kinds of
+                  Just kind -> mk kind (-1) b.ty
+                  Nothing -> mk "import" 0 b.ty
+                vals' = Map.insert b.name base acc.values
+                qDiff = case b.ty of
+                  TFunction _ _ _ | hasQueryNode b.ty ->
+                    let closed = captureQueries (const Nothing) b.ty
+                    in Just (base { ty = closed, declared = closed })
+                  _ -> Nothing
+            in case qDiff of
+                 Nothing -> { values: vals', qUpdates: acc.qUpdates }
+                 Just qb -> { values: vals', qUpdates: A.snoc acc.qUpdates (Tuple b.name qb) }
+      res = foldl step { values: Map.empty, qUpdates: [] } vals
+      queryValues = if A.null res.qUpdates then res.values
+                    else foldl (\m (Tuple k v) -> Map.insert k v m) res.values res.qUpdates
+  in { values: res.values, queryValues }
 
 -- Guarded reads belong to a declaration and a property path. A literal
 -- index denotes the same property as a dotted read. A stable variable
@@ -66,6 +118,19 @@ data AccessPath = Root String Int | Fixed AccessPath String | Dynamic AccessPath
 derive instance eqAccessPath :: Eq AccessPath
 
 type ReadGuard = { path :: AccessPath, ty :: Type }
+
+type CheckFlags =
+  { noUncheckedIndexedAccess :: Boolean
+  , useUnknownInCatchVariables :: Boolean
+  , useDefineForClassFields :: Boolean
+  }
+
+defaultFlags :: CheckFlags
+defaultFlags =
+  { noUncheckedIndexedAccess: false
+  , useUnknownInCatchVariables: true
+  , useDefineForClassFields: true
+  }
 
 type ColdContext =
   { queries :: Set.Set String
@@ -80,6 +145,8 @@ type ColdContext =
   , switchDepth :: Int
   , labels :: Map.Map String { fn :: Int, iteration :: Boolean }
   , noUncheckedIndexedAccess :: Boolean
+  , useUnknownInCatchVariables :: Boolean
+  , useDefineForClassFields :: Boolean
   , superCall :: Type
   , unreachableFn :: Int
   , propertyFn :: Int
@@ -94,6 +161,7 @@ type ColdContext =
   , constructorFn :: Int
   , privateNames :: Array Shape.PrivateName
   , async :: Boolean
+  , inferOnly :: Boolean
   , generator :: Maybe { explicit :: Boolean, types :: Iterators.Channels }
   , cycle :: Maybe Cycle
   , returnHint :: Type
@@ -176,6 +244,8 @@ emptyCold =
   , switchDepth: -1
   , labels: Map.empty
   , noUncheckedIndexedAccess: false
+  , useUnknownInCatchVariables: true
+  , useDefineForClassFields: true
   , superCall: TInfer
   , unreachableFn: -1
   , propertyFn: -1
@@ -190,6 +260,7 @@ emptyCold =
   , constructorFn: -1
   , privateNames: []
   , async: false
+  , inferOnly: false
   , generator: Nothing
   , cycle: Nothing
   , returnHint: TInfer
@@ -645,13 +716,13 @@ defineClassWithBase cb env cls assigned =
                       Just fss -> A.concat fss
                       Nothing -> [{ at: -1, numeric: false, kind: IndexKey false TString, name: "", optional: false, ty: TAny }]
                 ownRaw = if A.null ifaceExtra then inst.own else inst.own <> ifaceExtra
-                plainOwn = A.all isNamed ownRaw
-            in case Map.lookup cb.bpOrigin env.defs of
-              Just (AliasBody _ bpBody _ _ _) | plainOwn, Just bfs <- bodyObjectFields bpBody ->
-                let bSet = fieldSet bfs (A.length ownRaw)
-                    mkMarker f = { at: -1, numeric: false, kind: NamedKey, name: f.name, optional: hasField bSet f, ty: TVoid }
-                in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker ownRaw)]
-              _ -> cb.baseParent
+                ownKeys = traverse (\f -> map (\k -> { f, k }) (plainBaseFieldKey f)) ownRaw
+            in case Map.lookup cb.bpOrigin env.defs, ownKeys of
+              Just (AliasBody _ bpBody _ _ _), Just keyed | Just bfs <- bodyObjectFields bpBody ->
+                let bSet = fieldSet bfs (A.length keyed)
+                    mkMarker item = { at: -1, numeric: false, kind: NamedKey, name: item.k, optional: hasField bSet item.f, ty: TVoid }
+                in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker keyed)]
+              _, _ -> cb.baseParent
         _, _, _ -> cb.baseParent
       baseParams = case entry of
         AliasBody ps _ _ _ _ -> ps

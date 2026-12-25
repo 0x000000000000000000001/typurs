@@ -125,6 +125,21 @@ interfaceErrors env at name body
           _, _ -> isPublic a && isPublic b
         identical a b = sameVisibility a b && a.optional == b.optional &&
           isReadonly a == isReadonly b && sameDeclarationType defs a.ty b.ty
+        simpleNameKey f = case f.kind of
+          NamedKey -> Just f.name
+          ReadonlyKey -> Just f.name
+          MethodKey -> Just f.name
+          ClassProperty _ acc _ | acc /= "private-id" -> Just f.name
+          AccessorKey a | inferred a.key -> Just f.name
+          _ -> Nothing
+        ownByName = if A.length own < 16 then Map.empty
+                    else A.foldl (\m f -> case simpleNameKey f of
+                      Just k -> Map.insertWith (<>) k [f] m
+                      Nothing -> m) Map.empty own
+        lookupOwn field = case simpleNameKey field of
+          Just k | not (Map.isEmpty ownByName) ->
+            A.filter (sameField field) (fromMaybe [] (Map.lookup k ownByName))
+          _ -> A.filter (sameField field) own
         add state { base, fromClass, classFields } =
           let fields = case classFields of
                 Just fs -> fs
@@ -132,7 +147,7 @@ interfaceErrors env at name body
               -- Own call and construct signatures add overloads. They
               -- never replace or constrain inherited signatures.
               compareField acc field | isCall field || isConstruct field = acc
-              compareField acc field = case A.filter (sameField field) own of
+              compareField acc field = case lookupOwn field of
                 [actual] ->
                   if fromClass then acc
                   else acc { bad = acc.bad || not (isPublic field) || incompatible actual field }
@@ -150,20 +165,32 @@ interfaceErrors env at name body
                               Nothing -> false
                           else A.any (\actual -> incompatible actual field) matches
                     in acc { bad = acc.bad || not (isPublic field) || failed }
-                _ -> case A.find (sameField field <<< _.field) state.inherited of
-                  Just other | fixedField field ->
-                    if identical other.field field then
-                      let record e = if sameField field e.field && not (A.elem state.owner e.owners)
-                                     then e { owners = A.snoc e.owners state.owner } else e
-                      in acc { inherited = map record acc.inherited }
-                    else acc { errors = A.snoc acc.errors (conflict other.base base (fieldLabel field)) }
-                  Just other -> case field.kind of
-                    IndexKey _ _ -> acc { bad = acc.bad || (not fromClass && incompatible other.field field) }
-                    _ -> acc
-                  Nothing -> acc { inherited = A.snoc acc.inherited { owners: [state.owner], base, field } }
+                _ ->
+                  let found = case simpleNameKey field of
+                        Just k -> Map.lookup k state.inheritedByName >>= A.find (sameField field <<< _.field)
+                        Nothing -> A.find (sameField field <<< _.field) state.inherited
+                  in case found of
+                    Just other | fixedField field ->
+                      if identical other.field field then
+                        let record e = if sameField field e.field && not (A.elem state.owner e.owners)
+                                       then e { owners = A.snoc e.owners state.owner } else e
+                            byName' = case simpleNameKey field of
+                              Just k -> Map.update (Just <<< map record) k acc.inheritedByName
+                              Nothing -> acc.inheritedByName
+                        in acc { inherited = map record acc.inherited, inheritedByName = byName' }
+                      else acc { errors = A.snoc acc.errors (conflict other.base base (fieldLabel field)) }
+                    Just other -> case field.kind of
+                      IndexKey _ _ -> acc { bad = acc.bad || (not fromClass && incompatible other.field field) }
+                      _ -> acc
+                    Nothing ->
+                      let entry = { owners: [state.owner], base, field }
+                          byName' = case simpleNameKey field of
+                            Just k -> Map.insertWith (<>) k [entry] acc.inheritedByName
+                            Nothing -> acc.inheritedByName
+                      in acc { inherited = A.snoc acc.inherited entry, inheritedByName = byName' }
               next = foldl compareField (state { bad = false }) fields
           in next { owner = state.owner + 1, errors = if next.bad && not fromClass then A.snoc next.errors (invalid base) else next.errors }
-        result = foldl add { owner: 0, inherited: [], bad: false, errors: [] } bases
+        result = foldl add { owner: 0, inherited: [], inheritedByName: Map.empty, bad: false, errors: [] } bases
         inherited = map (\v -> { owners: v.owners, field: v.field }) result.inherited
         -- A redeclared property is one symbol for index compatibility.
         indexed = case merged of

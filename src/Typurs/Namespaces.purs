@@ -13,7 +13,7 @@ import Data.Map as Map
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Scope (Correlations, Globals)
+import Typurs.Check.Scope (CheckFlags, Correlations, Globals)
 import Typurs.Check.Classes (CheckStep(..), mapStep, runCheckStepSeq)
 import Typurs.Checker (Binding, Pass(..), PendingBody, scopedModule, namespaceBody, bodyWithGlobals, ImportPrefix, emptyPrefix, preparePrefix, bodyWithTypes, bodyWithTypesStep)
 import Typurs.Check.Library as Library
@@ -29,6 +29,7 @@ type Checked =
 type CheckedDeferred =
   { bindings :: Array Binding, members :: NamespaceTypes, diagnostics :: Array Diagnostic
   , pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic
+  , rebase :: Maybe (Definitions -> Array PendingBody), allDeferred :: Boolean
   , snapshots :: Map.Map Int (Array Binding), correlations :: Correlations }
 
 -- Reopened global namespaces see qualified types contributed by sibling
@@ -52,17 +53,17 @@ reopened defs name =
 -- Namespace bodies are declaration scopes, not module dependencies. Bind
 -- outer declarations first so a namespace export list may refer forward.
 -- Reopened namespaces share their exported classes and overload sets.
-check :: Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
-check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, correlations: Map.empty } Map.empty
+check :: Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> Checked
+check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty
 
-checkWithGlobals :: String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
+checkWithGlobals :: String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports =
   checkIn (emptyPrefix shared) source members "" (if source == "" then [] else imports) interfacesByName signatures globals Nothing pass shared queries strict imports
 
-checkWithGlobalsDeferred :: Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkWithGlobalsDeferred :: Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
 checkWithGlobalsDeferred = checkWithGlobalsDeferredWith false
 
-checkWithGlobalsDeferredWith :: Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkWithGlobalsDeferredWith :: Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
 checkWithGlobalsDeferredWith provisional allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations =
   let canDefer = allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
         Check -> true
@@ -72,9 +73,10 @@ checkWithGlobalsDeferredWith provisional allowDefer source interfacesByName sign
      else
        let result = checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports body declarations
        in { bindings: result.bindings, diagnostics: result.diagnostics, pending: [], finalize: \_ -> result.diagnostics
+          , rebase: Nothing, allDeferred: false
           , members: result.members, snapshots: result.snapshots, correlations: result.correlations }
 
-checkWithGlobalsStep :: Boolean -> Boolean -> Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckStep CheckedDeferred
+checkWithGlobalsStep :: Boolean -> Boolean -> Boolean -> Boolean -> String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> CheckStep CheckedDeferred
 checkWithGlobalsStep provisional useFork allowDefer deferSink source interfacesByName signatures globals members pass shared queries strict imports body declarations =
   case declarations of
     Nil | useFork && allowDefer && source == "" && Map.isEmpty interfacesByName && Map.isEmpty signatures && (case pass of
@@ -82,6 +84,7 @@ checkWithGlobalsStep provisional useFork allowDefer deferSink source interfacesB
             _ -> false) ->
       mapStep (\result ->
         { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize
+        , rebase: result.rebase, allDeferred: result.allDeferred
         , members: result.members, snapshots: result.bases, correlations: result.correlations })
         (bodyWithTypesStep provisional true true deferSink false (emptyPrefix shared) globals interfacesByName signatures Nothing pass Map.empty shared queries strict imports body)
     _ -> CheckDone (checkWithGlobalsDeferredWith provisional allowDefer source interfacesByName signatures globals members pass shared queries strict imports body declarations)
@@ -124,19 +127,19 @@ independentSpaces = go Set.empty
         independentSpaces n.children && go (Set.insert n.name seen) rest
     | otherwise = false
 
-checkIn :: ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> Checked
+checkIn :: ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkIn inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations =
   let res = checkInDeferred false inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations
   in { bindings: res.bindings, diagnostics: res.diagnostics, members: res.members, snapshots: res.snapshots, correlations: res.correlations }
 
-checkInDeferred :: Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkInDeferred :: Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
 checkInDeferred allowDefer = checkInDeferredWith false allowDefer
 
-checkInDeferredWith :: Boolean -> Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
+checkInDeferredWith :: Boolean -> Boolean -> ImportPrefix -> String -> Map.Map String String -> String -> Array Binding -> Definitions -> Map.Map String Type -> Globals -> Maybe (Map.Map String String) -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> CheckedDeferred
 checkInDeferredWith provisional allowDefer inherited source members prefix previous interfacesByName signatures globals enclosing pass shared queries strict imports body declarations = case declarations of
   Nil ->
     let result = runCheckStepSeq (bodyWithTypesStep provisional false allowDefer false (source /= "") inherited globals interfacesByName signatures enclosing pass (withPeers Map.empty) shared queries strict imports body)
-    in { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize, members: result.members, snapshots: result.bases, correlations: result.correlations }
+    in { bindings: result.bindings, diagnostics: result.diagnostics, pending: result.pending, finalize: result.finalize, rebase: result.rebase, allDeferred: result.allDeferred, members: result.members, snapshots: result.bases, correlations: result.correlations }
   _ ->
     let -- All descendant imports are appended to this array. Only
         -- declaration passes may use the shared type map.
@@ -254,10 +257,10 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                 if prelimValuesOnly then ForwardValues
                 else if preliminary && not needsValues then Forward
                 else pass
-              canDeferChild = allowDefer && not preliminary && A.length group.parts == 1 && (case childPass of
+              canDeferChild = allowDefer && A.length group.parts == 1 && (case childPass of
                 Check -> true
                 _ -> false)
-              joined = checkInDeferred canDeferChild seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
+              joined = checkInDeferredWith provisional canDeferChild seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -314,9 +317,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                         in A.cons (msg ch.at) (map (\(Namespace e) -> msg e.at) expPart)
                       else []) (A.fromFoldable partPrivChildren)
                     inner = if List.null partPrivChildren then
-                        bodyWithGlobals { kinds: Map.empty, correlations: Map.empty } partInterfaces Map.empty siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
+                        bodyWithGlobals { kinds: Map.empty, correlations: Map.empty, seed: Nothing } partInterfaces Map.empty siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
                       else
-                        let res = checkIn seed source members (path <> ".") siblingValues partInterfaces Map.empty { kinds: Map.empty, correlations: Map.empty } siblingKinds pass shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body partPrivChildren
+                        let res = checkIn seed source members (path <> ".") siblingValues partInterfaces Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } siblingKinds pass shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body partPrivChildren
                         in { diagnostics: sameBlockMixed <> res.diagnostics, bindings: res.bindings, members: res.members, correlations: res.correlations, bases: res.snapshots }
                 in { part, inner }
               fragments = if isolate then map checkPart group.parts else []
@@ -340,7 +343,8 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                     keep b = b.typeOnly || not (Set.member b.name changed)
                 in joined { bindings = A.filter keep joined.bindings <> values
                           , diagnostics = A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues
-                          , pending = [], finalize = \_ -> A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues }
+                          , pending = [], finalize = \_ -> A.filter sharedIssue merged.diagnostics <> A.filter inChild joined.diagnostics <> ownIssues
+                          , rebase = Nothing, allDeferred = false }
               snapshot table part =
                 if part.ambient then table else case A.find (\p -> p.part.at == part.at) fragments of
                   Just entry -> Map.insert part.at entry.inner.bindings (Map.union entry.inner.bases table)
@@ -477,6 +481,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
           in flattenChunks done.diags <> finalDiags
     in { diagnostics: scopeDiagnostics <> final.diagnostics, pending: allPending
        , finalize: if A.null allPending then \_ -> scopeDiagnostics <> final.diagnostics else finalizeAll
+       , rebase: Nothing, allDeferred: false
        , bindings: final.bindings <> scopeLocals
        , members: Map.union final.members scopes.members, snapshots: Map.union final.bases scopes.snapshots, correlations: final.correlations }
 
@@ -534,7 +539,7 @@ augmentationErrors shared local outer clause =
 
 -- An augmentation sees its enclosing module's imports and private names.
 -- Only names declared inside "declare global" become project bindings.
-augmentations :: Boolean -> Pass -> String -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Binding -> Array Stmt -> List Namespace ->
+augmentations :: Boolean -> Pass -> String -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Binding -> Array Stmt -> List Namespace ->
   { names :: Array Binding, published :: Array Binding, diagnostics :: Array Diagnostic
   , local :: List Namespace, merge :: Set.Set String, body :: Array Stmt, children :: List Namespace }
 augmentations valid pass file shared queries strict globals imports body declarations =
@@ -559,7 +564,7 @@ augmentations valid pass file shared queries strict globals imports body declara
            children = List.concatMap (\(Namespace n) -> n.children) blocks
            -- The declarations already present in the global scope are
            -- external peers, not imports declared inside this block.
-           inner = checkWithGlobals "" Map.empty Map.empty { kinds: Members.kinds members, correlations: Map.empty } Map.empty pass shared queries strict (globals <> outer) members children
+           inner = checkWithGlobals "" Map.empty Map.empty { kinds: Members.kinds members, correlations: Map.empty, seed: Nothing } Map.empty pass shared queries strict (globals <> outer) members children
            keys = map _.name inner.bindings
            invalid (Namespace n) = A.concatMap (augmentationErrors shared keys outer) (A.fromFoldable n.clauses)
            errors = inner.diagnostics <> A.concatMap invalid (A.fromFoldable blocks)

@@ -24,6 +24,7 @@ type Project =
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -41,7 +42,7 @@ failure error =
   , rootDirs: [], mappings: [], issues: [], typePackages: [], typeRoots: [], configFile: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
   }
 
@@ -181,6 +182,8 @@ discover file base cfg = do
           , noCheck: cfg.noCheck || not (A.null optionIssues)
           , declaration: cfg.declaration, emitDeclarationOnly: cfg.emitDeclarationOnly
           , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess
+          , useUnknownInCatchVariables: cfg.useUnknownInCatchVariables
+          , useDefineForClassFields: cfg.useDefineForClassFields
           , target: cfg.target
           , experimentalDecorators: cfg.experimentalDecorators
           , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess

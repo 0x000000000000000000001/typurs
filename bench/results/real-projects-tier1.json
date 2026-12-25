@@ -14,7 +14,7 @@
     },
     "typurs": {
       "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
-      "sha256": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
+      "sha256": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238"
     }
   },
   "projects": [
@@ -27,31 +27,69 @@
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 129.49,
+          "medianWallMs": 145.78,
           "samplesWallMs": [
-            126.56,
-            123.91,
-            130.19,
-            129.49,
-            139.54
+            144.29,
+            144.45,
+            150.4,
+            169.23,
+            145.78
           ],
-          "medianPeakRssMiB": 170.38,
-          "medianInstructions": 5663013927
+          "medianPeakRssMiB": 169.84,
+          "medianInstructions": 5978309589
         },
         "typurs": {
           "status": 0,
           "diagnosticCount": 0,
           "sampleDiagnostics": [],
-          "medianWallMs": 128.47,
+          "medianWallMs": 148.56,
           "samplesWallMs": [
-            119.19,
-            123.51,
-            131.24,
-            128.47,
-            140.97
+            148.35,
+            153.31,
+            150.37,
+            146.86,
+            148.56
           ],
-          "medianPeakRssMiB": 430.17,
-          "medianInstructions": 7136313378
+          "medianPeakRssMiB": 425.61,
+          "medianInstructions": 7092771337
+        }
+      },
+      "exactDiagnosticParity": true
+    },
+    {
+      "name": "zod-src",
+      "tier": 1,
+      "commit": "e30870369d5b8f31ff4d0130d4439fd997deb523",
+      "results": {
+        "tsc": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 90.49,
+          "samplesWallMs": [
+            88.79,
+            90.49,
+            87.14,
+            101.03,
+            94.47
+          ],
+          "medianPeakRssMiB": 100.81,
+          "medianInstructions": 2400894812
+        },
+        "typurs": {
+          "status": 0,
+          "diagnosticCount": 0,
+          "sampleDiagnostics": [],
+          "medianWallMs": 96.75,
+          "samplesWallMs": [
+            91.15,
+            98.18,
+            96.75,
+            97.96,
+            96.18
+          ],
+          "medianPeakRssMiB": 190.25,
+          "medianInstructions": 2606022298
         }
       },
       "exactDiagnosticParity": true
@@ -69,16 +107,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 89.9,
+          "medianWallMs": 100.19,
           "samplesWallMs": [
-            88.67,
-            89.9,
-            91.63,
-            89.94,
-            88.79
+            100.19,
+            100.22,
+            111.64,
+            97.79,
+            97.03
           ],
-          "medianPeakRssMiB": 141.42,
-          "medianInstructions": 3673454392
+          "medianPeakRssMiB": 141.28,
+          "medianInstructions": 3752989672
         },
         "typurs": {
           "status": 2,
@@ -88,54 +126,16 @@
             "src/context.ts(657,27) TS2345",
             "src/context.ts(692,25) TS2345"
           ],
-          "medianWallMs": 51.22,
+          "medianWallMs": 43.57,
           "samplesWallMs": [
-            51.75,
-            51.22,
-            51.29,
-            51.08,
-            50.79
+            44.64,
+            45.18,
+            43.57,
+            40.91,
+            42.94
           ],
-          "medianPeakRssMiB": 167,
-          "medianInstructions": 1835391773
-        }
-      },
-      "exactDiagnosticParity": true
-    },
-    {
-      "name": "zod-src",
-      "tier": 1,
-      "commit": "e30870369d5b8f31ff4d0130d4439fd997deb523",
-      "results": {
-        "tsc": {
-          "status": 0,
-          "diagnosticCount": 0,
-          "sampleDiagnostics": [],
-          "medianWallMs": 81.4,
-          "samplesWallMs": [
-            81.53,
-            80.93,
-            82.88,
-            79.73,
-            81.4
-          ],
-          "medianPeakRssMiB": 100.36,
-          "medianInstructions": 2327531397
-        },
-        "typurs": {
-          "status": 0,
-          "diagnosticCount": 0,
-          "sampleDiagnostics": [],
-          "medianWallMs": 81.29,
-          "samplesWallMs": [
-            81.49,
-            81.83,
-            81.29,
-            80.77,
-            81.26
-          ],
-          "medianPeakRssMiB": 191.58,
-          "medianInstructions": 2796904827
+          "medianPeakRssMiB": 145.64,
+          "medianInstructions": 1554673106
         }
       },
       "exactDiagnosticParity": true

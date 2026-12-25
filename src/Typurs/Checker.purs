@@ -11,7 +11,7 @@ import Data.Tuple (Tuple(..))
 import Data.Foldable (any, foldl)
 import Data.Map as Map
 import Data.String.CodeUnits as CU
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Typurs.Check.Async as Async
 import Typurs.Literal (unquote)
 import Typurs.Check.Assertion as Assertion
@@ -44,7 +44,7 @@ import Typurs.Check.Recursion as Recursion
 import Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, fieldsOf, reductionOverflow, mismatch, failedRelation)
 import Typurs.Check.Scope as Scope
 import Typurs.Check.Scope (Context, Typed, accessErrors, beforeDeclaration, bind, carryVars, empty, fixedBinding, hoist, invalid, ok, put, readValue)
-import Typurs.Check.Validation (ambientReferenceErrors, deferredBound, varianceErrors, aliasCycles, declarationParameters, parameterErrors, returnErrors, typeErrors)
+import Typurs.Check.Validation (ambientReferenceErrors, deferredBound, varianceErrors, aliasCycles, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, returnErrors, typeErrors, hasNamedArityError, hasUnknownNamed)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
@@ -78,20 +78,22 @@ type DeferredBodyResult =
   { diagnostics :: Array Diagnostic
   , pending :: Array PendingBody
   , finalize :: Array (Array Diagnostic) -> Array Diagnostic
+  , rebase :: Maybe (Definitions -> Array PendingBody)
+  , allDeferred :: Boolean
   , bindings :: Array Binding
   , members :: Map.Map String (Array Binding)
   , correlations :: Scope.Correlations
   , bases :: Map.Map Int (Array Binding)
   }
 
-checker :: Boolean -> Set.Set String -> Boolean -> Array Stmt -> Array Diagnostic
-checker script queries strictIndex statements =
-  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = strictIndex } }
+checker :: Boolean -> Set.Set String -> Scope.CheckFlags -> Array Stmt -> Array Diagnostic
+checker script queries flags statements =
+  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
   in ordered (block (rootReceiver script initial) statements).errors
 
-checkerDeferred :: Boolean -> Boolean -> Set.Set String -> Boolean -> Array Stmt -> { diagnostics :: Array Diagnostic, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
-checkerDeferred allowDefer script queries strictIndex statements =
-  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = strictIndex } }
+checkerDeferred :: Boolean -> Boolean -> Set.Set String -> Scope.CheckFlags -> Array Stmt -> { diagnostics :: Array Diagnostic, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
+checkerDeferred allowDefer script queries flags statements =
+  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
       res = blockDeferred allowDefer (rootReceiver script initial) statements
   in if A.null res.pending then { diagnostics: ordered res.flow.errors, pending: [], finalize: \_ -> ordered res.flow.errors }
      else { diagnostics: [], pending: res.pending, finalize: res.finalize }
@@ -122,23 +124,23 @@ ordered errors
 
 data Pass = Forward | ForwardValues | Declarations | Check
 
-checkModule :: Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding }
+checkModule :: Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding }
 checkModule = scopedModule Check Map.empty
 
 -- A declaration pass supplies forward references for ambient namespaces.
 -- Reuse the ordinary checker for the final pass, including overloads and
 -- class/interface merging. Namespace values augment, never replace, calls.
-scopedModule :: Pass -> Map.Map String (Array Field) -> Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding }
-scopedModule pass namespaces shared queries strict imports body =
+scopedModule :: Pass -> Map.Map String (Array Field) -> Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding }
+scopedModule pass namespaces shared queries flags imports body =
   let spaces = map (\fields -> { fields, active: not (A.null fields) }) namespaces
-      result = namespaceBody Nothing pass spaces shared queries strict imports body
+      result = namespaceBody Nothing pass spaces shared queries flags imports body
   in { bindings: result.bindings, diagnostics: result.diagnostics }
 
 -- Each namespace block forms a new lexical scope. Outer names remain
 -- available with their original assignment rules and may be shadowed.
 namespaceBody :: Maybe (Map.Map String String) -> Pass -> Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
-namespaceBody = bodyWithGlobals { kinds: Map.empty, correlations: Map.empty } Map.empty Map.empty
+  Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
+namespaceBody = bodyWithGlobals { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty Map.empty
 
 -- Signature-only scopes retain annotations verbatim. The linker resolves
 -- their imported names later. Hoisting still observes collisions with
@@ -239,7 +241,7 @@ signatureBindings skipInstance queries = A.concatMap expose
 
 type BodyBinder = Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
+  Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
 
 bodyWithGlobals :: BodyBinder
 bodyWithGlobals globals interfaces signatures outer pass namespaces shared =
@@ -265,20 +267,20 @@ preparePrefix old imports
       in { types: foldl install old.types parts.yes, rest: old.rest <> parts.no, count: A.length imports }
 
 bodyWithTypes :: Boolean -> ImportPrefix -> BodyBinder
-bodyWithTypes script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
-  let res = bodyWithTypesDeferred false script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements
+bodyWithTypes script prefix globals interfaces signatures outer pass namespaces shared queries flags imports statements =
+  let res = bodyWithTypesDeferred false script prefix globals interfaces signatures outer pass namespaces shared queries flags imports statements
   in { diagnostics: res.diagnostics, bindings: res.bindings, members: res.members, correlations: res.correlations, bases: res.bases }
 
 bodyWithTypesDeferred :: Boolean -> Boolean -> ImportPrefix -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> DeferredBodyResult
-bodyWithTypesDeferred allowDefer script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
-  runCheckStepSeq (bodyWithTypesStep false false allowDefer false script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements)
+  Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> DeferredBodyResult
+bodyWithTypesDeferred allowDefer script prefix globals interfaces signatures outer pass namespaces shared queries flags imports statements =
+  runCheckStepSeq (bodyWithTypesStep false false allowDefer false script prefix globals interfaces signatures outer pass namespaces shared queries flags imports statements)
 
 bodyWithTypesStep :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> ImportPrefix -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
-bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals interfaces signatures outer pass namespaces shared queries strictIndex imports statements =
+  Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
+bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals interfaces signatures outer pass namespaces shared queries flags imports statements =
   let plan = case pass of
         Check -> Nothing
         _ -> signatureInputs statements
@@ -297,7 +299,7 @@ bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals
         let skipInst = case pass of
               ForwardValues -> true
               _ -> false
-        in CheckDone { diagnostics: [], pending: [], finalize: \_ -> [], bindings: signatureBindings skipInst queries statements, members: Map.empty
+        in CheckDone { diagnostics: [], pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false, bindings: signatureBindings skipInst queries statements, members: Map.empty
            , correlations: Map.empty, bases: Map.empty }
     _ ->
       let -- A repeated local type can also merge with an entry in
@@ -315,16 +317,28 @@ bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals
             Check -> imports
             _ -> declarationInputs isolated queries namespaces statements
               (if seed.count == 0 then imports else seed.rest <> A.drop seed.count imports)
-      in scopedBindingsStep provisional useFork allowDefer deferSink script seed.types globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements
+      in scopedBindingsStep provisional useFork allowDefer deferSink script seed.types globals interfaces signatures outer pass namespaces shared queries flags inputs statements
 
 scopedBindingsStep :: Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Definitions -> Scope.Globals -> Definitions -> Map.Map String Type -> Maybe (Map.Map String String) -> Pass ->
   Map.Map String { fields :: Array Field, active :: Boolean } ->
-  Definitions -> Set.Set String -> Boolean -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
-scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs globals interfaces signatures outer pass namespaces shared queries strictIndex inputs statements =
+  Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> CheckStep DeferredBodyResult
+scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs globals interfaces signatures outer pass namespaces shared queries flags inputs statements =
   let level = case outer of
         Just _ -> -1
         Nothing -> 0
-      initial = foldl addImport (empty { level = level, defs = initialDefs, cold = empty.cold { globalCorrelations = globals.correlations, queries = queries, noUncheckedIndexedAccess = strictIndex } }) inputs
+      baseEnv = empty { level = level, defs = initialDefs, cold = empty.cold { globalCorrelations = globals.correlations, queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
+      seededEnv = case outer, globals.seed of
+        Nothing, Just s ->
+          let vals = if Set.isEmpty queries then s.values else s.queryValues
+              defs' = if Set.isEmpty queries then baseEnv.defs
+                      else foldl (\d q ->
+                        if q == "default" then d
+                        else case Map.lookup q vals of
+                          Just b -> Map.insert (queryKey q) (AliasBody [] b.ty b.at b.level false) d
+                          Nothing -> d) baseEnv.defs queries
+          in baseEnv { values = vals, defs = defs' }
+        _, _ -> baseEnv
+      initial = foldl addImport seededEnv inputs
       lexical = case outer of
         Just _ -> bind initial 0 "namespace-this" "this" TAny true
         Nothing -> rootReceiver script initial
@@ -441,25 +455,36 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
         Destructure _ _ _ _ -> acc { flow = run acc.flow stmt }
         _ -> acc
       checkedStep = case pass of
-        Forward -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [] }
-        ForwardValues -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [] }
+        Forward -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false }
+        ForwardValues -> CheckDone { flow: startFlow start [], pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false }
         Declarations ->
           let fl = (foldl bindDeclaration { flow: startFlow start [], rebound: Set.empty } statements).flow
-          in CheckDone { flow: fl, pending: [], finalize: \_ -> [] }
+          in CheckDone { flow: fl, pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false }
         Check ->
-          let canDefer = allowDefer && not script && Map.isEmpty namespaces && Map.isEmpty signatures && Map.isEmpty interfaces
-              skipAux = provisional && canDefer
+          let canDefer = allowDefer && not script && Map.isEmpty signatures && Map.isEmpty interfaces
+              skipAux = provisional && canDefer && Map.isEmpty namespaces
               active = if skipAux then start else trackWrites start statements
           in if canDefer then
                bindStep (if skipAux then CheckDone { env: active, initializers: Map.empty } else seedQueriesStep useFork active statements) \seeded ->
                  let reusable = if Map.isEmpty namespaces && Map.isEmpty signatures then seeded.initializers else Map.empty
                      initFlow = startFlow seeded.env (if skipAux then [] else scope.errors <> classCycles active statements)
-                 in checkListStep provisional useFork true (deferSink && not provisional && not script && Map.isEmpty namespaces) reusable run initFlow statements
+                     noSeedInit = Map.isEmpty seeded.initializers
+                     stmtLocalKeys acc = case _ of
+                       Block xs -> foldl stmtLocalKeys acc xs
+                       Alias _ nm _ _ _ -> A.snoc acc nm
+                       Class cls -> acc <> [cls.name, "@class#" <> cls.name, "@base#" <> cls.name]
+                       Var _ _ nm _ _ -> A.snoc acc nm
+                       _ -> acc
+                     impLocalKeys = A.mapMaybe (\b -> if b.typeOnly then Just b.name else Nothing) inputs
+                     qLocalKeys = map queryKey (Set.toUnfoldable queries :: Array String)
+                     localKeys = foldl stmtLocalKeys (["@global#ImportMeta", "this", queryKey "this"] <> impLocalKeys <> qLocalKeys) statements
+                 in mapStep (\r -> r { allDeferred = r.allDeferred && noSeedInit && Map.isEmpty namespaces })
+                      (checkListStep provisional useFork true (deferSink && not provisional && not script && Map.isEmpty namespaces) namespaces namespaceFields localKeys reusable run initFlow statements)
              else
                let seeded = if skipAux then { env: active, initializers: Map.empty } else seedQueries active statements
                    reusable = if Map.isEmpty namespaces && Map.isEmpty signatures then seeded.initializers else Map.empty
                    initFlow = startFlow seeded.env (if skipAux then [] else scope.errors <> classCycles active statements)
-               in CheckDone { flow: checkListFast reusable run initFlow statements, pending: [], finalize: \_ -> [] }
+               in CheckDone { flow: checkListFast reusable run initFlow statements, pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false }
   in mapStep (\checkedRes ->
     let
       result = checkedRes.flow
@@ -553,6 +578,8 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
       in { diagnostics: if A.null checkedRes.pending then ordered result.errors else []
          , pending: checkedRes.pending
          , finalize: checkedRes.finalize
+         , rebase: checkedRes.rebase
+         , allDeferred: checkedRes.allDeferred
          , members: spaces.members, correlations: result.env.cold.correlations
          , bases: foldl base Map.empty statements
          , bindings: locals <> A.concatMap extra (Map.toUnfoldable namespaces) <> spaces.bindings }) checkedStep
@@ -617,7 +644,7 @@ block env statements =
       seeded = seedQueries active statements
   in checkListFast seeded.initializers statement (startFlow seeded.env (scope.errors <> classCycles active statements)) statements
 
-blockDeferred :: Boolean -> Context -> Array Stmt -> { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
+blockDeferred :: Boolean -> Context -> Array Stmt -> { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic, rebase :: Maybe (Definitions -> Array PendingBody), allDeferred :: Boolean }
 blockDeferred allowDefer env statements =
   let uninitialized = case _ of
         -- A captured let that has no writes cannot be initialized by the
@@ -636,7 +663,7 @@ blockDeferred allowDefer env statements =
       seeded = seedQueries active statements
       initFlow = startFlow seeded.env (scope.errors <> classCycles active statements)
   in if allowDefer then checkListDeferred true seeded.initializers statement initFlow statements
-     else { flow: checkListFast seeded.initializers statement initFlow statements, pending: [], finalize: \_ -> [] }
+     else { flow: checkListFast seeded.initializers statement initFlow statements, pending: [], finalize: \_ -> [], rebase: Nothing, allDeferred: false }
 
 checkListFast :: Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> Flow
 checkListFast initializers ordinary start statements =
@@ -724,13 +751,14 @@ checkListFast initializers ordinary start statements =
 -- depend on a collection or initializer encountered later. If an earlier
 -- site refers to such a binding, repeat flow analysis with only its type
 -- seeded. The original assignment state and shadowing stay intact.
-checkListDeferred :: Boolean -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
+checkListDeferred :: Boolean -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic, rebase :: Maybe (Definitions -> Array PendingBody), allDeferred :: Boolean }
 checkListDeferred allowDefer initializers ordinary start statements =
-  runCheckStepSeq (checkListStep false false allowDefer false initializers ordinary start statements)
+  runCheckStepSeq (checkListStep false false allowDefer false Map.empty (\_ e -> e) [] initializers ordinary start statements)
 
-checkListStep :: Boolean -> Boolean -> Boolean -> Boolean -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> CheckStep { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
-checkListStep provisional useFork allowDefer deferSink initializers ordinary start statements =
-  let atFnLevel = start.env.level == start.env.cold.fnLevel
+checkListStep :: Boolean -> Boolean -> Boolean -> Boolean -> Map.Map String { fields :: Array Field, active :: Boolean } -> (String -> Context -> Context) -> Array String -> Map.Map Int Typed -> (Flow -> Stmt -> Flow) -> Flow -> Array Stmt -> CheckStep { flow :: Flow, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic, rebase :: Maybe (Definitions -> Array PendingBody), allDeferred :: Boolean }
+checkListStep provisional useFork allowDefer deferSink namespaces namespaceFields localKeys initializers ordinary start statements =
+  let nsNames = Map.keys namespaces
+      atFnLevel = start.env.level == start.env.cold.fnLevel
       deferTop = allowDefer && atFnLevel && start.env.fn == 0 && start.env.level == 0
         && (case start.env.cold.cycle of
              Nothing -> true
@@ -868,19 +896,18 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
               TReadonlyArray x -> goT (a + 1) x
               TTuple _ xs -> A.foldl goT (a + 1) xs
               _ -> a + 1
-      simpleParam p = not (inferred p.ty) && case p.pattern of
-        Nothing -> true
-        Just (Binary _ _ "=" (Identifier _ _) _) -> true
-        Just (Binary _ _ "=" _ _) -> false
-        Just _ -> true
+      simpleParam p = not (inferred p.ty)
       simpleParams ps = A.all simpleParam ps
       publicParams ps = map adjust ps
         where
         required q = not q.optional && not q.rest
         adjust p = case p.pattern of
-          Just (Binary _ _ "=" (Identifier _ _) _) ->
+          Just (Binary _ _ "=" lhs _) ->
             let trailing = not (A.any (\q -> q.at > p.at && required q) ps)
-            in p { pattern = Nothing, ty = optional (not trailing) p.ty, optional = trailing }
+                pat = case lhs of
+                  Identifier _ _ -> Nothing
+                  _ -> Just lhs
+            in p { pattern = pat, ty = optional (not trailing) p.ty, optional = trailing }
           _ -> p
       safeAnnotatedFn env ann = case ann of
         TFunction _ _ _ -> true
@@ -894,22 +921,25 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
         Nothing -> ctx
       runDeferred acc stmt =
         let flow = acc.flow
-            ordinaryRun _ = acc { flow = run true flow stmt }
+            ordinaryRun _ = acc { flow = run true flow stmt, eager = true }
         in if flow.exits || (case flow.writtenField of
                 Just _ -> true
                 Nothing -> false) then ordinaryRun unit
            else case stmt of
+             Block [] -> acc
              Alias at name names { ty } true ->
-               if provisional then { flow, pending: acc.pending }
+               if provisional then { flow, pending: acc.pending, eager: acc.eager }
                else
                  let env = flow.env
-                     thunk = { weight: max 2 (typeWeight ty)
-                             , run: \mbDefs ->
-                                 let e = applyFinal mbDefs env
-                                     checked = declarationParameters e.defs name names
-                                     local = e { defs = parameters e.defs checked.params }
-                                 in checked.errors <> varianceErrors e.defs true name checked.params ty <> interfaceErrors local at name ty }
-                 in { flow, pending: A.snoc acc.pending thunk }
+                     pWeight = A.foldl (\a p -> a + typeWeight p.constraint + typeWeight p.defaultType) 0 names
+                     group mbDefs =
+                       let e = applyFinal mbDefs env
+                       in [{ weight: max 2 (typeWeight ty + pWeight)
+                           , run: \_ ->
+                               let checked = declarationParameters e.defs name names
+                                   local = e { defs = parameters e.defs checked.params }
+                               in checked.errors <> varianceErrors e.defs true name checked.params ty <> interfaceErrors local at name ty }]
+                 in { flow, pending: A.snoc acc.pending group, eager: acc.eager }
              Alias at name names annotation@{ ty } false ->
                let env = flow.env
                    lookup root = case Map.lookup root env.values of
@@ -921,36 +951,64 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
                      Just (AliasBody ps body pos level false) | pos == at ->
                        env { defs = Map.insert name (AliasBody ps (captureQueries lookup body) pos level false) env.defs }
                      _ -> env
-               in if provisional then { flow: flow { env = next }, pending: acc.pending }
+               in if provisional then { flow: flow { env = next }, pending: acc.pending, eager: acc.eager }
                   else
-                    let thunk = { weight: max 2 (typeWeight ty)
-                                , run: \mbDefs ->
-                                    let e = applyFinal mbDefs env
-                                        defs = parameters e.defs names
-                                        cycle = case Map.lookup name e.defs of
-                                          Just (AliasBody _ _ _ level _) | level < 0 -> []
-                                          _ -> aliasCycles defs at name annotation
-                                        validation = case ty of
-                                          TNamed pos owner args | not (A.null cycle) ->
-                                            let conditional a = case a.ty of
-                                                  TConditional _ _ _ _ _ -> true
-                                                  _ -> false
-                                                recover a = if conditional a then a { ty = TAny } else a
-                                                body = TNamed pos owner (map recover args)
-                                            in if A.any conditional args then Map.insert name (AliasBody names body at e.level false) defs else defs
-                                          _ -> defs
-                                    in parameterErrors e.defs names <> varianceErrors e.defs false name names ty <> cycle <> Scope.checkNames e validation (\scope -> typeErrors scope ty) }
-                    in { flow: flow { env = next }, pending: A.snoc acc.pending thunk }
+                    let pWeight = A.foldl (\a p -> a + typeWeight p.constraint + typeWeight p.defaultType) 0 names
+                        group mbDefs =
+                          let e = applyFinal mbDefs env
+                          in [{ weight: max 2 (typeWeight ty + pWeight)
+                              , run: \_ ->
+                                  let defs = parameters e.defs names
+                                      cycle = case Map.lookup name e.defs of
+                                        Just (AliasBody _ _ _ level _) | level < 0 -> []
+                                        _ -> aliasCycles defs at name annotation
+                                      validation = case ty of
+                                        TNamed pos owner args | not (A.null cycle) ->
+                                          let conditional a = case a.ty of
+                                                TConditional _ _ _ _ _ -> true
+                                                _ -> false
+                                              recover a = if conditional a then a { ty = TAny } else a
+                                              body = TNamed pos owner (map recover args)
+                                          in if A.any conditional args then Map.insert name (AliasBody names body at e.level false) defs else defs
+                                        _ -> defs
+                                  in parameterErrors e.defs names <> varianceErrors e.defs false name names ty <> cycle <> Scope.checkNames e validation (\scope -> typeErrors scope ty) }]
+                    in { flow: flow { env = next }, pending: A.snoc acc.pending group, eager: acc.eager }
              Class cls ->
                let env = flow.env
-                   checked = declarationParameters env.defs cls.name cls.params
-                   result = checkClassDeferred check staticBlock env (cls { params = checked.params })
-                   nextFlow = flow { errors = flow.errors <> checked.errors <> result.errors
-                                   , env = result.env
+                   clsParams = mergedDeclarationParams env.defs cls.name cls.params
+                   paramPending = if provisional || A.null cls.params then [] else
+                     [\mbDefs ->
+                       let e = applyFinal mbDefs env
+                       in [{ weight: max 2 (A.foldl (\a p -> a + typeWeight p.constraint + typeWeight p.defaultType) 0 clsParams)
+                           , run: \_ -> validateParameters e.defs cls.params clsParams }]]
+                   result = checkClassDeferred check staticBlock env (cls { params = clsParams })
+                   inNs = Set.member cls.name nsNames
+                   envAfter = if inNs then namespaceFields cls.name result.env else result.env
+                   nsPending = if provisional || not inNs then [] else
+                     [\mbDefs ->
+                       let e = applyFinal mbDefs result.env
+                       in [{ weight: 2
+                           , run: \_ ->
+                               let invalidInherited = case Map.lookup cls.name namespaces, Scope.parentValue e cls of
+                                     Just space, TObject fields ->
+                                       let invalidMember member = case fieldNamed member.name fields of
+                                             Just base -> not (assignableMember e.defs member.ty base)
+                                             _ -> false
+                                       in A.any invalidMember space.fields
+                                     _, _ -> false
+                               in if invalidInherited then [diagnostic cls.at 2417
+                                    ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> describeType cls.parent <> "'.")]
+                                  else [] }]]
+                   nextFlow = flow { errors = flow.errors <> result.errors
+                                   , env = envAfter
                                    , writes = flow.writes || not (A.null cls.staticBlocks) }
-               in { flow: nextFlow, pending: acc.pending <> result.pending }
+                   clsPending = if provisional then acc.pending else A.snoc (acc.pending <> paramPending) result.pending <> nsPending
+               in { flow: nextFlow, pending: clsPending, eager: acc.eager || not result.allDeferred }
+             Var at "const" name TInfer (Literal _ _ _)
+               | not (Set.member name nsNames) && not (Map.member at initializers) ->
+                 { flow: run true flow stmt, pending: acc.pending, eager: acc.eager }
              Var at "const" name TInfer value@(Arrow aStart ns ps result spec body)
-               | not (Map.member at initializers)
+               | not (Set.member name nsNames) && not (Map.member at initializers)
                , ((not (inferred result) && not (tupleHint result)) || Set.member name deferSinkSet) && not spec.generator
                , simpleParams ps && A.null (Expando.exprSites value) ->
                  let env = flow.env
@@ -961,67 +1019,88 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
                              in closed { cold = closed.cold { sameFlowFns = Set.empty } }
                      ty = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
                      nextFlow = statementWithInitializer (Just (ok ty)) flow stmt
-                 in if provisional then { flow: nextFlow, pending: acc.pending }
+                 in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
                     else
-                      let thunk = { weight: (if inferred result then 7 else 1) + bodyWeight body
-                                  , run: \mbDefs -> (functionValue false (applyFinal mbDefs closure) (Recursion.enter spec.self (Just { at, name })) Assignment at TInfer aStart ns ps result spec body).errors }
-                      in { flow: nextFlow, pending: A.snoc acc.pending thunk }
-             Var at "const" _ ann value@(Arrow _ _ _ _ _ body)
-               | not (inferred ann) && fixedBinding flow.env "const" ann value
+                      let group mbDefs =
+                            let c = applyFinal mbDefs closure
+                            in [{ weight: (if inferred result then 7 else 1) + bodyWeight body
+                                , run: \_ -> (functionValue false c (Recursion.enter spec.self (Just { at, name })) Assignment at TInfer aStart ns ps result spec body).errors }]
+                      in { flow: nextFlow, pending: A.snoc acc.pending group, eager: acc.eager }
+             Var at "const" name ann value@(Arrow _ _ _ _ _ body)
+               | not (Set.member name nsNames) && not (inferred ann) && fixedBinding flow.env "const" ann value
                , safeAnnotatedFn flow.env ann && A.null (Expando.exprSites value) ->
                  let env = flow.env
                      nextFlow = statementWithInitializer (Just (ok ann)) flow stmt
-                 in if provisional then { flow: nextFlow, pending: acc.pending }
+                 in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
                     else
-                      let thunk = { weight: 1 + bodyWeight body
-                                  , run: \mbDefs -> (check ((applyFinal mbDefs env) { initializing = at }) Assignment at ann value).errors }
-                      in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+                      let group mbDefs =
+                            let e = applyFinal mbDefs env
+                            in [{ weight: 1 + bodyWeight body
+                                , run: \_ -> (check (e { initializing = at }) Assignment at ann value).errors }]
+                      in { flow: nextFlow, pending: A.snoc acc.pending group, eager: acc.eager }
+             Function at name names ps result spec _ | spec.overload ->
+               if provisional then { flow, pending: acc.pending, eager: acc.eager }
+               else
+                 let env = flow.env
+                     declared = TFunction names ps result
+                     group mbDefs =
+                       let e = applyFinal mbDefs env
+                       in [{ weight: max 2 (typeWeight declared)
+                           , run: \_ -> ambientErrors at name declared <> typeErrors e.defs declared }]
+                 in { flow, pending: A.snoc acc.pending group, eager: acc.eager }
              Function at name ns ps result spec body
                | not spec.overload
                , Just published <- Map.lookup name flow.env.values
                , published.storage == "function" && published.at /= at && A.elem at published.repeated ->
-                 if provisional then { flow, pending: acc.pending }
+                 let nextFlow = if Set.member name nsNames then flow { env = namespaceFields name flow.env } else flow
+                 in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
                  else
                    let env = flow.env
                        info = spec.signature { dynamicThis = true }
                        outer = Scope.closureScope env (-1)
-                       thunk = { weight: 1 + bodyWeight body
-                               , run: \mbDefs ->
-                                   let e = applyFinal mbDefs env
-                                       o = applyFinal mbDefs outer
-                                       fn = signature Nothing Assignment true o Nothing at info ns ps result body TInfer
-                                       errs = Overloads.implementation (expandRest e.defs) e.defs at (A.cons published.at published.repeated) published.declared fn.ty
-                                   in fn.errors <> errs }
-                   in { flow, pending: A.snoc acc.pending thunk }
+                       group mbDefs =
+                         let e = applyFinal mbDefs env
+                             o = applyFinal mbDefs outer
+                         in [{ weight: 1 + bodyWeight body
+                             , run: \_ ->
+                                 let fn = signature Nothing Assignment true o Nothing at info ns ps result body TInfer
+                                     errs = Overloads.implementation (expandRest e.defs) e.defs at (A.cons published.at published.repeated) published.declared fn.ty
+                                 in fn.errors <> errs }]
+                   in { flow: nextFlow, pending: A.snoc acc.pending group, eager: acc.eager }
              Function at name ns ps result spec body
-               | not spec.overload && ((not (inferred result) && not (tupleHint result)) || Set.member name deferSinkSet)
+               | not spec.overload
+               , ((not (inferred result) && not (tupleHint result)) || Set.member name deferSinkSet)
                , not spec.signature.generator && simpleParams ps ->
                  let env = flow.env
                      info = spec.signature { dynamicThis = true }
                      outer = Scope.closureScope env (-1)
+                     inNs = Set.member name nsNames
                  in case Map.lookup name env.values of
-                   Just b | b.at == at, TObject fields <- b.ty, A.any isCall fields -> ordinaryRun unit
+                   Just b | not inNs && b.at == at, TObject fields <- b.ty, A.any isCall fields -> ordinaryRun unit
                    _ ->
                      let ty = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
-                         nextFlow = flow { env = bind env at "function" name ty true }
-                     in if provisional then { flow: nextFlow, pending: acc.pending }
+                         boundEnv = bind env at "function" name ty true
+                         nextFlow = flow { env = if inNs then namespaceFields name boundEnv else boundEnv }
+                     in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
                         else
-                          let thunk = { weight: 1 + bodyWeight body
-                                      , run: \mbDefs -> (signature Nothing Assignment true (applyFinal mbDefs outer) (Recursion.enter (Just { at, name }) Nothing) at info ns ps result body TInfer).errors }
-                          in { flow: nextFlow, pending: A.snoc acc.pending thunk }
+                          let group mbDefs =
+                                let o = applyFinal mbDefs outer
+                                in [{ weight: 1 + bodyWeight body
+                                    , run: \_ -> (signature Nothing Assignment true o (Recursion.enter (Just { at, name }) Nothing) at info ns ps result body TInfer).errors }]
+                          in { flow: nextFlow, pending: A.snoc acc.pending group, eager: acc.eager }
              Var _ storage _ ann _
                | provisional && not (inferred ann) && storage /= "ambient-fn" ->
-                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending }
+                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending, eager: true }
              Var _ "const" _ TInfer (Cast _ _ ann)
                | provisional && not (inferred ann) ->
-                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending }
-             Expression _ | provisional -> { flow, pending: acc.pending }
-             If _ _ _ | provisional -> { flow, pending: acc.pending }
-             Loop _ _ _ _ | provisional -> { flow, pending: acc.pending }
-             Switch _ _ | provisional -> { flow, pending: acc.pending }
-             Try _ _ _ | provisional -> { flow, pending: acc.pending }
-             ForEach _ _ _ _ _ _ _ | provisional -> { flow, pending: acc.pending }
-             Throw _ | provisional -> { flow, pending: acc.pending }
+                 { flow: statementWithInitializer (Just (ok ann)) flow stmt, pending: acc.pending, eager: true }
+             Expression _ | provisional -> { flow, pending: acc.pending, eager: true }
+             If _ _ _ | provisional -> { flow, pending: acc.pending, eager: true }
+             Loop _ _ _ _ | provisional -> { flow, pending: acc.pending, eager: true }
+             Switch _ _ | provisional -> { flow, pending: acc.pending, eager: true }
+             Try _ _ _ | provisional -> { flow, pending: acc.pending, eager: true }
+             ForEach _ _ _ _ _ _ _ | provisional -> { flow, pending: acc.pending, eager: true }
+             Throw _ | provisional -> { flow, pending: acc.pending, eager: true }
              _ -> ordinaryRun unit
       runDeferredLoop i acc = case A.index statements i of
         Nothing -> CheckDone acc
@@ -1033,18 +1112,41 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
                case stmt of
                  Class cls ->
                    let env = flow.env
-                       checked = declarationParameters env.defs cls.name cls.params
-                   in bindStep (checkClassStep provisional check staticBlock env (cls { params = checked.params })) \result ->
-                        let nextFlow = flow { errors = flow.errors <> checked.errors <> result.errors
-                                            , env = result.env
+                       clsParams = mergedDeclarationParams env.defs cls.name cls.params
+                       paramPending = if provisional || A.null cls.params then [] else
+                         [\mbDefs ->
+                           let e = applyFinal mbDefs env
+                           in [{ weight: max 2 (A.foldl (\a p -> a + typeWeight p.constraint + typeWeight p.defaultType) 0 clsParams)
+                               , run: \_ -> validateParameters e.defs cls.params clsParams }]]
+                   in bindStep (checkClassStep provisional check staticBlock env (cls { params = clsParams })) \result ->
+                        let inNs = Set.member cls.name nsNames
+                            envAfter = if inNs then namespaceFields cls.name result.env else result.env
+                            nsPending = if provisional || not inNs then [] else
+                              [\mbDefs ->
+                                let e = applyFinal mbDefs result.env
+                                in [{ weight: 2
+                                    , run: \_ ->
+                                        let invalidInherited = case Map.lookup cls.name namespaces, Scope.parentValue e cls of
+                                              Just space, TObject fields ->
+                                                let invalidMember member = case fieldNamed member.name fields of
+                                                      Just base -> not (assignableMember e.defs member.ty base)
+                                                      _ -> false
+                                                in A.any invalidMember space.fields
+                                              _, _ -> false
+                                        in if invalidInherited then [diagnostic cls.at 2417
+                                             ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> describeType cls.parent <> "'.")]
+                                           else [] }]]
+                            nextFlow = flow { errors = flow.errors <> result.errors
+                                            , env = envAfter
                                             , writes = flow.writes || not (A.null cls.staticBlocks) }
-                        in runDeferredLoop (i + 1) { flow: nextFlow, pending: acc.pending <> result.pending }
+                            clsPending = if provisional then acc.pending else A.snoc (acc.pending <> paramPending) result.pending <> nsPending
+                        in runDeferredLoop (i + 1) { flow: nextFlow, pending: clsPending, eager: acc.eager || not result.allDeferred }
                  _ -> runDeferredLoop (i + 1) (runDeferred acc stmt)
              else runDeferredLoop (i + 1) (runDeferred acc stmt)
       pass1Step = if deferTop && noExpandos
-                  then if useFork then runDeferredLoop 0 { flow: start, pending: [] }
-                       else CheckDone (foldl runDeferred { flow: start, pending: [] } statements)
-                  else CheckDone { flow: foldl (run true) start statements, pending: [] }
+                  then if useFork then runDeferredLoop 0 { flow: start, pending: [], eager: false }
+                       else CheckDone (foldl runDeferred { flow: start, pending: [], eager: false } statements)
+                  else CheckDone { flow: foldl (run true) start statements, pending: [], eager: true }
       finishPass1 pass1 =
         let checked0 = pass1.flow
             -- A pre-declaration read of a const/let whose inferred type includes
@@ -1086,19 +1188,30 @@ checkListStep provisional useFork allowDefer deferSink initializers ordinary sta
                  && not (A.any (\d -> d.code == 2300 || d.code == 2428) start.errors)
               then Just checked0.env.defs
               else Nothing
-            boundPending = map (\p -> { weight: p.weight, run: \_ -> p.run mbFinalDefs }) pass1.pending
+            boundPending = A.concatMap (\g -> g mbFinalDefs) pass1.pending
+            isAllDefer = deferTop && noExpandos && not provisional && not pass1.eager
+              && A.null checked0.errors && not checked0.exits && Set.isEmpty nsNames
+            rebase = case mbFinalDefs of
+              Just fDefs | isAllDefer && not (A.null pass1.pending) && not (A.null localKeys) ->
+                let localDefs = foldl (\m k -> case Map.lookup k fDefs of
+                      Just v -> Map.insert k v m
+                      Nothing -> m) Map.empty localKeys
+                in Just (\finalSh ->
+                  let r = Just (Map.union localDefs finalSh)
+                  in A.concatMap (\g -> g r) pass1.pending)
+              _ -> Nothing
             finalizeDeferred chunks =
               ordered (filterSpurious2454 checked0.env (checked0.errors <> A.concat chunks))
         in if not atFnLevel || Set.isEmpty names then
-             if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
-             else { flow: checked0, pending: boundPending, finalize: finalizeDeferred }
+             if A.null boundPending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors, rebase: Nothing, allDeferred: isAllDefer }
+             else { flow: checked0, pending: boundPending, finalize: finalizeDeferred, rebase, allDeferred: isAllDefer }
            else
              let prior = foldl scan { env: start.env, changed: false } statements
              in if prior.changed then
                   let rerun = foldl (run false) (start { env = prior.env }) statements
-                  in { flow: rerun, pending: [], finalize: \_ -> ordered rerun.errors }
-                else if A.null pass1.pending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors }
-                else { flow: checked0, pending: boundPending, finalize: finalizeDeferred }
+                  in { flow: rerun, pending: [], finalize: \_ -> ordered rerun.errors, rebase: Nothing, allDeferred: false }
+                else if A.null boundPending then { flow: checked, pending: [], finalize: \_ -> ordered checked.errors, rebase: Nothing, allDeferred: isAllDefer }
+                else { flow: checked0, pending: boundPending, finalize: finalizeDeferred, rebase, allDeferred: isAllDefer }
   in mapStep finishPass1 pass1Step
 
 -- A call or type query can precede its factory declaration. Publish
@@ -1858,18 +1971,25 @@ statementWithInitializer initializer incoming stmt =
               , writes = flow.writes || changed assigned || A.length cleared.reads /= A.length published.reads
                       || (storage == "var" && present && env.level /= env.cold.fnLevel) }
     Function at name names ps result spec body | spec.overload ->
-      let declared = TFunction names ps result
-      in flow { errors = append (ambientErrors at name declared <> typeErrors env.defs declared) }
+      if env.cold.inferOnly then flow
+      else
+        let declared = TFunction names ps result
+        in flow { errors = append (ambientErrors at name declared <> typeErrors env.defs declared) }
     Function at name names ps result spec body ->
       let info = spec.signature { dynamicThis = true }
           outer = Scope.closureScope env (-1)
       in case Map.lookup name env.values of
         Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
-          let fn = signature Nothing Assignment true outer Nothing at info names ps result body TInfer
-              errors = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
-          in flow { errors = append (fn.errors <> errors) }
+          if env.cold.inferOnly then flow
+          else
+            let fn = signature Nothing Assignment true outer Nothing at info names ps result body TInfer
+                errors = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
+            in flow { errors = append (fn.errors <> errors) }
         _ ->
-          let fn = signature Nothing Assignment true outer (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
+          let outerSig = if env.cold.inferOnly && Set.member name env.cold.expandoOwners
+                         then outer { cold = outer.cold { inferOnly = false } }
+                         else outer
+              fn = signature Nothing Assignment true outerSig (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
           in flow { env = bind env at "function" name fn.ty true, errors = append fn.errors }
     Return at value ->
       let checked = case value of
@@ -2600,7 +2720,7 @@ catchBlock :: Context -> CatchClause -> Flow
 catchBlock env h =
   let invalidType = typeErrors env.defs h.ty
       binding = case resolve env.defs h.ty of
-        TInfer -> ok TUnknown
+        TInfer -> ok (if env.cold.useUnknownInCatchVariables then TUnknown else TAny)
         TUnknown -> ok TUnknown
         TAny -> ok TAny
         _ | not (A.null invalidType) -> ok TAny
@@ -2925,7 +3045,14 @@ signature :: Maybe Type -> Use -> Boolean -> Context -> Maybe Recursion.Cycle ->
 signature assigned use explicitResult parent cycle origin spec typeParams raw result body target =
   let at = spec.at
       capture = Scope.captureParameters parent typeParams
-      outerThis = if spec.dynamicThis then case Map.lookup "this" capture.env.defs of
+  in if parent.cold.inferOnly && inferred target && explicitResult && not (inferred result || tupleHint result)
+        && not spec.generator && A.all (\p -> not (inferred p.ty) && isNothing p.pattern) raw then
+       let checkDefs = if spec.dynamicThis then Map.delete "this" (parameters capture.env.defs typeParams)
+                       else parameters capture.env.defs typeParams
+           actual = if hasNamedArityError true checkDefs result then TAny else result
+       in { ty: capture.leave typeParams raw actual, errors: [] }
+     else
+  let outerThis = if spec.dynamicThis then case Map.lookup "this" capture.env.defs of
         Just def@(Parameter _) ->
           let key = "#outerThis#" <> show origin
               toOuter = substitute (Map.singleton "this" (TNamed (-4) key []))
@@ -3166,20 +3293,22 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       parameterWrites = if patterned then assignments (A.mapMaybe (map Expression <<< _.pattern) ps <> body) else Set.empty
       sanitizeParamTy paramTy =
         let checkDefs = if inner.cold.constructorFn == inner.fn then Map.delete "this" defs else defs
-            errs = Scope.checkNames inner checkDefs (\sc -> typeErrors sc paramTy)
-            unresolved pos = A.any (\d -> d.at == pos && d.code == 2304) errs
-            clean = case _ of
-              TNamed pos _ _ | unresolved pos -> TAny
-              TNamed pos n args -> TNamed pos n (map (\a -> a { ty = clean a.ty }) args)
-              TUnion ts -> TUnion (map clean ts)
-              TIntersection ts -> TIntersection (map clean ts)
-              TArray t -> TArray (clean t)
-              TReadonlyArray t -> TReadonlyArray (clean t)
-              TTuple info ts -> TTuple info (map clean ts)
-              TObject fs -> TObject (map (\f -> f { ty = clean f.ty }) fs)
-              TFunction ns qs ret -> TFunction ns (map (\q -> q { ty = clean q.ty }) qs) (clean ret)
-              other -> other
-        in if A.any (\d -> d.code == 2304) errs then clean paramTy else paramTy
+        in if not (hasUnknownNamed checkDefs paramTy) then paramTy
+           else
+             let errs = Scope.checkNames inner checkDefs (\sc -> typeErrors sc paramTy)
+                 unresolved pos = A.any (\d -> d.at == pos && d.code == 2304) errs
+                 clean = case _ of
+                   TNamed pos _ _ | unresolved pos -> TAny
+                   TNamed pos n args -> TNamed pos n (map (\a -> a { ty = clean a.ty }) args)
+                   TUnion ts -> TUnion (map clean ts)
+                   TIntersection ts -> TIntersection (map clean ts)
+                   TArray t -> TArray (clean t)
+                   TReadonlyArray t -> TReadonlyArray (clean t)
+                   TTuple info ts -> TTuple info (map clean ts)
+                   TObject fs -> TObject (map (\f -> f { ty = clean f.ty }) fs)
+                   TFunction ns qs ret -> TFunction ns (map (\q -> q { ty = clean q.ty }) qs) (clean ret)
+                   other -> other
+             in if A.any (\d -> d.code == 2304) errs then clean paramTy else paramTy
       arg scope p = case p.pattern of
         Nothing ->
           let contextualParam = A.any (\r -> r.at == p.at && inferred r.ty) raw
@@ -3198,10 +3327,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       generator = if spec.generator then Just (Generators.signature defs spec.async at result enteredTarget) else Nothing
       -- An annotated generator checks each return immediately. An inferred
       -- callback instead compares the completed generator at its use site.
-      invalidReturn = case result of
-        TNamed pos _ _ | explicitResult ->
-          A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707, 2526]) (typeErrors defs result)
-        _ -> false
+      invalidReturn = explicitResult && hasNamedArityError true defs result
       expected = case generator of
         Just g | g.explicit -> g.types.returned
         Just _ -> TInfer
@@ -3231,7 +3357,10 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                 Nothing -> t
           in if spec.async then promisedResult defs t' else t'
         _ -> TInfer
-      inner = lexical { level = env.level + 1, fn = env.fn + 1, defs = parameters lexical.defs names
+      innerDefs = case spec.self of
+        Nothing -> defs
+        Just _ -> parameters lexical.defs names
+      inner = lexical { level = env.level + 1, fn = env.fn + 1, defs = innerDefs
                   , dirtyValues = Just Set.empty
                   , cold = lexical.cold
                       { fnLevel = env.level + 1

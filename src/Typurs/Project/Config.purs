@@ -23,6 +23,7 @@ type Config =
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -36,7 +37,7 @@ defaults =
   , outDir: "", rootDir: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
 
@@ -150,6 +151,8 @@ option cfg key raw =
     "allowUmdGlobalAccess" | bool -> cfg { allowUmdGlobalAccess = flag }
     "allowImportingTsExtensions" | bool -> cfg { allowImportingTsExtensions = flag }
     "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
+    "useUnknownInCatchVariables" | bool -> cfg { useUnknownInCatchVariables = flag }
+    "useDefineForClassFields" | bool -> cfg { useDefineForClassFields = flag }
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
     "skipLibCheck" | bool -> cfg { skipLibCheck = flag }
@@ -164,14 +167,18 @@ option cfg key raw =
         [ "isolatedModules", "stripInternal", "allowSyntheticDefaultImports", "esModuleInterop"
         , "forceConsistentCasingInFileNames", "noImplicitAny", "strictNullChecks"
         , "strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization"
-        , "noImplicitThis", "useUnknownInCatchVariables", "alwaysStrict"
+        , "noImplicitThis", "alwaysStrict"
         , "noImplicitReturns", "noFallthroughCasesInSwitch", "noImplicitOverride"
         , "noPropertyAccessFromIndexSignature", "noErrorTruncation", "allowJs", "checkJs"
+        , "removeComments", "preserveConstEnums", "resolveJsonModule"
+        , "noUnusedLocals", "noUnusedParameters", "noUncheckedSideEffectImports"
         ] -> cfg
     _ | raw == "false" && A.elem key
         [ "declarationMap", "allowJs", "checkJs", "composite", "incremental"
         , "exactOptionalPropertyTypes", "allowUnusedLabels", "allowUnreachableCode"
         , "isolatedModules", "stripInternal", "noErrorTruncation"
+        , "removeComments", "preserveConstEnums", "resolveJsonModule"
+        , "noUnusedLocals", "noUnusedParameters", "noUncheckedSideEffectImports"
         ] -> cfg
     _ -> unsupported
 
@@ -210,6 +217,9 @@ fields file s i compiler cfg = case token of
               Just url -> resume (i + 3) true (next (if url == "" then "." else url))
               Nothing | value == "null" -> resume (i + 3) true (next "")
               _ -> resume (Paths.skipValue s (i + 2)) true ((next "") { parseIssues = A.snoc cfg.parseIssues issue })
+        | compiler && key == "plugins" ->
+            if value /= "[" then failAt (i + 2) "Expected an array for 'plugins'."
+            else resume (Paths.skipValue s (i + 2)) true cfg
         | compiler && (key == "types" || key == "typeRoots" || key == "lib") ->
             if value /= "[" then failAt (i + 2) ("Expected an array for '" <> key <> "'.")
             else
@@ -277,6 +287,8 @@ overlay parent child =
      , allowUmdGlobalAccess: pick "allowUmdGlobalAccess" child.allowUmdGlobalAccess parent.allowUmdGlobalAccess
      , allowImportingTsExtensions: pick "allowImportingTsExtensions" child.allowImportingTsExtensions parent.allowImportingTsExtensions
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
+     , useUnknownInCatchVariables: pick "useUnknownInCatchVariables" child.useUnknownInCatchVariables parent.useUnknownInCatchVariables
+     , useDefineForClassFields: pick "useDefineForClassFields" child.useDefineForClassFields parent.useDefineForClassFields
      , noCheck: pick "noCheck" child.noCheck parent.noCheck
      , noEmitOnError: pick "noEmitOnError" child.noEmitOnError parent.noEmitOnError
      , sourceMap: pick "sourceMap" child.sourceMap parent.sourceMap

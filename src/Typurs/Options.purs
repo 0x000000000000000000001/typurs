@@ -42,8 +42,10 @@ type Options =
   { files :: Array String, outDir :: String, rootDir :: String, project :: String
   , target :: String, experimentalDecorators :: Boolean
   , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
   , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, importingTsSpecified :: Boolean, decoratorsSpecified :: Boolean
+  , unknownCatchSpecified :: Boolean, defineFieldsSpecified :: Boolean
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
   , rootDirs :: Array String, clearRootDirs :: Boolean
@@ -57,12 +59,12 @@ options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false, skipLibSpecified: false
   , rootDirs: [], clearRootDirs: false
   , mappings: [], clearPaths: false, clearBaseUrl: false
   , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
-  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, importingTsSpecified: false, decoratorsSpecified: false, action: "", error: "", ignoreConfig: false }
+  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, importingTsSpecified: false, decoratorsSpecified: false, unknownCatchSpecified: false, defineFieldsSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
     | i >= A.length args =
@@ -96,6 +98,12 @@ options args = loop 0
           "--incremental" -> if value == "false" then consume opts else invalid
           "--nouncheckedindexedaccess" ->
             let enabled = opts { noUncheckedIndexedAccess = value /= "false", checkedIndexSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          "--useunknownincatchvariables" ->
+            let enabled = opts { useUnknownInCatchVariables = value /= "false", unknownCatchSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          "--usedefineforclassfields" ->
+            let enabled = opts { useDefineForClassFields = value /= "false", defineFieldsSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
           "--sourcemap" ->
             let enabled = opts { sourceMap = value /= "false", sourceMapSpecified = true }

@@ -2,7 +2,9 @@ module Typurs.ExportSuggestion (suggest, local, localMap) where
 
 import Prelude
 import Data.Array as A
+import Data.Char (toCharCode)
 import Data.FoldableWithIndex (foldlWithIndex)
+import Data.Int.Bits ((.&.), (.|.), complement, shl, zshr)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
@@ -67,12 +69,51 @@ local name
   where
   visible text = CU.take 1 text /= "#" && CU.take 1 text /= "@"
 
-considerCandidate :: String -> Array Letter -> Int -> Int -> { score :: Int, name :: Maybe String } -> String -> { score :: Int, name :: Maybe String }
-considerCandidate name word n delta best candidate
+-- Sound 31-bit case-folded ASCII character presence mask; returns -1 for any
+-- non-ASCII string so callers fall back to full Unicode code-point comparison.
+asciiMask :: String -> Int
+asciiMask s = go 0 0
+  where
+  len = CU.length s
+  go i acc
+    | i >= len = acc
+    | otherwise = case CU.charAt i s of
+        Nothing -> acc
+        Just ch ->
+          let c = toCharCode ch
+          in if c >= 128 then -1
+             else
+               let bit
+                     | c >= 97 && c <= 122 = c - 97
+                     | c >= 65 && c <= 90 = c - 65
+                     | c >= 48 && c <= 57 = 26 + ((c - 48) .&. 3)
+                     | otherwise = 30
+               in go (i + 1) (acc .|. shl 1 bit)
+
+popcount :: Int -> Int
+popcount x0 =
+  let x1 = x0 - ((zshr x0 1) .&. 0x55555555)
+      x2 = (x1 .&. 0x33333333) + ((zshr x1 2) .&. 0x33333333)
+      x3 = (x2 + zshr x2 4) .&. 0x0F0F0F0F
+      x4 = x3 + zshr x3 8
+      x5 = x4 + zshr x4 16
+  in x5 .&. 0x3F
+
+-- Every distinct folded character bucket present in one string and absent in
+-- the other forces at least one insert/delete (cost 10) or non-case replace
+-- (cost 20, covering one missing and one extra), so 10*(p+q) is an exact lower bound.
+maskRejected :: Int -> Int -> Int -> Boolean
+maskRejected wMask candMask limit
+  | wMask < 0 || candMask < 0 = false
+  | otherwise = (popcount (wMask .&. complement candMask) + popcount (candMask .&. complement wMask)) * 10 > limit
+
+considerCandidate :: String -> Array Letter -> Int -> Int -> Int -> { score :: Int, name :: Maybe String } -> String -> { score :: Int, name :: Maybe String }
+considerCandidate name word wMask n delta best candidate
   | candidate == "" || candidate == name = best
   | otherwise =
       let cuLen = CU.length candidate
       in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
+         else if wMask >= 0 && maskRejected wMask (asciiMask candidate) best.score then best
          else
            let candWord = letters candidate
                m = A.length candWord
@@ -88,12 +129,13 @@ considerCandidate name word n delta best candidate
                         then { score, name: Just candidate } else best
 
 -- Direct map fold for local scopes: checks cheap code-unit length bounds
--- before allocating code-point arrays or checking visibility predicates.
+-- and ASCII character-mask lower bounds before allocating code-point arrays.
 localMap :: forall v. (String -> v -> Boolean) -> String -> Map.Map String v -> Maybe String
 localMap visible name candidates
   | CU.length name > 256 = Nothing
   | otherwise =
       let word = letters name
+          wMask = asciiMask name
           n = A.length word
           delta = max 2 (n * 34 / 100)
           step key best val
@@ -102,12 +144,14 @@ localMap visible name candidates
                 let cuLen = CU.length key
                 in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
                    else if CU.take 1 key == "#" || CU.take 1 key == "@" || not (visible key val) then best
-                   else considerCandidate name word n delta best key
+                   else if wMask >= 0 && maskRejected wMask (asciiMask key) best.score then best
+                   else considerCandidate name word wMask n delta best key
       in (foldlWithIndex step { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name
 
 suggest :: String -> Array String -> Maybe String
 suggest name candidates =
   let word = letters name
+      wMask = asciiMask name
       n = A.length word
       delta = max 2 (n * 34 / 100)
-  in (A.foldl (considerCandidate name word n delta) { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name
+  in (A.foldl (considerCandidate name word wMask n delta) { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name

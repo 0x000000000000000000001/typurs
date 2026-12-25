@@ -10,6 +10,7 @@ module Typurs.Memo
   , withTypeMemo
   , memoTypeInScope
   , markAssumed
+  , markAssumedAt
   , markAliasCheck
   , markNearLimit
   , reuseResolution
@@ -69,6 +70,7 @@ foreign import memoTypeInScope :: forall s a. s -> Syntax.Type -> (s -> Syntax.T
 -- Record that an active coinductive relation frame consulted a cycle assumption.
 -- Pure identity on non-memoizing hosts.
 foreign import markAssumed :: Boolean -> Boolean
+foreign import markAssumedAt :: Int -> Boolean -> Boolean
 
 -- Record that an active resolution or comparison checked an alias name against
 -- the current cycle path. Pure identity on non-memoizing hosts.
@@ -257,7 +259,7 @@ hashComparisonType ty = go 0 (-2128831035) ty
     Syntax.TNamed at name args ->
       let len = A.length args
           h1 = mix (mixStr (mixBool (mix h 16) (at == -2)) name) len
-      in if depth < 3 && len > 0 then hashArgs (depth + 1) 0 (min len 4) h1 args else h1
+      in if depth < 3 && len > 0 then hashArgs (depth + 1) 0 (min len 16) h1 args else h1
     Syntax.TLiteral raw inner ->
       let h1 = mixStr (mix h 17) raw
       in if depth < 3 then go (depth + 1) h1 inner else h1
@@ -270,7 +272,7 @@ hashComparisonType ty = go 0 (-2128831035) ty
     Syntax.TTuple _ elems ->
       let len = A.length elems
           h1 = mix (mix h 20) len
-      in if depth < 3 && len > 0 then hashElems (depth + 1) 0 (min len 4) h1 elems else h1
+      in if depth < 3 && len > 0 then hashElems (depth + 1) 0 (min len 8) h1 elems else h1
     Syntax.TSlot _ label opt rest inner ->
       let h1 = mixBool (mixBool (mixStr (mix h 21) label) opt) rest
       in if depth < 3 then go (depth + 1) h1 inner else h1
@@ -344,7 +346,7 @@ hashStepType ty = go 0 (-2128831035) ty
     Syntax.TNamed at name args ->
       let len = A.length args
           h1 = mix (mixStr (mixBool (mix h 16) (at == -2)) name) len
-      in if depth < 3 && len > 0 then hashArgs (depth + 1) 0 (min len 4) h1 args else h1
+      in if depth < 3 && len > 0 then hashArgs (depth + 1) 0 (min len 16) h1 args else h1
     Syntax.TLiteral raw inner ->
       let h1 = mixStr (mix h 17) raw
       in if depth < 3 then go (depth + 1) h1 inner else h1
@@ -357,7 +359,7 @@ hashStepType ty = go 0 (-2128831035) ty
     Syntax.TTuple info elems ->
       let len = A.length elems
           h1 = mix (mixBool (mix h 20) info.readonly) len
-      in if depth < 3 && len > 0 then hashElems (depth + 1) 0 (min len 4) h1 elems else h1
+      in if depth < 3 && len > 0 then hashElems (depth + 1) 0 (min len 8) h1 elems else h1
     Syntax.TSlot _ label opt rest inner ->
       let h1 = mixBool (mixBool (mixStr (mix h 21) label) opt) rest
       in if depth < 3 then go (depth + 1) h1 inner else h1
@@ -384,7 +386,7 @@ hashStepType ty = go 0 (-2128831035) ty
           h1 = mix (mix h 30) len
       in if depth < 3 then
            let h2 = go (depth + 1) h1 target
-           in if len > 0 then hashArgs (depth + 1) 0 (min len 4) h2 args else h2
+           in if len > 0 then hashArgs (depth + 1) 0 (min len 16) h2 args else h2
          else h1
     Syntax.TObject fields ->
       let len = A.length fields
@@ -397,11 +399,11 @@ hashStepType ty = go 0 (-2128831035) ty
       let tlen = A.length tparams
           plen = A.length params
           h1 = mix h 33
-      in if tlen <= 8 && plen <= 8 then
+      in if tlen <= 16 && plen <= 16 then
            let h2 = mix (mix h1 tlen) plen
            in if depth < 3 then
-                let h3 = if tlen > 0 then hashTParams (depth + 1) 0 (min tlen 4) h2 tparams else h2
-                in go (depth + 1) (hashParams (depth + 1) 0 (min plen 4) h3 params) ret
+                let h3 = if tlen > 0 then hashTParams (depth + 1) 0 (min tlen 16) h2 tparams else h2
+                in go (depth + 1) (hashParams (depth + 1) 0 (min plen 16) h3 params) ret
               else h2
          else mix h1 (typePtrHash t)
     Syntax.TEnumMember a k _ _ -> mixStr (mixStr (mix h 34) a) k
@@ -470,6 +472,13 @@ eqStepType = go 0
     Syntax.IndexKey r1 t1, Syntax.IndexKey r2 t2 -> r1 == r2 && go (d + 1) t1 t2
     Syntax.ComputedKey r1 t1, Syntax.ComputedKey r2 t2 -> r1 == r2 && go (d + 1) t1 t2
     Syntax.ComputedMethod t1, Syntax.ComputedMethod t2 -> go (d + 1) t1 t2
+    Syntax.AccessorKey a1, Syntax.AccessorKey a2 ->
+      a1.getter == a2.getter && a1.otherAt == a2.otherAt && go (d + 1) a1.key a2.key && go (d + 1) a1.write a2.write
+    Syntax.ClassProperty o1 a1 p1, Syntax.ClassProperty o2 a2 p2 ->
+      o1 == o2 && a1 == a2 && p1.declaredBy == p2.declaredBy && p1.readonly == p2.readonly
+        && p1.method == p2.method && p1.bivariant == p2.bivariant && p1.accessor == p2.accessor
+        && p1.abstract == p2.abstract && p1.isStatic == p2.isStatic && p1.writeAccess == p2.writeAccess
+        && go (d + 1) p1.write p2.write
     _, _ -> false
   go depth a b
     | sameTypeRef a b = true
@@ -521,7 +530,7 @@ eqStepType = go 0
         Syntax.TFunction tp1 ps1 r1, Syntax.TFunction tp2 ps2 r2 ->
           let tl1 = A.length tp1
               pl1 = A.length ps1
-          in tl1 == A.length tp2 && tl1 <= 8 && pl1 == A.length ps2 && pl1 <= 8
+          in tl1 == A.length tp2 && tl1 <= 16 && pl1 == A.length ps2 && pl1 <= 16
                && go (depth + 1) r1 r2
                && (tl1 == 0 || allZip (\p q ->
                     p.name == q.name && p.modifier == q.modifier

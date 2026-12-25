@@ -1,4 +1,4 @@
-module Typurs.Check.Validation (constraintSource, deferredBound, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors) where
+module Typurs.Check.Validation (constraintSource, deferredBound, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors, hasNamedArityError, hasUnknownNamed) where
 
 import Prelude
 import Typurs.Check.Implicit as Implicit
@@ -16,6 +16,7 @@ import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Library as Library
 import Typurs.Check.Mapped as Mapped
 import Typurs.ExportSuggestion as Suggestion
+import Typurs.Memo (reuseMapKeyObserved, reuseRelation, reuseTypeFlag)
 import Typurs.Check.Relation (assignable, constraintError)
 import Typurs.Check.Structural (conditionalUpper) as Structural
 import Typurs.Check.Standard as Standard
@@ -176,28 +177,29 @@ applyFacts proof ty
       _ -> t
 
 checkArguments :: Evidence -> Definitions -> Array TypeParam -> Array TypeArg -> Array Diagnostic
-checkArguments proof defs params args =
-  let table = instantiate params (map _.ty args)
-      check p arg
-        | inferred p.constraint = []
-        | otherwise =
-            let bound = substitute table p.constraint
-                rewritten = applyFacts proof arg.ty
-            in if established proof defs arg.ty bound
-                 || (not (sameType rewritten arg.ty) && assignable defs rewritten bound)
-                 || assignable defs arg.ty bound || (case arg.ty of
-                 TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
-                 -- A narrowed parameter retains its original bound. Either
-                 -- constituent can establish the entire required constraint.
-                 TNamed _ n [] | Just (Parameter (TIntersection parts)) <- Map.lookup n defs
-                   , A.any (\part -> assignable defs part bound) parts -> true
-                 TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs ->
-                   assignable defs (constraintSource defs arg.ty) bound
-                 TNamed _ _ _ | projection@(TIndexed _ _ _) <- resolve defs arg.ty ->
-                   assignable defs (constraintSource defs projection) bound
-                 _ -> deferredBound defs arg.ty bound) then [] else [constraintError defs arg.at arg.ty bound]
-  in if A.null args || A.all (inferred <<< _.constraint) params then []
-     else A.concat (A.zipWith check params args)
+checkArguments proof defs params args
+  | A.null args || A.all (inferred <<< _.constraint) params = []
+  | otherwise =
+      let table = instantiate params (map _.ty args)
+          check p arg
+            | inferred p.constraint = []
+            | otherwise =
+                let bound = substitute table p.constraint
+                    rewritten = applyFacts proof arg.ty
+                in if established proof defs arg.ty bound
+                     || (not (sameType rewritten arg.ty) && assignable defs rewritten bound)
+                     || assignable defs arg.ty bound || (case arg.ty of
+                     TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
+                     -- A narrowed parameter retains its original bound. Either
+                     -- constituent can establish the entire required constraint.
+                     TNamed _ n [] | Just (Parameter (TIntersection parts)) <- Map.lookup n defs
+                       , A.any (\part -> assignable defs part bound) parts -> true
+                     TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs ->
+                       assignable defs (constraintSource defs arg.ty) bound
+                     TNamed _ _ _ | projection@(TIndexed _ _ _) <- resolve defs arg.ty ->
+                       assignable defs (constraintSource defs projection) bound
+                     _ -> deferredBound defs arg.ty bound) then [] else [constraintError defs arg.at arg.ty bound]
+      in A.concat (A.zipWith check params args)
 
 -- A default may only mention previously declared parameters. A nested
 -- signature can shadow them with its own type parameters.
@@ -279,15 +281,19 @@ parameterErrors outer params = validateParameters outer params params
 -- merged bounds inside each body, keeping its own parameter names, syntax
 -- and locations for diagnostics. A trailing optional parameter introduced
 -- elsewhere does not create a new local name in this fragment.
-declarationParameters :: Definitions -> String -> Array TypeParam -> { params :: Array TypeParam, errors :: Array Diagnostic }
-declarationParameters outer name declared =
+mergedDeclarationParams :: Definitions -> String -> Array TypeParam -> Array TypeParam
+mergedDeclarationParams outer name declared =
   let inherit shared i p = case A.index shared i of
         Just merged | merged.name == p.name ->
           p { constraint = merged.constraint, defaultType = merged.defaultType }
         _ -> p
-      params = if A.null declared then declared else case Map.lookup name outer of
-        Just (AliasBody shared _ _ _ true) -> A.mapWithIndex (inherit shared) declared
-        _ -> declared
+  in if A.null declared then declared else case Map.lookup name outer of
+       Just (AliasBody shared _ _ _ true) -> A.mapWithIndex (inherit shared) declared
+       _ -> declared
+
+declarationParameters :: Definitions -> String -> Array TypeParam -> { params :: Array TypeParam, errors :: Array Diagnostic }
+declarationParameters outer name declared =
+  let params = mergedDeclarationParams outer name declared
   in { params, errors: validateParameters outer declared params }
 
 validateParameters :: Definitions -> Array TypeParam -> Array TypeParam -> Array Diagnostic
@@ -930,12 +936,12 @@ trueBranch defs probe bound names = parameters narrowed (map withImplied names)
   narrowed = case probe of
     TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
       let tested = if inferred prior then bound else TIntersection [prior, bound]
-      in Map.insert n (Parameter tested) defs
+      in insertParam n tested defs
     TIndexed at (TNamed _ n []) (TLiteral raw TString)
       | Just (Parameter prior) <- Map.lookup n defs, A.null names ->
           let refined = TObject [{ at, numeric: false, kind: NamedKey, name: unquote raw, ty: bound, optional: false }]
               tested = if inferred prior then refined else TIntersection [prior, refined]
-          in Map.insert n (Parameter tested) defs
+          in insertParam n tested defs
     _ -> defs
 
 -- A declaration-level proof can be shared across instantiations only
@@ -1034,8 +1040,7 @@ mappedCycles defs at name params args body =
         _ -> false) parts then A.concatMap eager parts else []
       eager (TIndexed _ (TMapped m) domain)
         | inferred m.rename, sameType domain m.keys =
-          let table = instantiate params (map _.ty args)
-              unchanged p a = case a.ty of
+          let unchanged p a = case a.ty of
                 TNamed _ n [] -> (n == p.name && n /= m.name) || (n == m.name && sameType domain (TNamed 0 p.name []))
                 _ -> false
               reenters = case _ of
@@ -1050,14 +1055,16 @@ mappedCycles defs at name params args body =
                 TUnion ts -> A.any reenters ts
                 TIntersection ts -> A.any reenters ts
                 _ -> false
-              report (TLiteral raw _) =
-                [diagnostic at 2615 ("Type of property '" <> unquote raw <>
-                  "' circularly references itself in mapped type '" <> describeType (substitute table (TMapped m)) <> "'.")]
-              report _ = []
           in if not (reenters m.value) then []
-             else case resolve defs (substitute table domain) of
-               TUnion keys -> A.concatMap report keys
-               key -> report key
+             else
+               let table = instantiate params (map _.ty args)
+                   report (TLiteral raw _) =
+                     [diagnostic at 2615 ("Type of property '" <> unquote raw <>
+                       "' circularly references itself in mapped type '" <> describeType (substitute table (TMapped m)) <> "'.")]
+                   report _ = []
+               in case resolve defs (substitute table domain) of
+                    TUnion keys -> A.concatMap report keys
+                    key -> report key
       eager _ = []
   in case body of
     TUnion parts -> projections parts
@@ -1073,7 +1080,7 @@ missingType defs at name =
         | CU.contains (Pattern ".") key = false
         | AliasBody _ (TNamed _ "@namespace" _) _ _ _ <- val = false
         | otherwise = true
-      found = case Suggestion.localMap visible name defs of
+      found = case reuseMapKeyObserved 0 defs name (\_ _ _ -> false) (\d n -> Suggestion.localMap visible n d) of
         Just match -> Just match
         _ -> Suggestion.local name Library.typeNames
   in case found of
@@ -1111,11 +1118,172 @@ checkInstantiation defs value args =
         _ -> result.ty
   in { ty, errors: issues }
 
+hasQueryType :: Type -> Boolean
+hasQueryType ty = case ty of
+  TQuery _ _ _ -> true
+  TNamed _ _ [] -> false
+  TNamed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TInstantiation _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TInference _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TMapped _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TKeyOf _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TIndexed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TTemplate _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TTuple _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TReadonlyArray _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TArray _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TUnion _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TIntersection _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TObject _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TFunction _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TPredicate _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  _ -> false
+
+hasQueryWalk :: Type -> Boolean
+hasQueryWalk = case _ of
+  TQuery _ _ _ -> true
+  TNamed _ _ args -> A.any (hasQueryType <<< _.ty) args
+  TInstantiation t args -> hasQueryType t || A.any (hasQueryType <<< _.ty) args
+  TConditional _ p b y n -> hasQueryType p || hasQueryType b || hasQueryType y || hasQueryType n
+  TInference _ _ b -> hasQueryType b
+  TMapped m -> hasQueryType m.keys || hasQueryType m.rename || hasQueryType m.value
+  TKeyOf t -> hasQueryType t
+  TIndexed _ b k -> hasQueryType b || hasQueryType k
+  TTemplate _ ps -> A.any (hasQueryType <<< _.ty) ps
+  TSlot _ _ _ _ t -> hasQueryType t
+  TTuple _ ts -> A.any hasQueryType ts
+  TReadonlyArray t -> hasQueryType t
+  TArray t -> hasQueryType t
+  TUnion ts -> A.any hasQueryType ts
+  TIntersection ts -> A.any hasQueryType ts
+  TObject fs -> A.any fieldHasQuery fs
+  TFunction ps params ret ->
+    A.any (\p -> hasQueryType p.constraint || hasQueryType p.defaultType) ps
+      || A.any (hasQueryType <<< _.ty) params || hasQueryType ret
+  TPredicate _ _ _ _ t -> hasQueryType t
+  _ -> false
+  where
+  fieldHasQuery f = hasQueryType f.ty || case f.kind of
+    IndexKey _ k -> hasQueryType k
+    ComputedKey _ k -> hasQueryType k
+    AccessorKey a -> hasQueryType a.key || hasQueryType a.write
+    ClassProperty _ _ info -> hasQueryType info.write
+    _ -> false
+
+-- O(1) arity and receiver-validity check matching validateTypeCore's outer TNamed rules
+-- (codes 2314, 2315, 2707, and optionally 2526 for 'this').
+hasNamedArityError :: Boolean -> Definitions -> Type -> Boolean
+hasNamedArityError checkThis defs = case _ of
+  TNamed _ "this" [] -> checkThis && not (Map.member "this" defs)
+  TNamed _ name args ->
+    let n = A.length args
+        bad ps = n < minimumArity ps || n > A.length ps
+    in case lookupType defs name of
+      Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> false
+      Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) -> false
+      Just (Parameter _) -> n /= 0
+      Just StaticParameter -> false
+      Just (AliasBody ps _ _ _ _) -> bad ps
+      Nothing
+        | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" -> false
+        | isJust (missingImportMember 0 name) -> false
+        | Map.member ("@namespace#" <> name) defs -> false
+        | isJust (Library.namespace name) -> false
+        | name == "InstanceType" || name == "ConstructorParameters" || name == "ReturnType" || name == "Parameters" -> n /= 1
+        | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] -> n /= 1
+        | name == "Extract" || name == "Exclude" -> n /= 2
+        | name == "Partial" || name == "Required" || name == "NonNullable" || name == "Readonly" || name == "NoInfer" || name == "ThisType" -> n /= 1
+        | name == "Pick" || name == "Omit" || name == "Record" -> n /= 2
+        | Standard.typeArity name > 0 -> bad (Standard.parameters name)
+        | name == "ReadableStreamReadResult" -> n /= 1
+        | Web.generic name -> n > 1
+        | TypedArrays.generic name -> bad [TypedArrays.parameter name]
+        | Iterators.generic name -> bad (Iterators.parameters name)
+        | Library.owner name -> n /= 0
+        | CU.take 11 name == "globalThis." && Library.owner (CU.drop 11 name) -> n /= 0
+        | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> n /= 1
+        | otherwise -> case qualified defs name of
+            Just _ -> n /= 0
+            Nothing -> false
+  _ -> false
+
+-- Fast syntactic check: true if any TNamed inside ty is not in defs, local binders, or built-ins.
+hasUnknownNamed :: Definitions -> Type -> Boolean
+hasUnknownNamed defs = go []
+  where
+  isBuiltin name =
+    A.elem name
+      [ "Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"
+      , "Partial", "Required", "NonNullable", "Readonly", "NoInfer", "ThisType"
+      , "Pick", "Omit", "Record", "Extract", "Exclude"
+      , "InstanceType", "ConstructorParameters", "ReturnType", "Parameters"
+      , "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
+      , "ReadableStreamReadResult" ]
+      || Standard.typeArity name > 0
+      || Web.generic name
+      || TypedArrays.generic name
+      || Iterators.generic name
+      || Library.owner name
+      || (CU.take 11 name == "globalThis." && Library.owner (CU.drop 11 name))
+      || isJust (Library.namespace name)
+  knownName locals name =
+    name == "this" || A.elem name locals || isJust (lookupType defs name)
+      || isBuiltin name || isJust (qualified defs name)
+      || Map.member ("@namespace#" <> name) defs
+      || (CU.take 7 name == "import(" && CU.takeRight 1 name == ")")
+      || isJust (missingImportMember 0 name)
+  goField locals f = go locals f.ty || case f.kind of
+    IndexKey _ t -> go locals t
+    ComputedKey _ t -> go locals t
+    ComputedMethod t -> go locals t
+    AccessorKey a -> go locals a.key || go locals a.write
+    ClassProperty _ _ info -> go locals info.write
+    _ -> false
+  go locals = case _ of
+    TNamed _ name args -> not (knownName locals name) || A.any (go locals <<< _.ty) args
+    TInstantiation t args -> go locals t || A.any (go locals <<< _.ty) args
+    TConditional _ p b y n ->
+      let infs = map _.name (inferences b)
+          yLocals = if A.null infs then locals else locals <> infs
+      in go locals p || go locals b || go yLocals y || go locals n
+    TInference _ _ b -> go locals b
+    TMapped m ->
+      let inner = A.snoc locals m.name
+      in go locals m.keys || go inner m.rename || go inner m.value
+    TKeyOf t -> go locals t
+    TIndexed _ b k -> go locals b || go locals k
+    TTemplate _ ps -> A.any (go locals <<< _.ty) ps
+    TSlot _ _ _ _ t -> go locals t
+    TTuple _ ts -> A.any (go locals) ts
+    TReadonlyArray t -> go locals t
+    TArray t -> go locals t
+    TUnion ts -> A.any (go locals) ts
+    TIntersection ts -> A.any (go locals) ts
+    TObject fs -> A.any (goField locals) fs
+    TFunction ps params ret ->
+      let inner = if A.null ps then locals else locals <> map _.name ps
+      in A.any (\p -> go inner p.constraint || go inner p.defaultType) ps
+           || A.any (go inner <<< _.ty) params || go inner ret
+    TPredicate _ _ _ _ t -> go locals t
+    _ -> false
+
+evalValidNamed :: Unit -> Definitions -> Int -> Type -> Type -> Boolean
+evalValidNamed _ defs _ ty _ = A.null (validateTypeCore [] defs ty)
+
 typeErrors :: Definitions -> Type -> Array Diagnostic
 typeErrors defs ty = validateType [] defs ty
 
 validateType :: Evidence -> Definitions -> Type -> Array Diagnostic
-validateType proof defs ty = case ty of
+validateType proof defs ty = case proof, ty of
+  [], TNamed _ _ args | not (A.null args) && not (hasQueryType ty) ->
+    if reuseRelation defs 4096 ty ty unit evalValidNamed then []
+    else validateTypeCore [] defs ty
+  _, _ -> validateTypeCore proof defs ty
+
+validateTypeCore :: Evidence -> Definitions -> Type -> Array Diagnostic
+validateTypeCore proof defs ty = case ty of
   TNamed at "this" [] | not (Map.member "this" defs) ->
     [diagnostic at 2526 "A 'this' type is available only in a non-static member of a class or interface."]
   TNamed at name args ->
@@ -1217,18 +1385,22 @@ validateType proof defs ty = case ty of
         -- B extends A no longer proves B extends this constituent of A.
         distributed = case probe of
           TNamed at n [] | Just (Parameter prior) <- Map.lookup n defs ->
-            let fresh = "#original" <> show at <> n
-                retain (TNamed _ key []) | n == key = TNamed at fresh []
-                retain (TIntersection parts) = TIntersection (map retain parts)
-                retain t = t
-                preserve (Parameter t) = Parameter (retain t)
-                preserve item = item
-                changed (Parameter t) = dependent t
-                changed _ = false
-                dependent (TNamed _ key []) = n == key
-                dependent (TIntersection parts) = A.any dependent parts
-                dependent _ = false
-            in if Map.any changed defs then Map.insert fresh (Parameter prior) (map preserve defs) else defs
+            case Map.lookup ("@paramDeps#" <> n) defs of
+              Just (AliasBody _ (TUnion depRefs) _ _ _) ->
+                let fresh = "#original" <> show at <> n
+                    retain (TNamed _ key []) | n == key = TNamed at fresh []
+                    retain (TIntersection parts) = TIntersection (map retain parts)
+                    retain t = t
+                    dependent (TNamed _ key []) = n == key
+                    dependent (TIntersection parts) = A.any dependent parts
+                    dependent _ = false
+                    updateDep acc ref = case ref of
+                      TNamed _ k [] | k /= n, Just (Parameter t) <- Map.lookup k acc.defs, dependent t ->
+                        { defs: insertParam k (retain t) acc.defs, hit: true }
+                      _ -> acc
+                    res = foldl updateDep { defs: insertParam fresh prior defs, hit: false } depRefs
+                in if res.hit then res.defs else defs
+              _ -> defs
           _ -> defs
         inner = trueBranch distributed probe bound names
         newFact = case probe of
@@ -1254,7 +1426,7 @@ validateType proof defs ty = case ty of
        <> validateType yesProof inner yes <> validateType proof negDefs no
   TInference at _ _ -> [diagnostic at 1338 "'infer' declarations are only permitted in the 'extends' clause of a conditional type."]
   TMapped m ->
-    let inner = Map.insert m.name (Parameter m.keys) defs
+    let inner = insertParam m.name m.keys defs
         renamed = not (inferred m.rename)
         key = if renamed then m.rename else m.keys
         at = if renamed then m.renameAt else m.at + 2
@@ -1381,33 +1553,41 @@ validateType proof defs ty = case ty of
     let local = if Map.member "this" defs then Map.delete "this" defs else defs
     in validateMembers proof local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
   TFunction names ps result ->
-    let add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
-        local = foldl add (parameters defs names) ps
-        nested = if A.null proof then typeErrors local
-                 else validateType (unbind (map _.name names) proof) local
-        argument p =
-          let rest = if not p.rest then [] else
-                let invalid = diagnostic p.at 2370 "A rest parameter must be of an array type."
-                    optionalRest = diagnostic (p.at + 2) 1047 "A rest parameter cannot be optional."
-                -- A deferred generic may still reduce to a tuple when
-                -- instantiated. Report only known non-array primitives.
-                in if p.optional then [invalid, optionalRest] else case apparent local p.ty of
-                  TNumber -> [invalid]
-                  TBigInt -> [invalid]
-                  TString -> [invalid]
-                  TBoolean -> [invalid]
-                  TSymbol -> [invalid]
-                  TUnknown -> [invalid]
-                  TNull -> [invalid]
-                  TUndefined -> [invalid]
-                  TVoid -> [invalid]
-                  TLiteral _ _ -> [invalid]
-                  _ -> []
-          in rest <> nested p.ty
-        output = case result of
-          TPredicate _ _ _ _ _ -> returnErrors local ps result
-          _ -> nested result
-    in parameterErrors defs names <> A.concatMap argument ps <> output
+    let withNames = parameters defs names
+        add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
+        runFn local =
+          let nested = if A.null proof then typeErrors local
+                       else validateType (unbind (map _.name names) proof) local
+              argument p =
+                let rest = if not p.rest then [] else
+                      let invalid = diagnostic p.at 2370 "A rest parameter must be of an array type."
+                          optionalRest = diagnostic (p.at + 2) 1047 "A rest parameter cannot be optional."
+                      -- A deferred generic may still reduce to a tuple when
+                      -- instantiated. Report only known non-array primitives.
+                      in if p.optional then [invalid, optionalRest] else case apparent local p.ty of
+                        TNumber -> [invalid]
+                        TBigInt -> [invalid]
+                        TString -> [invalid]
+                        TBoolean -> [invalid]
+                        TSymbol -> [invalid]
+                        TUnknown -> [invalid]
+                        TNull -> [invalid]
+                        TUndefined -> [invalid]
+                        TVoid -> [invalid]
+                        TLiteral _ _ -> [invalid]
+                        _ -> []
+                in rest <> nested p.ty
+              output = case result of
+                TPredicate _ _ _ _ _ -> returnErrors local ps result
+                _ -> nested result
+          in parameterErrors defs names <> A.concatMap argument ps <> output
+    in if A.null ps then runFn withNames
+       else if hasQueryType ty then runFn (foldl add withNames ps)
+       else
+         let errs = runFn withNames
+         in if not (A.null errs) && A.any (\d -> d.code == 2304 || d.code == 2552) errs
+            then runFn (foldl add withNames ps)
+            else errs
   _ -> []
   where
   inspect = validateType proof defs

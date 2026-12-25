@@ -3,40 +3,40 @@ PureScript parses, checks and emits. Rust handles storage, I/O, workers and memo
 Minimal libraries · median of 10 fresh processes
 
 500 synthetic report modules, checking and JavaScript emission
-  Typurs         69.05 ms
-  TypeScript 7   88.96 ms
-  Typurs took 22.4% less time
+  Typurs         67.87 ms
+  TypeScript 7   87.93 ms
+  Typurs took 22.8% less time
   Verified 503 JavaScript files and 10000 exported results
 
 Conditional key filter on 512 fields, checking only
-  Typurs         7.66 ms
-  TypeScript 7   9.62 ms
-  Typurs took 20.4% less time
+  Typurs         10.47 ms
+  TypeScript 7   14.29 ms
+  Typurs took 26.8% less time
 
 2,500 mapped properties, checking only
-  Typurs         7.10 ms
-  TypeScript 7   11.59 ms
-  Typurs took 38.8% less time
+  Typurs         9.04 ms
+  TypeScript 7   16.26 ms
+  Typurs took 44.4% less time
 
 Read both tables of 96 records, checking only
-  Typurs         17.70 ms
-  TypeScript 7   8.07 ms
-  Typurs took 119.4% more time
+  Typurs         20.76 ms
+  TypeScript 7   11.03 ms
+  Typurs took 88.2% more time
 
 35 generated enum modules from TypeScript, checking and emitting JS and declarations
-  Typurs         10.99 ms
-  TypeScript 7   17.07 ms
-  Typurs took 35.6% less time
+  Typurs         11.24 ms
+  TypeScript 7   17.91 ms
+  Typurs took 37.3% less time
   Verified 1090 members at runtime and in both declaration sets
 
 35 linked modules with 32 interfaces each, checking only
-  Typurs         15.77 ms
-  TypeScript 7   13.23 ms
-  Typurs took 19.2% more time
+  Typurs         17.83 ms
+  TypeScript 7   14.87 ms
+  Typurs took 19.9% more time
 
 20,000 generated points in one file, checking only
-  Typurs         179.57 ms
-  TypeScript 7   112.32 ms
-  Typurs took 59.9% more time
+  Typurs         196.24 ms
+  TypeScript 7   129.62 ms
+  Typurs took 51.4% more time
 
 Experimental subset. See bench/PROGRESS.md for compatibility and bench/RESULTS.md for the full suite.

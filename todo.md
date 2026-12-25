@@ -210,8 +210,9 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
 > **Consigne utilisateur (validée)** : une fois `6.7` validée, publiée et committée (avec Full Credo `< 1,10x` et les 4 autres projets `<= 1,00x`), **enchaîner directement sur la Section 7 (`7.1` -> `7.2` -> `7.3`)** dans l'ordre, en publiant et committant proprement à chaque jalon validé. Garder la Section 8 hors périmètre de cette session.
 
 - [x] **7.1 Palier 2 pure TS (poids lourds, `0,45 s` à `0,75 s` sur TS7)**
-  - [x] Intégré `drizzle-orm` (`15454dbe`, `-p drizzle-orm/tsconfig.build.json --noEmit --incremental false --pretty false`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` `32` vs `32`, publié sur `a982ce04` : `4 074,98 ms` / `2 198,1 MiB` RSS vs `737,36 ms` / `1 151,0 MiB` TS7, soit `11,8x` plus rapide et `-48,5 %` de RSS face au départ `47,90 s` / `4 265 MiB`, avec `+1` accord sur le corpus isolé `4 851 / 4 923`, `hono-core` à `51,22 ms` / `0,57x`, `date-fns-core` `0,99x`, `zod-src` `1,00x`, et Credo RSS abaissé à `313,1 MiB`).
-- [ ] **7.2 Palier 3 pure TS (vitrine finale)**
+  - [x] Intégré `drizzle-orm` (`15454dbe`, `-p drizzle-orm/tsconfig.build.json --noEmit --incremental false --pretty false`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` `32` vs `32`, jalon intermédiaire publié sur `a982ce04` : `4 074,98 ms` / `2 198,1 MiB` RSS vs `737,36 ms` / `1 151,0 MiB` TS7, soit `5,53x` vs TS7, `11,8x` plus rapide et `-48,5 %` de RSS face au départ `47,90 s` / `4 265 MiB`, avec `+1` accord sur le corpus isolé `4 851 / 4 923`, `hono-core` à `51,22 ms` / `0,57x`, `date-fns-core` `0,99x`, `zod-src` `1,00x`, et Credo RSS abaissé à `313,1 MiB`).
+  - [x] **Objectif `<= 1,00x` atteint sur `drizzle-orm` (`2d0d67b4`, Fat LTO + PGO, `--no-auto-par`)** : **`766,91 ms`** médiane (échantillons jusqu'à `726,40 ms`) vs **`793,56 ms`** TS7 (**`0,97x`**, `-3,4 %`, `36,09B` vs `44,78B` instructions, `exactDiagnosticParity: true` `32/32`, soit **`5,31x`** plus rapide que `a982ce04` et **`62,5x`** plus rapide que le départ `47,90 s`), pic RSS ramené à `1 372,3 MiB` par défaut (`-825,8 MiB` vs `a982ce04`, `~720 MiB` avec `PURUST_PHASE_ARENA_MAX_MB=32`, sous les `1 141,6 MiB` de TS7), `hono-core` à `43,57 ms` (`0,43x`), `tools/check-conventions.mjs` vert (`5 406 / 5 450` LOC FFI Rust, `0` fuite `purust`), `4 851 / 4 923` corpus, `742 / 742` projets, `6 002 / 6 002` Node/Rust, `bench/verify.mjs --local --upstream --npm-sources` et `tools/gen-readme-charts.mjs --check` 100 % verts.
+- [ ] **7.2 Palier 3 pure TS (vitrine finale, actif maintenant)**
   - [ ] Intégrer `microsoft/vscode` (`src/`, pur TypeScript sans JSX/React, pin de `htdocs/tsrs/bench/projects.json`), en visant d'abord la parité exacte des diagnostics face à TS7 puis le passage devant TS7 en vitesse et en RSS.
 - [ ] **7.3 Migration effective du parallélisme `typurs` vers les primitives standards (`AutoPar` `map`, `Effect.Aff` / `Control.Parallel`) et réduction supplémentaire de la FFI (`Parallel.rs` / `Memo.rs`)**
   - [ ] Ajouter `aff` et `parallel` dans `spago.yaml` et migrer les appels `parTraverse` / `parBoth` non imbriqués de `src/Main.purs` et `src/Typurs/Compiler.purs` vers `Control.Parallel` (`purust-aff` `SyncParBatch`), en validant l'absence de régression sur la baseline `<= 1,00x` de `6.7`.
@@ -224,7 +225,7 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
 
 > **À NE PAS EXÉCUTER dans la session courante** : feuille de route produit post-Section 7 (après les Paliers 2/3 pure TS et la migration `AutoPar`/`Aff` `7.3`).
 
-- [ ] **8.1 JSX / TSX et écosystème front-end React**
+- [ ] **8.1 JSX / TSX et écosystème front-end (React, Next.js, Solid, Preact)**
   - [ ] Implémenter en PureScript idiomatique le parsing, le typechecking (`JSX.IntrinsicElements`, attributs, composants génériques, modes `react-jsx` / `react` / `preserve`) et l'émission JSX/TSX.
   - [ ] Étendre le harnais de projets réels à des dépôts TSX/React représentatifs avec `exactDiagnosticParity: true` face à TS7.
 - [ ] **8.2 Builds incrémentaux, Project References (`--build`) et mode `--watch`**
@@ -232,6 +233,8 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
 - [ ] **8.3 Serveur de langage (LSP)**
   - [ ] Exposer un serveur LSP (`diagnostics` temps réel, `hover`, `go to definition`, `find references`, complétion, signatures) en réutilisant directement le graphe typé immuable de `typurs` sans dupliquer le checker.
 - [ ] **8.4 Couverture complète des cibles, formats de modules et bibliothèques standard**
-  - [ ] Résorber les écarts restants documentés dans `BUILDING.md` : émission CommonJS, cibles JS antérieures à ESNext, options `tsconfig` avancées (`allowJs`/`checkJs`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` exhaustif), et complétude DOM / Node / `BigInt` / RegExp pour rapprocher le corpus isolé de `100 %`.
+  - [ ] Résorber les écarts restants documentés dans `BUILDING.md` : émission CommonJS, cibles JS antérieures à ESNext (ex. `ES2020`, décorateurs legacy), options `tsconfig` avancées (`allowJs`/`checkJs`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` exhaustif), et complétude DOM / Node / `BigInt` / RegExp pour rapprocher le corpus isolé de `100 %`.
 - [ ] **8.5 Preuve multi-cibles (`gopurs` et futurs backends)**
   - [ ] Porter les feuilles FFI minimales (post-`7.3`) vers `gopurs` (Go natif) et vérifier la parité octet pour octet face à `bin/typurs` (Rust) et `tools/typurs-js.mjs` (Node), afin de valider concrètement le modèle « 1 compilateur en PureScript, N cibles natives sans réécriture ».
+- [ ] **8.6 Validation « à l'aveugle » sur projets réels inédits (preuve anti-overfitting)**
+  - [ ] Évaluer `typurs` sans retouche dédiée sur 2 à 3 projets Palier 2/3 pure TS jamais utilisés pendant les boucles d'optimisation (ex. `typeorm`, `xstate-main`, `mikro-orm` depuis `htdocs/tsrs/bench/projects.json`) et publier les mesures brutes (parité exacte `exactDiagnosticParity: true`, temps mural `<= 1,00x` vs TS7, pic RSS) pour démontrer empiriquement la généralisation hors échantillon.

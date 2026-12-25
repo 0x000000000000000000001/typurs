@@ -384,6 +384,13 @@ sameComparisonType = exact 0
     IndexKey r1 t1, IndexKey r2 t2 -> r1 == r2 && exact (depth + 1) t1 t2
     ComputedKey r1 t1, ComputedKey r2 t2 -> r1 == r2 && exact (depth + 1) t1 t2
     ComputedMethod t1, ComputedMethod t2 -> exact (depth + 1) t1 t2
+    AccessorKey a1, AccessorKey a2 ->
+      a1.getter == a2.getter && a1.otherAt == a2.otherAt && exact (depth + 1) a1.key a2.key && exact (depth + 1) a1.write a2.write
+    ClassProperty o1 a1 p1, ClassProperty o2 a2 p2 ->
+      o1 == o2 && a1 == a2 && p1.declaredBy == p2.declaredBy && p1.readonly == p2.readonly
+        && p1.method == p2.method && p1.bivariant == p2.bivariant && p1.accessor == p2.accessor
+        && p1.abstract == p2.abstract && p1.isStatic == p2.isStatic && p1.writeAccess == p2.writeAccess
+        && exact (depth + 1) p1.write p2.write
     _, _ -> false
   exact depth _ _ | depth >= 16 = false
   exact depth left right

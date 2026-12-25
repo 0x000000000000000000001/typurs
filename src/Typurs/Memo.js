@@ -21,6 +21,7 @@ export const memoTypeInScope = ctx => input => compute => {
   return result;
 };
 export const markAssumed = flag => flag;
+export const markAssumedAt = _depth => flag => flag;
 export const markAliasCheck = _name => hit => hit;
 export const markNearLimit = flag => flag;
 export const reuseResolutionImpl = defs => input => _hash => _eq => resolve =>

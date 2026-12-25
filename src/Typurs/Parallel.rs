@@ -87,6 +87,7 @@ fn trace_span_threshold_ms() -> f64 {
 }
 
 pub fn parallelism() -> i64 {
+    pin_pcore_qos();
     jobs() as i64
 }
 
@@ -1004,6 +1005,7 @@ mod par_pool {
     }
 
     const NODE_PRIO_BASE: i64 = 1_000_000_000;
+    const LEAF_PRIO_BASE: i64 = 900_000_000;
     const SIDE_PRIO_BASE: i64 = 500_000_000;
 
     #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -1027,7 +1029,7 @@ mod par_pool {
         panic_msg: Option<String>,
     }
 
-    struct DagForkShared<A, B, C, T, FR, FF, FW, FT> {
+    struct DagForkShared<A, B, C, T, FR, FF, FW, FT, FM> {
         items: Vec<A>,
         deps: Vec<Vec<usize>>,
         dependents: Vec<Vec<usize>>,
@@ -1036,14 +1038,17 @@ mod par_pool {
         fork_of: FF,
         task_weight: FW,
         run_task: FT,
+        merge_of: FM,
         slots: Vec<SlotCell<B>>,
+        merged_slots: Vec<SlotCell<B>>,
+        remaining_sides: Vec<AtomicUsize>,
         side_tasks: Vec<SideTasksCell<T>>,
         side_slots: Vec<SideSlotsCell<C>>,
         inner: Mutex<DagForkInner>,
         cond: Condvar,
     }
 
-    fn dag_fork_loop<A, B, C, T, FR, FF, FW, FT>(shared: &DagForkShared<A, B, C, T, FR, FF, FW, FT>)
+    fn dag_fork_loop<A, B, C, T, FR, FF, FW, FT, FM>(shared: &DagForkShared<A, B, C, T, FR, FF, FW, FT, FM>)
     where
         A: Clone,
         B: Clone,
@@ -1052,6 +1057,7 @@ mod par_pool {
         FF: Fn(B) -> Vec<T>,
         FW: Fn(T) -> i64,
         FT: Fn(T) -> C,
+        FM: Fn(B, Vec<C>) -> B,
     {
         let mut current = {
             let mut g = shared.inner.lock().unwrap();
@@ -1101,6 +1107,7 @@ mod par_pool {
                                     let cells: Vec<SlotCell<C>> =
                                         (0..side_len).map(|_| SlotCell(UnsafeCell::new(None))).collect();
                                     *shared.side_slots[idx].0.get() = Some(cells);
+                                    shared.remaining_sides[idx].store(side_len, Ordering::Release);
                                 }
                             }
                             Ok(side_weights)
@@ -1116,10 +1123,12 @@ mod par_pool {
                                 for &u in &shared.dependents[idx] {
                                     g.in_degree[u] -= 1;
                                     if g.in_degree[u] == 0 {
-                                        g.ready.push((
-                                            NODE_PRIO_BASE + shared.priorities[u],
-                                            Reverse(DagWork::Node(u)),
-                                        ));
+                                        let prio = if shared.dependents[u].is_empty() {
+                                            LEAF_PRIO_BASE + shared.priorities[u].clamp(0, 99_999_999)
+                                        } else {
+                                            NODE_PRIO_BASE + shared.priorities[u]
+                                        };
+                                        g.ready.push((prio, Reverse(DagWork::Node(u))));
                                         pushed_deps += 1;
                                     }
                                 }
@@ -1128,7 +1137,7 @@ mod par_pool {
                                 } else {
                                     for (j, &w) in side_weights.iter().enumerate() {
                                         g.ready.push((
-                                            SIDE_PRIO_BASE + w.clamp(0, 400_000_000),
+                                            SIDE_PRIO_BASE + w.saturating_mul(128).clamp(0, 400_000_000),
                                             Reverse(DagWork::Side(idx, j)),
                                         ));
                                     }
@@ -1204,7 +1213,24 @@ mod par_pool {
                                 let cell = &(*shared.side_slots[owner].0.get()).as_ref().unwrap()[task_idx];
                                 *cell.0.get() = Some(sval);
                             }
-                            Ok(())
+                            if shared.remaining_sides[owner].fetch_sub(1, Ordering::AcqRel) == 1 {
+                                let _active = ActiveGuard::enter();
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    let val = unsafe { (*shared.slots[owner].0.get()).as_ref().unwrap().clone() };
+                                    let sslots = unsafe {
+                                        *shared.side_tasks[owner].0.get() = None;
+                                        (*shared.side_slots[owner].0.get()).take().unwrap()
+                                    };
+                                    let svals: Vec<C> = sslots
+                                        .iter()
+                                        .map(|c| unsafe { (*c.0.get()).take().expect("parDagFork: missing side result") })
+                                        .collect();
+                                    let merged = (shared.merge_of)(val, svals);
+                                    unsafe { *shared.merged_slots[owner].0.get() = Some(merged); }
+                                }))
+                            } else {
+                                Ok(())
+                            }
                         }
                         Err(payload) => Err(payload),
                     };
@@ -1338,7 +1364,7 @@ mod par_pool {
         FF: Fn(B) -> Vec<T> + Send + Sync + 'static,
         FW: Fn(T) -> i64 + Send + Sync + 'static,
         FT: Fn(T) -> C + Send + Sync + 'static,
-        FM: Fn(B, Vec<C>) -> B,
+        FM: Fn(B, Vec<C>) -> B + Send + Sync + 'static,
     {
         let n = items.len();
         let mut in_degree = vec![0usize; n];
@@ -1346,11 +1372,18 @@ mod par_pool {
         let mut ready = BinaryHeap::with_capacity(n);
         for i in 0..n {
             in_degree[i] = deps[i].len();
-            if in_degree[i] == 0 {
-                ready.push((NODE_PRIO_BASE + priorities[i], Reverse(DagWork::Node(i))));
-            }
             for &d in &deps[i] {
                 dependents[d].push(i);
+            }
+        }
+        for i in 0..n {
+            if in_degree[i] == 0 {
+                let prio = if dependents[i].is_empty() {
+                    LEAF_PRIO_BASE + priorities[i].clamp(0, 99_999_999)
+                } else {
+                    NODE_PRIO_BASE + priorities[i]
+                };
+                ready.push((prio, Reverse(DagWork::Node(i))));
             }
         }
         let cur_depth = IN_POOL.with(|c| c.get());
@@ -1371,6 +1404,8 @@ mod par_pool {
         let workers = max_workers.min(idle_budget).min(pool.max_workers + 1);
         let helpers = workers.saturating_sub(1);
         let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+        let merged_slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+        let remaining_sides: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
         let side_tasks: Vec<SideTasksCell<T>> = (0..n).map(|_| SideTasksCell(UnsafeCell::new(None))).collect();
         let side_slots: Vec<SideSlotsCell<C>> = (0..n).map(|_| SideSlotsCell(UnsafeCell::new(None))).collect();
         let done = Arc::new(HelperDone::new(helpers));
@@ -1383,7 +1418,10 @@ mod par_pool {
             fork_of,
             task_weight,
             run_task,
+            merge_of,
             slots,
+            merged_slots,
+            remaining_sides,
             side_tasks,
             side_slots,
             inner: Mutex::new(DagForkInner {
@@ -1411,14 +1449,12 @@ mod par_pool {
         }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let mut val = unsafe { (*shared.slots[i].0.get()).take().expect("parDagFork: graph had a cycle") };
-            if let Some(sslots) = unsafe { (*shared.side_slots[i].0.get()).take() } {
-                let svals: Vec<C> = sslots
-                    .iter()
-                    .map(|c| unsafe { (*c.0.get()).take().expect("parDagFork: missing side result") })
-                    .collect();
-                val = merge_of(val, svals);
-            }
+            let val = unsafe {
+                (*shared.merged_slots[i].0.get())
+                    .take()
+                    .or_else(|| (*shared.slots[i].0.get()).take())
+                    .expect("parDagFork: graph had a cycle")
+            };
             out.push(val);
         }
         out
@@ -1610,7 +1646,7 @@ where
 pub fn parBothImpl<A, B, C>(
     mk: impl Fn(A, B) -> C,
     eff_a: impl Fn() -> A,
-    eff_b: impl Fn() -> B + Send + Sync + 'static,
+    eff_b: impl Fn() -> B + Send,
 ) -> C
 where
     A: Send,
@@ -1731,7 +1767,7 @@ pub fn parDagForkImpl<A, B, C, T>(
     fork_of: impl Fn(B) -> Vec<T> + Send + Sync + 'static,
     task_weight: impl Fn(T) -> i64 + Send + Sync + 'static,
     run_task: impl Fn(T) -> C + Send + Sync + 'static,
-    merge_of: impl Fn(B, Vec<C>) -> B,
+    merge_of: impl Fn(B, Vec<C>) -> B + Send + Sync + 'static,
 ) -> Vec<B>
 where
     A: Clone + Send + Sync + 'static,

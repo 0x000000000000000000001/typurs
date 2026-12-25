@@ -650,6 +650,18 @@ isNamed f = case f.kind of
   ComputedKey _ (TEnumMember _ _ { literal: Just _ } _) -> true
   _ -> false
 
+-- Canonical identity key for named and fixed-key computed fields (unique
+-- symbols, static queries, and enum members) shared between base-delegation
+-- summaries and field verification without colliding across namespaces.
+plainBaseFieldKey :: Field -> Maybe String
+plainBaseFieldKey f
+  | isNamed f = Just ("N:" <> f.name)
+  | otherwise = case f.kind of
+      ComputedKey _ (TUnique id name) -> Just ("U:" <> show id <> ":" <> name)
+      ComputedKey _ (TQuery _ root parts) -> Just ("Q:" <> joinWith "." (A.cons root parts))
+      ComputedKey _ (TEnumMember en mem _ _) -> Just ("E:" <> en <> "." <> mem)
+      _ -> Nothing
+
 isClassKey :: Field -> Boolean
 isClassKey f = case f.kind of
   ClassConstructor _ -> true
@@ -1338,8 +1350,42 @@ validKey = case _ of
   TKeyOf _ -> true
   t -> isAny t
 
+directParamDeps :: Type -> Array String
+directParamDeps = case _ of
+  TNamed _ dep [] -> [dep]
+  TIntersection parts -> A.concatMap directParamDeps parts
+  _ -> []
+
+recordParamDeps :: String -> Array String -> Definitions -> Definitions
+recordParamDeps name deps defs = foldl add defs deps
+  where
+  add d dep
+    | dep == name = d
+    | otherwise = case Map.lookup dep d of
+        Just (Parameter _) ->
+          let k = "@paramDeps#" <> dep
+              existing = case Map.lookup k d of
+                Just (AliasBody _ (TUnion xs) _ _ _) -> xs
+                _ -> []
+              hasName = A.any (\x -> case x of
+                TNamed _ nm [] -> nm == name
+                _ -> false) existing
+          in if hasName then d
+             else Map.insert k (AliasBody [] (TUnion (A.snoc existing (TNamed (-1) name []))) (-1) (-1) false) d
+        _ -> d
+
+insertParam :: String -> Type -> Definitions -> Definitions
+insertParam name constraint defs =
+  let d1 = Map.insert name (Parameter constraint) defs
+      deps = directParamDeps constraint
+  in if A.null deps then d1 else recordParamDeps name deps d1
+
 parameters :: Definitions -> Array TypeParam -> Definitions
-parameters = foldl (\defs p -> Map.insert p.name (Parameter p.constraint) defs)
+parameters defs ps =
+  let d1 = foldl (\d p -> Map.insert p.name (Parameter p.constraint) d) defs ps
+  in foldl (\d p ->
+       let deps = directParamDeps p.constraint
+       in if A.null deps then d else recordParamDeps p.name deps d) d1 ps
 
 minimumArity :: Array TypeParam -> Int
 minimumArity ps = fromMaybe 0 (map (_ + 1) (A.findLastIndex (inferred <<< _.defaultType) ps))
@@ -1559,8 +1605,46 @@ needsSubstitution :: (String -> Maybe Type) -> Type -> Boolean
 needsSubstitution lookupArg = mayReferTo (isJust <<< lookupArg)
 
 mayReferTo :: (String -> Boolean) -> Type -> Boolean
-mayReferTo matches = go
+mayReferTo matches ty =
+  if isLargeCompound ty then withTypeMemo (\_ -> goMemo ty) else go ty
   where
+  goMemo t = case t of
+    TNamed _ name args
+      | matches name -> true
+      | A.null args -> false
+      | otherwise -> memoTypeInScope unit t goMemoNode
+    _ | isCompoundType t -> memoTypeInScope unit t goMemoNode
+    _ -> goMemoNode unit t
+  goMemoNode _ = case _ of
+    TNamed _ name args -> matches name || A.any (goMemo <<< _.ty) args
+    TEnumMember owner _ _ _ -> matches (enumCaptureKey owner)
+    TQuery _ owner _ -> matches (enumCaptureKey owner)
+    TInstantiation target args -> goMemo target || A.any (goMemo <<< _.ty) args
+    TConditional _ probe test yes no -> goMemo probe || goMemo test || goMemo yes || goMemo no
+    TInference _ _ bound -> goMemo bound
+    TMapped m -> goMemo m.keys || goMemo m.rename || goMemo m.value
+    TTemplate _ ps -> A.any (goMemo <<< _.ty) ps
+    TKeyOf owner -> goMemo owner
+    TIndexed _ owner key -> goMemo owner || goMemo key
+    TUnion ts -> A.any goMemo ts
+    TIntersection ts -> A.any goMemo ts
+    TTuple _ ts -> A.any goMemo ts
+    TSlot _ _ _ _ t -> goMemo t
+    TArray t -> goMemo t
+    TReadonlyArray t -> goMemo t
+    TPredicate _ _ _ _ t -> goMemo t
+    TFunction ns ps ret ->
+      goMemo ret || A.any (goMemo <<< _.ty) ps ||
+        A.any (\p -> goMemo p.constraint || goMemo p.defaultType) ns
+    TObject fs -> A.any fieldGoMemo fs
+    _ -> false
+  fieldGoMemo f = goMemo f.ty || case f.kind of
+    IndexKey _ k -> goMemo k
+    ComputedKey _ k -> goMemo k
+    ComputedMethod k -> goMemo k
+    AccessorKey a -> goMemo a.key || goMemo a.write
+    ClassProperty _ _ info -> goMemo info.write
+    _ -> false
   go = case _ of
     TNamed _ name args -> matches name || A.any (go <<< _.ty) args
     TEnumMember owner _ _ _ -> matches (enumCaptureKey owner)
@@ -2035,11 +2119,63 @@ isLargeCompound = case _ of
   TFunction ns _ _ -> A.length ns >= 4
   _ -> false
 
+hasGenericFn :: Type -> Boolean
+hasGenericFn ty = case ty of
+  TFunction ns _ _ | not (A.null ns) -> true
+  TFunction _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TObject fs -> not (A.null fs) && reuseTypeFlag 7 ty hasGenericFnWalk
+  TUnion ts -> not (A.null ts) && reuseTypeFlag 7 ty hasGenericFnWalk
+  TIntersection ts -> not (A.null ts) && reuseTypeFlag 7 ty hasGenericFnWalk
+  TNamed _ _ [] -> false
+  TNamed _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TArray _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TReadonlyArray _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TTuple _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TMapped _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TIndexed _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TKeyOf _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TInstantiation _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TInference _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TTemplate _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TPredicate _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  _ -> false
+
+hasGenericFnWalk :: Type -> Boolean
+hasGenericFnWalk = case _ of
+  TFunction ns ps ret -> not (A.null ns) || A.any (hasGenericFn <<< _.ty) ps || hasGenericFn ret
+  TObject fs -> A.any fieldHasGenericFn fs
+  TUnion ts -> A.any hasGenericFn ts
+  TIntersection ts -> A.any hasGenericFn ts
+  TNamed _ _ args -> A.any (hasGenericFn <<< _.ty) args
+  TArray t -> hasGenericFn t
+  TReadonlyArray t -> hasGenericFn t
+  TTuple _ ts -> A.any hasGenericFn ts
+  TSlot _ _ _ _ t -> hasGenericFn t
+  TConditional _ p b y n -> hasGenericFn p || hasGenericFn b || hasGenericFn y || hasGenericFn n
+  TMapped m -> hasGenericFn m.keys || hasGenericFn m.rename || hasGenericFn m.value
+  TIndexed _ o k -> hasGenericFn o || hasGenericFn k
+  TKeyOf t -> hasGenericFn t
+  TInstantiation t args -> hasGenericFn t || A.any (hasGenericFn <<< _.ty) args
+  TInference _ _ b -> hasGenericFn b
+  TTemplate _ ps -> A.any (hasGenericFn <<< _.ty) ps
+  TPredicate _ _ _ _ t -> hasGenericFn t
+  _ -> false
+  where
+  fieldHasGenericFn f = hasGenericFn f.ty || case f.kind of
+    IndexKey _ k -> hasGenericFn k
+    ComputedKey _ k -> hasGenericFn k
+    ComputedMethod k -> hasGenericFn k
+    AccessorKey a -> hasGenericFn a.key || hasGenericFn a.write
+    ClassProperty _ _ info -> hasGenericFn info.write
+    _ -> false
+
 replaceWithEnv :: SubstEnv -> Type -> Maybe Type
 replaceWithEnv SubstEmpty _ = Nothing
 replaceWithEnv env ty
   | isLargeCompound ty =
-      let env' = wrapSubstFree env
+      let env' = if hasGenericFn ty then wrapSubstFree env else env
       in withTypeMemo (\_ -> replaceWithEnvLoop 0 env' ty)
   | otherwise = replaceWithEnvLoop 4 env ty
 

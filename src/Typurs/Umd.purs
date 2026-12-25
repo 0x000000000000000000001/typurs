@@ -1,16 +1,17 @@
-module Typurs.Umd (Registry, publish, visible, extend, overlay, reopens) where
+module Typurs.Umd (Registry, publish, mergeRegistry, visible, extend, overlay, reopens) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (any, foldl)
+import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
-import Data.String (Pattern(..), contains)
 import Typurs.Ambient (extendAssignment, mergeFields)
 import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Types (Definition(..), Definitions, isNamed, isPublic, isReadonly, queryKey, umdAccess)
+import Typurs.NameIndex as Names
 import Typurs.ScriptMerge as Merge
 import Typurs.Checker (Binding)
 import Typurs.Modules (Surface, emptySurface, link)
@@ -83,12 +84,17 @@ extend owner s history registry members globals shared surface
 overlay :: Map.Map String String -> Array Binding -> Array Binding -> Array Binding
 overlay members aliases globals
   | A.null aliases || Map.isEmpty members = aliases <> globals
-  | otherwise = aliases <> A.filter keep globals
-  where
-  keep b
-    | b.typeOnly = not (A.any (\u -> u.name == b.name && u.typeOnly) aliases)
-    | otherwise = Map.lookup b.name members /= Just "namespace"
-        || not (A.any (\u -> u.name == b.name && not u.typeOnly) aliases)
+  | otherwise =
+      let blockedTypes = Names.fromKeys (A.mapMaybe (\u -> if u.typeOnly then Just u.name else Nothing) aliases)
+          blockedVals = Names.fromKeys (A.mapMaybe (\u -> if not u.typeOnly && Map.lookup u.name members == Just "namespace" then Just u.name else Nothing) aliases)
+          keep b = if b.typeOnly then not (Names.member b.name blockedTypes) else not (Names.member b.name blockedVals)
+      in if Names.isEmpty blockedTypes && Names.isEmpty blockedVals then aliases <> globals
+         else aliases <> A.filter keep globals
+
+mergeRegistry :: Registry -> Registry -> Registry
+mergeRegistry base added = foldlWithIndex (\nm table ent -> case Map.lookup nm table of
+  Just prior | prior.owner /= ent.owner -> table
+  _ -> Map.insert nm ent table) base added
 
 publish :: String -> String -> S.Stream -> Boolean -> History -> Array Stmt -> Surface -> Registry -> Registry
 publish owner file s skip history body surface registry = foldl register registry history.cold.globals
@@ -124,14 +130,15 @@ visible :: S.Stream -> Boolean -> Boolean -> Boolean -> String -> Array Binding 
   { bindings :: Array Binding, kinds :: Map.Map String String, errors :: Array Diagnostic }
 visible s skip script allow key imports body spaces clauses registry =
   if Map.isEmpty registry then empty
-  else if script || not skip || S.hasEscaped s then resolve (A.fromFoldable (Map.values registry))
+  else if script || S.hasEscaped s then resolve (A.fromFoldable (Map.values registry))
   else
     let keys = Set.toUnfoldable (Map.keys registry) :: Array String
     in if not (S.containsAny s keys) then empty
        else
-         let text = S.slice s 0 (S.start s (S.count s))
-             mentioned entry = contains (Pattern entry.name) text
-             candidates = A.filter mentioned (A.fromFoldable (Map.values registry))
+         let allEntries = A.fromFoldable (Map.values registry)
+             candidates = case allEntries of
+               [_] -> allEntries
+               _ -> A.filter (\entry -> S.containsAny s [entry.name]) allEntries
          in if A.null candidates then empty else resolve candidates
   where
   empty = { bindings: [], kinds: Map.empty, errors: [] }

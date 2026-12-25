@@ -1,24 +1,27 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, reopened, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, sameSlot, reopened, reopenedDefinitions, patternSlot, bind) where
 
 import Prelude
 import Data.Array as A
-import Data.Foldable (any, foldl)
+import Data.Foldable (all, any, foldl)
+import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List (List)
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Typurs.ExportNames as Exposed
 import Typurs.Checker (Binding, Pass)
+import Typurs.Check.Scope (CheckFlags)
 import Typurs.Check.Bindings (mergedFieldErrors)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Library as Library
 import Typurs.Check.Structural (mergeFieldsAll)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
+import Typurs.Memo (reuseMapKeyObserved, sameTypeRef)
 import Typurs.Modules (Surface, Edge, emptySurface, exposeAmbient, withLocals)
 import Typurs.Namespaces as Namespaces
 import Typurs.NamespaceMembers as Members
@@ -132,10 +135,56 @@ register name id attributes nested original surface registry =
 patternSlot :: String -> String
 patternSlot path = "@pattern#" <> path
 
+-- Fast structural equality on a registry slot's raw variants. When every
+-- variant is unchanged, merged lookup results are guaranteed identical
+-- without rebuilding or re-merging surfaces.
+sameSlot :: (Surface -> Surface -> Boolean) -> String -> Registry -> Registry -> Boolean
+sameSlot sameSurface slot before after =
+  let sameMap m1 m2 =
+        Map.size m1 == Map.size m2 &&
+        all (\(Tuple id v1) -> case Map.lookup id m2 of
+          Just v2 -> v1.order == v2.order && v1.sequence == v2.sequence
+            && v1.nested == v2.nested && v1.attributes == v2.attributes
+            && sameSurface v1.surface v2.surface
+          Nothing -> false) (Map.toUnfoldable m1 :: Array (Tuple String Variant))
+      sameKey k = case Map.lookup k before, Map.lookup k after of
+        Nothing, Nothing -> true
+        Just m1, Just m2 -> sameMap m1 m2
+        _, _ -> false
+  in sameKey slot && sameKey (patternSlot slot)
+
 -- Prefer the more specific attribute set, then the longest matching path
 -- prefix. Only declarations with equivalent constraints are merged.
 lookup :: String -> Array { key :: String, value :: String } -> Registry -> Maybe Surface
 lookup path attrs registry =
+  if A.null attrs && Map.member path registry then
+    reuseMapKeyObserved 6 registry path (\r1 r2 _ -> sameSlot sameSurfacePtr path r1 r2) (\r p -> lookupUncached p [] r)
+  else lookupUncached path attrs registry
+  where
+  sameBindPtr x y =
+    x.name == y.name && x.typeOnly == y.typeOnly && x.isInterface == y.isInterface
+      && A.length x.params == A.length y.params && sameTypeRef x.ty y.ty
+  sameOriginPtr o1 o2 =
+    o1.id == o2.id && o1.namespace == o2.namespace && o1.constEnum == o2.constEnum
+      && o1.immutable == o2.immutable && o1.restricted == o2.restricted
+      && o1.importedOnly == o2.importedOnly && A.length o1.members == A.length o2.members
+      && (case o1.implicit, o2.implicit of
+            Nothing, Nothing -> true
+            _, _ -> false)
+      && A.all identity (A.zipWith sameBindPtr o1.members o2.members)
+  sameSurfacePtr a b =
+    a.shorthand == b.shorthand && a.renamed == b.renamed
+      && A.length a.public == A.length b.public
+      && A.length a.definitions == A.length b.definitions
+      && Map.size a.origins == Map.size b.origins
+      && A.all identity (A.zipWith sameBindPtr a.public b.public)
+      && A.all identity (A.zipWith sameBindPtr a.definitions b.definitions)
+      && all (\(Tuple k o1) -> case Map.lookup k b.origins of
+           Just o2 -> sameOriginPtr o1 o2
+           Nothing -> false) (Map.toUnfoldable a.origins :: Array (Tuple String _))
+
+lookupUncached :: String -> Array { key :: String, value :: String } -> Registry -> Maybe Surface
+lookupUncached path attrs registry =
   let latest = A.reverse attrs
       accepts requirement = case A.find (\a -> a.key == requirement.key) latest of
         Just item -> A.elem item.value requirement.values
@@ -180,18 +229,52 @@ reopened slot attrs registry = case Map.lookup slot registry of
     in if Map.size matching > 1 then Just (collectVariants matching) else Nothing
   _ -> Nothing
 
+-- Every registered variant already installed its own definitions into shared.
+-- Only class+interface merges across distinct variants synthesize updated
+-- definitions that need to be written back into shared.
+reopenedDefinitions :: String -> Array AttributeConstraint -> Registry -> Array Binding
+reopenedDefinitions slot attrs registry = case Map.lookup slot registry of
+  Just variants | Map.size variants > 1 ->
+    let matching = Map.filter (\v -> v.attributes == attrs) variants
+    in if Map.size matching <= 1 then []
+       else
+         let ordered = A.sortWith _.order (A.fromFoldable matching)
+         in if not (hasClassInterfaceMerge ordered) then []
+            else (collectVariantsWithUpdates matching).updatedDefs
+  _ -> []
+
+hasClassInterfaceMerge :: Array Variant -> Boolean
+hasClassInterfaceMerge ordered =
+  let addNames i acc v =
+        let step st b =
+              let st1 = if not b.typeOnly && isClassObject b.ty
+                        then st { classes = Map.insertWith (\old _ -> old) b.name i st.classes }
+                        else st
+              in if b.typeOnly && b.isInterface
+                 then st1 { ifaces = Map.insert b.name (case Map.lookup b.name st1.ifaces of
+                              Nothing -> i
+                              Just j -> if j == i then i else -1) st1.ifaces }
+                 else st1
+        in foldl step acc v.surface.public
+      nameInfo = foldl (\acc (Tuple i v) -> addNames i acc v)
+        { classes: Map.empty, ifaces: Map.empty } (A.mapWithIndex Tuple ordered)
+  in not (Map.isEmpty nameInfo.classes) && not (Map.isEmpty nameInfo.ifaces)
+       && any (\(Tuple nm clsIdx) -> case Map.lookup nm nameInfo.ifaces of
+            Just ifaceIdx -> ifaceIdx == -1 || ifaceIdx /= clsIdx
+            Nothing -> false) (Map.toUnfoldable nameInfo.classes :: Array (Tuple String Int))
+
+isClassObject :: Type -> Boolean
+isClassObject (TObject fs) = A.any isClassKey fs
+isClassObject _ = false
+
 mergeVariant :: Surface -> Variant -> Surface
 mergeVariant a { surface: b } =
-  let isClassObj (TObject fs) = A.any isClassKey fs
-      isClassObj _ = false
-      classNames pub = Set.fromFoldable (A.mapMaybe (\v -> if not v.typeOnly && isClassObj v.ty then Just v.name else Nothing) pub)
+  let classNames pub = Set.fromFoldable (A.mapMaybe (\v -> if not v.typeOnly && isClassObject v.ty then Just v.name else Nothing) pub)
       defRef item = case item.ty of
         TNamed _ ref _ -> Just ref
         _ -> Nothing
-      defBody items item = case defRef item of
-        Just ref -> case A.find (\d -> d.name == ref) items of
-          Just d -> d.ty
-          Nothing -> item.ty
+      defBody defMap item = case defRef item of
+        Just ref -> fromMaybe item.ty (Map.lookup ref defMap)
         Nothing -> item.ty
       joined left right
         | not (A.any _.isInterface left && A.any _.isInterface right) = left <> right
@@ -210,11 +293,13 @@ mergeVariant a { surface: b } =
       mergeClassWith clsSide clsDefs ifaceSide ifaceDefs =
         let classes = classNames clsSide
             clsTypes = foldl (\m c -> if c.typeOnly && not c.isInterface && Set.member c.name classes then Map.insert c.name c m else m) Map.empty clsSide
+            clsDefMap = foldl (\m d -> if Map.member d.name m then m else Map.insert d.name d.ty m) Map.empty clsDefs
+            ifaceDefMap = foldl (\m d -> if Map.member d.name m then m else Map.insert d.name d.ty m) Map.empty ifaceDefs
             step acc item = case Map.lookup item.name clsTypes of
               Just cls | item.typeOnly && item.isInterface && map _.name cls.params == map _.name item.params ->
                 case defRef cls of
                   Just clsRef ->
-                    let mergedTy = mergeFields (defBody clsDefs cls) (defBody ifaceDefs item)
+                    let mergedTy = mergeFields (defBody clsDefMap cls) (defBody ifaceDefMap item)
                         updates1 = Map.insert clsRef mergedTy acc.updates
                         updates2 = case defRef item of
                           Just ifaceRef -> Map.insert ifaceRef mergedTy updates1
@@ -238,20 +323,134 @@ mergeVariant a { surface: b } =
      , origins: Map.union a.origins b.origins, locals: a.locals <> b.locals
      , renamed: Map.union a.renamed b.renamed }
 
+-- Linear-time merge of multiple variants of an ambient module.
+-- Preserves exact mergeVariant semantics without O(K^2 * N) array copying
+-- or linear definition scans.
+collectVariantsWithUpdates :: Map.Map String Variant -> { surface :: Surface, updatedDefs :: Array Binding }
+collectVariantsWithUpdates variants =
+  let ordered = if Map.size variants <= 1 then A.fromFoldable variants
+                else A.sortWith _.order (A.fromFoldable variants)
+  in case A.uncons ordered of
+    Nothing -> { surface: emptySurface, updatedDefs: [] }
+    Just { head: single, tail: [] } ->
+      let s = single.surface
+          out = if s.shorthand
+                then s { shorthand = true, public = A.filter (\b -> b.name == "default" || b.name == "=") s.public }
+                else s
+      in { surface: out, updatedDefs: [] }
+    Just { head: first, tail: rest } ->
+      let -- Check in O(total public items) whether any class name in one variant
+          -- collides with an interface name in another variant.
+          addNames i acc v =
+            let step st b =
+                  let st1 = if not b.typeOnly && isClassObject b.ty
+                            then st { classes = Map.insertWith (\old _ -> old) b.name i st.classes }
+                            else st
+                  in if b.typeOnly && b.isInterface
+                     then st1 { ifaces = Map.insert b.name (case Map.lookup b.name st1.ifaces of
+                                  Nothing -> i
+                                  Just j -> if j == i then i else -1) st1.ifaces }
+                     else st1
+            in foldl step acc v.surface.public
+          nameInfo = foldl (\acc (Tuple i v) -> addNames i acc v)
+            { classes: Map.empty, ifaces: Map.empty } (A.mapWithIndex Tuple ordered)
+          hasClassIfaceCollision =
+            not (Map.isEmpty nameInfo.classes) && not (Map.isEmpty nameInfo.ifaces)
+              && any (\(Tuple nm clsIdx) -> case Map.lookup nm nameInfo.ifaces of
+                   Just ifaceIdx -> ifaceIdx == -1 || ifaceIdx /= clsIdx
+                   Nothing -> false) (Map.toUnfoldable nameInfo.classes :: Array (Tuple String Int))
+          insertAbsent :: forall v. String -> Map.Map String v -> v -> Map.Map String v
+          insertAbsent k acc val = if Map.member k acc then acc else Map.insert k val acc
+          origins = foldl (\acc v -> foldlWithIndex insertAbsent acc v.surface.origins) first.surface.origins rest
+          renamed = foldl (\acc v -> foldlWithIndex insertAbsent acc v.surface.renamed) first.surface.renamed rest
+          locals = A.concatMap (_.locals <<< _.surface) ordered
+          allDefs0 = A.concatMap (_.definitions <<< _.surface) ordered
+          classMerge =
+            if not hasClassIfaceCollision then
+              { defs: allDefs0, updatedDefs: [], droppedByVar: Map.empty }
+            else
+              let defRef item = case item.ty of
+                    TNamed _ ref _ -> Just ref
+                    _ -> Nothing
+                  defMap0 = foldl (\m d -> if Map.member d.name m then m else Map.insert d.name d.ty m) Map.empty allDefs0
+                  -- Collect class type bindings per variant (index -> Map name Binding).
+                  clsTypeMap = foldl (\m (Tuple i v) ->
+                    let clsNames = Set.fromFoldable (A.mapMaybe (\b -> if not b.typeOnly && isClassObject b.ty then Just b.name else Nothing) v.surface.public)
+                    in if Set.isEmpty clsNames then m
+                       else foldl (\m2 b ->
+                         if b.typeOnly && not b.isInterface && Set.member b.name clsNames && not (Map.member b.name m2)
+                         then Map.insert b.name { idx: i, binding: b } m2
+                         else m2) m v.surface.public) Map.empty (A.mapWithIndex Tuple ordered)
+                  stepVar st (Tuple i v) =
+                    foldl (\acc item -> case Map.lookup item.name clsTypeMap of
+                      Just cls | cls.idx /= i && item.typeOnly && item.isInterface
+                        && map _.name cls.binding.params == map _.name item.params ->
+                          case defRef cls.binding of
+                            Just clsRef ->
+                              let curClsTy = fromMaybe cls.binding.ty (Map.lookup clsRef acc.defMap)
+                                  ifaceTy = case defRef item of
+                                    Just r -> fromMaybe item.ty (Map.lookup r acc.defMap)
+                                    Nothing -> item.ty
+                                  mergedTy = if cls.idx < i then mergeFields curClsTy ifaceTy else mergeFields ifaceTy curClsTy
+                                  dm1 = Map.insert clsRef mergedTy acc.defMap
+                                  up1 = Map.insert clsRef mergedTy acc.updates
+                                  dm2 = case defRef item of
+                                    Just r -> Map.insert r mergedTy dm1
+                                    Nothing -> dm1
+                                  up2 = case defRef item of
+                                    Just r -> Map.insert r mergedTy up1
+                                    Nothing -> up1
+                                  dr' = Map.alter (Just <<< case _ of
+                                    Nothing -> Set.singleton item.name
+                                    Just s -> Set.insert item.name s) i acc.dropped
+                              in { defMap: dm2, updates: up2, dropped: dr' }
+                            Nothing -> acc
+                      _ -> acc) st v.surface.public
+                  res = foldl stepVar { defMap: defMap0, updates: Map.empty, dropped: Map.empty } (A.mapWithIndex Tuple ordered)
+                  defs' = if Map.isEmpty res.updates then allDefs0 else A.mapMaybe (\d ->
+                    if CU.take 6 d.name == "@base#" && Map.member (CU.drop 6 d.name) res.updates then Nothing
+                    else Just (case Map.lookup d.name res.updates of
+                      Just ty -> d { ty = ty }
+                      Nothing -> d)) allDefs0
+                  updDefs = if Map.isEmpty res.updates then []
+                            else A.filter (\d -> Map.member d.name res.updates) defs'
+              in { defs: defs', updatedDefs: updDefs, droppedByVar: res.dropped }
+          pubOf i v = case Map.lookup i classMerge.droppedByVar of
+            Nothing -> v.surface.public
+            Just dropSet -> A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name dropSet)) v.surface.public
+          lastIfaceVar = foldl (\m (Tuple i v) ->
+            foldl (\m2 b -> if b.isInterface then Map.insert b.name i m2 else m2) m (pubOf i v))
+            Map.empty (A.mapWithIndex Tuple ordered)
+          public =
+            if Map.isEmpty lastIfaceVar then A.concatMap (\(Tuple i v) -> pubOf i v) (A.mapWithIndex Tuple ordered)
+            else
+              let stepVar st (Tuple i v) =
+                    let stepItem acc b
+                          | not b.isInterface = acc { out = List.Cons b acc.out }
+                          | otherwise =
+                              let merged = case Map.lookup b.name st.prior of
+                                    Just other | map _.name b.params == map _.name other.params ->
+                                      b { ty = TIntersection [other.ty, b.ty] }
+                                    _ -> b
+                                  nextPrior' = Map.insert b.name merged acc.nextPrior
+                                  out' = if Map.lookup b.name lastIfaceVar == Just i
+                                         then List.Cons merged acc.out
+                                         else acc.out
+                              in { nextPrior: nextPrior', out: out' }
+                        res = foldl stepItem { nextPrior: st.prior, out: st.out } (pubOf i v)
+                    in { prior: res.nextPrior, out: res.out }
+                  final = foldl stepVar { prior: Map.empty, out: List.Nil } (A.mapWithIndex Tuple ordered)
+              in A.fromFoldable (List.reverse final.out)
+          pubOut = if first.surface.shorthand
+                   then A.filter (\b -> b.name == "default" || b.name == "=") public
+                   else public
+      in { surface: { shorthand: first.surface.shorthand, public: pubOut, definitions: classMerge.defs, origins, locals, renamed }
+         , updatedDefs: classMerge.updatedDefs }
+
 -- A bodyless first declaration makes the whole module untyped.
 -- A later shorthand cannot erase an earlier block's signatures.
 collectVariants :: Map.Map String Variant -> Surface
-collectVariants variants =
-  let ordered = if Map.size variants <= 1 then A.fromFoldable variants
-                else A.sortWith _.order (A.fromFoldable variants)
-  in case A.head ordered of
-    Just first | first.surface.shorthand ->
-      let result = foldl mergeVariant emptySurface ordered
-          -- Explicit defaults and export assignments are resolved
-          -- separately from named exports of an untyped module.
-          kept b = b.name == "default" || b.name == "="
-      in result { shorthand = true, public = A.filter kept result.public }
-    _ -> foldl mergeVariant emptySurface ordered
+collectVariants variants = (collectVariantsWithUpdates variants).surface
 
 -- A barrel can expose an interface owned by another file. Resolve its
 -- declaration identity from the completed graph before rechecking any
@@ -547,7 +746,7 @@ extendDeclared key registry surface = case Map.lookup ("@augmentation#" <> key) 
         linked = extend key registry surface
     in if linked.shorthand || Map.member "=" linked.origins then linked else foldl add linked parts
 
-bind :: Maybe String -> Pass -> Boolean -> Boolean -> String -> Definitions -> Cursor -> Namespace ->
+bind :: Maybe String -> Pass -> Boolean -> CheckFlags -> String -> Definitions -> Cursor -> Namespace ->
   Array Binding -> Array Binding -> Array Edge ->
   { name :: String, id :: String, surface :: Surface, bindings :: Array Binding, globals :: Array Binding, merge :: Set.Set String, errors :: Array Diagnostic }
 bind _ _ _ _ file _ _ (Namespace n) _ _ _ | n.open < 0 =

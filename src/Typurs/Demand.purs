@@ -78,6 +78,7 @@ type EdgeInfo =
   , bare :: Boolean
   , forward :: Boolean
   , star :: Boolean
+  , typeOnly :: Boolean
   , names :: Array { at :: Int, source :: String, local :: String }
   }
 
