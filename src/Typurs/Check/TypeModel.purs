@@ -450,12 +450,12 @@ distinctUnion types = case types of
   [] -> []
   [TNever] -> []
   [TAny] -> [TAny]
-  [t@(TUnion _)] -> distinctMany (flatten t)
+  [t@(TUnion _)] -> distinctMany (flattenAll [t])
   [t] -> [t]
   [a, b] | not (needsFlat a) && not (needsFlat b) ->
-    if sameType a b then [a] else [a, b]
+    if sameTypeRef a b || sameType a b then [a] else [a, b]
   _ ->
-    let values = if A.any needsFlat types then A.concatMap flatten types else types
+    let values = if A.any needsFlat types then flattenAll types else types
     in distinctMany values
   where
   needsFlat = case _ of
@@ -463,11 +463,29 @@ distinctUnion types = case types of
     TUnion _ -> true
     TAny -> true
     _ -> false
-  flatten TNever = []
-  flatten (TUnion ts) = A.concatMap flatten ts
-  flatten t = [t]
+  flattenAll arr = ST.run do
+    out <- STA.new
+    let pushFlat t = case t of
+          TNever -> pure unit
+          TUnion ts -> pushArr ts 0 (A.length ts)
+          _ -> do
+            _ <- STA.push t out
+            pure unit
+        pushArr xs i lim
+          | i >= lim = pure unit
+          | otherwise = case A.index xs i of
+              Nothing -> pure unit
+              Just x -> do
+                pushFlat x
+                pushArr xs (i + 1) lim
+    pushArr arr 0 (A.length arr)
+    STA.unsafeFreeze out
   anyType TAny = true
   anyType _ = false
+  inBucket target = go
+    where
+    go Nil = false
+    go (Cons x xs) = if sameTypeRef target x || sameType target x then true else go xs
   distinctMany values
     | A.any anyType values = [TAny]
     | A.length values <= 1 = values
@@ -600,7 +618,7 @@ distinctUnion types = case types of
                        Just t ->
                          let h = hashKey t
                              bucket = fromMaybe Nil (Map.lookup h seen)
-                         in if any (sameType t) bucket then loop (i + 1) seen
+                         in if inBucket t bucket then loop (i + 1) seen
                             else do
                               _ <- STA.push t out
                               loop (i + 1) (Map.insert h (Cons t bucket) seen)
@@ -2200,6 +2218,13 @@ insertParam name constraint defs =
   in if A.null deps then d1 else recordParamDeps name deps d1
 
 parameters :: Definitions -> Array TypeParam -> Definitions
+parameters defs [] = defs
+parameters defs [p] =
+  if inferred p.constraint then
+    case Map.lookup p.name defs of
+      Just (Parameter existing) | inferred existing -> defs
+      _ -> Map.insert p.name (Parameter p.constraint) defs
+  else insertParam p.name p.constraint defs
 parameters defs ps =
   let d1 = foldl (\d p -> Map.insert p.name (Parameter p.constraint) d) defs ps
   in foldl (\d p ->
@@ -2463,10 +2488,15 @@ replaceSingle name value ty = fromMaybe ty (replaceWithEnv (SubstSingle name val
 inlineAlias :: String -> Array TypeParam -> Type -> Type -> Type
 inlineAlias name params body ty = fromMaybe ty (replaceWithEnv (SubstInline name params body) ty)
 
+hasEnumPrefix :: forall a. Map.Map String a -> Boolean
+hasEnumPrefix m = case Map.lookupGE "@enum#" m of
+  Just { key } -> CU.take 6 key == "@enum#"
+  Nothing -> false
+
 substitute :: Substitution -> Type -> Type
 substitute table ty
   | Map.isEmpty table = ty
-  | otherwise = fromMaybe ty (replaceWithEnv (SubstMap table) ty)
+  | otherwise = fromMaybe ty (replaceWithEnv (SubstMap (hasEnumPrefix table) table) ty)
 
 materialize :: AliasArguments -> Type -> Type
 materialize env ty
@@ -2774,7 +2804,7 @@ mapFieldMaybe f s field =
 
 data SubstEnv
   = SubstEmpty
-  | SubstMap Substitution
+  | SubstMap Boolean Substitution
   | SubstAlias AliasArguments
   | SubstSingle String Type
   | SubstInline String (Array TypeParam) Type
@@ -2788,7 +2818,7 @@ data SubstEnv
 lookupSubst :: SubstEnv -> String -> Maybe Type
 lookupSubst env name = case env of
   SubstEmpty -> Nothing
-  SubstMap table -> Map.lookup name table
+  SubstMap _ table -> Map.lookup name table
   SubstAlias args -> case Map.lookup name args of
     Just (AliasArgument t parent _) -> Just (materialize parent t)
     Nothing -> Nothing
@@ -2813,41 +2843,47 @@ lookupInline env name = case env of
   SubstErase _ -> Nothing
   _ -> Nothing
 
-maskSubstOne :: String -> SubstEnv -> SubstEnv
-maskSubstOne binder env = case env of
-  SubstEmpty -> SubstEmpty
-  SubstMap m ->
+maskSubstOneMaybe :: String -> SubstEnv -> Maybe SubstEnv
+maskSubstOneMaybe binder env = case env of
+  SubstEmpty -> Nothing
+  SubstMap hasEnum m ->
     if Map.member binder m then
       let m' = Map.delete binder m
-      in if Map.isEmpty m' then SubstEmpty else SubstMap m'
-    else env
+      in Just (if Map.isEmpty m' then SubstEmpty else SubstMap (hasEnum && hasEnumPrefix m') m')
+    else Nothing
   SubstAlias m ->
     if Map.member binder m then
       let m' = Map.delete binder m
-      in if Map.isEmpty m' then SubstEmpty else SubstAlias m'
-    else env
-  SubstSingle k _ -> if k == binder then SubstEmpty else env
-  SubstInline k _ _ -> if k == binder then SubstEmpty else env
+      in Just (if Map.isEmpty m' then SubstEmpty else SubstAlias m')
+    else Nothing
+  SubstSingle k _ -> if k == binder then Just SubstEmpty else Nothing
+  SubstInline k _ _ -> if k == binder then Just SubstEmpty else Nothing
   SubstRename ren inner ->
-    let ren' = Map.delete binder ren
-        inner' = maskSubstOne binder inner
-    in if Map.isEmpty ren' then inner' else SubstRename ren' inner'
-  SubstFree free inner ->
-    if not (substHasKey binder inner) then env
-    else case maskSubstOne binder inner of
-      SubstEmpty -> SubstEmpty
-      inner' -> SubstFree free inner'
+    let hasR = Map.member binder ren
+        innerM = maskSubstOneMaybe binder inner
+    in if not hasR && isNothing innerM then Nothing
+       else
+         let ren' = if hasR then Map.delete binder ren else ren
+             inner' = fromMaybe inner innerM
+         in Just (if Map.isEmpty ren' then inner' else SubstRename ren' inner')
+  SubstFree free inner -> case maskSubstOneMaybe binder inner of
+    Nothing -> Nothing
+    Just SubstEmpty -> Just SubstEmpty
+    Just inner' -> Just (SubstFree free inner')
   SubstErase s ->
     if Set.member binder s then
       let s' = Set.delete binder s
-      in if Set.isEmpty s' then SubstEmpty else SubstErase s'
-    else env
-  other -> SubstMask binder other
+      in Just (if Set.isEmpty s' then SubstEmpty else SubstErase s')
+    else Nothing
+  other -> Just (SubstMask binder other)
+
+maskSubstOne :: String -> SubstEnv -> SubstEnv
+maskSubstOne binder env = fromMaybe env (maskSubstOneMaybe binder env)
 
 substHasKey :: String -> SubstEnv -> Boolean
 substHasKey name = case _ of
   SubstEmpty -> false
-  SubstMap m -> Map.member name m
+  SubstMap _ m -> Map.member name m
   SubstAlias m -> Map.member name m
   SubstSingle k _ -> k == name
   SubstInline k _ _ -> k == name
@@ -2861,11 +2897,11 @@ substHasKey name = case _ of
 maskSubstMany :: Array TypeParam -> SubstEnv -> SubstEnv
 maskSubstMany names env = case env of
   SubstEmpty -> SubstEmpty
-  SubstMap m ->
+  SubstMap hasEnum m ->
     if not (A.any (\p -> Map.member p.name m) names) then env
     else
       let m' = foldl (\acc p -> Map.delete p.name acc) m names
-      in if Map.isEmpty m' then SubstEmpty else SubstMap m'
+      in if Map.isEmpty m' then SubstEmpty else SubstMap (hasEnum && hasEnumPrefix m') m'
   SubstAlias m ->
     if not (A.any (\p -> Map.member p.name m) names) then env
     else
@@ -3005,7 +3041,7 @@ wrapSubstFree env = case env of
   SubstInline _ ps v ->
     let base = withTypeMemo (\_ -> collectTypeNamesGo unit v)
     in SubstFree (foldl (\acc p -> Set.delete p.name acc) base ps) env
-  SubstMap m ->
+  SubstMap _ m ->
     if Map.isEmpty m then SubstEmpty
     else SubstFree (withTypeMemo (\_ -> foldl (\acc v -> Set.union acc (collectTypeNamesGo unit v)) Set.empty m)) env
   SubstAlias m ->
@@ -3022,7 +3058,7 @@ substMentions env target = case env of
   SubstFree free inner -> Set.member target free && substMentions inner target
   SubstSingle _ v -> mentionsTypeName target v
   SubstInline _ ps v -> not (A.any (\p -> p.name == target) ps) && mentionsTypeName target v
-  SubstMap m ->
+  SubstMap _ m ->
     if Map.isEmpty m then false
     else withTypeMemo (\_ -> Map.any (mentionsTypeNameGo target) m)
   SubstAlias m ->
@@ -3038,14 +3074,27 @@ substMentions env target = case env of
 canMatchEnumSubst :: SubstEnv -> Boolean
 canMatchEnumSubst = case _ of
   SubstEmpty -> false
+  SubstMap hasEnum _ -> hasEnum
+  SubstAlias _ -> false
   SubstErase _ -> false
   SubstSingle k _ -> CU.take 6 k == "@enum#"
   SubstInline _ _ _ -> false
   SubstFree _ inner -> canMatchEnumSubst inner
-  _ -> true
+  SubstMask _ inner -> canMatchEnumSubst inner
+  SubstMaskMany _ inner -> canMatchEnumSubst inner
+  SubstRename _ inner -> canMatchEnumSubst inner
+  SubstFn _ -> true
 
 replaceFieldEnvMaybe :: Int -> SubstEnv -> Field -> Maybe Field
-replaceFieldEnvMaybe mode env field = mapFieldMaybe (replaceWithEnvLoop mode) env field
+replaceFieldEnvMaybe mode env field = case field.kind of
+  NamedKey -> map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  ReadonlyKey -> map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  MethodKey -> map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  CallKey -> map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  ConstructKey -> map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  ClassProperty _ _ info | inferred info.write ->
+    map (\ty -> field { ty = ty }) (replaceWithEnvLoop mode env field.ty)
+  _ -> mapFieldMaybe (replaceWithEnvLoop mode) env field
 
 replaceArgEnvMaybe :: Int -> SubstEnv -> TypeArg -> Maybe TypeArg
 replaceArgEnvMaybe mode env arg = map (\ty -> arg { ty = ty }) (replaceWithEnvLoop mode env arg.ty)
@@ -3161,24 +3210,35 @@ isLargeCompound = case _ of
 hasGenericFn :: Type -> Boolean
 hasGenericFn ty = case ty of
   TFunction ns _ _ | not (A.null ns) -> true
+  TFunction [] [] ret -> hasGenericFn ret
+  TFunction [] [p] ret -> hasGenericFn p.ty || hasGenericFn ret
+  TFunction [] [p1, p2] ret -> hasGenericFn p1.ty || hasGenericFn p2.ty || hasGenericFn ret
   TFunction _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
   TObject fs -> not (A.null fs) && reuseTypeFlag 7 ty hasGenericFnWalk
-  TUnion ts -> not (A.null ts) && reuseTypeFlag 7 ty hasGenericFnWalk
-  TIntersection ts -> not (A.null ts) && reuseTypeFlag 7 ty hasGenericFnWalk
+  TUnion [] -> false
+  TUnion [a] -> hasGenericFn a
+  TUnion [a, b] -> hasGenericFn a || hasGenericFn b
+  TUnion _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TIntersection [] -> false
+  TIntersection [a] -> hasGenericFn a
+  TIntersection [a, b] -> hasGenericFn a || hasGenericFn b
+  TIntersection _ -> reuseTypeFlag 7 ty hasGenericFnWalk
   TNamed _ _ [] -> false
+  TNamed _ _ [a] -> hasGenericFn a.ty
+  TNamed _ _ [a, b] -> hasGenericFn a.ty || hasGenericFn b.ty
   TNamed _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TArray _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TReadonlyArray _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TArray t -> hasGenericFn t
+  TReadonlyArray t -> hasGenericFn t
   TTuple _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TSlot _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TSlot _ _ _ _ t -> hasGenericFn t
   TConditional _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
   TMapped _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TIndexed _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TKeyOf _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TIndexed _ o k -> hasGenericFn o || hasGenericFn k
+  TKeyOf t -> hasGenericFn t
   TInstantiation _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TInference _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TInference _ _ b -> hasGenericFn b
   TTemplate _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
-  TPredicate _ _ _ _ _ -> reuseTypeFlag 7 ty hasGenericFnWalk
+  TPredicate _ _ _ _ t -> hasGenericFn t
   _ -> false
 
 hasGenericFnWalk :: Type -> Boolean
@@ -3221,6 +3281,24 @@ replaceWithEnv env ty
 replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type
 replaceWithEnvMemoNode env ty = replaceWithEnvNode 0 env ty
 
+isMemoCompound :: Type -> Boolean
+isMemoCompound = case _ of
+  TObject fs -> A.length fs >= 2
+  TFunction [] [] ret -> isCompoundType ret
+  TFunction [] [p] ret -> isCompoundType p.ty || isCompoundType ret
+  TFunction _ _ _ -> true
+  TIntersection [a, b] -> isCompoundType a || isCompoundType b
+  TIntersection ts -> A.length ts >= 3
+  TUnion [a, b] -> isCompoundType a || isCompoundType b
+  TUnion ts -> A.length ts >= 3
+  TInstantiation _ _ -> true
+  TMapped _ -> true
+  TConditional _ _ _ _ _ -> true
+  TTuple _ xs -> A.length xs >= 2
+  TNamed _ _ [a] -> isCompoundType a.ty
+  TNamed _ _ args -> A.length args >= 2
+  _ -> false
+
 -- mode == 0: inside active withTypeMemo frame (memoize compound nodes).
 -- mode == 1: depth threshold reached; open a scoped memo frame on compound nodes.
 -- mode > 1: shallow fast path with zero TLS/HashMap overhead.
@@ -3228,9 +3306,9 @@ replaceWithEnvLoop :: Int -> SubstEnv -> Type -> Maybe Type
 replaceWithEnvLoop _ SubstEmpty _ = Nothing
 replaceWithEnvLoop mode env ty
   | mode == 0 =
-      if isCompoundType ty then memoTypeInScope env ty replaceWithEnvMemoNode
+      if isMemoCompound ty then memoTypeInScope env ty replaceWithEnvMemoNode
       else replaceWithEnvNode 0 env ty
-  | mode == 1 && isCompoundType ty =
+  | mode == 1 && isMemoCompound ty =
       withTypeMemo (\_ -> memoTypeInScope env ty replaceWithEnvMemoNode)
   | otherwise = replaceWithEnvNode (max 1 (mode - 1)) env ty
 
@@ -3247,8 +3325,8 @@ replaceWithEnvNode mode env ty = case ty of
           Nothing | A.null args -> Nothing
           Nothing -> map (TNamed at name) (rewriteEnvArgs mode env args)
     in case env of
-      SubstMap table -> finishSubst (Map.lookup name table)
-      SubstFree _ (SubstMap table) -> finishSubst (Map.lookup name table)
+      SubstMap _ table -> finishSubst (Map.lookup name table)
+      SubstFree _ (SubstMap _ table) -> finishSubst (Map.lookup name table)
       SubstSingle k v -> finishSubst (if name == k then Just v else Nothing)
       SubstFree _ (SubstSingle k v) -> finishSubst (if name == k then Just v else Nothing)
       SubstAlias aMap -> finishSubst (case Map.lookup name aMap of
@@ -3292,8 +3370,9 @@ replaceWithEnvNode mode env ty = case ty of
     let name = case check of
           TNamed _ n [] | binder == "", isJust (lookupSubst env n) -> n
           _ -> binder
-        outerMasked = name /= "" && substHasKey name env
-        outerEnv = if outerMasked then maskSubstOne name env else env
+        outerMaskedM = if name /= "" then maskSubstOneMaybe name env else Nothing
+        outerMasked = isJust outerMaskedM
+        outerEnv = fromMaybe env outerMaskedM
         outerMode = if outerMasked then 4 else mode
         infBounds = if hasInference bound then inferences bound else []
         scopedMasked = not (A.null infBounds) && A.any (\p -> substHasKey p.name outerEnv) infBounds
@@ -3307,9 +3386,9 @@ replaceWithEnvNode mode env ty = case ty of
        else Just (TConditional name (fromMaybe check c') (fromMaybe bound b') (fromMaybe yes y') (fromMaybe no n'))
   TInference at n bound -> map (TInference at n) (replaceWithEnvLoop mode env bound)
   TMapped m ->
-    let masked = substHasKey m.name env
-        innerEnv = if masked then maskSubstOne m.name env else env
-        innerMode = if masked then 4 else mode
+    let maskedM = maskSubstOneMaybe m.name env
+        innerEnv = fromMaybe env maskedM
+        innerMode = if isJust maskedM then 4 else mode
         k' = replaceWithEnvLoop mode env m.keys
         r' = replaceWithEnvLoop innerMode innerEnv m.rename
         v' = replaceWithEnvLoop innerMode innerEnv m.value
@@ -3406,9 +3485,12 @@ instantiate params args =
 -- once per flat component, including shared subgraphs. Do not distribute
 -- across operators or collapse distinct generic specializations.
 components :: Definitions -> Boolean -> Array Type -> Array Type
-components defs isUnion ts =
-  if not (if n <= 6 then needsFlattenSmall 0 else needsFlatten 0 Set.empty) then ts
-  else ST.run do
+components defs isUnion ts = fromMaybe ts (componentsMaybe defs isUnion ts)
+
+componentsMaybe :: Definitions -> Boolean -> Array Type -> Maybe (Array Type)
+componentsMaybe defs isUnion ts =
+  if not (if n <= 6 then needsFlattenSmall 0 else needsFlatten 0 Set.empty) then Nothing
+  else Just $ ST.run do
     out <- STA.new
     let visit seen t = case t of
           TUnion ys | isUnion -> visitArr seen ys 0 (A.length ys)
@@ -3577,23 +3659,34 @@ hasQueryType :: Type -> Boolean
 hasQueryType ty = case ty of
   TQuery _ _ _ -> true
   TNamed _ _ [] -> false
+  TNamed _ _ [a] -> hasQueryType a.ty
+  TNamed _ _ [a, b] -> hasQueryType a.ty || hasQueryType b.ty
   TNamed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
   TInstantiation _ _ -> reuseTypeFlag 5 ty hasQueryWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TInference _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TInference _ _ b -> hasQueryType b
   TMapped _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TKeyOf _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TIndexed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TKeyOf t -> hasQueryType t
+  TIndexed _ o k -> hasQueryType o || hasQueryType k
   TTemplate _ _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TSlot _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TSlot _ _ _ _ t -> hasQueryType t
   TTuple _ _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TReadonlyArray _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TArray _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TReadonlyArray t -> hasQueryType t
+  TArray t -> hasQueryType t
+  TUnion [] -> false
+  TUnion [a] -> hasQueryType a
+  TUnion [a, b] -> hasQueryType a || hasQueryType b
   TUnion _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TIntersection [] -> false
+  TIntersection [a] -> hasQueryType a
+  TIntersection [a, b] -> hasQueryType a || hasQueryType b
   TIntersection _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TObject _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TObject fs -> not (A.null fs) && reuseTypeFlag 5 ty hasQueryWalk
+  TFunction [] [] ret -> hasQueryType ret
+  TFunction [] [p] ret -> hasQueryType p.ty || hasQueryType ret
+  TFunction [] [p1, p2] ret -> hasQueryType p1.ty || hasQueryType p2.ty || hasQueryType ret
   TFunction _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
-  TPredicate _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TPredicate _ _ _ _ t -> hasQueryType t
   _ -> false
 
 hasQueryWalk :: Type -> Boolean
