@@ -1,4 +1,4 @@
-module Typurs.References (referencedImports, referencedNames, referencedTop, usedIn, sameReference, enumSites, EnumValues, namespaceSites, assignments, plainAssignments, lastWrites, ifBranchLastWrites, laterConstants, forwardReferences, forwardOrder) where
+module Typurs.References (referencedImports, referencedNames, referencedTop, usedIn, sameReference, enumSites, enumSitesNoLocal, EnumValues, namespaceSites, assignments, plainAssignments, lastWrites, ifBranchLastWrites, laterConstants, forwardReferences, forwardOrder) where
 
 import Prelude
 import Data.Array as A
@@ -27,6 +27,7 @@ type EnumRead = { at :: Int, name :: String, values :: EnumValues }
 
 data Uses = Names Names | Sites (List Site) | Candidates (Int -> String -> Boolean) Names
           | Enums (Array Stmt -> EnumValues) EnumValues (List EnumRead)
+          | EnumsNoLocal EnumValues (List EnumRead)
           | Writes Boolean Int (Map.Map String Int)
 
 names :: Uses -> Names
@@ -38,6 +39,11 @@ names _ = Set.empty
 enumSites :: (Array Stmt -> EnumValues) -> EnumValues -> Names -> Array Stmt -> List EnumRead
 enumSites collect values roots body = case statements roots (Enums collect values Nil) body of
   Enums _ _ found -> found
+  _ -> Nil
+
+enumSitesNoLocal :: EnumValues -> Names -> Array Stmt -> List EnumRead
+enumSitesNoLocal values roots body = case statements roots (EnumsNoLocal values Nil) body of
+  EnumsNoLocal _ found -> found
   _ -> Nil
 
 namespaceSites :: Names -> Array Stmt -> List Site
@@ -216,6 +222,9 @@ plainAssignments = names <<< statements (Set.singleton ":=") (Names Set.empty)
 lastWrites :: Names -> Array Stmt -> Map.Map String Int
 lastWrites candidates body = (lastWritesTracked candidates body).writes
 
+writeFlags :: WalkFlags
+writeFlags = { dot: false, assign: false, plain: false }
+
 lastWritesTracked :: Names -> Array Stmt -> { writes :: Map.Map String Int, last :: Int }
 lastWritesTracked candidates body = foldl (scan candidates) { writes: Map.empty, last: 0 } body
   where
@@ -224,15 +233,15 @@ lastWritesTracked candidates body = foldl (scan candidates) { writes: Map.empty,
   -- sites query these positions, so the last such site suffices.
   -- An ordinary nested block introduces scope without grouping writes.
   scan names acc (Block items) =
-    foldl (scan (foldl shadow names items)) acc items
+    foldl (scan (shadowAll names items)) acc items
   scan names acc (Try attempt handler cleanup) =
-    let attemptRes = foldl (scan (foldl shadow names attempt)) { writes: Map.empty, last: 0 } attempt
+    let attemptRes = foldl (scan (shadowAll names attempt)) { writes: Map.empty, last: 0 } attempt
         handlerW = case handler of
           Nothing -> Writes false attemptRes.last Map.empty
           Just h ->
             let hNames = Set.delete h.name names
-            in statements hNames (expr hNames (Writes false attemptRes.last Map.empty) h.init) h.body
-        tailW = statements names handlerW cleanup
+            in statementsWith writeFlags hNames (exprWith writeFlags hNames (Writes false attemptRes.last Map.empty) h.init) h.body
+        tailW = statementsWith writeFlags names handlerW cleanup
         Tuple tailLast tailPositions = case tailW of
           Writes _ l ps -> Tuple l ps
           _ -> Tuple attemptRes.last Map.empty
@@ -240,12 +249,14 @@ lastWritesTracked candidates body = foldl (scan candidates) { writes: Map.empty,
         merged = if Map.isEmpty tailPositions then attemptRes.writes
                  else Map.unionWith max attemptRes.writes (map (max fullLast) tailPositions)
     in { writes: Map.unionWith max acc.writes merged, last: max acc.last fullLast }
-  scan names acc item = case visitStatements names (Writes false 0 Map.empty) [item] of
-    Writes _ last positions ->
-      let writes' = if Map.isEmpty positions then acc.writes
-                    else Map.unionWith max acc.writes (map (max last) positions)
-      in { writes: writes', last: max acc.last last }
-    _ -> acc
+  scan names acc item
+    | Set.isEmpty names = acc
+    | otherwise = case visitStmtWith writeFlags names (Writes false 0 Map.empty) item of
+        Writes _ last positions ->
+          let writes' = if Map.isEmpty positions then acc.writes
+                        else Map.unionWith max acc.writes (map (max last) positions)
+          in { writes: writes', last: max acc.last last }
+        _ -> acc
 
 ifBranchLastWrites :: Names -> Stmt -> Array Stmt -> Array Stmt -> { full :: Map.Map String Int, yes :: Map.Map String Int, no :: Map.Map String Int }
 ifBranchLastWrites candidates stmt yes no = case stmt of
@@ -334,6 +345,65 @@ visitStatements locals used body =
   if A.null body then used
   else visitStatementsWith (flagsFor locals) locals used body
 
+visitStmtWith :: WalkFlags -> Names -> Uses -> Stmt -> Uses
+visitStmtWith fl locals acc = case _ of
+  Destructure _ pattern _ e -> exprWith fl locals (exprWith fl locals acc e) pattern
+  Var _ _ _ _ e -> exprWith fl locals acc e
+  Expression e -> exprWith fl locals acc e
+  Return _ e -> exprWith fl locals acc e
+  Block nested -> statementsWith fl locals acc nested
+  Function _ _ _ ps _ _ nested -> functionBodyWith fl locals acc ps nested
+  Labelled _ _ nested -> visitStmtWith fl locals acc nested
+  Switch subject clauses ->
+    -- Labels and bodies share one lexical scope. The discriminant
+    -- evaluates before entering that scope.
+    let items = A.concatMap (\clause -> A.cons (Expression clause.test) clause.body) clauses
+    in statementsWith fl locals (exprWith fl locals acc subject) items
+  Try attempt handler cleanup ->
+    let tried = statementsWith fl locals acc attempt
+        caught = case handler of
+          Nothing -> tried
+          Just h ->
+            let names = Set.delete h.name locals
+            in statementsWith fl names (exprWith fl names tried h.init) h.body
+    in statementsWith fl locals caught cleanup
+  Throw value -> exprWith fl locals acc value
+  Loop init test step nested ->
+    statementsWith fl locals acc (init <> [Expression test.expr, Expression step, Block nested])
+  ForEach _ at storage target declarations collection nested ->
+    -- An assignment target writes existing names. Declaration
+    -- patterns instead shadow names and may read outer defaults.
+    if storage == "" then statementsWith fl locals (exprWith fl locals acc (Binary at at "=" target collection)) nested
+    else statementsWith fl locals acc (declarations <> [Expression collection, Block nested])
+  If cond yes no -> statementsWith fl locals (statementsWith fl locals (exprWith fl locals acc cond.expr) yes) no
+  Class cls | not cls.ambient ->
+    let start = case cls.baseExpression, cls.parent of
+          Just base, _ -> exprWith fl locals acc base
+          _, TNamed at name _ -> reference locals acc at false (fromMaybe name (A.head (split (Pattern ".") name)))
+          _, _ -> acc
+        decorated = foldExprs fl locals start (map _.value cls.decorators)
+        nested = Set.delete "super" locals
+        visitMember prior m =
+          let refs = foldExprs fl locals prior (map _.value m.decorators)
+              usedKey = case m.computed of
+                _ | Just key <- m.keyExpr, not m.abstract -> exprWith fl locals refs key
+                TQuery at root _ | not m.abstract -> reference locals refs at false root
+                _ -> refs
+          -- A nested class owns its own super calls.
+          in exprWith fl nested usedKey m.value
+        goMembers j r
+          | j >= A.length cls.members = r
+          | otherwise = case A.index cls.members j of
+              Nothing -> r
+              Just m -> goMembers (j + 1) (visitMember r m)
+        goBlocks j r
+          | j >= A.length cls.staticBlocks = r
+          | otherwise = case A.index cls.staticBlocks j of
+              Nothing -> r
+              Just b -> goBlocks (j + 1) (statementsWith fl nested r b.body)
+    in goBlocks 0 (goMembers 0 decorated)
+  _ -> acc
+
 visitStatementsWith :: WalkFlags -> Names -> Uses -> Array Stmt -> Uses
 visitStatementsWith fl locals used body =
   let n = A.length body
@@ -341,64 +411,7 @@ visitStatementsWith fl locals used body =
         | i >= n = acc
         | otherwise = case A.index body i of
             Nothing -> acc
-            Just s -> go (i + 1) (visit acc s)
-      visit acc = case _ of
-        Destructure _ pattern _ e -> exprWith fl locals (exprWith fl locals acc e) pattern
-        Var _ _ _ _ e -> exprWith fl locals acc e
-        Expression e -> exprWith fl locals acc e
-        Return _ e -> exprWith fl locals acc e
-        Block nested -> statementsWith fl locals acc nested
-        Function _ _ _ ps _ _ nested -> functionBodyWith fl locals acc ps nested
-        Labelled _ _ nested -> visit acc nested
-        Switch subject clauses ->
-          -- Labels and bodies share one lexical scope. The discriminant
-          -- evaluates before entering that scope.
-          let items = A.concatMap (\clause -> A.cons (Expression clause.test) clause.body) clauses
-          in statementsWith fl locals (exprWith fl locals acc subject) items
-        Try attempt handler cleanup ->
-          let tried = statementsWith fl locals acc attempt
-              caught = case handler of
-                Nothing -> tried
-                Just h ->
-                  let names = Set.delete h.name locals
-                  in statementsWith fl names (exprWith fl names tried h.init) h.body
-          in statementsWith fl locals caught cleanup
-        Throw value -> exprWith fl locals acc value
-        Loop init test step nested ->
-          statementsWith fl locals acc (init <> [Expression test.expr, Expression step, Block nested])
-        ForEach _ at storage target declarations collection nested ->
-          -- An assignment target writes existing names. Declaration
-          -- patterns instead shadow names and may read outer defaults.
-          if storage == "" then statementsWith fl locals (exprWith fl locals acc (Binary at at "=" target collection)) nested
-          else statementsWith fl locals acc (declarations <> [Expression collection, Block nested])
-        If cond yes no -> statementsWith fl locals (statementsWith fl locals (exprWith fl locals acc cond.expr) yes) no
-        Class cls | not cls.ambient ->
-          let start = case cls.baseExpression, cls.parent of
-                Just base, _ -> exprWith fl locals acc base
-                _, TNamed at name _ -> reference locals acc at false (fromMaybe name (A.head (split (Pattern ".") name)))
-                _, _ -> acc
-              decorated = foldExprs fl locals start (map _.value cls.decorators)
-              nested = Set.delete "super" locals
-              visitMember prior m =
-                let refs = foldExprs fl locals prior (map _.value m.decorators)
-                    usedKey = case m.computed of
-                      _ | Just key <- m.keyExpr, not m.abstract -> exprWith fl locals refs key
-                      TQuery at root _ | not m.abstract -> reference locals refs at false root
-                      _ -> refs
-                -- A nested class owns its own super calls.
-                in exprWith fl nested usedKey m.value
-              goMembers j r
-                | j >= A.length cls.members = r
-                | otherwise = case A.index cls.members j of
-                    Nothing -> r
-                    Just m -> goMembers (j + 1) (visitMember r m)
-              goBlocks j r
-                | j >= A.length cls.staticBlocks = r
-                | otherwise = case A.index cls.staticBlocks j of
-                    Nothing -> r
-                    Just b -> goBlocks (j + 1) (statementsWith fl nested r b.body)
-          in goBlocks 0 (goMembers 0 decorated)
-        _ -> acc
+            Just s -> go (i + 1) (visitStmtWith fl locals acc s)
   in case used of
     Candidates _ _ -> go 0 used
     Enums _ _ _ -> go 0 used
@@ -425,6 +438,7 @@ withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
 withoutParameters = foldl (\acc p -> Set.delete p.name acc)
 
 reference :: Names -> Uses -> Int -> Boolean -> String -> Uses
+reference _ used@(Writes _ _ _) _ _ _ = used
 reference _ used@(Candidates accept found) at _ name =
   if accept at name then Candidates accept (Set.insert name found) else used
 reference locals used at shorthand name =
@@ -432,7 +446,27 @@ reference locals used at shorthand name =
     Names found -> Names (Set.insert name found)
     Sites found -> Sites (Cons { at, name, shorthand } found)
     Enums collect scope found -> Enums collect scope (Cons { at, name, values: scope } found)
+    EnumsNoLocal scope found -> EnumsNoLocal scope (Cons { at, name, values: scope } found)
     _ -> used
+
+isCompoundAssign :: String -> Boolean
+isCompoundAssign = case _ of
+  "+=" -> true
+  "-=" -> true
+  "*=" -> true
+  "/=" -> true
+  "%=" -> true
+  "**=" -> true
+  "&=" -> true
+  "|=" -> true
+  "^=" -> true
+  "<<=" -> true
+  ">>=" -> true
+  ">>>=" -> true
+  "&&=" -> true
+  "||=" -> true
+  "??=" -> true
+  _ -> false
 
 foldExprs :: WalkFlags -> Names -> Uses -> Array Expr -> Uses
 foldExprs fl locals init xs = go 0 init
@@ -491,7 +525,7 @@ exprWith fl locals used e = case e of
             Names _ | fl.plain -> update false
             _ -> used
           update compound
-            | op == "=" || (compound && A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "&&=", "||=", "??="]) =
+            | op == "=" || (compound && isCompoundAssign op) =
                 recordWrite locals used x
             | otherwise = used
       in exprWith fl locals (exprWith fl locals assigned x) y

@@ -1778,127 +1778,154 @@ unusedPrivateFieldErrors noUnusedLocals cls
           candidates = (foldl dedup { seen: Set.empty, list: [] } (A.filter isCandidate cls.members)).list
       in if A.null candidates then []
          else
-           let isThisOrClass = case _ of
+           let done acc = acc.dyn || Set.isEmpty acc.remaining
+               markRead nm acc =
+                 if Set.member nm acc.remaining
+                 then acc { remaining = Set.delete nm acc.remaining }
+                 else acc
+               foldWhile :: forall a. ({ remaining :: Set.Set String, dyn :: Boolean } -> a -> { remaining :: Set.Set String, dyn :: Boolean }) -> { remaining :: Set.Set String, dyn :: Boolean } -> Array a -> { remaining :: Set.Set String, dyn :: Boolean }
+               foldWhile f init xs = go 0 init
+                 where
+                 n = A.length xs
+                 go i acc
+                   | i >= n || done acc = acc
+                   | otherwise = case A.index xs i of
+                       Just x -> go (i + 1) (f acc x)
+                       Nothing -> acc
+               isThisOrClass = case _ of
                  Identifier _ nm -> nm == "this" || (cls.name /= "" && nm == cls.name)
                  Optional inner -> isThisOrClass inner
                  Chain _ _ inner -> isThisOrClass inner
                  Cast _ inner _ -> isThisOrClass inner
                  Satisfies _ inner _ -> isThisOrClass inner
                  _ -> false
-               walkDecs acc ds = foldl (\a d -> foldl (\b ta -> walkType b ta.ty) (walkExpr a d.value) d.typeArgs) acc ds
-               walkTypeParams acc tps = foldl (\a tp -> walkType (walkType a tp.constraint) tp.defaultType) acc tps
-               walkParams acc ps = foldl (\a p -> maybe (walkType a p.ty) (walkPattern (walkType a p.ty)) p.pattern) acc ps
-               walkClass acc c =
-                 let a1 = walkTypeParams (walkDecs acc c.decorators) c.params
-                     a2 = foldl walkType (walkType (maybe a1 (walkExpr a1) c.baseExpression) c.parent) c.implements
-                     a3 = foldl (\a sb -> walkStmts a sb.body) a2 c.staticBlocks
-                     walkMember a m =
-                       let b1 = walkDecs a m.decorators
-                           b2 = foldl (\x pd -> walkDecs x pd.decorators) b1 m.paramDecorators
-                           b3 = walkType (walkType (walkType b2 m.indexKey) m.computed) m.ty
-                           b4 = maybe b3 (walkExpr b3) m.keyExpr
-                       in walkExpr b4 m.value
-                 in foldl walkMember a3 c.members
-               walkStmts acc ss = foldl walkStmt acc ss
-               walkStmt acc = case _ of
-                 Var _ _ _ ty val -> walkExpr (walkType acc ty) val
-                 Destructure _ pat ty val -> walkExpr (walkType (walkPattern acc pat) ty) val
-                 Class c -> walkClass acc c
-                 Function _ _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
-                 ImportAlias _ -> acc
-                 Alias _ _ tps arg _ -> walkType (walkTypeParams acc tps) arg.ty
-                 Return _ e -> walkExpr acc e
-                 Expression (Binary _ _ "=" (Member _ recv _) rhs) -> walkExpr (walkExpr acc recv) rhs
-                 Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> walkExpr (walkExpr acc recv) rhs
-                 Expression (Binary _ _ "=" lhs rhs) -> walkExpr (walkPattern acc lhs) rhs
-                 Expression e -> walkExpr acc e
-                 Block ss -> walkStmts acc ss
-                 If c y n -> walkStmts (walkStmts (walkExpr acc c.expr) y) n
-                 Loop init c step body -> walkStmts (walkExpr (walkExpr (walkStmts acc init) c.expr) step) body
-                 ForEach _ _ _ target decls col body -> walkStmts (walkExpr (walkStmts (walkPattern acc target) decls) col) body
-                 Switch e cs -> foldl (\a cl -> walkStmts (walkExpr a cl.test) cl.body) (walkExpr acc e) cs
-                 Try b mc f ->
-                   let a1 = walkStmts acc b
-                       a2 = maybe a1 (\c -> walkStmts (walkExpr (walkType a1 c.ty) c.init) c.body) mc
-                   in walkStmts a2 f
-                 Throw e -> walkExpr acc e
-                 Labelled _ _ s -> walkStmt acc s
-                 Jump _ _ _ -> acc
-               walkPattern acc = case _ of
-                 ObjectLit _ ps -> foldl (\a p -> case p.value of
-                   Spread _ _ -> walkExpr (a { dyn = true }) p.value
-                   _ ->
-                     let a0 = if p.name /= "" then a { reads = Set.insert p.name a.reads } else a
-                     in walkPattern (maybe a0 (walkExpr a0) p.keyExpr) p.value) acc ps
-                 ArrayLit _ xs -> foldl walkPattern acc xs
-                 Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
-                 Spread _ inner -> walkPattern acc inner
-                 other -> walkExpr acc other
-               walkExpr acc = case _ of
-                 Identifier _ nm -> if CU.take 1 nm == "#" then acc { reads = Set.insert nm acc.reads } else acc
-                 Template _ t -> foldl walkExpr acc t.values
-                 ObjectLit _ ps -> foldl (\a p -> walkExpr (maybe a (walkExpr a) p.keyExpr) p.value) acc ps
-                 Spread _ inner ->
-                   let a1 = walkExpr acc inner
-                   in if isThisOrClass inner then a1 { dyn = true } else a1
-                 ArrayLit _ xs -> foldl walkExpr acc xs
-                 Optional e -> walkExpr acc e
-                 Chain _ _ e -> walkExpr acc e
-                 Member _ recv prop ->
-                   let a1 = walkExpr acc recv
-                   in a1 { reads = Set.insert prop a1.reads }
-                 Index _ recv key ->
-                   let a1 = walkExpr (walkExpr acc recv) key
-                   in case key of
-                     Literal _ raw TString -> a1 { reads = Set.insert (unquote raw) a1.reads }
-                     Literal _ _ TNumber -> a1
-                     _ -> if isThisOrClass recv then a1 { dyn = true } else a1
-                 ClassExpr _ c -> walkClass acc c
-                 New _ fn targs args -> foldl walkExpr (foldl (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
-                 Call _ fn targs args -> foldl walkExpr (foldl (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
-                 Unary _ _ e -> walkExpr acc e
-                 Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
-                 Binary _ _ _ l r -> walkExpr (walkExpr acc l) r
-                 Conditional _ c y n -> walkExpr (walkExpr (walkExpr acc c) y) n
-                 Arrow _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
-                 Cast _ e t -> walkType (walkExpr acc e) t
-                 Satisfies _ e t -> walkType (walkExpr acc e) t
-                 Instantiation _ e targs -> foldl (\a ta -> walkType a ta.ty) (walkExpr acc e) targs
-                 _ -> acc
-               addStrKeys a = case _ of
-                 TLiteral raw TString -> a { reads = Set.insert (unquote raw) a.reads }
-                 TUnion ts -> foldl addStrKeys a ts
-                 _ -> a
-               walkType acc = case _ of
-                 TQuery _ _ parts -> acc { reads = foldl (flip Set.insert) acc.reads parts }
-                 TIndexed _ owner key -> addStrKeys (walkType (walkType acc owner) key) key
-                 TNamed _ _ args -> foldl (\a ta -> walkType a ta.ty) acc args
-                 TArray t -> walkType acc t
-                 TReadonlyArray t -> walkType acc t
-                 TTuple _ ts -> foldl walkType acc ts
-                 TSlot _ _ _ _ t -> walkType acc t
-                 TInstantiation t args -> foldl (\a ta -> walkType a ta.ty) (walkType acc t) args
-                 TKeyOf t -> walkType acc t
-                 TConditional _ a b c d -> walkType (walkType (walkType (walkType acc a) b) c) d
-                 TInference _ _ t -> walkType acc t
-                 TMapped m -> walkType (walkType (walkType acc m.keys) m.rename) m.value
-                 TUnion ts -> foldl walkType acc ts
-                 TIntersection ts -> foldl walkType acc ts
-                 TObject fs -> foldl (\a f ->
-                   let a1 = walkType a f.ty
-                   in case f.kind of
-                     ComputedKey _ k -> walkType a1 k
-                     ComputedMethod k -> walkType a1 k
-                     IndexKey _ k -> walkType a1 k
-                     AccessorKey ak -> walkType (walkType a1 ak.key) ak.write
-                     ClassProperty _ _ info -> walkType a1 info.write
-                     _ -> a1) acc fs
-                 TPredicate _ _ _ _ t -> walkType acc t
-                 TFunction tps ps ret -> walkType (walkParams (walkTypeParams acc tps) ps) ret
-                 TTemplate _ ps -> foldl (\a p -> walkType a p.ty) acc ps
-                 _ -> acc
-               info = walkClass { reads: Set.empty, dyn: false } cls
-           in if info.dyn then []
+               walkDecs acc ds = foldWhile (\a d -> foldWhile (\b ta -> walkType b ta.ty) (walkExpr a d.value) d.typeArgs) acc ds
+               walkTypeParams acc tps = foldWhile (\a tp -> walkType (walkType a tp.constraint) tp.defaultType) acc tps
+               walkParams acc ps = foldWhile (\a p -> maybe (walkType a p.ty) (walkPattern (walkType a p.ty)) p.pattern) acc ps
+               walkClass acc c
+                 | done acc = acc
+                 | otherwise =
+                     let a1 = walkTypeParams (walkDecs acc c.decorators) c.params
+                         a2 = foldWhile walkType (walkType (maybe a1 (walkExpr a1) c.baseExpression) c.parent) c.implements
+                         a3 = foldWhile (\a sb -> walkStmts a sb.body) a2 c.staticBlocks
+                         walkMember a m
+                           | done a = a
+                           | otherwise =
+                               let b1 = walkDecs a m.decorators
+                                   b2 = foldWhile (\x pd -> walkDecs x pd.decorators) b1 m.paramDecorators
+                                   b3 = walkType (walkType (walkType b2 m.indexKey) m.computed) m.ty
+                                   b4 = maybe b3 (walkExpr b3) m.keyExpr
+                               in walkExpr b4 m.value
+                     in foldWhile walkMember a3 c.members
+               walkStmts acc ss = foldWhile walkStmt acc ss
+               walkStmt acc s
+                 | done acc = acc
+                 | otherwise = case s of
+                     Var _ _ _ ty val -> walkExpr (walkType acc ty) val
+                     Destructure _ pat ty val -> walkExpr (walkType (walkPattern acc pat) ty) val
+                     Class c -> walkClass acc c
+                     Function _ _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
+                     ImportAlias _ -> acc
+                     Alias _ _ tps arg _ -> walkType (walkTypeParams acc tps) arg.ty
+                     Return _ e -> walkExpr acc e
+                     Expression (Binary _ _ "=" (Member _ recv _) rhs) -> walkExpr (walkExpr acc recv) rhs
+                     Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> walkExpr (walkExpr acc recv) rhs
+                     Expression (Binary _ _ "=" lhs rhs) -> walkExpr (walkPattern acc lhs) rhs
+                     Expression e -> walkExpr acc e
+                     Block ss -> walkStmts acc ss
+                     If c y n -> walkStmts (walkStmts (walkExpr acc c.expr) y) n
+                     Loop init c step body -> walkStmts (walkExpr (walkExpr (walkStmts acc init) c.expr) step) body
+                     ForEach _ _ _ target decls col body -> walkStmts (walkExpr (walkStmts (walkPattern acc target) decls) col) body
+                     Switch e cs -> foldWhile (\a cl -> walkStmts (walkExpr a cl.test) cl.body) (walkExpr acc e) cs
+                     Try b mc f ->
+                       let a1 = walkStmts acc b
+                           a2 = maybe a1 (\c -> walkStmts (walkExpr (walkType a1 c.ty) c.init) c.body) mc
+                       in walkStmts a2 f
+                     Throw e -> walkExpr acc e
+                     Labelled _ _ s1 -> walkStmt acc s1
+                     Jump _ _ _ -> acc
+               walkPattern acc e
+                 | done acc = acc
+                 | otherwise = case e of
+                     ObjectLit _ ps -> foldWhile (\a p -> case p.value of
+                       Spread _ _ -> walkExpr (a { dyn = true }) p.value
+                       _ ->
+                         let a0 = if p.name /= "" then markRead p.name a else a
+                         in walkPattern (maybe a0 (walkExpr a0) p.keyExpr) p.value) acc ps
+                     ArrayLit _ xs -> foldWhile walkPattern acc xs
+                     Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
+                     Spread _ inner -> walkPattern acc inner
+                     other -> walkExpr acc other
+               walkExpr acc e
+                 | done acc = acc
+                 | otherwise = case e of
+                     Identifier _ nm -> if CU.take 1 nm == "#" then markRead nm acc else acc
+                     Template _ t -> foldWhile walkExpr acc t.values
+                     ObjectLit _ ps -> foldWhile (\a p -> walkExpr (maybe a (walkExpr a) p.keyExpr) p.value) acc ps
+                     Spread _ inner ->
+                       let a1 = walkExpr acc inner
+                       in if isThisOrClass inner then a1 { dyn = true } else a1
+                     ArrayLit _ xs -> foldWhile walkExpr acc xs
+                     Optional inner -> walkExpr acc inner
+                     Chain _ _ inner -> walkExpr acc inner
+                     Member _ recv prop -> markRead prop (walkExpr acc recv)
+                     Index _ recv key ->
+                       let a1 = walkExpr (walkExpr acc recv) key
+                       in if done a1 then a1 else case key of
+                         Literal _ raw TString -> markRead (unquote raw) a1
+                         Literal _ _ TNumber -> a1
+                         _ -> if isThisOrClass recv then a1 { dyn = true } else a1
+                     ClassExpr _ c -> walkClass acc c
+                     New _ fn targs args -> foldWhile walkExpr (foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
+                     Call _ fn targs args -> foldWhile walkExpr (foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
+                     Unary _ _ inner -> walkExpr acc inner
+                     Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
+                     Binary _ _ _ l r -> walkExpr (walkExpr acc l) r
+                     Conditional _ c y n -> walkExpr (walkExpr (walkExpr acc c) y) n
+                     Arrow _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
+                     Cast _ inner t -> walkType (walkExpr acc inner) t
+                     Satisfies _ inner t -> walkType (walkExpr acc inner) t
+                     Instantiation _ inner targs -> foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc inner) targs
+                     _ -> acc
+               addStrKeys a t
+                 | done a = a
+                 | otherwise = case t of
+                     TLiteral raw TString -> markRead (unquote raw) a
+                     TUnion ts -> foldWhile addStrKeys a ts
+                     _ -> a
+               walkType acc t
+                 | done acc = acc
+                 | otherwise = case t of
+                     TQuery _ _ parts -> foldWhile (flip markRead) acc parts
+                     TIndexed _ owner key -> addStrKeys (walkType (walkType acc owner) key) key
+                     TNamed _ _ args -> foldWhile (\a ta -> walkType a ta.ty) acc args
+                     TArray inner -> walkType acc inner
+                     TReadonlyArray inner -> walkType acc inner
+                     TTuple _ ts -> foldWhile walkType acc ts
+                     TSlot _ _ _ _ inner -> walkType acc inner
+                     TInstantiation inner args -> foldWhile (\a ta -> walkType a ta.ty) (walkType acc inner) args
+                     TKeyOf inner -> walkType acc inner
+                     TConditional _ a b c d -> walkType (walkType (walkType (walkType acc a) b) c) d
+                     TInference _ _ inner -> walkType acc inner
+                     TMapped m -> walkType (walkType (walkType acc m.keys) m.rename) m.value
+                     TUnion ts -> foldWhile walkType acc ts
+                     TIntersection ts -> foldWhile walkType acc ts
+                     TObject fs -> foldWhile (\a f ->
+                       let a1 = walkType a f.ty
+                       in if done a1 then a1 else case f.kind of
+                         ComputedKey _ k -> walkType a1 k
+                         ComputedMethod k -> walkType a1 k
+                         IndexKey _ k -> walkType a1 k
+                         AccessorKey ak -> walkType (walkType a1 ak.key) ak.write
+                         ClassProperty _ _ info -> walkType a1 info.write
+                         _ -> a1) acc fs
+                     TPredicate _ _ _ _ inner -> walkType acc inner
+                     TFunction tps ps ret -> walkType (walkParams (walkTypeParams acc tps) ps) ret
+                     TTemplate _ ps -> foldWhile (\a p -> walkType a p.ty) acc ps
+                     _ -> acc
+               info = walkClass { remaining: Set.fromFoldable (map _.name candidates), dyn: false } cls
+           in if info.dyn || Set.isEmpty info.remaining then []
               else A.mapMaybe (\m ->
-                if Set.member m.name info.reads then Nothing
-                else Just (diagnostic m.at 6133 ("'" <> m.name <> "' is declared but its value is never read."))) candidates
+                if Set.member m.name info.remaining
+                then Just (diagnostic m.at 6133 ("'" <> m.name <> "' is declared but its value is never read."))
+                else Nothing) candidates

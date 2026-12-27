@@ -452,6 +452,12 @@ memberType env obj receiver ty =
         _ -> receiver
   in receiverType self ty
 
+isImpossibleIntersection :: (Definitions -> Type -> Type) -> Definitions -> Int -> Type -> Type -> Boolean
+isImpossibleIntersection res d _ p _ =
+  case Structural.distributedSubject (const res) res d p TInfer of
+    TNever -> true
+    _ -> false
+
 member :: Context -> Boolean -> Int -> Expr -> Type -> String -> Typed
 member = memberFor false
 
@@ -470,17 +476,30 @@ memberFor writing env strict at obj root name =
       finish r = if protected then r { ty = restoreThis r.ty } else r
       useMemberProj = name /= "" && not privateId
       resolvedDirect = if useMemberProj then resolveMember workDefs name workRoot else resolve workDefs workRoot
-      accessSlow _ =
-        let res = if useMemberProj then \d t -> resolveMember d name t else resolve
-            app = if useMemberProj then \d t -> apparentMember d name t else apparent
-        in accessReceiverWith app res workDefs workRoot
+      resFn = if useMemberProj then \d t -> resolveMember d name t else resolve
+      appFn = if useMemberProj then \d t -> apparentMember d name t else apparent
+      accessSlow _ = accessReceiverWith appFn resFn workDefs workRoot
+      nonEmptyConcretePart = case _ of
+        TObject fs -> not (A.null fs)
+        TNamed a0 nm [] | a0 /= -2 -> case lookupDef nm workDefs of
+          Just (AliasBody [] (TObject fs) _ _ _) -> not (A.null fs)
+          _ -> false
+        _ -> false
+      dynamicPart path (TNamed _ nm _) | A.elem nm path || A.length path >= 64 = false
+      dynamicPart path t = case resFn workDefs t of
+        TAny -> true
+        TUnion parts | TNamed _ nm _ <- t -> A.any (dynamicPart (A.cons nm path)) parts
+        _ -> false
       receiver = case resolvedDirect of
         TNamed _ _ _ -> accessSlow unit
         TIndexed _ _ _ -> accessSlow unit
-        TIntersection _ -> accessSlow unit
+        TIntersection parts ->
+          if not (A.null parts) && A.all nonEmptyConcretePart parts then resolvedDirect
+          else accessSlow unit
         TConditional _ _ _ _ _ -> accessSlow unit
         TMapped _ -> accessSlow unit
-        TUnion _ -> accessSlow unit
+        TUnion parts ->
+          if A.any (dynamicPart []) parts then TAny else resolvedDirect
         other -> other
       problem code suffix =
         let label = case obj of
@@ -582,13 +601,19 @@ memberFor writing env strict at obj root name =
   -- Conflicting discriminants reduce an intersection to never.
   -- A direct read fails, but a union drops impossible alternatives
   -- before checking the members shared by the remaining branches.
+  isPlainSinglePart = case _ of
+    TObject _ -> true
+    TNamed _ n [] -> case lookupDef n defs of
+      Just (Parameter _) -> true
+      Just (AliasBody [] (TObject _) _ _ _) -> true
+      _ -> false
+    _ -> false
   impossible part = case part of
     TNever -> true
+    TIntersection [a, TObject []] | isPlainSinglePart a -> false
+    TIntersection [TObject [], b] | isPlainSinglePart b -> false
     TIntersection _ ->
-      reuseDefRelation defs 12288 part TNever resolve (\res d _ p _ ->
-        case Structural.distributedSubject (const res) res d p TInfer of
-          TNever -> true
-          _ -> false)
+      reuseDefRelation defs 12288 part TNever resolve isImpossibleIntersection
     _ -> false
   access depth ty
     | depth > 64 = error unit
@@ -610,11 +635,18 @@ memberFor writing env strict at obj root name =
           receiverBase (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
         _ -> ty
   receiverBase _ ty = ty
+  isOwnThisAccess ty static = not static && env.cold.className /= "" && case obj, ty of
+    Identifier _ "this", TNamed _ nm _ -> nm == env.cold.className
+    _, _ -> false
   protectedAccess ty owner static = case obj of
     Identifier _ "super" -> Nothing
     _ -> case Suggest.protectedContext env owner static of
       Nothing -> Just (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> classLabel owner <> "' and its subclasses."))
-      Just cls | not static, cls.at >= 0, not (inherits false env cls.at [] ty) ->
+      Just cls | not static, cls.at >= 0
+        , not (case ty of
+            TNamed _ nm _ | nm == cls.name && cls.name == env.cold.className -> true
+            _ -> false)
+        , not (inherits false env cls.at [] ty) ->
         let actual = case classInstance env ty of
               Just ref -> ref.ty
               Nothing -> receiverBase [] ty
@@ -643,6 +675,7 @@ memberFor writing env strict at obj root name =
             invalid (diagnostic at 2341 ("Property '" <> name <> "' is private and only accessible within class '" <> owner <> "'."))
           Just {kind: ClassProperty _ visibility info}
             | (if writing then info.writeAccess else visibility) == "protected"
+            , not (isOwnThisAccess ty info.isStatic)
             , Just d <- protectedAccess ty info.declaredBy info.isStatic -> invalid d
           Just field@{kind: ClassProperty _ _ { method: false, accessor: false, isStatic: false, abstract: false }}
             | Identifier _ "super" <- obj ->

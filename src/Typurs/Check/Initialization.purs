@@ -8,7 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
-import Typurs.Check.Relation (assignable, fieldsOf)
+import Typurs.Check.Relation (assignable, fieldsOfMember)
 import Typurs.Check.FieldWrites (Writes)
 import Typurs.Check.Scope (findValue, Context, foldVars, isEnum)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, first, inferred, queryKey, resolve, unquote)
@@ -62,9 +62,42 @@ merge a b =
 
 analyze :: Context -> Definitions -> ClassDecl -> Maybe ClassMember -> Array Stmt -> Writes -> Analysis
 analyze env defs cls constructor body writes =
-  let required m = m.parameter < 0 && not cls.ambient && not m.isStatic && not m.method && not m.declared &&
+  let isDefiniteNonUndefined = case _ of
+        TString -> true
+        TNumber -> true
+        TBoolean -> true
+        TBigInt -> true
+        TSymbol -> true
+        TNull -> true
+        TNever -> true
+        TLiteral _ _ -> true
+        TEnumMember _ _ _ _ -> true
+        TUnique _ _ -> true
+        TTemplate _ _ -> true
+        TArray _ -> true
+        TReadonlyArray _ -> true
+        TTuple _ _ -> true
+        TFunction _ _ _ -> true
+        TObject _ -> true
+        _ -> false
+      isDefiniteUndefined = case _ of
+        TAny -> true
+        TUnknown -> true
+        TUndefined -> true
+        TVoid -> true
+        _ -> false
+      acceptsUndefined ty
+        | isDefiniteUndefined ty = true
+        | isDefiniteNonUndefined ty = false
+        | TUnion parts <- ty =
+            if A.any isDefiniteUndefined parts then true
+            else if not (A.null parts) && A.all isDefiniteNonUndefined parts then false
+            else assignable defs TUndefined ty
+        | otherwise = assignable defs TUndefined ty
+      hasUnannotatedField = A.any (\m -> not m.method && inferred m.indexKey && inferred m.ty) cls.members
+      required m = m.parameter < 0 && not cls.ambient && not m.isStatic && not m.method && not m.declared &&
         not m.abstract && inferred m.indexKey && not m.optional && not m.definite &&
-        missing m.value && not (assignable defs TUndefined m.ty)
+        missing m.value && not (acceptsUndefined m.ty)
       pending = Set.fromFoldable (map _.at (A.filter required cls.members))
       derived = case cls.parent of
         TInfer -> false
@@ -107,7 +140,11 @@ analyze env defs cls constructor body writes =
             let add known source = Set.union known (expression (Just (site m)) start source.value).reads
                 reads = foldl add (foldl add Set.empty (Map.values entry.sources)) (Map.values entry.elements)
                 addSoft known source = Set.union known (deferredReads (site m) source.value)
-                soft = Set.difference (foldl addSoft (foldl addSoft Set.empty (Map.values entry.sources)) (Map.values entry.elements)) reads
+                rawSoft = if not hasUnannotatedField then Set.empty
+                          else foldl addSoft (foldl addSoft Set.empty (Map.values entry.sources)) (Map.values entry.elements)
+                soft = if Set.isEmpty rawSoft then Set.empty
+                       else if Set.isEmpty reads then rawSoft
+                       else Set.difference rawSoft reads
                 deps = if Set.isEmpty reads then acc.dependencies
                        else Map.insert m.at (Set.toUnfoldable reads) acc.dependencies
                 softDeps = if Set.isEmpty soft then acc.softDependencies
@@ -116,7 +153,10 @@ analyze env defs cls constructor body writes =
         | m.method || missing m.value = acc
         | otherwise =
             let result = expression (Just (site m)) start m.value
-                soft = Set.difference (deferredReads (site m) m.value) result.reads
+                rawSoft = if not hasUnannotatedField then Set.empty else deferredReads (site m) m.value
+                soft = if Set.isEmpty rawSoft then Set.empty
+                       else if Set.isEmpty result.reads then rawSoft
+                       else Set.difference rawSoft result.reads
                 deps = if Set.isEmpty result.reads then acc.dependencies
                        else Map.insert m.at (Set.toUnfoldable result.reads) acc.dependencies
                 softDeps = if Set.isEmpty soft then acc.softDependencies
@@ -181,14 +221,14 @@ analyze env defs cls constructor body writes =
       Function _ _ _ _ _ _ b -> foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty b
       Labelled _ _ s -> stmtReads s
       _ -> Set.empty
-  inheritedAbstract = case cls.parent of
-    TInfer -> Set.empty
-    TNamed _ "null" _ -> Set.empty
-    _ -> case fieldsOf defs cls.parent of
-      Nothing -> Set.empty
-      Just fs -> Set.fromFoldable (A.mapMaybe (\f -> case f.kind of
-        ClassProperty _ _ info | info.abstract && not info.method -> Just f.name
-        _ -> Nothing) fs)
+  isInheritedAbstract name = case cls.parent of
+    TInfer -> false
+    TNamed _ "null" _ -> false
+    _ -> case fieldsOfMember defs name cls.parent of
+      Nothing -> false
+      Just fs -> A.any (\f -> f.name == name && case f.kind of
+        ClassProperty _ _ info -> info.abstract && not info.method
+        _ -> false) fs
   site m = { at: m.at, parameter: m.parameter, isStatic: m.isStatic }
   missing (Missing _) = true
   missing _ = false
@@ -263,7 +303,7 @@ analyze env defs cls constructor body writes =
           (m.access == "private-id") == private && fieldKey m == Just key
     in if root /= "this" && root /= cls.name then state else case A.find matches cls.members of
       Nothing -> case key of
-        Property name | not static && dot && Set.member name inheritedAbstract ->
+        Property name | not static && dot && isInheritedAbstract name ->
           state { errors = A.snoc state.errors (diagnostic at 2715
             ("Abstract property '" <> name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
         _ -> state
@@ -310,7 +350,7 @@ analyze env defs cls constructor body writes =
             let checkAbstract s p = case A.find (\m -> not m.isStatic && inferred m.indexKey && fieldKey m == Just (Property p.name)) cls.members of
                   Just target | target.abstract ->
                     s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> target.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
-                  Nothing | Set.member p.name inheritedAbstract ->
+                  Nothing | isInheritedAbstract p.name ->
                     s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> p.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
                   _ -> s
             in foldl checkAbstract after props
@@ -408,7 +448,7 @@ analyze env defs cls constructor body writes =
             let checkAbstract s p = case A.find (\m -> not m.isStatic && inferred m.indexKey && fieldKey m == Just (Property p.name)) cls.members of
                   Just target | target.abstract ->
                     s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> target.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
-                  Nothing | Set.member p.name inheritedAbstract ->
+                  Nothing | isInheritedAbstract p.name ->
                     s { errors = A.snoc s.errors (diagnostic p.at 2715 ("Abstract property '" <> p.name <> "' in class '" <> cls.name <> "' cannot be accessed in the constructor.")) }
                   _ -> s
             in foldl checkAbstract afterValue props

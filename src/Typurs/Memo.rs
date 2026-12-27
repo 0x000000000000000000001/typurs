@@ -723,7 +723,7 @@ mod memo_store {
             if let Some(s) = &mut self.rel_fast { for i in self.rel_fast_dirty.drain(..) { s[i as usize] = None; } } else { self.rel_fast_dirty.clear(); }
             self.resolutions.clear(); self.member_resolutions.clear(); self.comparisons.clear();
             self.expansions.clear(); self.steps.clear(); self.shared_ctx_free.clear(); self.shared_named_ctx.clear();
-            self.rel_map.clear(); self.rel_ctx_free.clear(); self.rel_named_ctx.clear(); self.scoped_map.clear(); self.map_key_obs[0].clear(); self.map_key_obs[1].clear(); for m in &mut self.map_key_obs[2..] { for b in m.values_mut() { for e in b.iter_mut() { e.ptrs.truncate(1); } } }
+            self.rel_map.clear(); self.rel_ctx_free.clear(); self.rel_named_ctx.clear(); self.scoped_map.clear(); self.map_key_obs[0].clear(); for m in &mut self.map_key_obs[1..] { for b in m.values_mut() { for e in b.iter_mut() { e.ptrs.truncate(1); } } }
         }
         fn clear_all(&mut self) {
             self.trim_per_defs();
@@ -1185,48 +1185,48 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
             .find(|e| e.ptrs.iter().rev().any(|(p, _)| *p == defs_ptr))
             .map(|e| e.value.downcast_ref::<R>().expect("map key memo").clone())
     }) { return v; }
-    let use_shared = slot_idx >= 2;
-    let mut cands: Vec<(usize, D, R)> = Vec::new();
-    let mut shared_hit: Option<(usize, R)> = None;
+    let use_shared = slot_idx >= 1;
     if use_shared {
+        let mut local_cands: Vec<(usize, D, R)> = Vec::new();
+        memo_store::with_read(cur_epoch, |m| {
+            if let Some(bucket) = m.map_key_obs[slot_idx].get(name) {
+                for e in bucket.iter().rev() {
+                    local_cands.push((e.ptrs[0].0, e.ptrs[0].1.get::<D>(), e.value.downcast_ref::<R>().expect("map key memo").clone()));
+                }
+            }
+            None::<()>
+        });
+        for (base_ptr, prev_defs, cached_val) in &local_cands {
+            if same_deps(prev_defs, defs, cached_val.clone()) {
+                let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(cached_val.clone()));
+                memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(*base_ptr), defs_ptr, defs_keep, boxed, true));
+                return cached_val.clone();
+            }
+        }
+        let mut shared_cands: Vec<(usize, D, R)> = Vec::new();
+        let mut shared_hit: Option<(usize, R)> = None;
         if let Ok(g) = memo_store::shared_mko().try_read() {
             if g.epoch == cur_epoch {
                 if let Some(bucket) = g.slots[slot_idx].get(name) {
                     for e in bucket.iter().rev() {
                         let val = e.value.downcast_ref::<R>().expect("map key memo").clone();
                         if e.ptrs.iter().rev().any(|(p, _)| *p == defs_ptr) { shared_hit = Some((e.ptrs[0].0, val)); break; }
-                        cands.push((e.ptrs[0].0, e.ptrs[0].1.get::<D>(), val));
+                        let bp = e.ptrs[0].0;
+                        if !local_cands.iter().any(|(p, _, _)| *p == bp) {
+                            shared_cands.push((bp, e.ptrs[0].1.get::<D>(), val));
+                        }
                     }
                 }
             }
         }
-    }
-    if let Some((bp, val)) = shared_hit {
-        let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(val.clone()));
-        memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(bp), defs_ptr, defs_keep, boxed, use_shared));
-        return val;
-    }
-    if use_shared {
-        memo_store::with_read(cur_epoch, |m| {
-            if let Some(bucket) = m.map_key_obs[slot_idx].get(name) {
-                for e in bucket.iter().rev() {
-                    let bp = e.ptrs[0].0;
-                    if !cands.iter().any(|(p, _, _)| *p == bp) {
-                        cands.push((bp, e.ptrs[0].1.get::<D>(), e.value.downcast_ref::<R>().expect("map key memo").clone()));
-                    }
-                }
-            }
-            None::<()>
-        });
-        for (base_ptr, prev_defs, cached_val) in cands {
+        if let Some((bp, val)) = shared_hit {
+            let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(val.clone()));
+            memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(bp), defs_ptr, defs_keep, boxed, true));
+            return val;
+        }
+        for (base_ptr, prev_defs, cached_val) in shared_cands {
             if same_deps(&prev_defs, defs, cached_val.clone()) {
                 let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(cached_val.clone()));
-                if defs_keep.val.is_inline() && boxed.is_inline() {
-                    if let Ok(mut g) = memo_store::shared_mko().try_write() {
-                        if g.epoch != cur_epoch { g.epoch = cur_epoch; for m in &mut g.slots { m.clear(); } }
-                        mko_insert(&mut g.slots[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep.clone(), boxed.clone(), true);
-                    }
-                }
                 memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep, boxed, true));
                 return cached_val;
             }

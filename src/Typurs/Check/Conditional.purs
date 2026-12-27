@@ -313,6 +313,56 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
         invDiscs = case invExpanded of
           TObject patFs | invNoCap && not (A.null patFs) -> extractUnitDiscriminants invExpanded patFs
           _ -> []
+        -- A template with a single choice per slot can be
+        -- compared as a string pattern even when its parameters
+        -- still matter for indexed access. A union in a slot
+        -- may distribute to several patterns on instantiation.
+        deferred (TTemplate _ slots) = A.any unsettled slots
+        -- Tuple wrapping disables distribution. It must not keep
+        -- a concrete indexed read deferred after instantiation.
+        deferred (TTuple _ slots) = A.any deferred slots
+        deferred (TSlot _ _ _ _ slot) = deferred slot
+        deferred read@(TIndexed _ _ _) = pending defs (expand read)
+        -- Members of a projected mapped type can be conditional
+        -- expressions in their own right. Recheck them after key
+        -- substitution before deferring the whole union.
+        deferred choice@(TConditional _ _ _ _ _) = case expand choice of
+          TConditional _ _ _ _ _ -> true
+          TUnion parts -> A.any (pending defs <<< expand) parts
+          other -> pending defs other
+        deferred (TIntersection parts) = A.any deferred parts
+        -- A key query in a union can reduce to a concrete domain
+        -- after substitution, including an empty set of keys.
+        deferred key@(TKeyOf _) = pending defs (expand key)
+        deferred (TUnion parts) = A.any deferredMember parts
+        deferred other = pending defs other
+        -- Substitution can close a projected key domain. An object or
+        -- signature can still contain open parameters after expansion.
+        deferredMember t@(TNamed _ _ args) | not (A.null args) && pending defs t =
+          not (literalDomain (expand t))
+        deferredMember other = deferred other
+        literalDomain = case _ of
+          TNever -> true
+          TLiteral _ _ -> true
+          TUnion ts -> A.all literalDomain ts
+          _ -> false
+        unsettled { ty: alternatives@(TUnion _) } = pending defs alternatives
+        unsettled _ = false
+        invExpandedSafe = invNoCap && not (A.null invDiscs) && not (deferred invExpanded) && not (pendingObject defs invExpanded)
+        noIsNever = case no of
+          TNever -> true
+          _ -> false
+        hasComputedField fs = A.any (\f -> case f.kind of
+          ComputedKey _ _ -> true
+          ComputedMethod _ -> true
+          _ -> false) fs
+        fastDisjointObj ty = case ty of
+          TObject armFs -> not (hasComputedField armFs) && objectsDisjointByDiscs false invDiscs ty armFs
+          TNamed _ nm [] -> case lookupDef nm defs of
+            Just (AliasBody [] armObj@(TObject armFs) _ _ _) | not (hasComputedField armFs) ->
+              objectsDisjointByDiscs false invDiscs armObj armFs
+            _ -> false
+          _ -> false
         select _ TNever | distribute = TNever
         select evidence t@(TIntersection _) | distribute && not (pending defs t) = case prepare t pattern of
           TNever -> TNever
@@ -328,6 +378,12 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               -- building substitution maps or running full structural object checks.
               fastLiteralReject = invNoCap && not (A.null invDiscs) && case tested of
                 TObject armFs -> objectsDisjointByDiscs false invDiscs tested armFs
+                TNamed _ nm [] -> case lookupDef nm defs of
+                  Just (AliasBody [] armObj@(TObject armFs) _ _ _) | not (hasComputedField armFs) ->
+                    objectsDisjointByDiscs false invDiscs armObj armFs
+                  _ -> case expand tested of
+                    armObj@(TObject armFs) -> objectsDisjointByDiscs false invDiscs armObj armFs
+                    _ -> false
                 _ -> false
               env = if distribute then Map.singleton binder t else Map.empty
               -- Use the projected object for a single required member,
@@ -382,58 +438,23 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               isStringLit = case _ of
                 TLiteral _ TString -> true
                 _ -> false
-              matches _ = case subject, target of
-                TNamed _ n _, TNamed _ m _ | n == m -> compatible subject target
-                _, _ -> case tested, expanded of
-                  TLiteral a TString, TLiteral b TString -> a == b || unquote a == unquote b
-                  TLiteral a TString, TUnion xs | A.all isStringLit xs ->
-                    let qa = unquote a
-                    in A.any (\x -> case x of
-                         TLiteral b TString -> a == b || qa == unquote b
-                         _ -> false) xs
-                  TObject fields, TObject _ ->
-                    if fastLiteralReject then false
-                    else
+              matches _ =
+                if fastLiteralReject then false
+                else case subject, target of
+                  TNamed _ n _, TNamed _ m _ | n == m -> compatible subject target
+                  _, _ -> case tested, expanded of
+                    TLiteral a TString, TLiteral b TString -> a == b || unquote a == unquote b
+                    TLiteral a TString, TUnion xs | A.all isStringLit xs ->
+                      let qa = unquote a
+                      in A.any (\x -> case x of
+                           TLiteral b TString -> a == b || qa == unquote b
+                           _ -> false) xs
+                    TObject fields, TObject _ ->
                       let valid = case subject, pat of
                             TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
                             _, _ -> true
                       in valid && objects tested target expanded
-                  _, _ -> compatible tested target
-              -- A template with a single choice per slot can be
-              -- compared as a string pattern even when its parameters
-              -- still matter for indexed access. A union in a slot
-              -- may distribute to several patterns on instantiation.
-              deferred (TTemplate _ slots) = A.any unsettled slots
-              -- Tuple wrapping disables distribution. It must not keep
-              -- a concrete indexed read deferred after instantiation.
-              deferred (TTuple _ slots) = A.any deferred slots
-              deferred (TSlot _ _ _ _ slot) = deferred slot
-              deferred read@(TIndexed _ _ _) = pending defs (expand read)
-              -- Members of a projected mapped type can be conditional
-              -- expressions in their own right. Recheck them after key
-              -- substitution before deferring the whole union.
-              deferred choice@(TConditional _ _ _ _ _) = case expand choice of
-                TConditional _ _ _ _ _ -> true
-                TUnion parts -> A.any (pending defs <<< expand) parts
-                other -> pending defs other
-              deferred (TIntersection parts) = A.any deferred parts
-              -- A key query in a union can reduce to a concrete domain
-              -- after substitution, including an empty set of keys.
-              deferred key@(TKeyOf _) = pending defs (expand key)
-              deferred (TUnion parts) = A.any deferredMember parts
-              deferred other = pending defs other
-              -- Substitution can close a projected key domain. An object or
-              -- signature can still contain open parameters after expansion.
-              deferredMember t@(TNamed _ _ args) | not (A.null args) && pending defs t =
-                not (literalDomain (expand t))
-              deferredMember other = deferred other
-              literalDomain = case _ of
-                TNever -> true
-                TLiteral _ _ -> true
-                TUnion ts -> A.all literalDomain ts
-                _ -> false
-              unsettled { ty: alternatives@(TUnion _) } = pending defs alternatives
-              unsettled _ = false
+                    _, _ -> compatible tested target
               -- One fixed alternative may cover every instantiation,
               -- even if another alternative still depends on a parameter.
               covered (TUnion parts) = A.any covered parts
@@ -580,10 +601,8 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                          && not (isAny elTy) && not (sameType elTy TNever)
                          && not (compatible elTy patTy)
                   _, _ -> false
-          in if fastLiteralReject && not (deferred t) && not (deferred expanded) && not (pendingObject defs expanded) then
-               (case no of
-                 TNever -> TNever
-                 _ -> negative false)
+          in if fastLiteralReject && invExpandedSafe && not (deferred t) then
+               (if noIsNever then TNever else negative false)
              else if definite && knownObject unit then positive false
              else if deferred t || deferred expanded then
                (if identityFilter unit then t else if fixedMatch unit || rigidSelfMatch unit || rigidInferMatch unit then positive false else if rigidDisjoint unit then negative false else original)
@@ -609,6 +628,7 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
             -- produce a union. Distribute its members separately,
             -- retaining each named reference for inference.
             alternatives d part
+              | invExpandedSafe && noIsNever && fastDisjointObj part = []
               | d >= 4 = [{ part, ty: expand part }]
               | otherwise = case expand part of
                   TUnion choices -> A.concatMap (alternatives (d + 1)) choices

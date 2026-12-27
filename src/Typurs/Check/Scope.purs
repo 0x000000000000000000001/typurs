@@ -547,17 +547,24 @@ restoreDeclared env name = case findValue name env of
 
 -- An assignment can select union constituents. Keep the declared
 -- alternatives to preserve readonly fields, widening and aliases.
+hasNamedMember :: String -> Array { at :: Int, ty :: Type } -> Array Type -> Boolean
+hasNamedMember name args = A.any (case _ of
+  TNamed _ key args2 -> name == key &&
+    ((A.null args && A.null args2)
+      || (A.length args == A.length args2 && A.all identity (A.zipWith (\a b -> sameTypeRef a.ty b.ty) args args2)))
+  _ -> false)
+
 assignedType :: Definitions -> Type -> Typed -> Type
 assignedType defs declared checked
   | isAny checked.ty || inferred checked.ty = declared
   | not (A.null checked.errors) && not (assignable defs checked.ty declared) = declared
+  | sameTypeRef declared checked.ty = declared
   -- Preserve the alias when a union explicitly includes it. Expanding
   -- that alias here can recheck every member against the same large union.
-  | TUnion ts <- declared, TNamed _ name [] <- checked.ty, A.any (case _ of
-      TNamed _ key [] -> name == key
-      _ -> false) ts = checked.ty
+  | TUnion ts <- declared, TNamed _ name args <- checked.ty, hasNamedMember name args ts = checked.ty
   | otherwise = case resolve defs declared of
       TUnion _ | Complexity.Included narrowed <- Complexity.compareIntersection defs checked.ty declared -> narrowed
+      TUnion ts | TNamed _ name args <- checked.ty, hasNamedMember name args ts -> checked.ty
       TUnion ts ->
         -- For a union source retain each declared arm that accepts at
         -- least one possible source. Comparing the entire union against
@@ -571,11 +578,135 @@ assignedType defs declared checked
                   _ -> [t]
             arms = A.concatMap (flatten 0) ts
             source = resolve defs checked.ty
+            srcDiscs = if A.length arms >= 6 then case source of
+              TObject srcFs | not (A.null srcFs) -> extractUnitDiscriminants source srcFs
+              _ -> []
+              else []
+            disjointArmDisc arm = not (A.null srcDiscs) && case arm of
+              TObject armFs -> objectsDisjointByDiscs true srcDiscs arm armFs
+              TNamed _ nm [] -> case lookupDef nm defs of
+                Just (AliasBody [] armObj@(TObject armFs) _ _ _) -> objectsDisjointByDiscs true srcDiscs armObj armFs
+                _ -> false
+              _ -> false
+            isNonNullishLeaf = case _ of
+              TString -> true
+              TNumber -> true
+              TBoolean -> true
+              TBigInt -> true
+              TSymbol -> true
+              TLiteral _ _ -> true
+              TEnumMember _ _ _ _ -> true
+              TUnique _ _ -> true
+              TTemplate _ _ -> true
+              TObject _ -> true
+              TArray _ -> true
+              TReadonlyArray _ -> true
+              TTuple _ _ -> true
+              TFunction _ _ _ -> true
+              TNonPrimitive -> true
+              TNonNullUnknown -> true
+              _ -> false
+            isPlainPrimOrNullish = case _ of
+              TNull -> true
+              TUndefined -> true
+              TVoid -> true
+              TString -> true
+              TNumber -> true
+              TBoolean -> true
+              TBigInt -> true
+              TSymbol -> true
+              TLiteral _ _ -> true
+              TEnumMember _ _ _ _ -> true
+              TUnique _ _ -> true
+              _ -> false
+            fastChoice raw choice arm
+              | sameTypeRef raw arm || sameTypeRef choice arm = true
+              | TNull <- choice = case arm of
+                  TNull -> true
+                  TUndefined -> false
+                  TVoid -> false
+                  _ | isNonNullishLeaf arm -> false
+                  _ -> assignable defs raw arm
+              | TUndefined <- choice = case arm of
+                  TUndefined -> true
+                  TVoid -> true
+                  TNull -> false
+                  _ | isNonNullishLeaf arm -> false
+                  _ -> assignable defs raw arm
+              | TLiteral a TString <- choice = case arm of
+                  TString -> true
+                  TLiteral b TString -> sameCooked a b
+                  _ | isUnitLiteral arm -> not (disjointUnitLiteral choice arm)
+                  TNumber -> false
+                  TBoolean -> false
+                  TBigInt -> false
+                  TSymbol -> false
+                  TNull -> false
+                  TUndefined -> false
+                  TVoid -> false
+                  _ -> assignable defs raw arm
+              | TLiteral a TBoolean <- choice = case arm of
+                  TBoolean -> true
+                  TLiteral b TBoolean -> a == b
+                  _ | isUnitLiteral arm -> not (disjointUnitLiteral choice arm)
+                  TString -> false
+                  TNumber -> false
+                  TBigInt -> false
+                  TSymbol -> false
+                  TNull -> false
+                  TUndefined -> false
+                  TVoid -> false
+                  _ -> assignable defs raw arm
+              | TLiteral _ base <- choice = case arm of
+                  _ | isUnitLiteral choice && isUnitLiteral arm && disjointUnitLiteral choice arm -> false
+                  TString -> sameType base TString
+                  TNumber -> sameType base TNumber
+                  TBoolean -> sameType base TBoolean
+                  TBigInt -> sameType base TBigInt
+                  TSymbol -> false
+                  TNull -> false
+                  TUndefined -> false
+                  TVoid -> false
+                  _ -> assignable defs raw arm
+              | TString <- choice = case arm of
+                  TString -> true
+                  TNumber -> false
+                  TBoolean -> false
+                  TBigInt -> false
+                  TSymbol -> false
+                  TNull -> false
+                  TUndefined -> false
+                  TVoid -> false
+                  TLiteral _ _ -> false
+                  _ -> assignable defs raw arm
+              | TNumber <- choice = case arm of
+                  TNumber -> true
+                  TString -> false
+                  TBoolean -> false
+                  TBigInt -> false
+                  TSymbol -> false
+                  TNull -> false
+                  TUndefined -> false
+                  TVoid -> false
+                  TLiteral _ _ -> false
+                  _ -> assignable defs raw arm
+              | TObject _ <- choice, isPlainPrimOrNullish arm = false
+              | otherwise = assignable defs raw arm
             possible t = case source of
-              TUnion choices -> A.any (flip (assignable defs) t) choices
-              TBoolean -> assignable defs (TLiteral "true" TBoolean) t || assignable defs (TLiteral "false" TBoolean) t
-              _ -> assignable defs checked.ty t
+              TUnion choices -> A.any (\c -> fastChoice c c t) choices
+              TBoolean ->
+                let tr = TLiteral "true" TBoolean
+                    fl = TLiteral "false" TBoolean
+                in fastChoice tr tr t || fastChoice fl fl t
+              _ | sameTypeRef checked.ty t || sameTypeRef source t -> true
+              _ | disjointArmDisc t -> false
+              _ | TObject _ <- source, isPlainPrimOrNullish t -> false
+              _ -> fastChoice checked.ty source t
             matches = A.filter possible arms
+            needsVerify = case source of
+              TUnion _ -> true
+              TBoolean -> true
+              _ -> false
         in case source, matches of
           TNever, _ -> TNever
           _, [] -> declared
@@ -583,7 +714,7 @@ assignedType defs declared checked
           _, _ | A.length matches == A.length arms -> declared
           _, _ ->
             let result = union matches
-            in if assignable defs checked.ty result then result else declared
+            in if not needsVerify || assignable defs checked.ty result then result else declared
       TBoolean -> case resolve defs checked.ty of
         TLiteral _ TBoolean -> checked.ty
         _ -> declared
@@ -2896,8 +3027,16 @@ narrowBy env expr positive predicate = case expr of
   updateAlias = updateAliasWith env
   isConcreteNonUnionObj d t = case t of
     TObject _ -> true
-    TNamed at nm [] | at /= -2 -> case lookupDef nm d of
+    TNamed at nm _ | at /= -2 -> case lookupDef nm d of
+      Just (AliasBody _ (TObject _) _ _ true) -> true
       Just (AliasBody [] (TObject _) _ _ _) -> true
+      Just (AliasBody _ (TIntersection parts) _ _ true) ->
+        A.any (\p -> case p of
+          TObject _ -> true
+          _ -> false) parts
+          && not (A.any (\p -> case p of
+            TUnion _ -> true
+            _ -> false) parts)
       _ -> false
     _ -> false
   guardPathDirectIn ctx at throughOptional path narrowOne narrowFull =
@@ -3018,7 +3157,7 @@ narrowBy env expr positive predicate = case expr of
               armFields = map (\arm -> { arm, ft: fieldType key arm }) parts.no
               props = A.mapMaybe _.ft armFields
               isDisc = (A.length props == A.length parts.no && discriminantProps props)
-                || (not (A.null parts.no) && prior unit)
+                || (not (A.null parts.no) && not (sameTypeRef t declared && A.length props == A.length parts.no) && prior unit)
               present = if isDisc then map _.arm (A.filter (viableField <<< _.ft) armFields) else parts.no
               kept = present <> nullableArms
           in if A.length kept == A.length flatArms then t else union (map wrap kept)
@@ -3039,7 +3178,7 @@ narrowBy env expr positive predicate = case expr of
         in if A.any (sameType TNever) narrowed then TNever
            else if A.all identity (A.zipWith sameType parts narrowed) then t
            else intersectTypes narrowed
-      _ -> if not (prior unit) || viable t then t else TNever
+      _ -> if sameTypeRef t declared || not (prior unit) || viable t then t else TNever
   refineField narrowFull name t = case fieldsOf env.defs t of
     Just fs -> case fieldNamed name fs of
       Just field ->
@@ -3175,8 +3314,9 @@ narrowBy env expr positive predicate = case expr of
           TNonPrimitive -> true
           TNonNullUnknown -> true
           TIntersection parts | d < 4 -> not (A.null parts) && A.all (definiteNonNullishBody (d + 1)) parts
-          TNamed _ nm _ | d < 4 -> case lookupDef nm ctx.defs of
+          TNamed at nm _ | d < 4 -> case lookupDef nm ctx.defs of
             Just (AliasBody _ inner _ _ _) -> definiteNonNullishBody (d + 1) inner
+            Nothing | at == -2 && (nm == "Object" || nm == "Function" || nm == "Array" || nm == "ReadonlyArray") -> true
             _ -> false
           _ -> false
         isDefiniteNonNullishAtom = definiteNonNullishBody 0
@@ -3203,17 +3343,18 @@ narrowBy env expr positive predicate = case expr of
         -- Like TS7 `getNarrowedTypeWorker`, first narrow union arms by direct
         -- subtype/assignability; only intersect unrelated object/deferred arms
         -- when no constituent matched directly.
+        noAddedMembers = isNothing targetFieldsMaybe
         refineDirect t
           | sameTypeRef t target && not (isAny t) = if keep then t else TNever
           | TNull <- t, targetIsDefiniteNonNullish = if keep then TNever else t
           | TUndefined <- t, targetIsDefiniteNonNullish = if keep then TNever else t
-          | Nothing <- predicate, TLiteral a TString <- t, TLiteral b TString <- target =
+          | noAddedMembers, TLiteral a TString <- t, TLiteral b TString <- target =
               if sameCooked a b then (if keep then t else TNever) else (if keep then TNever else t)
-          | Nothing <- predicate, TLiteral a TBoolean <- t, TLiteral b TBoolean <- target =
+          | noAddedMembers, TLiteral a TBoolean <- t, TLiteral b TBoolean <- target =
               if a == b then (if keep then t else TNever) else (if keep then TNever else t)
-          | Nothing <- predicate, isUnitLiteral t, isUnitLiteral target, disjointUnitLiteral t target =
+          | noAddedMembers, isUnitLiteral t, isUnitLiteral target, disjointUnitLiteral t target =
               if keep then TNever else t
-          | Nothing <- predicate, isNullishTarget, isDefiniteNonNullishAtom t =
+          | noAddedMembers, isNullishTarget, isDefiniteNonNullishAtom t =
               if keep then TNever else t
           | TNull <- t, TNull <- target = if keep then t else TNever
           | TUndefined <- t, TUndefined <- target = if keep then t else TNever
@@ -3225,7 +3366,7 @@ narrowBy env expr positive predicate = case expr of
           | TUndefined <- t, TNull <- target = if keep then TNever else t
           | Nothing <- predicate, isUnitLiteral target, isStructuralObjectAtom t =
               if keep then TNever else t
-          | not keep, Nothing <- predicate, isUnitLiteral target, structuralObjectBody 0 t = t
+          | not keep, noAddedMembers, isUnitLiteral target, structuralObjectBody 0 t = t
           | TString <- t, TString <- target = if keep then t else TNever
           | TNumber <- t, TNumber <- target = if keep then t else TNever
           | TBoolean <- t, TBoolean <- target = if keep then t else TNever
@@ -3236,7 +3377,7 @@ narrowBy env expr positive predicate = case expr of
           | targetIsPrimitive, TBoolean <- t = if keep then TNever else t
           | targetIsPrimitive, TBigInt <- t = if keep then TNever else t
           | targetIsPrimitive, TSymbol <- t = if keep then TNever else t
-          | not keep, Nothing <- predicate, targetIsPrimitive, structuralObjectBody 0 t = t
+          | not keep, noAddedMembers, targetIsPrimitive, structuralObjectBody 0 t = t
           | TLiteral _ base <- t, TString <- target =
               if sameType base TString then (if keep then t else TNever) else (if keep then TNever else t)
           | TLiteral _ base <- t, TNumber <- target =
@@ -3290,7 +3431,7 @@ narrowBy env expr positive predicate = case expr of
                   | TNamed (-2) "Object" [] <- target, Binary _ _ "instanceof" _ _ <- expr
                   , TObject [] <- rt ->
                       if keep then target else t
-                  | Nothing <- predicate, sameTypeRef rt resolvedTarget ->
+                  | noAddedMembers, sameTypeRef rt resolvedTarget ->
                       if keep then t else TNever
                   -- An enum member equals its runtime literal in comparisons,
                   -- even when the reverse assignment to the enum is forbidden.

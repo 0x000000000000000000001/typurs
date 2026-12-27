@@ -285,9 +285,23 @@ checkCircularAlias defs name = case lookupType defs name of
   Just (AliasBody names body _ _ _) -> circularUnderObserved defs names name body
   _ -> { value: false, deps: [name] }
 
+sameCircularDeps :: Definitions -> Definitions -> { value :: Boolean, deps :: Array String } -> Boolean
+sameCircularDeps a b entry = A.all same entry.deps
+  where
+  sameDef (AliasBody ps1 b1 a1 l1 i1) (AliasBody ps2 b2 a2 l2 i2) =
+    a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && A.length ps1 == A.length ps2
+      && A.all identity (A.zipWith (\p1 p2 -> p1.name == p2.name && p1.modifier == p2.modifier) ps1 ps2)
+  sameDef (Parameter _) (Parameter _) = true
+  sameDef StaticParameter StaticParameter = true
+  sameDef _ _ = false
+  same k = case Map.lookup k a, Map.lookup k b of
+    Just x, Just y -> sameDef x y
+    Nothing, Nothing -> true
+    _, _ -> false
+
 isCircularAlias :: Definitions -> String -> Boolean
 isCircularAlias defs name =
-  let res = reuseMapKeyObserved 1 defs name (\_ _ _ -> false) checkCircularAlias
+  let res = reuseMapKeyObserved 1 defs name sameCircularDeps checkCircularAlias
   in observeDefDeps defs res.deps res.value
 
 -- Already-normalized types that `step` with an empty substitution always

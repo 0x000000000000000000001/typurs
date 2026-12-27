@@ -2310,13 +2310,21 @@ statementWithInitializerBody initializer incoming stmt =
           -- initializer's result is inferred. Keep ordinary TDZ checks.
           -- Block-scoped variable annotations cross a statement block,
           -- matching TS's `isTypeParameterPossiblyReferenced` (`ast.IsBlock`).
-          markBlock ctx =
-            if env.fn > 0 && not (inferred target)
-            then ctx { defs = Map.insert "@inBlock" (Parameter TNever) ctx.defs }
-            else ctx
+          -- Only insert `@inBlock` when the annotation can actually reference
+          -- an in-scope local type/parameter or `this`, avoiding pointer churn
+          -- on `env.defs` for ordinary concrete annotations.
+          needsBlockMark =
+            env.fn > 0 && not (inferred target) && not (Map.member "@inBlock" env.defs)
+              && (not (Set.isEmpty env.localDefs) || Map.member "this" env.defs)
+              && mayReferTo (\n -> n == "this" || Set.member n env.localDefs || (CU.take 6 n == "@enum#" && Set.member ("@val#" <> CU.drop 6 n) env.localDefs)) target
           initRes = case initializer of
             Just prechecked -> { checked: prechecked, rawTy: Nothing }
-            Nothing -> checkVarInitializer (markBlock (readScope value)) (markBlock env) at storage name target present value
+            Nothing ->
+              let envForInit = if needsBlockMark then env { defs = Map.insert "@inBlock" (Parameter TNever) env.defs } else env
+                  readEnvForInit = case incoming.writtenField of
+                    Just field -> fieldRead envForInit field value
+                    Nothing -> envForInit
+              in checkVarInitializer readEnvForInit envForInit at storage name target present value
           checked = initRes.checked
           ty = if invalidReference then TAny
                else if not (inferred annotation) then annotation
@@ -5804,7 +5812,7 @@ checkReceiver env use at target receiver inherited expr =
                       let allArmTypes = A.mapMaybe (\t -> map (\f -> optional f.optional f.ty) (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)) choices
                       in not (A.null allArmTypes) && A.length allArmTypes == A.length choices && assignable env.defs checked.ty (union allArmTypes)
                   _, _ -> false
-                methodTargetOk = case ObjectKeys.contextual env.defs contextualTargets p of
+                methodTargetOk _ = case ObjectKeys.contextual env.defs contextualTargets p of
                   Just f -> case f.kind of
                     MethodKey -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
                     ComputedMethod _ -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
@@ -5814,7 +5822,7 @@ checkReceiver env use at target receiver inherited expr =
                 checkedErrors =
                   if deferredToUnion then
                     A.filter (\d -> not (d.at == p.at && A.elem d.code [2322, 2739, 2740, 2741])) checked.errors
-                  else if methodTargetOk then
+                  else if not (A.null checked.errors) && A.any (\d -> d.code == 2322) checked.errors && methodTargetOk unit then
                     let arrowPos = case p.value of
                           Arrow start _ _ _ _ _ -> start
                           _ -> -1
@@ -5883,7 +5891,7 @@ checkReceiver env use at target receiver inherited expr =
                         TNull -> false
                         TUndefined -> false
                         _ -> true) && A.null checkedErrors
-                      && assignable env.defs checked.ty expected && assignable env.defs TUndefined expected -> checked.ty
+                      && assignable env.defs TUndefined expected && assignable env.defs checked.ty expected -> checked.ty
                   _ -> expected
                 kind = ObjectKeys.kind p
                 name = case kind of

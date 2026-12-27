@@ -18,7 +18,7 @@ import Typurs.Modules (Edge)
 import Typurs.ModuleResolution (isDeclaration)
 import Typurs.Parser.EnumConstant (parseNumber)
 import Typurs.Parser.Cursor (Cursor(..), Namespace(..), EnumGroup, EnumValue(..))
-import Typurs.References (enumSites, referencedNames)
+import Typurs.References (enumSites, enumSitesNoLocal, referencedNames)
 import Typurs.Scanner as S
 import Typurs.Syntax (Diagnostic, Stmt(..), Type(..))
 
@@ -105,7 +105,7 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
         nested (Namespace n) = Block (n.body <> map nested (A.fromFoldable n.children))
         statements = body <> map nested (A.fromFoldable h.namespaces)
         roots = Set.fromFoldable rootsArr
-        sites = enumSites scope values roots statements
+        sites = if h.hasConstEnums then enumSites scope values roots statements else enumSitesNoLocal values roots statements
         member pos
           | A.elem (S.lexeme s pos) [".", "?."] && S.kind s (pos + 1) == "identifier" =
               Just { key: S.lexeme s (pos + 1), last: pos + 1 }

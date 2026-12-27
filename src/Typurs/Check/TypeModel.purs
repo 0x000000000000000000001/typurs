@@ -1188,11 +1188,18 @@ objectsDisjointByDiscs :: Boolean -> Array Field -> Type -> Array Field -> Boole
 objectsDisjointByDiscs discsAreSrc discs otherObj otherFs = go 0
   where
   n = A.length discs
+  disjointField df ofld =
+    if discsAreSrc then case ofld.ty of
+      TUnion parts | not (A.null parts) -> A.all (\p -> isUnitLiteral p && disjointUnitLiteral df.ty p) parts
+      other -> disjointUnitLiteral df.ty other
+    else case ofld.ty of
+      TUnion parts | not (A.null parts) -> A.any (\p -> isUnitLiteral p && disjointUnitLiteral p df.ty) parts
+      other -> disjointUnitLiteral other df.ty
   go i
     | i >= n = false
     | otherwise = case A.index discs i of
         Just df -> case uniquePlainField otherObj otherFs df.name of
-          Just ofld | (if discsAreSrc then disjointUnitLiteral df.ty ofld.ty else disjointUnitLiteral ofld.ty df.ty) -> true
+          Just ofld | disjointField df ofld -> true
           _ -> go (i + 1)
         Nothing -> false
 
