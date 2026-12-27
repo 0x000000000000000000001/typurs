@@ -3005,39 +3005,58 @@ statementWithInitializerBody initializer incoming stmt =
                           Nothing -> Map.insert bat (at - 1) lwMap
                       _, _ -> lwMap) sc.cold.lastWrites bi.bindings
               in sc { cold = sc.cold { lastWrites = updated } }
-          a = block (adjustBranchWrites true (narrowCond nested true)) yes
+          aStart = narrowCond nested true
+          a = block (adjustBranchWrites true aStart) yes
           aEnvRestored = a.env { cold = a.env.cold { lastWrites = afterTest.cold.lastWrites } }
-          left = Expando.merge (carryVars afterTest aEnvRestored (case condition of
+          isLitTrue = case condition of
             Literal _ "true" TBoolean -> true
-            _ -> false) (Block yes)) aEnvRestored
-          bStart = narrowCond (left { level = nested.level }) false
-          b = block (adjustBranchWrites false bStart) no
-          bEnvRestored = b.env { cold = b.env.cold { lastWrites = left.cold.lastWrites } }
-          merged = Expando.merge (carryVars left bEnvRestored (case condition of
-            Literal _ "false" TBoolean -> true
-            _ -> false) (Block no)) bEnvRestored
+            _ -> false
           isLitFalse = case condition of
             Literal _ "false" TBoolean -> true
             _ -> false
+          left = Expando.merge (carryVars afterTest aEnvRestored isLitTrue (Block yes)) aEnvRestored
+          hasNonNullExpr = case _ of
+            Unary _ "nonNull" _ -> true
+            Unary _ _ e -> hasNonNullExpr e
+            Binary _ _ _ x y -> hasNonNullExpr x || hasNonNullExpr y
+            Member _ e _ -> hasNonNullExpr e
+            Index _ x y -> hasNonNullExpr x || hasNonNullExpr y
+            Chain _ _ e -> hasNonNullExpr e
+            Optional e -> hasNonNullExpr e
+            Conditional _ c x y -> hasNonNullExpr c || hasNonNullExpr x || hasNonNullExpr y
+            Call _ fn _ as -> hasNonNullExpr fn || A.any hasNonNullExpr as
+            Cast _ e _ -> hasNonNullExpr e
+            Satisfies _ e _ -> hasNonNullExpr e
+            _ -> false
+          sameNarrowedState =
+            Set.size a.env.narrowed == Set.size aStart.narrowed
+              && A.length a.env.reads == A.length aStart.reads
+              && A.all (\n -> case Scope.findValue n aStart, Scope.findValue n a.env of
+                   Just x, Just y -> sameTypeRef x.ty y.ty
+                   _, _ -> false) (Set.toUnfoldable aStart.narrowed :: Array String)
+              && A.all (\g -> A.any (\h -> h.path == g.path && sameTypeRef h.ty g.ty) aStart.reads) a.env.reads
+          skipElseNarrow = A.null no && not a.exits && not a.writes && isNothing assignmentTest
+            && not isLitTrue && not isLitFalse && Set.isEmpty left.cold.expandoOwners
+            && A.length afterTest.reads == A.length env.reads
+            && not (hasNonNullExpr condition) && sameNarrowedState
+          bStart = if skipElseNarrow then left { level = nested.level } else narrowCond (left { level = nested.level }) false
+          b = if skipElseNarrow then startFlow bStart [] else block (adjustBranchWrites false bStart) no
+          bEnvRestored = b.env { cold = b.env.cold { lastWrites = left.cold.lastWrites } }
+          merged = if skipElseNarrow then left
+                   else Expando.merge (carryVars left bEnvRestored isLitFalse (Block no)) bEnvRestored
           isGuardClause = a.exits && not b.exits && A.null no && not isLitFalse && Set.isEmpty left.cold.expandoOwners
           next = if a.exits /= b.exits then
                    if isGuardClause
                    then bStart { level = merged.level }
                    else narrowCond merged b.exits
                  else merged
-          exits = case condition of
-            Literal _ "true" TBoolean -> a.exits
-            Literal _ "false" TBoolean -> b.exits
-            _ -> a.exits && b.exits
-          unreachable = case condition of
-            Literal _ "true" TBoolean -> a.unreachable
-            Literal _ "false" TBoolean -> b.unreachable
-            _ -> not (A.null no) && a.unreachable && b.unreachable
+          exits = if isLitTrue then a.exits else if isLitFalse then b.exits else a.exits && b.exits
+          unreachable = if isLitTrue then a.unreachable else if isLitFalse then b.unreachable else not (A.null no) && a.unreachable && b.unreachable
           writes = a.writes || b.writes || A.length afterTest.reads /= A.length env.reads || case assignmentTest of
             Just _ -> true
             Nothing -> false
           narrowedSurviving =
-            if isGuardClause then false
+            if isGuardClause || skipElseNarrow then false
             else if a.exits /= b.exits then
               let surviving = if a.exits then b.env else a.env
               in Set.size surviving.narrowed /= Set.size nested.narrowed
@@ -3056,10 +3075,7 @@ statementWithInitializerBody initializer incoming stmt =
                    Just x, Just y, Just z -> not (sameType x.ty (union [y.ty, z.ty]))
                    _, _, _ -> false) (Set.toUnfoldable commonNarr :: Array String))
             else false
-          updated = if isGuardClause || (not writes && not narrowedSurviving) then next else maybeProject next (case condition of
-            Literal _ "true" TBoolean -> normal a
-            Literal _ "false" TBoolean -> normal b
-            _ -> joinPaths (normal a) (normal b))
+          updated = if isGuardClause || skipElseNarrow || (not writes && not narrowedSurviving) then next else maybeProject next (if isLitTrue then normal a else if isLitFalse then normal b else joinPaths (normal a) (normal b))
       in { env: updated, writtenField: Nothing, writes: flow.writes || writes
          , errors: append (test.errors <> a.errors <> b.errors)
          , yields: flow.yields <> a.yields <> b.yields
@@ -6761,7 +6777,10 @@ property env op strict at obj name =
         | op == "" = Scope.guarded env (Member at obj name) result
         | CU.take 1 name == "#" = Ops.privateWrite env obj at name result
         | otherwise = Assertion.writable env (Just name) obj (first obj) at value.ty (TLiteral (show name) TString) result
-  in { read: (Scope.guarded env (Member at obj name) result).ty, target: checked { errors = value.errors <> checked.errors }, receiver: value.ty }
+      readVal = if op == "" && not (CU.take 1 name == "#" && A.null result.errors && A.any (\s -> s.name == name && s.setter) env.cold.privateNames)
+                then checked.ty
+                else (Scope.guarded env (Member at obj name) result).ty
+  in { read: readVal, target: checked { errors = value.errors <> checked.errors }, receiver: value.ty }
 
 indexed :: Context -> Boolean -> Boolean -> Int -> Expr -> Expr -> Access
 indexed env writes strict start obj@(Binary _ _ "," _ _) key =
@@ -6779,7 +6798,8 @@ indexed env writes strict start obj key =
         _ -> Ops.index env strict start obj key readTy index.ty
       checked = if writes then Assertion.writable env Nothing obj start (first key) value.ty index.ty result
                 else Scope.guarded env (Index start obj key) result
-  in { read: (Scope.guarded env (Index start obj key) result).ty, target: checked { errors = value.errors <> index.errors <> checked.errors }, receiver: value.ty }
+      readVal = if not writes then checked.ty else (Scope.guarded env (Index start obj key) result).ty
+  in { read: readVal, target: checked { errors = value.errors <> index.errors <> checked.errors }, receiver: value.ty }
 
 -- A compound operation consumes the getter's type and assigns the result
 -- to the setter. Evaluate the receiver and any index expression only once.

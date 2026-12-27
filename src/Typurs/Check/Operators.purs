@@ -478,7 +478,7 @@ memberFor writing env strict at obj root name =
       resolvedDirect = if useMemberProj then resolveMember workDefs name workRoot else resolve workDefs workRoot
       resFn = if useMemberProj then \d t -> resolveMember d name t else resolve
       appFn = if useMemberProj then \d t -> apparentMember d name t else apparent
-      accessSlow _ = accessReceiverWith appFn resFn workDefs workRoot
+      accessSlow tIn = accessReceiverWith appFn resFn workDefs tIn
       nonEmptyConcretePart = case _ of
         TObject fs -> not (A.null fs)
         TNamed a0 nm [] | a0 /= -2 -> case lookupDef nm workDefs of
@@ -491,13 +491,13 @@ memberFor writing env strict at obj root name =
         TUnion parts | TNamed _ nm _ <- t -> A.any (dynamicPart (A.cons nm path)) parts
         _ -> false
       receiver = case resolvedDirect of
-        TNamed _ _ _ -> accessSlow unit
-        TIndexed _ _ _ -> accessSlow unit
+        TNamed _ _ _ -> accessSlow resolvedDirect
+        TIndexed _ _ _ -> accessSlow resolvedDirect
         TIntersection parts ->
           if not (A.null parts) && A.all nonEmptyConcretePart parts then resolvedDirect
-          else accessSlow unit
-        TConditional _ _ _ _ _ -> accessSlow unit
-        TMapped _ -> accessSlow unit
+          else accessSlow resolvedDirect
+        TConditional _ _ _ _ _ -> accessSlow resolvedDirect
+        TMapped _ -> accessSlow workRoot
         TUnion parts ->
           if A.any (dynamicPart []) parts then TAny else resolvedDirect
         other -> other
@@ -564,7 +564,7 @@ memberFor writing env strict at obj root name =
     TUndefined -> problem 18048 " is possibly 'undefined'."
     _ -> suggest (accessResolved 0 workRoot receiver))
   where
-  protected = hasArgThis' root
+  protected = usesReceiver root && hasArgThis' root
   defs = if protected then case Map.lookup "this" env.defs of
     Just entry -> Map.insert "#outer#this" entry env.defs
     Nothing -> Map.insert "#outer#this" (Parameter TUnknown) env.defs
@@ -708,18 +708,44 @@ memberFor writing env strict at obj root name =
                    else Just (if depth >= 64 then error unit else accessResolved (depth + 1) part view)
               results = A.mapMaybe branch ts
               errors = A.concatMap _.errors results
-              protected part = case memberFields part of
-                Just fs | Just { kind: ClassProperty _ visibility info } <- readField name fs
-                        , (if writing then info.writeAccess else visibility) == "protected" ->
-                  Just { owner: info.declaredBy, static: info.isStatic }
+              protectedField = case _ of
+                Just { kind: ClassProperty _ visibility info }
+                  | (if writing then info.writeAccess else visibility) == "protected" ->
+                    Just { owner: info.declaredBy, static: info.isStatic }
                 _ -> Nothing
-              shared = case A.uncons ts of
+              protected part = case part of
+                TObject fs -> protectedField (readFieldObj part name fs)
+                TNull -> Nothing
+                TUndefined -> Nothing
+                TVoid -> Nothing
+                TNever -> Nothing
+                TString -> Nothing
+                TNumber -> Nothing
+                TBoolean -> Nothing
+                TBigInt -> Nothing
+                TSymbol -> Nothing
+                TLiteral _ _ -> Nothing
+                TEnumMember _ _ _ _ -> Nothing
+                TUnique _ _ -> Nothing
+                TArray _ -> Nothing
+                TReadonlyArray _ -> Nothing
+                TTuple _ _ -> Nothing
+                TFunction _ _ _ -> Nothing
+                TNamed at0 nm _ | at0 /= -2 -> case lookupDef nm defs of
+                  Just (AliasBody _ (TObject _) _ _ true) -> Nothing
+                  _ -> case memberFields part of
+                    Just fs -> protectedField (readField name fs)
+                    Nothing -> Nothing
+                _ -> case memberFields part of
+                  Just fs -> protectedField (readField name fs)
+                  Nothing -> Nothing
+              shared _ = case A.uncons ts of
                 Just { head, tail } | Just member <- protected head, A.all (\p -> protected p == Just member) tail ->
                   protectedAccess ty member.owner member.static
                 _ -> Nothing
           in case A.head errors of
             _ | A.null results -> error unit
-            _ | Just issue <- shared -> invalid issue
+            _ | Just issue <- shared unit -> invalid issue
             Nothing -> ok (union (map _.ty results))
             Just d | privateId && A.length errors == A.length results && A.all (\e -> e.message == d.message) errors -> invalid d
             _ -> error unit

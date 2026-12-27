@@ -3092,26 +3092,57 @@ narrowBy env expr positive predicate = case expr of
   -- discriminant. A typeof check on string | number tests the property
   -- itself, not the shape of the rest of the object.
   discriminantProps properties =
-    let unitType ty = case resolve env.defs ty of
+    let unitType ty = case ty of
           TLiteral _ _ -> true
           TEnumMember _ _ _ _ -> true
           TUnique _ _ -> true
           TNull -> true
           TUndefined -> true
           TBoolean -> true
-          _ -> false
-        literal ty = case resolve env.defs ty of
+          _ -> case resolve env.defs ty of
+            TLiteral _ _ -> true
+            TEnumMember _ _ _ _ -> true
+            TUnique _ _ -> true
+            TNull -> true
+            TUndefined -> true
+            TBoolean -> true
+            _ -> false
+        literal ty = case ty of
           TUnion parts -> A.all unitType parts
           TTemplate _ _ -> true
-          _ -> unitType ty
+          TLiteral _ _ -> true
+          TEnumMember _ _ _ _ -> true
+          TUnique _ _ -> true
+          TNull -> true
+          TUndefined -> true
+          TBoolean -> true
+          _ -> case resolve env.defs ty of
+            TUnion parts -> A.all unitType parts
+            TTemplate _ _ -> true
+            _ -> unitType ty
         generic depth _ | depth > 16 = true
-        generic depth ty = case resolve env.defs ty of
-          TNamed _ n [] | Just (Parameter _) <- lookupDef n env.defs -> true
-          TIndexed _ _ _ -> true
-          TConditional _ _ _ _ _ -> true
-          TKeyOf _ -> true
-          TUnion parts -> A.any (generic (depth + 1)) parts
-          _ -> false
+        generic depth ty = case ty of
+          TLiteral _ _ -> false
+          TEnumMember _ _ _ _ -> false
+          TUnique _ _ -> false
+          TNull -> false
+          TUndefined -> false
+          TBoolean -> false
+          TString -> false
+          TNumber -> false
+          TBigInt -> false
+          TSymbol -> false
+          TVoid -> false
+          TNever -> false
+          TAny -> false
+          TUnknown -> false
+          _ -> case resolve env.defs ty of
+            TNamed _ n [] | Just (Parameter _) <- lookupDef n env.defs -> true
+            TIndexed _ _ _ -> true
+            TConditional _ _ _ _ _ -> true
+            TKeyOf _ -> true
+            TUnion parts -> A.any (generic (depth + 1)) parts
+            _ -> false
     in case A.find literal properties of
       Just tag -> not (A.any (generic 0) properties) && A.any (not <<< sameType tag) properties
       Nothing -> false
@@ -3126,20 +3157,76 @@ narrowBy env expr positive predicate = case expr of
           Just field | TNever <- distribute narrowOne field -> false
           _ -> true
         viable arm = viableField (fieldType key arm)
+        cannotBeUnion = case _ of
+          TObject _ -> true
+          TFunction _ _ _ -> true
+          TArray _ -> true
+          TReadonlyArray _ -> true
+          TTuple _ _ -> true
+          TString -> true
+          TNumber -> true
+          TBoolean -> true
+          TBigInt -> true
+          TSymbol -> true
+          TLiteral _ _ -> true
+          TEnumMember _ _ _ _ -> true
+          TUnique _ _ -> true
+          TNull -> true
+          TUndefined -> true
+          TVoid -> true
+          TNever -> true
+          TAny -> true
+          TUnknown -> true
+          TNonPrimitive -> true
+          TNonNullUnknown -> true
+          TNamed at nm _ | at /= -2 -> case lookupDef nm env.defs of
+            Just (AliasBody _ (TObject _) _ _ _) -> true
+            Just (AliasBody _ (TIntersection _) _ _ true) -> true
+            Just (AliasBody _ (TFunction _ _ _) _ _ _) -> true
+            Just (Parameter _) -> true
+            _ -> false
+          _ -> false
+        cannotBeNullish = case _ of
+          TObject _ -> true
+          TFunction _ _ _ -> true
+          TArray _ -> true
+          TReadonlyArray _ -> true
+          TTuple _ _ -> true
+          TString -> true
+          TNumber -> true
+          TBoolean -> true
+          TBigInt -> true
+          TSymbol -> true
+          TLiteral _ _ -> true
+          TEnumMember _ _ _ _ -> true
+          TUnique _ _ -> true
+          TNonPrimitive -> true
+          TNonNullUnknown -> true
+          TNamed at nm _ | at /= -2 -> case lookupDef nm env.defs of
+            Just (AliasBody _ (TObject _) _ _ _) -> true
+            Just (AliasBody _ (TFunction _ _ _) _ _ _) -> true
+            _ -> false
+          _ -> false
         -- A non-null assertion suppresses a diagnostic on the read.
         -- Only an optional chain can exclude nullish receivers by
         -- ruling out undefined as the result of the entire chain.
-        absent u = nullish env.defs u || (throughOptional && sameType (resolve env.defs u) TVoid)
+        absent u
+          | cannotBeNullish u = false
+          | TNull <- u = true
+          | TUndefined <- u = true
+          | TVoid <- u = throughOptional
+          | otherwise = nullish env.defs u || (throughOptional && sameType (resolve env.defs u) TVoid)
         -- A previous exclusion may have left a single constituent.
         -- Its property still discriminates the original union. A literal
         -- property on a standalone object only narrows the property.
         flattenUnion df u
-          | df >= 8 = [u]
+          | df >= 8 || cannotBeUnion u = [u]
           | otherwise = case resolve env.defs u of
               TUnion sub -> A.concatMap (flattenUnion (df + 1)) sub
               _ -> [u]
+        flattenAll xs = if A.all cannotBeUnion xs then xs else A.concatMap (flattenUnion 0) xs
         prior _ =
-          let eligibleProps options = A.mapMaybe (\arm -> if absent arm then Nothing else fieldType key arm) (A.concatMap (flattenUnion 0) options)
+          let eligibleProps options = A.mapMaybe (\arm -> if absent arm then Nothing else fieldType key arm) (flattenAll options)
           in case apparent env.defs declared of
             TUnion options -> discriminantProps (eligibleProps options)
             TIntersection parts -> A.any (\p -> case apparent env.defs p of
@@ -3147,7 +3234,7 @@ narrowBy env expr positive predicate = case expr of
               _ -> false) parts
             _ -> false
         choose wrap arms =
-          let flatArms = A.concatMap (flattenUnion 0) arms
+          let flatArms = flattenAll arms
               parts = A.partition absent flatArms
               nullableArms = case narrowOne TUndefined of
                 TNever | throughOptional -> []
@@ -3187,7 +3274,14 @@ narrowBy env expr positive predicate = case expr of
       _ -> t
     _ -> t
   refine subject keep target = refineIn env subject keep target
-  refineIn ctx subject keep target =
+  refineIn ctx subject keep target = case subject of
+    Unary _ "nonNull" child -> refineIn ctx child keep target
+    Identifier _ _ -> refineInSubject ctx subject keep target
+    Member _ _ _ -> refineInSubject ctx subject keep target
+    Index _ _ _ -> refineInSubject ctx subject keep target
+    Chain _ _ _ -> refineInSubject ctx subject keep target
+    _ -> ctx
+  refineInSubject ctx subject keep target =
     let -- A primitive typeof test or a specific class narrows any.
         -- Object and Function only test broad runtime categories.
         isGlobalObject = case _ of
@@ -3389,8 +3483,56 @@ narrowBy env expr positive predicate = case expr of
           | isAny t, keep && narrowsAny = target
           | otherwise =
               let rt = fastResolve t
+                  isNonPlainObjectAtom = case _ of
+                    TArray _ -> true
+                    TReadonlyArray _ -> true
+                    TTuple _ _ -> true
+                    TFunction _ _ _ -> true
+                    _ -> false
               in case unit of
                 _ | isAny rt -> t
+                  | TNull <- rt, targetIsDefiniteNonNullish -> if keep then TNever else t
+                  | TUndefined <- rt, targetIsDefiniteNonNullish -> if keep then TNever else t
+                  | noAddedMembers, TLiteral a TString <- rt, TLiteral b TString <- target ->
+                      if sameCooked a b then (if keep then t else TNever) else (if keep then TNever else t)
+                  | noAddedMembers, TLiteral a TBoolean <- rt, TLiteral b TBoolean <- target ->
+                      if a == b then (if keep then t else TNever) else (if keep then TNever else t)
+                  | noAddedMembers, isUnitLiteral rt, isUnitLiteral target, disjointUnitLiteral rt target ->
+                      if keep then TNever else t
+                  | noAddedMembers, isNullishTarget, isDefiniteNonNullishAtom rt ->
+                      if keep then TNever else t
+                  | TNull <- rt, TNull <- target -> if keep then t else TNever
+                  | TUndefined <- rt, TUndefined <- target -> if keep then t else TNever
+                  | TNull <- rt, TUnion [TNull, TUndefined] <- target -> if keep then t else TNever
+                  | TNull <- rt, TUnion [TUndefined, TNull] <- target -> if keep then t else TNever
+                  | TUndefined <- rt, TUnion [TNull, TUndefined] <- target -> if keep then t else TNever
+                  | TUndefined <- rt, TUnion [TUndefined, TNull] <- target -> if keep then t else TNever
+                  | TNull <- rt, TUndefined <- target -> if keep then TNever else t
+                  | TUndefined <- rt, TNull <- target -> if keep then TNever else t
+                  | Nothing <- predicate, isUnitLiteral target, isStructuralObjectAtom rt ->
+                      if keep then TNever else t
+                  | Nothing <- predicate, targetIsPrimitive, isNonPlainObjectAtom rt ->
+                      if keep then TNever else t
+                  | TString <- rt, TString <- target -> if keep then t else TNever
+                  | TNumber <- rt, TNumber <- target -> if keep then t else TNever
+                  | TBoolean <- rt, TBoolean <- target -> if keep then t else TNever
+                  | TBigInt <- rt, TBigInt <- target -> if keep then t else TNever
+                  | TSymbol <- rt, TSymbol <- target -> if keep then t else TNever
+                  | targetIsPrimitive, TString <- rt -> if keep then TNever else t
+                  | targetIsPrimitive, TNumber <- rt -> if keep then TNever else t
+                  | targetIsPrimitive, TBoolean <- rt -> if keep then TNever else t
+                  | targetIsPrimitive, TBigInt <- rt -> if keep then TNever else t
+                  | targetIsPrimitive, TSymbol <- rt -> if keep then TNever else t
+                  | TLiteral _ base <- rt, TString <- target ->
+                      if sameType base TString then (if keep then t else TNever) else (if keep then TNever else t)
+                  | TLiteral _ base <- rt, TNumber <- target ->
+                      if sameType base TNumber then (if keep then t else TNever) else (if keep then TNever else t)
+                  | TLiteral _ base <- rt, TBoolean <- target ->
+                      if sameType base TBoolean then (if keep then t else TNever) else (if keep then TNever else t)
+                  | TLiteral _ base <- rt, TBigInt <- target ->
+                      if sameType base TBigInt then (if keep then t else TNever) else (if keep then TNever else t)
+                  | TLiteral _ _ <- rt, TSymbol <- target ->
+                      if keep then TNever else t
                   | TEnumMember enumName _ _ _ <- target, Nothing <- predicate
                   , TUnion enumArms <- rt, not (A.null enumArms)
                   , A.all (\a -> case a of

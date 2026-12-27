@@ -830,11 +830,13 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         Arrow _ _ _ _ spec mBody -> m.accessor == "" && not spec.generator && not (hasValueReturn mBody)
         _ -> false
       unfinishedMethod entry = entry.item.method && entry.item.accessor /= "set" && not entry.item.abstract && not (Shape.isConstructor entry.item) && hasBody entry.item && hasInferTy entry.item.ty && not (Set.member (overloadKey entry.item) sigKeys)
-      unannotatedMethod m = m.method && m.accessor /= "set" && not m.abstract && not (Shape.isConstructor m) && hasBody m && hasInferTy m.ty && not (Set.member (overloadKey m) sigKeys) && not (isVoidOnlyMethod m)
+      unannotatedMethodRaw m = m.method && m.accessor /= "set" && not m.abstract && not (Shape.isConstructor m) && hasBody m && hasInferTy m.ty && not (Set.member (overloadKey m) sigKeys) && not (isVoidOnlyMethod m)
+      unannotatedInfo = if provisional then { names: Set.empty, sites: Set.empty }
+                        else foldl (\acc m -> if unannotatedMethodRaw m then { names: Set.insert m.name acc.names, sites: Set.insert m.at acc.sites } else acc) { names: Set.empty, sites: Set.empty } typed.members
+      unannotatedNames = unannotatedInfo.names
+      unannotatedMethod m = Set.member m.at unannotatedInfo.sites
       unannotatedGetter m = m.method && m.accessor == "get" && not m.abstract && hasBody m && hasInferTy m.ty
       hasUnannotatedGetter = not provisional && A.any unannotatedGetter typed.members
-      unannotatedNames = if provisional then Set.empty
-                         else foldl (\s m -> if unannotatedMethod m then Set.insert m.name s else s) Set.empty typed.members
       stmtsCallSelfMember names stmts = A.any stmtCalls stmts
         where
         go = case _ of
@@ -876,7 +878,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           let others = Set.delete m.name pool
           in not (Set.isEmpty others) && stmtsCallSelfMember others stmts
         _ -> false
-      callsOtherUnannotated = callsOtherUnannotatedIn unannotatedNames
+      callsOtherSites = if provisional || Set.isEmpty unannotatedNames then Set.empty
+                        else foldl (\s m -> if m.method && not m.abstract && hasBody m && callsOtherUnannotatedIn unannotatedNames m then Set.insert m.at s else s) Set.empty typed.members
+      callsOtherUnannotated m = Set.member m.at callsOtherSites
       fieldNeedsRepair fItem =
         not fItem.item.method &&
           (A.any (\d -> d.code == 7008) fItem.errors
@@ -887,7 +891,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                        _ -> false))
       hasField7008 = not provisional && A.any fieldNeedsRepair fields
       hasTier2 = not provisional && not (Set.isEmpty unannotatedNames)
-        && (hasField7008 || A.any (\m -> m.method && not m.abstract && hasBody m && callsOtherUnannotated m) typed.members)
+        && (hasField7008 || not (Set.isEmpty callsOtherSites))
       isTier1 m = not provisional && ((unannotatedGetter m && not (callsOtherUnannotated m)) || (hasTier2 && unannotatedMethod m && not (callsOtherUnannotated m)))
       isTier1b m = not provisional && unannotatedMethod m && callsOtherUnannotated m
       hasTier1b = not provisional && A.any isTier1b typed.members
@@ -954,7 +958,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               Left { item: m, errors: [], pending: [] }
             else case m.value of
               Arrow _ ns ps result spec mBody | not spec.generator && A.all simpleParam ps ->
-                let voidRet = m.accessor == "" && not (Shape.isConstructor m) && inferred result && spec.declaration && not (hasValueReturn mBody)
+                let needsRetScan = (m.accessor == "" || m.accessor == "get") && not (Shape.isConstructor m) && inferred result
+                    bodyHasValRet = needsRetScan && hasValueReturn mBody
+                    voidRet = m.accessor == "" && not (Shape.isConstructor m) && inferred result && spec.declaration && not bodyHasValRet
                     canDeferSet = m.accessor == "set" && A.null ns && inferred result && case ps of
                       [p] -> not (inferred p.ty) && not p.optional && not p.rest && isNothing p.pattern && not (Defaults.defaulted p)
                       _ -> false
@@ -972,14 +978,13 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                          elided = if hasInferTy knownTy then elideInferTy knownTy else knownTy
                          kept = if sameType m.ty elided then m.ty else elided
                      in Left { item: m { ty = kept }, errors: [], pending: [] }
-                   else if (m.accessor == "" || m.accessor == "get") && not (Shape.isConstructor m)
-                           && inferred result && hasValueReturn mBody then
+                   else if needsRetScan && bodyHasValRet then
                      let mDefs = if m.isStatic then sStatDefs else sInstDefs
                          checked = methodInWith mDefs s t m
                      in Left { item: checked.item, errors: [], pending: [] }
                    else
                      let provTy = case m.ty of
-                           TFunction pns pps TInfer | not spec.generator && not (hasValueReturn mBody) ->
+                           TFunction pns pps TInfer | not spec.generator && (if needsRetScan then not bodyHasValRet else not (hasValueReturn mBody)) ->
                              TFunction pns pps (if spec.async then Async.promise TVoid else TVoid)
                            other -> other
                      in Left { item: m { ty = if hasInferTy provTy then elideInferTy provTy else provTy }, errors: [], pending: [] }

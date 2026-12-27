@@ -3257,9 +3257,23 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                         _ -> 0
                       nPs = A.length ps - pOff
                       len = min nPs (A.length args)
+                      isClosedAtom = case _ of
+                        TLiteral _ _ -> true
+                        TString -> true
+                        TNumber -> true
+                        TBoolean -> true
+                        TBigInt -> true
+                        TSymbol -> true
+                        TNull -> true
+                        TUndefined -> true
+                        TVoid -> true
+                        TAny -> true
+                        TUnknown -> true
+                        TNever -> true
+                        _ -> false
                       mentionsFree =
                         if A.null ns then const false
-                        else mayReferTo (\nm -> A.any (\tp -> tp.name == nm) ns)
+                        else \ty' -> not (isClosedAtom ty') && mayReferTo (\nm -> A.any (\tp -> tp.name == nm) ns) ty'
                       loop k st
                         | k >= len = st
                         | otherwise = case A.index ps (pOff + k), A.index args k of
@@ -3271,8 +3285,8 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                               , Just kv <- Map.lookup (first arg) known ->
                                 let expected = optional p.optional p.ty
                                 in case kv.ty, expected of
-                                  TLiteral a TString, TLiteral b TString | not (sameCooked a b) -> 2
-                                  TLiteral a TBoolean, TLiteral b TBoolean | a /= b -> 2
+                                  TLiteral a TString, TLiteral b TString -> if sameCooked a b then loop (k + 1) st else 2
+                                  TLiteral a TBoolean, TLiteral b TBoolean -> if a == b then loop (k + 1) st else 2
                                   _, _ | isUnitLiteral kv.ty && isUnitLiteral expected && disjointUnitLiteral kv.ty expected -> 2
                                   _, _ | sameTypeRef kv.ty expected -> loop (k + 1) st
                                   _, _ | subtype defs kv.ty expected -> loop (k + 1) st
@@ -4331,11 +4345,11 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                 Binary _ _ op _ _ | op == "??" || op == "||" -> not (fixedArgument env arg) && freshUnionBranch arg
                 _ -> false
               _ -> false) (A.zip slots' args)
-          widenCandidate name t = case t of
+          widenCandidate resEv name t = case t of
             -- A callback may produce a literal required inside the
             -- expected container. Widen it only if the context allows it.
             TLiteral _ base | shouldWiden name, not (isAny expectedResult || inferred expectedResult)
-              , Just target <- Map.lookup name (resultEvidence defs names result expectedResult)
+              , Just target <- Map.lookup name resEv
               , assignable defs t target -> assignable defs base target
             TLiteral _ _ -> shouldWiden name
             TEnumMember _ _ _ _ -> shouldWiden name
@@ -4346,7 +4360,7 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                   _ -> false) ts
               , suppliesFreshUnion name ->
                 if not (isAny expectedResult || inferred expectedResult)
-                then case Map.lookup name (resultEvidence defs names result expectedResult) of
+                then case Map.lookup name resEv of
                   Just target | assignable defs t target -> assignable defs (union (map widen ts)) target
                   _ -> true
                 else true
@@ -4382,6 +4396,12 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                        _, _ -> m) acc names
             | otherwise = acc
           promotedCandidates = if generic then foldl promoteConstraint candidates names else candidates
+          hasWidenableCand = generic && not (isAny expectedResult || inferred expectedResult)
+            && A.any (\p -> p.modifier /= "const" && case Map.lookup p.name promotedCandidates of
+              Just (TLiteral _ _) -> true
+              Just (TUnion _) -> true
+              _ -> false) names
+          widenResultEv = if hasWidenableCand then resultEvidence defs names result expectedResult else Map.empty
           provisional = if generic && Map.size promotedCandidates < A.length names then foldl defaultCandidate promotedCandidates names else promotedCandidates
           choose table p =
             -- In an F-bounded signature, keyof T and T[K] inside T's
@@ -4399,7 +4419,7 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                 inferredType = case Map.lookup p.name promotedCandidates of
                   Just t | generic && p.modifier /= "const"
                     && (inferred bound || not (primitiveConstraint defs bound))
-                    , not (A.elem p.name fixedLiterals), widenCandidate p.name t ->
+                    , not (A.elem p.name fixedLiterals), widenCandidate widenResultEv p.name t ->
                       widenApproved defs evidence p.name t
                   Just t -> t
                   Nothing | not (inferred p.defaultType) -> substitute table p.defaultType
