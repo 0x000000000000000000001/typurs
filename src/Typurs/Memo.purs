@@ -19,6 +19,7 @@ module Typurs.Memo
   , markNearLimit
   , lookupDef
   , lookupDefPeek
+  , lookupDefPeekMiss
   , memberDef
   , observeDefDeps
   , reuseResolution
@@ -152,10 +153,13 @@ observeDefDeps defs deps out = go 0 out
         Just k -> go (i + 1) (observeDefKeyImpl defs k observeDefKeyMiss acc)
 
 matchDefMissing :: Map.Map String Syntax.Definition -> String -> Boolean
-matchDefMissing defs k = isNothing (lookupDefPeek k defs)
+matchDefMissing defs k = isNothing (lookupDefPeekMiss defs k)
 
 noDefPresent :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean
 noDefPresent _ _ _ = false
+
+noSameDef :: Syntax.Definition -> Syntax.Definition -> Boolean
+noSameDef _ _ = false
 
 -- Conditional type expansion depends on the active alias path and the
 -- remaining depth budget. The subject and definition map are separate
@@ -170,6 +174,7 @@ foreign import reuseResolutionImpl ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
@@ -183,6 +188,7 @@ foreign import reuseMemberResolutionImpl ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
@@ -197,6 +203,7 @@ foreign import reuseStepImpl ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
@@ -213,6 +220,7 @@ foreign import reuseExpansionImpl :: forall i.
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (Map.Map String Syntax.Definition -> i -> Syntax.Type) ->
   Syntax.Type
 
@@ -244,6 +252,7 @@ foreign import reuseRelationImpl :: forall r.
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
@@ -260,6 +269,7 @@ foreign import reuseSubRelationImpl :: forall r p.
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
@@ -275,6 +285,7 @@ foreign import reuseScopedRelationImpl ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
@@ -293,6 +304,7 @@ foreign import reuseSubScopedRelationImpl :: forall p r s.
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
@@ -765,12 +777,13 @@ eqStepType a b = go 64 0 a b >= 0
 
 reuseResolutionWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   Syntax.Type ->
   (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
-reuseResolutionWith matchPresent defs input compute =
-  reuseResolutionImpl true defs input hashStepType eqStepType matchDefMissing matchPresent compute
+reuseResolutionWith matchPresent sameDef defs input compute =
+  reuseResolutionImpl true defs input hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseResolution ::
   Map.Map String Syntax.Definition ->
@@ -778,18 +791,19 @@ reuseResolution ::
   (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseResolution defs input compute =
-  reuseResolutionImpl false defs input hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseResolutionImpl false defs input hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseMemberResolutionWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Int ->
   Map.Map String Syntax.Definition ->
   String ->
   Syntax.Type ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
-reuseMemberResolutionWith matchPresent site defs name input compute =
-  reuseMemberResolutionImpl true site defs name input hashStepType eqStepType matchDefMissing matchPresent compute
+reuseMemberResolutionWith matchPresent sameDef site defs name input compute =
+  reuseMemberResolutionImpl true site defs name input hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseMemberResolution ::
   Int ->
@@ -799,10 +813,11 @@ reuseMemberResolution ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolution site defs name input compute =
-  reuseMemberResolutionImpl false site defs name input hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseMemberResolutionImpl false site defs name input hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseStepWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Int ->
   Map.Map String Syntax.Definition ->
   Int ->
@@ -810,8 +825,8 @@ reuseStepWith ::
   Syntax.Type ->
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
-reuseStepWith matchPresent site defs flags path input compute =
-  reuseStepImpl true site defs flags path input hashStepType eqStepType matchDefMissing matchPresent compute
+reuseStepWith matchPresent sameDef site defs flags path input compute =
+  reuseStepImpl true site defs flags path input hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseStep ::
   Int ->
@@ -822,18 +837,19 @@ reuseStep ::
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseStep site defs flags path input compute =
-  reuseStepImpl false site defs flags path input hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseStepImpl false site defs flags path input hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseExpansionWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   String ->
   ComparisonInput ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> ComparisonInput -> Syntax.Type) ->
   Syntax.Type
-reuseExpansionWith matchPresent defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
-  reuseExpansionImpl true defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing matchPresent compute
+reuseExpansionWith matchPresent sameDef defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
+  reuseExpansionImpl true defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing matchPresent sameDef compute
 
 reuseExpansion ::
   Map.Map String Syntax.Definition ->
@@ -843,7 +859,7 @@ reuseExpansion ::
   (Map.Map String Syntax.Definition -> ComparisonInput -> Syntax.Type) ->
   Syntax.Type
 reuseExpansion defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
-  reuseExpansionImpl false defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing noDefPresent compute
+  reuseExpansionImpl false defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing noDefPresent noSameDef compute
 
 reuseComparison :: forall d.
   Int ->
@@ -858,6 +874,7 @@ reuseComparison site defs subject input@(ComparisonInput matching depth path ty)
 
 reuseRelationWith :: forall r.
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
@@ -865,8 +882,8 @@ reuseRelationWith :: forall r.
   r ->
   (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseRelationWith matchPresent defs flags src dst resolve compute =
-  reuseRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing matchPresent compute
+reuseRelationWith matchPresent sameDef defs flags src dst resolve compute =
+  reuseRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseRelation :: forall r.
   Map.Map String Syntax.Definition ->
@@ -877,10 +894,11 @@ reuseRelation :: forall r.
   (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseRelation defs flags src dst resolve compute =
-  reuseRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseSubRelationWith :: forall r p.
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
@@ -889,8 +907,8 @@ reuseSubRelationWith :: forall r p.
   p ->
   (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseSubRelationWith matchPresent defs flags src dst resolve path compute =
-  reuseSubRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing matchPresent compute
+reuseSubRelationWith matchPresent sameDef defs flags src dst resolve path compute =
+  reuseSubRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseSubRelation :: forall r p.
   Map.Map String Syntax.Definition ->
@@ -902,10 +920,11 @@ reuseSubRelation :: forall r p.
   (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubRelation defs flags src dst resolve path compute =
-  reuseSubRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseSubRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseScopedRelationWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
@@ -913,8 +932,8 @@ reuseScopedRelationWith ::
   Syntax.Type ->
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseScopedRelationWith matchPresent defs flags path src dst compute =
-  reuseScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing matchPresent compute
+reuseScopedRelationWith matchPresent sameDef defs flags path src dst compute =
+  reuseScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseScopedRelation ::
   Map.Map String Syntax.Definition ->
@@ -925,10 +944,11 @@ reuseScopedRelation ::
   (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseScopedRelation defs flags path src dst compute =
-  reuseScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
 reuseSubScopedRelationWith :: forall p r s.
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
   Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
@@ -939,8 +959,8 @@ reuseSubScopedRelationWith :: forall p r s.
   s ->
   (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseSubScopedRelationWith matchPresent defs flags path src dst proj resolve subPath compute =
-  reuseSubScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing matchPresent compute
+reuseSubScopedRelationWith matchPresent sameDef defs flags path src dst proj resolve subPath compute =
+  reuseSubScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing matchPresent sameDef compute
 
 reuseSubScopedRelation :: forall p r s.
   Map.Map String Syntax.Definition ->
@@ -954,4 +974,4 @@ reuseSubScopedRelation :: forall p r s.
   (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubScopedRelation defs flags path src dst proj resolve subPath compute =
-  reuseSubScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing noDefPresent compute
+  reuseSubScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing noDefPresent noSameDef compute

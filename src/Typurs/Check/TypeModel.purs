@@ -61,34 +61,34 @@ sameDef (Parameter t1) (Parameter t2) = sameTypeRef t1 t2
 sameDef StaticParameter StaticParameter = true
 sameDef _ _ = false
 
-matchDefPresent :: Definitions -> String -> Definition -> Boolean
-matchDefPresent defs k prev = case Memo.lookupDefPeek k defs of
+matchDefPresentMiss :: Definitions -> String -> Definition -> Boolean
+matchDefPresentMiss defs k prev = case Memo.lookupDefPeekMiss defs k of
   Just cur -> sameDef cur prev
   Nothing -> false
 
 reuseDefResolution :: Definitions -> Type -> (Definitions -> Type -> Type) -> Type
-reuseDefResolution = reuseResolutionWith matchDefPresent
+reuseDefResolution = reuseResolutionWith matchDefPresentMiss sameDef
 
 reuseDefMemberResolution :: Int -> Definitions -> String -> Type -> (Definitions -> String -> Type -> Type) -> Type
-reuseDefMemberResolution = reuseMemberResolutionWith matchDefPresent
+reuseDefMemberResolution = reuseMemberResolutionWith matchDefPresentMiss sameDef
 
 reuseDefStep :: Int -> Definitions -> Int -> Array String -> Type -> (Definitions -> Int -> Array String -> Type -> Type) -> Type
-reuseDefStep = reuseStepWith matchDefPresent
+reuseDefStep = reuseStepWith matchDefPresentMiss sameDef
 
 reuseDefExpansion :: Definitions -> String -> ComparisonInput -> (Type -> Type -> Boolean) -> (Definitions -> ComparisonInput -> Type) -> Type
-reuseDefExpansion = reuseExpansionWith matchDefPresent
+reuseDefExpansion = reuseExpansionWith matchDefPresentMiss sameDef
 
 reuseDefRelation :: forall r. Definitions -> Int -> Type -> Type -> r -> (r -> Definitions -> Int -> Type -> Type -> Boolean) -> Boolean
-reuseDefRelation = reuseRelationWith matchDefPresent
+reuseDefRelation = reuseRelationWith matchDefPresentMiss sameDef
 
 reuseDefSubRelation :: forall r p. Definitions -> Int -> Type -> Type -> r -> p -> (r -> p -> Definitions -> Int -> Type -> Type -> Boolean) -> Boolean
-reuseDefSubRelation = reuseSubRelationWith matchDefPresent
+reuseDefSubRelation = reuseSubRelationWith matchDefPresentMiss sameDef
 
 reuseDefScopedRelation :: Definitions -> Int -> Array String -> Type -> Type -> (Definitions -> Int -> Array String -> Type -> Type -> Boolean) -> Boolean
-reuseDefScopedRelation = reuseScopedRelationWith matchDefPresent
+reuseDefScopedRelation = reuseScopedRelationWith matchDefPresentMiss sameDef
 
 reuseDefSubScopedRelation :: forall p r s. Definitions -> Int -> Array String -> Type -> Type -> p -> r -> s -> (p -> r -> s -> Definitions -> Int -> Type -> Type -> Boolean) -> Boolean
-reuseDefSubScopedRelation = reuseSubScopedRelationWith matchDefPresent
+reuseDefSubScopedRelation = reuseSubScopedRelationWith matchDefPresentMiss sameDef
 
 isBuiltinDef :: Definitions -> String -> Boolean
 isBuiltinDef defs name = case lookupDef name defs of
@@ -2217,6 +2217,8 @@ mapBound f p = p { constraint = f p.constraint, defaultType = f p.defaultType }
 usesReceiver :: Type -> Boolean
 usesReceiver ty = case ty of
   TNamed _ name [] -> name == "this"
+  TNamed _ _ [a] -> usesReceiver a.ty
+  TNamed _ _ [a, b] -> usesReceiver a.ty || usesReceiver b.ty
   TNamed _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TArray t -> usesReceiver t
   TReadonlyArray t -> usesReceiver t
@@ -2226,12 +2228,21 @@ usesReceiver ty = case ty of
   TInference _ _ t -> usesReceiver t
   TIndexed _ owner key -> usesReceiver owner || usesReceiver key
   TFunction [] [] result -> usesReceiver result
+  TFunction [] [p] result -> usesReceiver result || usesReceiver p.ty
+  TFunction [] [p1, p2] result -> usesReceiver result || usesReceiver p1.ty || usesReceiver p2.ty
   TFunction _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TUnion [] -> false
+  TUnion [a] -> usesReceiver a
+  TUnion [a, b] -> usesReceiver a || usesReceiver b
+  TUnion [a, b, c] -> usesReceiver a || usesReceiver b || usesReceiver c
   TUnion _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TIntersection [] -> false
+  TIntersection [a] -> usesReceiver a
+  TIntersection [a, b] -> usesReceiver a || usesReceiver b
   TIntersection _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TTuple _ [] -> false
+  TTuple _ [a] -> usesReceiver a
+  TTuple _ [a, b] -> usesReceiver a || usesReceiver b
   TTuple _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TTemplate _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
@@ -2381,10 +2392,70 @@ replaceAnonReceiver self ty = fromMaybe ty (go 0 ty)
     TObject [f@{ kind: ConstructorTypeKey _ }] -> map (\u -> TObject [f { ty = u }]) (go (d + 1) f.ty)
     _ -> Nothing
 
+usesAnyReceiver :: Type -> Boolean
+usesAnyReceiver ty = case ty of
+  TNamed _ name [] -> name == "this" || name == "#anon#this"
+  TNamed _ _ [a] -> usesAnyReceiver a.ty
+  TNamed _ _ [a, b] -> usesAnyReceiver a.ty || usesAnyReceiver b.ty
+  TNamed _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TArray t -> usesAnyReceiver t
+  TReadonlyArray t -> usesAnyReceiver t
+  TKeyOf owner -> usesAnyReceiver owner
+  TSlot _ _ _ _ t -> usesAnyReceiver t
+  TPredicate _ _ _ _ t -> usesAnyReceiver t
+  TInference _ _ t -> usesAnyReceiver t
+  TIndexed _ owner key -> usesAnyReceiver owner || usesAnyReceiver key
+  TFunction [] [] result -> usesAnyReceiver result
+  TFunction [] [p] result -> usesAnyReceiver result || usesAnyReceiver p.ty
+  TFunction [] [p1, p2] result -> usesAnyReceiver result || usesAnyReceiver p1.ty || usesAnyReceiver p2.ty
+  TFunction _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TUnion [] -> false
+  TUnion [a] -> usesAnyReceiver a
+  TUnion [a, b] -> usesAnyReceiver a || usesAnyReceiver b
+  TUnion [a, b, c] -> usesAnyReceiver a || usesAnyReceiver b || usesAnyReceiver c
+  TUnion _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TIntersection [] -> false
+  TIntersection [a] -> usesAnyReceiver a
+  TIntersection [a, b] -> usesAnyReceiver a || usesAnyReceiver b
+  TIntersection _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TTuple _ [] -> false
+  TTuple _ [a] -> usesAnyReceiver a
+  TTuple _ [a, b] -> usesAnyReceiver a || usesAnyReceiver b
+  TTuple _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TTemplate _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TMapped _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
+  TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> usesAnyReceiver inner
+  _ -> false
+
+usesAnyReceiverWalk :: Type -> Boolean
+usesAnyReceiverWalk = case _ of
+  TNamed _ name [] -> name == "this" || name == "#anon#this"
+  TNamed _ _ args -> A.any (usesAnyReceiver <<< _.ty) args
+  TFunction names ps result -> usesAnyReceiver result || A.any (usesAnyReceiver <<< _.ty) ps ||
+    A.any (\p -> usesAnyReceiver p.constraint || usesAnyReceiver p.defaultType) names
+  TIndexed _ owner key -> usesAnyReceiver owner || usesAnyReceiver key
+  TKeyOf owner -> usesAnyReceiver owner
+  TArray t -> usesAnyReceiver t
+  TReadonlyArray t -> usesAnyReceiver t
+  TUnion ts -> A.any usesAnyReceiver ts
+  TIntersection ts -> A.any usesAnyReceiver ts
+  TTuple _ ts -> A.any usesAnyReceiver ts
+  TSlot _ _ _ _ t -> usesAnyReceiver t
+  TPredicate _ _ _ _ t -> usesAnyReceiver t
+  TConditional _ t pat yes no -> usesAnyReceiver t || usesAnyReceiver pat || usesAnyReceiver yes || usesAnyReceiver no
+  TTemplate _ ps -> A.any (usesAnyReceiver <<< _.ty) ps
+  TMapped m -> usesAnyReceiver m.keys || usesAnyReceiver m.rename || usesAnyReceiver m.value
+  TInference _ _ t -> usesAnyReceiver t
+  TObject [{ kind: ConstructorTypeKey _, ty }] -> usesAnyReceiver ty
+  _ -> false
+
 receiverType :: Type -> Type -> Type
-receiverType self ty =
-  let t1 = if usesReceiver ty then replaceSingle "this" self ty else ty
-  in if usesAnonReceiver t1 then replaceAnonReceiver self t1 else t1
+receiverType self ty
+  | not (usesAnyReceiver ty) = ty
+  | otherwise =
+      let t1 = if usesReceiver ty then replaceSingle "this" self ty else ty
+      in if usesAnonReceiver t1 then replaceAnonReceiver self t1 else t1
 
 replaceSingle :: String -> Type -> Type -> Type
 replaceSingle name value ty = fromMaybe ty (replaceWithEnv (SubstSingle name value) ty)

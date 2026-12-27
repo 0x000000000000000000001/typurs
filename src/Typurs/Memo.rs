@@ -80,6 +80,7 @@ type DynVal = InlineAny<3>;
 impl Stored {
     #[inline(always)] fn new<T: Deref + Clone + 'static>(p: T) -> Self { Self { addr: deref_addr(&p), val: InlineAny::new(p) } }
     #[inline(always)] fn get<T: Clone + 'static>(&self) -> T { self.val.downcast_ref::<T>().expect("memo type match").clone() }
+    #[inline(always)] fn get_ref<T: 'static>(&self) -> &T { self.val.downcast_ref::<T>().expect("memo type match") }
     #[inline(always)] fn matches<T: Deref + 'static>(&self, target: &T, eq_fn: &impl Fn(&T, &T) -> bool) -> bool { self.addr == deref_addr(target) || self.val.downcast_ref::<T>().is_some_and(|e| eq_fn(e, target)) }
 }
 
@@ -191,7 +192,7 @@ mod context_obs {
     pub struct SharedObs {
         pub hit_path: bool, pub near_limit: bool, pub depth_shift: u8, pub bloom: u64,
         pub touched: Option<Arc<Vec<(u64, Arc<str>)>>>,
-        pub def_bloom: u64,
+        pub def_bloom_lo: u64, pub def_bloom_hi: u64,
         pub def_deps: Option<Arc<Vec<SharedDefDep>>>,
     }
     impl SharedObs {
@@ -213,12 +214,12 @@ mod context_obs {
                 Some(rc) if !rc.is_empty() => Some(Arc::new(rc.iter().map(|(h, s)| (*h, Arc::from(s.as_ref()))).collect())),
                 _ => None,
             };
-            Some(Self { hit_path: obs.hit_path, near_limit: obs.near_limit, depth_shift: obs.depth_shift, bloom: obs.bloom, touched, def_bloom: obs.def_bloom, def_deps })
+            Some(Self { hit_path: obs.hit_path, near_limit: obs.near_limit, depth_shift: obs.depth_shift, bloom: obs.bloom, touched, def_bloom_lo: obs.def_bloom_lo, def_bloom_hi: obs.def_bloom_hi, def_deps })
         }
         #[inline] pub fn to_obs(&self, defs_ptr: usize) -> Obs {
             let touched = self.touched.as_ref().map(|a| Rc::new(a.iter().map(|(h, s)| (*h, Rc::from(s.as_ref()))).collect()));
             let def_deps = self.def_deps.as_ref().map(|a| Rc::new(a.iter().map(|(h, s, d)| (*h, Rc::from(s.as_ref()), d.clone())).collect()));
-            Obs { hit_path: self.hit_path, near_limit: self.near_limit, depth_shift: self.depth_shift, bloom: self.bloom, touched, def_overflow: false, def_origin: defs_ptr, def_bloom: self.def_bloom, def_deps }
+            Obs { hit_path: self.hit_path, near_limit: self.near_limit, depth_shift: self.depth_shift, bloom: self.bloom, touched, def_overflow: false, def_origin: defs_ptr, def_bloom_lo: self.def_bloom_lo, def_bloom_hi: self.def_bloom_hi, def_deps }
         }
         #[inline] pub fn can_reuse_at(&self, added_shift: usize) -> Option<u8> {
             if self.hit_path || self.near_limit || added_shift > MAX_DEPTH_SHIFT as usize { return None; }
@@ -234,9 +235,9 @@ mod context_obs {
             }
             true
         }
-        pub fn validate_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(&self, cur_epoch: usize, defs_ptr: usize, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, V) -> bool) -> bool {
+        pub fn validate_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(&self, cur_epoch: usize, defs_ptr: usize, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool) -> bool {
             let Some(arc) = &self.def_deps else { return true; };
-            validate_def_slice(cur_epoch, defs_ptr, arc, defs, mm, mp)
+            validate_def_slice(cur_epoch, defs_ptr, arc, defs, mm, mp, sd)
         }
     }
 
@@ -249,7 +250,8 @@ mod context_obs {
         touched: Option<Rc<Vec<(u64, Rc<str>)>>>,
         pub def_overflow: bool,
         pub def_origin: usize,
-        pub def_bloom: u64,
+        pub def_bloom_lo: u64,
+        pub def_bloom_hi: u64,
         pub def_deps: Option<Rc<Vec<DefDep>>>,
     }
 
@@ -259,25 +261,29 @@ mod context_obs {
         #[inline] pub fn touched_slice(&self) -> Option<&[(u64, Rc<str>)]> { self.touched.as_deref().map(|v| v.as_slice()) }
         #[inline] pub fn touched_is_empty(&self) -> bool { self.touched.as_ref().map_or(true, |v| v.is_empty()) }
         #[inline] pub fn clear_touched(&mut self) { self.bloom = 0; self.touched = None; }
-        #[inline] pub fn mark_def_overflow(&mut self) { self.def_overflow = true; self.def_origin = 0; self.def_bloom = 0; self.def_deps = None; }
+        #[inline] pub fn mark_def_overflow(&mut self) { self.def_overflow = true; self.def_origin = 0; self.def_bloom_lo = 0; self.def_bloom_hi = 0; self.def_deps = None; }
 
         #[inline]
-        fn has_def(&self, h: u64, bit: u64, name: &str) -> bool {
-            (self.def_bloom & bit) != 0
-                && self.def_deps.as_ref().is_some_and(|rc| rc.iter().any(|(th, tn, _)| *th == h && tn.as_ref() == name))
+        fn has_def(&self, h: u64, b0: u64, b1: u64, name: &str) -> bool {
+            (self.def_bloom_lo & b0) != 0 && (self.def_bloom_hi & b1) != 0
+                && self.def_deps.as_ref().is_some_and(|rc| rc.iter().rev().any(|(th, tn, _)| *th == h && tn.as_ref() == name))
         }
 
         #[inline]
-        fn push_def_interned(&mut self, h: u64, bit: u64, origin: usize, name: &Rc<str>, val: Option<&Stored>) {
+        fn push_def_interned(&mut self, h: u64, b0: u64, b1: u64, origin: usize, name: &Rc<str>, val: Option<&Stored>) {
             if self.def_overflow { return; }
             if let Some(rc) = &self.def_deps {
-                if (self.def_bloom & bit) != 0 && rc.iter().rev().any(|(th, tn, _)| *th == h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
+                if (self.def_bloom_lo & b0) != 0 && (self.def_bloom_hi & b1) != 0 {
+                    if rc.last().is_some_and(|(th, tn, _)| *th == h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
+                    if rc.iter().rev().skip(1).any(|(th, tn, _)| *th == h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
+                }
                 if rc.len() >= MAX_DEF_DEPS { self.mark_def_overflow(); return; }
                 if self.def_origin != origin { self.def_origin = 0; }
             } else {
                 self.def_origin = origin;
             }
-            self.def_bloom |= bit;
+            self.def_bloom_lo |= b0;
+            self.def_bloom_hi |= b1;
             let vec = Rc::make_mut(self.def_deps.get_or_insert_with(|| Rc::new(Vec::with_capacity(4))));
             vec.push((h, Rc::clone(name), val.cloned()));
         }
@@ -290,24 +296,22 @@ mod context_obs {
             let o_orig = retag_origin.unwrap_or(other.def_origin);
             match &self.def_deps {
                 None => {
-                    self.def_bloom = other.def_bloom;
-                    self.def_origin = o_orig;
-                    self.def_deps = Some(Rc::clone(orc));
+                    self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi;
+                    self.def_origin = o_orig; self.def_deps = Some(Rc::clone(orc));
                     return;
                 }
                 Some(src) if src.is_empty() => {
-                    self.def_bloom = other.def_bloom;
-                    self.def_origin = o_orig;
-                    self.def_deps = Some(Rc::clone(orc));
+                    self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi;
+                    self.def_origin = o_orig; self.def_deps = Some(Rc::clone(orc));
                     return;
                 }
                 Some(src) if Rc::ptr_eq(src, orc) => {
                     if self.def_origin != o_orig { self.def_origin = 0; }
                     return;
                 }
-                Some(src) if (self.def_bloom & other.def_bloom) == 0 => {
+                Some(src) if (self.def_bloom_lo & other.def_bloom_lo) == 0 || (self.def_bloom_hi & other.def_bloom_hi) == 0 => {
                     if src.len() + orc.len() > MAX_DEF_DEPS { self.mark_def_overflow(); return; }
-                    self.def_bloom |= other.def_bloom;
+                    self.def_bloom_lo |= other.def_bloom_lo; self.def_bloom_hi |= other.def_bloom_hi;
                     if self.def_origin != o_orig { self.def_origin = 0; }
                     Rc::make_mut(self.def_deps.as_mut().unwrap()).extend_from_slice(orc);
                     return;
@@ -315,15 +319,9 @@ mod context_obs {
                 _ => {}
             }
             if self.def_origin != o_orig { self.def_origin = 0; }
-            if orc.len() == 1 {
-                let (h, name, val) = &orc[0];
-                let bit = 1u64 << (*h & 63);
-                self.push_def_interned(*h, bit, o_orig, name, val.as_ref());
-                return;
-            }
             for (h, name, val) in orc.iter() {
-                let bit = 1u64 << (*h & 63);
-                self.push_def_interned(*h, bit, o_orig, name, val.as_ref());
+                let (b0, b1) = (1u64 << (*h & 63), 1u64 << ((*h >> 6) & 63));
+                self.push_def_interned(*h, b0, b1, o_orig, name, val.as_ref());
                 if self.def_overflow { break; }
             }
         }
@@ -373,22 +371,21 @@ mod context_obs {
     }
 
     fn validate_def_slice<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static, S: AsRef<str>>(
-        cur_epoch: usize, defs_ptr: usize, deps: &[(u64, S, Option<Stored>)], defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, V) -> bool,
+        cur_epoch: usize, defs_ptr: usize, deps: &[(u64, S, Option<Stored>)], defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool,
     ) -> bool {
         for (h, name_s, mb_val) in deps.iter() {
             let name = name_s.as_ref();
             match mb_val {
                 None => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None) {
                     super::memo_store::DefPeek::Missing => {}
-                    super::memo_store::DefPeek::PresentDiff | super::memo_store::DefPeek::PresentSame => return false,
-                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { return false; } super::memo_store::def_cache_put_missing(cur_epoch, defs, defs_ptr, *h, name); }
+                    super::memo_store::DefPeek::PresentDiff(_) | super::memo_store::DefPeek::PresentSame => return false,
+                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { return false; } }
                 },
                 Some(sv) => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, Some(sv.addr)) {
                     super::memo_store::DefPeek::PresentSame => {}
                     super::memo_store::DefPeek::Missing => return false,
-                    super::memo_store::DefPeek::PresentDiff | super::memo_store::DefPeek::Miss => {
-                        if !mp(defs, name, sv.get::<V>()) { return false; }
-                    }
+                    super::memo_store::DefPeek::PresentDiff(actual) => { if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { return false; } }
+                    super::memo_store::DefPeek::Miss => { if !mp(defs, name, sv.get_ref::<V>()) { return false; } }
                 },
             }
         }
@@ -396,7 +393,7 @@ mod context_obs {
     }
 
     pub fn reconcile_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(
-        cur_epoch: usize, obs: &mut Obs, defs_ptr: usize, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, V) -> bool,
+        cur_epoch: usize, obs: &mut Obs, defs_ptr: usize, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool,
     ) -> bool {
         if obs.def_overflow { return false; }
         if obs.def_deps.is_none() || obs.def_origin == defs_ptr { return true; }
@@ -406,16 +403,20 @@ mod context_obs {
             match mb_val {
                 None => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None) {
                     super::memo_store::DefPeek::Missing => {}
-                    super::memo_store::DefPeek::PresentDiff | super::memo_store::DefPeek::PresentSame => { obs.mark_def_overflow(); return false; }
-                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { obs.mark_def_overflow(); return false; } super::memo_store::def_cache_put_missing(cur_epoch, defs, defs_ptr, *h, name); }
+                    super::memo_store::DefPeek::PresentDiff(_) | super::memo_store::DefPeek::PresentSame => { obs.mark_def_overflow(); return false; }
+                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { obs.mark_def_overflow(); return false; } }
                 },
                 Some(sv) => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, Some(sv.addr)) {
                     super::memo_store::DefPeek::PresentSame => {}
                     super::memo_store::DefPeek::Missing => { *mb_val = None; }
-                    super::memo_store::DefPeek::PresentDiff | super::memo_store::DefPeek::Miss => {
-                        if mp(defs, name, sv.get::<V>()) {}
-                        else if mm(defs, name) { *mb_val = None; }
-                        else { obs.mark_def_overflow(); return false; }
+                    super::memo_store::DefPeek::PresentDiff(actual) => {
+                        if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { obs.mark_def_overflow(); return false; }
+                    }
+                    super::memo_store::DefPeek::Miss => {
+                        if !mp(defs, name, sv.get_ref::<V>()) {
+                            if matches!(super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None), super::memo_store::DefPeek::Missing) { *mb_val = None; }
+                            else { obs.mark_def_overflow(); return false; }
+                        }
                     }
                 },
             }
@@ -425,11 +426,11 @@ mod context_obs {
     }
 
     pub fn validate_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(
-        cur_epoch: usize, defs_ptr: usize, obs: &Obs, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, V) -> bool,
+        cur_epoch: usize, defs_ptr: usize, obs: &Obs, defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool,
     ) -> bool {
         if obs.def_overflow { return false; }
         let Some(rc) = &obs.def_deps else { return true; };
-        validate_def_slice(cur_epoch, defs_ptr, rc, defs, mm, mp)
+        validate_def_slice(cur_epoch, defs_ptr, rc, defs, mm, mp, sd)
     }
 
     #[inline] pub fn clone_obs_for_x(obs: &Obs) -> Obs { let mut out = obs.clone(); out.def_origin = 0; out }
@@ -442,9 +443,9 @@ mod context_obs {
         rc
     }
     #[inline] pub fn record_def_cached(ctx: &mut Ctx, defs_ptr: usize, h: u64, rc_name: &Rc<str>, val: Option<&Stored>) {
-        let bit = 1u64 << (h & 63);
-        if let Some(top) = ctx.obs.last_mut() { if !top.def_overflow { top.push_def_interned(h, bit, defs_ptr, rc_name, val); } }
-        if let Some(rtop) = ctx.res_obs.last_mut() { if !rtop.def_overflow { rtop.push_def_interned(h, bit, defs_ptr, rc_name, val); } }
+        let (b0, b1) = (1u64 << (h & 63), 1u64 << ((h >> 6) & 63));
+        if let Some(top) = ctx.obs.last_mut() { if !top.def_overflow { top.push_def_interned(h, b0, b1, defs_ptr, rc_name, val); } }
+        if let Some(rtop) = ctx.res_obs.last_mut() { if !rtop.def_overflow { rtop.push_def_interned(h, b0, b1, defs_ptr, rc_name, val); } }
     }
     #[inline] pub fn intern_in_ctx(ctx: &mut Ctx, h: u64, name: &str) -> Rc<str> { intern_str(&mut ctx.str_intern, h, name) }
     #[inline] pub fn record_def(defs_ptr: usize, name: &str, val: Option<Stored>) {
@@ -453,13 +454,13 @@ mod context_obs {
             let need_r = ctx.res_obs.last().is_some_and(|t| !t.def_overflow);
             if !need_o && !need_r { return; }
             let h = super::hash_str_bytes(name);
-            let bit = 1u64 << (h & 63);
-            let push_o = need_o && !ctx.obs.last().unwrap().has_def(h, bit, name);
-            let push_r = need_r && !ctx.res_obs.last().unwrap().has_def(h, bit, name);
+            let (b0, b1) = (1u64 << (h & 63), 1u64 << ((h >> 6) & 63));
+            let push_o = need_o && !ctx.obs.last().unwrap().has_def(h, b0, b1, name);
+            let push_r = need_r && !ctx.res_obs.last().unwrap().has_def(h, b0, b1, name);
             if !push_o && !push_r { return; }
             let rc_name = intern_str(&mut ctx.str_intern, h, name);
-            if push_o { ctx.obs.last_mut().unwrap().push_def_interned(h, bit, defs_ptr, &rc_name, val.as_ref()); }
-            if push_r { ctx.res_obs.last_mut().unwrap().push_def_interned(h, bit, defs_ptr, &rc_name, val.as_ref()); }
+            if push_o { ctx.obs.last_mut().unwrap().push_def_interned(h, b0, b1, defs_ptr, &rc_name, val.as_ref()); }
+            if push_r { ctx.res_obs.last_mut().unwrap().push_def_interned(h, b0, b1, defs_ptr, &rc_name, val.as_ref()); }
         });
     }
     pub type AssumedCache = super::FastMap<(usize, usize, u64, u64), (super::Stored, super::Stored, Vec<String>, bool, usize, usize)>;
@@ -644,14 +645,14 @@ mod memo_store {
     pub struct ScopedEntry { pub src: Stored, pub dst: Stored, pub path: Vec<String>, pub obs: context_obs::Obs, pub value: bool }
     pub struct MapKeyObsEntry { pub ptrs: Vec<(usize, Stored)>, pub value: DynVal }
     pub struct DefCacheSlot { pub defs_ptr: usize, pub hash: u64, pub name: Rc<str>, pub def_val: Option<Stored>, pub maybe_val: Option<InlineAny<2>> }
-    #[derive(Clone, Copy)] pub enum DefPeek { Miss, Missing, PresentSame, PresentDiff }
+    pub enum DefPeek { Miss, Missing, PresentSame, PresentDiff(Stored) }
     #[derive(Default)]
     pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16>, pub nothing_val: Option<InlineAny<2>> }
     impl DefLookupCache {
         pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new(), nothing_val: None } }
         pub fn clear(&mut self) { self.live_defs.clear(); self.dirty.clear(); self.slots = None; }
         pub fn clear_in_place(&mut self) { self.live_defs.clear(); if let Some(s) = &mut self.slots { for i in self.dirty.drain(..) { s[i as usize] = None; } } else { self.dirty.clear(); } }
-        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 16383 }
+        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4).wrapping_mul(0x9e37_79b9) ^ (h as usize)) & 16383 }
     }
 
     pub const RES_PTR_MASK: usize = 8191;
@@ -831,24 +832,9 @@ mod memo_store {
             match (&slot.def_val, expected_addr) {
                 (None, _) => DefPeek::Missing,
                 (Some(sv), Some(addr)) if sv.addr == addr => DefPeek::PresentSame,
-                (Some(_), _) => DefPeek::PresentDiff,
+                (Some(sv), _) => DefPeek::PresentDiff(sv.clone()),
             }
         })
-    }
-
-    #[inline]
-    pub fn def_cache_put_missing<D: Deref + Clone + 'static>(cur_epoch: usize, defs: &D, defs_ptr: usize, h: u64, name: &str) {
-        let idx = DefLookupCache::slot_idx(defs_ptr, h);
-        with_tls(|tls| {
-            let mut dc_b = tls.def_cache.borrow_mut();
-            let dc = &mut *dc_b;
-            if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
-            if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) { if dc.live_defs.len() >= 256 { dc.clear_in_place(); } dc.live_defs.push((defs_ptr, Stored::new(defs.clone()))); }
-            let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
-            let rc_name = if let Ok(mut ctx) = tls.ctx.try_borrow_mut() { context_obs::intern_in_ctx(&mut ctx, h, name) } else { Rc::from(name) };
-            if slots[idx].is_none() { dc.dirty.push(idx as u16); }
-            slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: rc_name, def_val: None, maybe_val: dc.nothing_val.clone() });
-        });
     }
 
     #[inline]
@@ -861,7 +847,7 @@ mod memo_store {
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
             if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) {
-                if dc.live_defs.len() >= 256 { dc.clear_in_place(); }
+                if dc.live_defs.len() >= 512 { dc.clear_in_place(); }
                 dc.live_defs.push((defs_ptr, Stored::new(defs.clone())));
             }
             let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
@@ -1248,7 +1234,7 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
 
 pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool, compute: impl Fn(D, T) -> T,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool, compute: impl Fn(D, T) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), input.clone()); }
     let (defs_ptr, input_ptr, cur_epoch) = (deref_addr(defs), deref_addr(input), memo_store::cur_epoch());
@@ -1265,7 +1251,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
         if cross_ok {
             if let Some(bucket) = m.x_resolutions.get(&ih) {
                 for e in bucket.iter().rev() {
-                    if e.input.matches(input, &eq_ty) && context_obs::validate_defs(cur_epoch, defs_ptr, &e.obs, defs, &match_missing, &match_present) {
+                    if e.input.matches(input, &eq_ty) && context_obs::validate_defs(cur_epoch, defs_ptr, &e.obs, defs, &match_missing, &match_present, &same_def) {
                         let promo = !e.promoted.load(std::sync::atomic::Ordering::Relaxed) && !e.promoted.swap(true, std::sync::atomic::Ordering::Relaxed);
                         context_obs::propagate_shifted_ctx_retag(ctx, &e.obs, 0, Some(defs_ptr));
                         return Some((e.result.get::<T>(), 1u8, Rc::clone(e), promo));
@@ -1306,7 +1292,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
             if g.epoch == cur_epoch { if let Some(bucket) = g.x_res.get(&in_hash) { for e in bucket.iter().rev().take(2) { cands[n_cands] = Some(e.clone()); n_cands += 1; } } }
         }
         for e in cands[..n_cands].iter().flatten() {
-            if e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present) {
+            if e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
                 let obs = e.obs.to_obs(defs_ptr);
                 context_obs::propagate_shifted_retag(&obs, 0, Some(defs_ptr));
                 let val = e.result.get::<T>();
@@ -1345,7 +1331,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
     let result_keep = Stored::new(result.clone());
     memo_store::with_mut_and_ctx(cur_epoch, |m, ctx| {
         let mut obs = context_obs::finish_res_ctx(ctx);
-        let x_ok = cross_ok && !obs.near_limit && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present);
+        let x_ok = cross_ok && !obs.near_limit && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present, &same_def);
         let payload = Rc::new(memo_store::ResPayload { input: input_keep, obs, result: result_keep, reconciled: x_ok, promoted: std::sync::atomic::AtomicBool::new(false) });
         m.keep_defs(defs_ptr, defs);
         if x_ok { push_bounded_x(&mut m.x_resolutions, in_hash, Rc::clone(&payload), 8192, 3); }
@@ -1357,7 +1343,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
 
 pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, site: i64, defs: &D, name: &str, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool, compute: impl Fn(D, &str, T) -> T,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool, compute: impl Fn(D, &str, T) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), name, input.clone()); }
     let (defs_ptr, input_ptr, cur_epoch, site_u) = (deref_addr(defs), deref_addr(input), memo_store::cur_epoch(), site as usize);
@@ -1375,7 +1361,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
         if cross_ok {
             if let Some(bucket) = m.x_member_resolutions.get(&(nh, site_u)) {
                 for e in bucket.iter().rev() {
-                    if e.name.as_ref() == name && e.input.matches(input, &eq_ty) && context_obs::validate_defs(cur_epoch, defs_ptr, &e.obs, defs, &match_missing, &match_present) {
+                    if e.name.as_ref() == name && e.input.matches(input, &eq_ty) && context_obs::validate_defs(cur_epoch, defs_ptr, &e.obs, defs, &match_missing, &match_present, &same_def) {
                         let promo = !e.promoted.load(std::sync::atomic::Ordering::Relaxed) && !e.promoted.swap(true, std::sync::atomic::Ordering::Relaxed);
                         context_obs::propagate_shifted_ctx_retag(ctx, &e.obs, 0, Some(defs_ptr));
                         return Some((e.result.get::<T>(), 1u8, Rc::clone(e), promo));
@@ -1418,7 +1404,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
             if g.epoch == cur_epoch { if let Some(bucket) = g.x_mres.get(&(nh, site_u)) { for e in bucket.iter().rev().take(2) { cands[n_cands] = Some(e.clone()); n_cands += 1; } } }
         }
         for e in cands[..n_cands].iter().flatten() {
-            if e.name.as_ref() == name && e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present) {
+            if e.name.as_ref() == name && e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
                 let obs = e.obs.to_obs(defs_ptr);
                 context_obs::propagate_shifted_retag(&obs, 0, Some(defs_ptr));
                 let val = e.result.get::<T>();
@@ -1457,7 +1443,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
     let result_keep = Stored::new(result.clone());
     memo_store::with_mut_and_ctx(cur_epoch, |m, ctx| {
         let mut obs = context_obs::finish_res_ctx(ctx);
-        let x_ok = cross_ok && !obs.near_limit && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present);
+        let x_ok = cross_ok && !obs.near_limit && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present, &same_def);
         let payload = Rc::new(memo_store::MemResPayload { name: Box::from(name), input: input_keep, obs, result: result_keep, reconciled: x_ok, promoted: std::sync::atomic::AtomicBool::new(false) });
         m.keep_defs(defs_ptr, defs);
         if x_ok { push_bounded_x(&mut m.x_member_resolutions, (nh, site_u), Rc::clone(&payload), 8192, 3); }
@@ -1470,7 +1456,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
 pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, site: i64, defs: &D, flags: i64, path: Vec<String>, input: &T,
     hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(D, i64, Vec<String>, T) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), flags, path, input.clone()); }
@@ -1505,7 +1491,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                     for entry in bucket.iter().rev() {
                         if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
                             if disjoint_path(&path, &entry.obs) && entry.input.matches(input, &eq_ty)
-                                && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, &match_missing, &match_present)
+                                && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, &match_missing, &match_present, &same_def)
                             {
                                 context_obs::propagate_shifted_ctx_retag(ctx, &entry.obs, shift, Some(defs_ptr));
                                 return Some((entry.result.get::<T>(), true));
@@ -1539,7 +1525,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
     memo_store::with_mut_and_ctx(cur_epoch, |m, ctx| {
         let mut obs = if empty_path { context_obs::finish_res_ctx(ctx) } else { context_obs::finish_obs_ctx(ctx) };
         let x_ok = cross_ok && obs.is_context_free() && depth < 32
-            && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present);
+            && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present, &same_def);
         m.keep_defs(defs_ptr, defs);
         if x_ok { push_bounded_x(&mut m.x_steps, xkey, memo_store::StepEntry { input: input_keep.clone(), depth, path: Vec::new(), obs: context_obs::clone_obs_for_x(&obs), result: result_keep.clone() }, 4096, 2); }
         push_bounded(&mut m.steps, key, memo_store::StepEntry { input: input_keep, depth, path: path_keep, obs, result: result_keep }, 1536, 1152, 4, |&(d, _, _, _)| d == defs_ptr);
@@ -1550,7 +1536,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
 pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, I, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, tag: &str, input: I, matching: bool, depth: i64, path: Vec<String>, ty: &T,
     hash_cmp_ty: impl Fn(&T) -> i64, same_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(D, I) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), input); }
@@ -1586,7 +1572,7 @@ pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static
                     let delta = if depth > entry.depth { (depth - entry.depth) as usize } else { 0 };
                     if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
                         if entry.matching == matching && disjoint_path(&path, &entry.obs) && entry.ty.matches(ty, &same_ty)
-                            && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, &match_missing, &match_present)
+                            && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, &match_missing, &match_present, &same_def)
                         {
                             context_obs::propagate_shifted_retag(&entry.obs, shift, Some(defs_ptr));
                             return Some((entry.result.get::<T>(), true));
@@ -1617,7 +1603,7 @@ pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static
     let result_keep = Stored::new(result.clone());
     memo_store::with_mut(cur_epoch, |m| {
         let x_ok = cross_ok && obs.is_context_free() && depth < 32
-            && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present);
+            && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, &match_missing, &match_present, &same_def);
         m.keep_defs(defs_ptr, defs);
         if x_ok { push_bounded_x(&mut m.x_expansions, eh, memo_store::ExpEntry { matching, depth, path: Vec::new(), ty: ty_keep.clone(), obs: context_obs::clone_obs_for_x(&obs), result: result_keep.clone() }, 4096, 2); }
         push_bounded(&mut m.expansions, key, memo_store::ExpEntry { matching, depth, path, ty: ty_keep, obs, result: result_keep }, 1536, 1152, 4, |&(d, _)| d == defs_ptr);
@@ -1685,7 +1671,7 @@ pub fn reuseComparisonImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
 fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, is_sub: bool, defs: &D, flags: i64, src: &T, dst: &T, is_cmp_pair: bool,
     hash_ty: &impl Fn(&T) -> i64, eq_ty: &impl Fn(&T, &T) -> bool,
-    match_missing: &impl Fn(&D, &str) -> bool, match_present: &impl Fn(&D, &str, V) -> bool,
+    match_missing: &impl Fn(&D, &str) -> bool, match_present: &impl Fn(&D, &str, &V) -> bool, same_def: &impl Fn(&V, &V) -> bool,
     eval: impl FnOnce() -> bool,
 ) -> bool {
     let (defs_ptr, src_ptr, dst_ptr, f_u) = (deref_addr(defs), deref_addr(src), deref_addr(dst), flags as usize);
@@ -1728,7 +1714,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                 for entry in bucket.iter().rev() {
                     if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
                         if entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty)
-                            && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, match_missing, match_present)
+                            && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, match_missing, match_present, same_def)
                         {
                             let promo = !entry.promoted.load(std::sync::atomic::Ordering::Relaxed) && !entry.promoted.swap(true, std::sync::atomic::Ordering::Relaxed);
                             context_obs::propagate_shifted_ctx_retag(ctx, &entry.obs, shift, Some(defs_ptr));
@@ -1845,7 +1831,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
         }
         for entry in cands[..n_cands].iter().flatten() {
             if let Some(shift) = entry.obs.can_reuse_at(depth.saturating_sub(entry.depth)) {
-                if entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty) && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present) {
+                if entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty) && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def) {
                     let obs = entry.obs.to_obs(defs_ptr);
                     context_obs::propagate_shifted_retag(&obs, shift, Some(defs_ptr));
                     let payload = Rc::new(memo_store::RelPayload { src: Stored::new(src.clone()), dst: Stored::new(dst.clone()), obs, cond_depth: entry.cond_depth, depth: entry.depth, value: entry.value, reconciled: true, promoted: std::sync::atomic::AtomicBool::new(true) });
@@ -1898,7 +1884,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
         let (src_keep, dst_keep) = (Stored::new(src.clone()), Stored::new(dst.clone()));
         let can_shared = is_canonical_direct && obs.is_context_free() && depth < 40;
         let can_rel_ctx = depth < 40 && if is_direct { !obs.near_limit } else { obs.is_context_free() };
-        let x_ok = allow_cross && obs.is_context_free() && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, match_missing, match_present);
+        let x_ok = allow_cross && obs.is_context_free() && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, match_missing, match_present, same_def);
         m.keep_defs(defs_ptr, defs);
         if can_shared || can_rel_ctx {
             let payload = Rc::new(memo_store::RelPayload { src: src_keep, dst: dst_keep, obs, cond_depth: 0, depth, value, reconciled: x_ok, promoted: std::sync::atomic::AtomicBool::new(false) });
@@ -1925,27 +1911,27 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
 pub fn reuseRelationImpl<R, D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, flags: i64, src: &T, dst: &T, is_cmp_pair: bool, resolve: R,
     hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(R, D, i64, T, T) -> bool,
 ) -> bool {
     if !cache_enabled() { return compute(resolve, defs.clone(), flags, src.clone(), dst.clone()); }
-    check_relation_core(cross_ok, false, defs, flags, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, || compute(resolve, defs.clone(), flags, src.clone(), dst.clone()))
+    check_relation_core(cross_ok, false, defs, flags, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, &same_def, || compute(resolve, defs.clone(), flags, src.clone(), dst.clone()))
 }
 
 pub fn reuseSubRelationImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, R: Clone, P: Clone, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, flags: i64, src: &T, dst: &T, is_cmp_pair: bool, resolve: &R, path: &P,
     hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(R, P, D, i64, T, T) -> bool,
 ) -> bool {
     if !cache_enabled() { return compute(resolve.clone(), path.clone(), defs.clone(), flags, src.clone(), dst.clone()); }
-    check_relation_core(cross_ok, true, defs, flags, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, || compute(resolve.clone(), path.clone(), defs.clone(), flags, src.clone(), dst.clone()))
+    check_relation_core(cross_ok, true, defs, flags, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, &same_def, || compute(resolve.clone(), path.clone(), defs.clone(), flags, src.clone(), dst.clone()))
 }
 
 fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, is_sub: bool, defs: &D, flags: i64, path: Vec<String>, src: &T, dst: &T, is_cmp_pair: bool,
     hash_ty: &impl Fn(&T) -> i64, eq_ty: &impl Fn(&T, &T) -> bool,
-    match_missing: &impl Fn(&D, &str) -> bool, match_present: &impl Fn(&D, &str, V) -> bool,
+    match_missing: &impl Fn(&D, &str) -> bool, match_present: &impl Fn(&D, &str, &V) -> bool, same_def: &impl Fn(&V, &V) -> bool,
     eval: impl FnOnce(Vec<String>) -> bool,
 ) -> bool {
     let (defs_ptr, src_ptr, dst_ptr, f_u) = (deref_addr(defs), deref_addr(src), deref_addr(dst), flags as usize);
@@ -1991,7 +1977,7 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                             let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
                             if let Some(shift) = context_obs::can_reuse_at(&entry.obs, delta) {
                                 if disjoint_path(&path, &entry.obs) && entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty)
-                                    && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, match_missing, match_present)
+                                    && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, match_missing, match_present, same_def)
                                 {
                                     let promo = !entry.promoted.load(std::sync::atomic::Ordering::Relaxed) && !entry.promoted.swap(true, std::sync::atomic::Ordering::Relaxed);
                                     context_obs::propagate_shifted_ctx_retag(ctx, &entry.obs, shift, Some(defs_ptr));
@@ -2044,7 +2030,7 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
             let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
             if let Some(shift) = entry.obs.can_reuse_at(delta) {
                 if entry.obs.disjoint_path(&path) && entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty)
-                    && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present)
+                    && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def)
                 {
                     let obs = entry.obs.to_obs(defs_ptr);
                     context_obs::propagate_shifted_retag(&obs, shift, Some(defs_ptr));
@@ -2099,7 +2085,7 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
         let can_ctx = obs.is_context_free() && cond_depth < 32 && depth < 40;
         m.keep_defs(defs_ptr, defs);
         if can_ctx {
-            let x_ok = allow_cross && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, match_missing, match_present);
+            let x_ok = allow_cross && context_obs::reconcile_defs(cur_epoch, &mut obs, defs_ptr, defs, match_missing, match_present, same_def);
             let payload = Rc::new(memo_store::RelPayload { src: src_keep, dst: dst_keep, obs, cond_depth, depth, value, reconciled: x_ok, promoted: std::sync::atomic::AtomicBool::new(false) });
             if x_ok {
                 let nh = *pair_hash_opt.get_or_insert_with(|| pair_hash(cur_epoch, src, dst, hash_ty));
@@ -2119,19 +2105,19 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
 pub fn reuseScopedRelationImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, flags: i64, path: Vec<String>, src: &T, dst: &T, is_cmp_pair: bool,
     hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(D, i64, Vec<String>, T, T) -> bool,
 ) -> bool {
     if !cache_enabled() { return compute(defs.clone(), flags, path, src.clone(), dst.clone()); }
-    check_scoped_core(cross_ok, false, defs, flags, path, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, |p| compute(defs.clone(), flags, p, src.clone(), dst.clone()))
+    check_scoped_core(cross_ok, false, defs, flags, path, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, &same_def, |p| compute(defs.clone(), flags, p, src.clone(), dst.clone()))
 }
 
 pub fn reuseSubScopedRelationImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, P: Clone, R: Clone, S: Clone, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, flags: i64, path: Vec<String>, src: &T, dst: &T, is_cmp_pair: bool, proj: &P, resolve: &R, sub_path: &S,
     hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
-    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, V) -> bool,
+    match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(P, R, S, D, i64, T, T) -> bool,
 ) -> bool {
     if !cache_enabled() { return compute(proj.clone(), resolve.clone(), sub_path.clone(), defs.clone(), flags, src.clone(), dst.clone()); }
-    check_scoped_core(cross_ok, true, defs, flags, path, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, |_| compute(proj.clone(), resolve.clone(), sub_path.clone(), defs.clone(), flags, src.clone(), dst.clone()))
+    check_scoped_core(cross_ok, true, defs, flags, path, src, dst, is_cmp_pair, &hash_ty, &eq_ty, &match_missing, &match_present, &same_def, |_| compute(proj.clone(), resolve.clone(), sub_path.clone(), defs.clone(), flags, src.clone(), dst.clone()))
 }
