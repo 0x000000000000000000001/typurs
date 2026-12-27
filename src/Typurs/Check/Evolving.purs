@@ -22,12 +22,15 @@ begin at name TInfer (ArrayLit _ []) env = case findValue name env of
 begin _ _ _ _ env = env
 
 growing :: Context -> Expr -> Maybe Binding
-growing env (Identifier _ name) = case findValue name env of
-  Just b -> case b.arrayState of
-    Growing _ _ -> Just b
-    Incomplete -> Just b
-    _ -> Nothing
-  _ -> Nothing
+growing env (Identifier _ name)
+  | Set.isEmpty env.cold.evolvingOwners = Nothing
+  | not (Set.member name env.cold.evolvingOwners) = Nothing
+  | otherwise = case findValue name env of
+      Just b -> case b.arrayState of
+        Growing _ _ -> Just b
+        Incomplete -> Just b
+        _ -> Nothing
+      Nothing -> Nothing
 growing _ _ = Nothing
 
 -- The receiver of a direct insertion is a write target. Other reads,

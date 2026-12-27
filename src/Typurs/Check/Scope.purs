@@ -66,28 +66,6 @@ type ValueSeed =
 
 type Globals = { kinds :: Map.Map String String, correlations :: Correlations, seed :: Maybe ValueSeed }
 
-hasQueryNode :: Type -> Boolean
-hasQueryNode = case _ of
-  TQuery _ _ _ -> true
-  TInstantiation t args -> hasQueryNode t || A.any (hasQueryNode <<< _.ty) args
-  TNamed _ _ args -> A.any (hasQueryNode <<< _.ty) args
-  TConditional _ c b y n -> hasQueryNode c || hasQueryNode b || hasQueryNode y || hasQueryNode n
-  TInference _ _ b -> hasQueryNode b
-  TMapped m -> hasQueryNode m.keys || hasQueryNode m.rename || hasQueryNode m.value
-  TTemplate _ ps -> A.any (hasQueryNode <<< _.ty) ps
-  TSlot _ _ _ _ t -> hasQueryNode t
-  TTuple _ xs -> A.any hasQueryNode xs
-  TReadonlyArray t -> hasQueryNode t
-  TArray t -> hasQueryNode t
-  TPredicate _ _ _ _ t -> hasQueryNode t
-  TKeyOf t -> hasQueryNode t
-  TIndexed _ t k -> hasQueryNode t || hasQueryNode k
-  TUnion ts -> A.any hasQueryNode ts
-  TIntersection ts -> A.any hasQueryNode ts
-  TObject fs -> A.any (hasQueryNode <<< _.ty) fs
-  TFunction ns ps r -> A.any (\p -> hasQueryNode p.constraint || hasQueryNode p.defaultType) ns || A.any (hasQueryNode <<< _.ty) ps || hasQueryNode r
-  _ -> false
-
 makeValueSeed :: forall r. Map.Map String String -> Array { name :: String, ty :: Type, origin :: LiteralOrigin, typeOnly :: Boolean | r } -> ValueSeed
 makeValueSeed kinds vals =
   let step acc b
@@ -104,7 +82,7 @@ makeValueSeed kinds vals =
                 vals' = Map.insert b.name base acc.values
                 nsVals' = Map.insert b.name nsBase acc.nsValues
                 qDiff = case b.ty of
-                  TFunction _ _ _ | hasQueryNode b.ty ->
+                  TFunction _ _ _ | hasQueryType b.ty ->
                     let closed = captureQueries (const Nothing) b.ty
                     in Just { top: base { ty = closed, declared = closed }
                             , ns: nsBase { ty = closed, declared = closed } }
@@ -240,7 +218,7 @@ putValue env name binding =
   let hidden' = if not (Set.isEmpty env.hidden) && Set.member name env.hidden
                 then Set.delete name env.hidden
                 else env.hidden
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || Map.member name env.locals
+  in if env.level > 0 || binding.level > 0 || isSpecialValue name || (not (Map.isEmpty env.locals) && Map.member name env.locals)
      then env { locals = Map.insert name binding env.locals, hidden = hidden' }
      else env { values = Map.insert name binding env.values, hidden = hidden' }
 
@@ -410,7 +388,7 @@ put env name binding =
       hidden' = if not (Set.isEmpty env.hidden) && Set.member name env.hidden
                 then Set.delete name env.hidden
                 else env.hidden
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || Map.member name env.locals
+  in if env.level > 0 || binding.level > 0 || isSpecialValue name || (not (Map.isEmpty env.locals) && Map.member name env.locals)
      then env { locals = Map.insert name binding env.locals, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
      else env { values = Map.insert name binding env.values, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
 
@@ -426,9 +404,9 @@ declareBinding explicit origin env at storage name ty assigned =
       -- A member signature introduces a static function scope.
       -- Plain property annotations retain the surrounding flow facts.
       closeMember f = case f.ty of
-        TFunction _ _ _ -> f { ty = captureQueries lookup f.ty }
+        TFunction _ _ _ | hasQueryType f.ty -> f { ty = captureQueries lookup f.ty }
         _ -> f
-      closed = if Set.isEmpty env.cold.queries then ty else case ty of
+      closed = if Set.isEmpty env.cold.queries || not (hasQueryType ty) then ty else case ty of
         TFunction _ _ _ -> captureQueries lookup ty
         TObject fs | local -> TObject (map closeMember fs)
         _ -> ty
@@ -1853,30 +1831,30 @@ lookupValue suggest env at name = case findValue name env of
   Just b | b.storage == "umd" ->
     { ty: b.ty, errors: [umdAccess at name] }
   Just b | TNamed _ "@unresolved" _ <- b.ty -> ok TInfer
-  Nothing | Just (AliasBody _ _ _ level _) <- Map.lookup ("@namespace#" <> name) env.defs, not (Map.member (queryKey name) env.defs) ->
-    case level < 0, Library.global name of
-      true, Just ty -> ok ty
-      _, _ -> invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
-  Nothing | Map.member ("@namespace#" <> name) env.defs && not (Map.member (queryKey name) env.defs) ->
-    invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
-  Nothing | Map.member ("@aliasType#" <> name) env.defs ->
-    invalid (diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here."))
-  Nothing | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup name env.defs, not (Map.member (queryKey name) env.defs) ->
-    invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
-  Nothing | Map.member ("@typeExport#" <> name) env.defs ->
-    invalid (diagnostic at 1362 ("'" <> name <> "' cannot be used as a value because it was exported using 'export type'."))
-  Nothing | Map.member (queryKey name) env.defs ->
-    invalid (diagnostic at 1361 ("'" <> name <> "' cannot be used as a value because it was imported using 'import type'."))
   Just b | b.storage == "class-arguments" ->
     invalid (diagnostic at 2815 "'arguments' cannot be referenced in property initializers or class static initialization blocks.")
   Nothing -> case name of
+    "undefined" -> ok TUndefined
     "new.target" -> invalid (diagnostic at 17013 "Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.")
+    "this" | env.fn > 0 -> invalid (diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation.")
+    "super" -> invalid (diagnostic at 2660 "'super' can only be referenced in members of derived classes or object literal expressions.")
+    _ | Just (AliasBody _ _ _ level _) <- Map.lookup ("@namespace#" <> name) env.defs, not (Map.member (queryKey name) env.defs) ->
+      case level < 0, Library.global name of
+        true, Just ty -> ok ty
+        _, _ -> invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
+    _ | Map.member ("@namespace#" <> name) env.defs && not (Map.member (queryKey name) env.defs) ->
+      invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
+    _ | Map.member ("@aliasType#" <> name) env.defs ->
+      invalid (diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here."))
+    _ | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup name env.defs, not (Map.member (queryKey name) env.defs) ->
+      invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
+    _ | Map.member ("@typeExport#" <> name) env.defs ->
+      invalid (diagnostic at 1362 ("'" <> name <> "' cannot be used as a value because it was exported using 'export type'."))
+    _ | Map.member (queryKey name) env.defs ->
+      invalid (diagnostic at 1361 ("'" <> name <> "' cannot be used as a value because it was imported using 'import type'."))
     "arguments" | env.cold.className /= "" ->
       let owner = if A.head (split (Pattern "#") env.cold.className) == Just "" then "this.constructor" else env.cold.className
       in invalid (diagnostic at 2662 ("Cannot find name 'arguments'. Did you mean the static member '" <> owner <> ".arguments'?"))
-    "this" | env.fn > 0 -> invalid (diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation.")
-    "super" -> invalid (diagnostic at 2660 "'super' can only be referenced in members of derived classes or object literal expressions.")
-    "undefined" -> ok TUndefined
     "NaN" -> ok TNumber
     "Infinity" -> ok TNumber
     _ -> case Library.global name of
@@ -2097,7 +2075,10 @@ pathType env path = case A.find (\g -> g.path == path) env.reads of
 
 remember :: Context -> AccessPath -> Type -> Context
 remember env path ty =
-  let reads = A.cons {path,ty} (A.filter (\g -> g.path /= path) env.reads)
+  let reads =
+        if A.null env.reads then [{ path, ty }]
+        else if not (A.any (\g -> g.path == path) env.reads) then A.cons { path, ty } env.reads
+        else A.cons { path, ty } (A.filter (\g -> g.path /= path) env.reads)
       -- Qualified typeof queries read the same guarded property as
       -- expressions. Only materialize an updated shape for queried roots.
       replace t keys = case A.uncons keys of
@@ -3009,7 +2990,13 @@ narrowBy env expr positive predicate = case expr of
         go d ty = case resolve env.defs ty of
           TUnion types | d < 8 ->
             let next = map (go (d + 1)) types
-            in if A.length next == A.length types && A.all identity (A.zipWith (\a b -> sameTypeRef a b || sameType a b) types next)
+                n = A.length types
+                unchanged i
+                  | i >= n = true
+                  | otherwise = case A.index types i, A.index next i of
+                      Just a, Just b -> (sameTypeRef a b || sameType a b) && unchanged (i + 1)
+                      _, _ -> false
+            in if A.length next == n && unchanged 0
                then ty else union next
           _ -> filterArm d ty
     in go 0 t

@@ -385,12 +385,28 @@ isNonUndefinedAtom = case _ of
   TNonNullUnknown -> true
   _ -> false
 
+isDefinitelyDefined :: Definitions -> Type -> Boolean
+isDefinitelyDefined defs t = isNonUndefinedAtom t || case t of
+  TNamed _ nm _ -> case lookupDef nm defs of
+    Just (AliasBody _ body _ _ _) -> isNonUndefinedAtom body
+    _ -> false
+  _ -> false
+
+optionalDstShift :: Type -> Int
+optionalDstShift = case _ of
+  TUnion _ -> 0
+  TAny -> 0
+  TUnknown -> 0
+  TUndefined -> 0
+  TInfer -> 0
+  _ -> 1
+
 assignableMemberWith :: Resolver -> Definitions -> Type -> Field -> Boolean
 assignableMemberWith resolve defs actual expected
   | expected.optional = case actual of
       TUndefined -> true
-      _ | isNonUndefinedAtom actual ->
-        compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual expected.ty
+      _ | isDefinitelyDefined defs actual ->
+        compareAs Direct resolve defs (optionalDstShift expected.ty) [] (methodTarget expected.kind) actual expected.ty
       _ -> compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual (optional true expected.ty)
   | otherwise =
       compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual expected.ty
@@ -6053,15 +6069,11 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                        && sameRefTrue f.ty
                     then Just prior
                     else if expected.optional && not (comparing projection) then
-                      let srcShift = if f.optional then 1 else 0
-                      in case f.ty of
+                      case f.ty of
                         TUndefined -> Just prior
-                        _ | isNonUndefinedAtom f.ty ->
-                          let dstShift = case expected.ty of
-                                TUnion _ -> 0
-                                _ -> 1
-                          in acceptAt (depth + srcShift + dstShift) (\_ -> sameClassDecl f) f.ty expected.ty
-                        _ -> acceptAt (depth + srcShift) (\_ -> sameClassDecl f) f.ty (optional true expected.ty)
+                        _ | isDefinitelyDefined defs f.ty ->
+                          acceptAt (depth + optionalDstShift expected.ty) (\_ -> sameClassDecl f) f.ty expected.ty
+                        _ -> accept (\_ -> sameClassDecl f) f.ty (optional true expected.ty)
                     else accept (\_ -> sameClassDecl f) (optional f.optional f.ty) (optional expected.optional expected.ty)
                   else Nothing
                 -- Try the corresponding overload first. On a miss, keep the

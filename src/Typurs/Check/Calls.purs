@@ -3687,6 +3687,15 @@ frozenValue defs expr value =
 callResult :: Definitions -> Type -> Type
 callResult defs = go 0
   where
+  mapShared f xs =
+    let ys = map f xs
+        n = A.length xs
+        same i
+          | i >= n = true
+          | otherwise = case A.index xs i, A.index ys i of
+              Just a, Just b -> sameTypeRef a b && same (i + 1)
+              _, _ -> false
+    in if same 0 then xs else ys
   go d ty
     | d >= 16 = ty
     | otherwise = case ty of
@@ -3695,11 +3704,27 @@ callResult defs = go 0
           , not (Map.member n defs)
           , Just result <- signatureResult (n == "InstanceType" || n == "ConstructorParameters")
               (n == "Parameters" || n == "ConstructorParameters") (resolve defs) fn.ty -> result
-        TNamed pos kind [a] | Async.recognized kind -> TNamed pos kind [a { ty = go (d + 1) a.ty }]
-        TTuple ro ts -> TTuple ro (map (go (d + 1)) ts)
-        TReadonlyArray t -> TReadonlyArray (go (d + 1) t)
-        TArray t -> TArray (go (d + 1) t)
-        TUnion ts -> union (map (go (d + 1)) ts)
+        TNamed pos kind [a] | Async.recognized kind ->
+          let inner = go (d + 1) a.ty
+          in if sameTypeRef inner a.ty then ty else TNamed pos kind [a { ty = inner }]
+        TTuple ro ts ->
+          let ts' = mapShared (go (d + 1)) ts
+          in if A.length ts' == A.length ts && sameArr ts ts' then ty else TTuple ro ts'
+        TReadonlyArray t ->
+          let t' = go (d + 1) t
+          in if sameTypeRef t' t then ty else TReadonlyArray t'
+        TArray t ->
+          let t' = go (d + 1) t
+          in if sameTypeRef t' t then ty else TArray t'
+        TUnion ts ->
+          let ts' = mapShared (go (d + 1)) ts
+              clean = case ts' of
+                [a, TUndefined] | not (needsUnionNorm a) && not (isNullOrUndef a) -> sameArr ts ts'
+                [a, TNull] | not (needsUnionNorm a) && not (isNullOrUndef a) -> sameArr ts ts'
+                [TUndefined, a] | not (needsUnionNorm a) && not (isNullOrUndef a) -> sameArr ts ts'
+                [TNull, a] | not (needsUnionNorm a) && not (isNullOrUndef a) -> sameArr ts ts'
+                _ -> false
+          in if clean then ty else union ts'
         -- An unconstrained source contributes no members to the
         -- intersection. A nullish source cannot coexist with an
         -- explicitly non-null target such as Object.assign's.
@@ -3722,6 +3747,24 @@ callResult defs = go 0
           same@(TMapped _) -> same
           reduced -> go (d + 1) reduced
         t -> t
+  sameArr xs ys = loop 0
+    where
+    n = A.length xs
+    loop i
+      | i >= n = true
+      | otherwise = case A.index xs i, A.index ys i of
+          Just a, Just b -> sameTypeRef a b && loop (i + 1)
+          _, _ -> false
+  needsUnionNorm = case _ of
+    TNever -> true
+    TAny -> true
+    TUnknown -> true
+    TUnion _ -> true
+    _ -> false
+  isNullOrUndef = case _ of
+    TUndefined -> true
+    TNull -> true
+    _ -> false
 
 -- Only the first incompatible argument contributes relation
 -- errors. Nested expressions can still fail independently, even
@@ -3770,7 +3813,16 @@ callDiagnostics useSubtype params result args groups =
 -- library predicates and variable arity need the full application rules.
 fixedArguments :: Array Param -> Array Expr -> Boolean
 fixedArguments params args =
-  A.length params == A.length args && not (A.any _.rest params || A.any isSpread args) &&
+  let nArgs = A.length args
+      nParams = A.length params
+      allSimple i
+        | i >= nParams = true
+        | otherwise = case A.index params i of
+            Just p -> not p.rest && p.at >= -1 && p.name /= "freezeTarget" && p.name /= "entries"
+              && (i < nArgs || p.optional)
+              && allSimple (i + 1)
+            Nothing -> true
+  in nArgs <= nParams && allSimple 0 && not (A.any isSpread args) &&
   case A.head params of
     Just p -> p.name /= "this" && not (Library.isPredicate p)
     Nothing -> true
@@ -3896,7 +3948,8 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
           in selected { errors = typeIssues <> selected.errors }
     TFunction [] params result | A.null explicit && fixedArguments params args ->
       let check p arg = (evaluate (optional p.optional p.ty) arg).errors
-          errors = callDiagnostics useSubtype params result args (A.zipWith check params args)
+          groups = A.zipWith check params args
+          errors = if A.all A.null groups then [] else callDiagnostics useSubtype params result args groups
       in { ty: if skipResult errors then TNever else callResult defs result, errors }
     TFunction names raw result ->
       let -- An explicit tuple argument fixes the shape of the rest
@@ -4333,18 +4386,19 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
             _ -> []
           -- A dependent rest tuple (for example Parameters<F>) can
           -- acquire required positions only after F has been inferred.
-          instantiatedRaw = map (\q -> q { ty = substitute substitution q.ty }) (runtimeParameters raw)
+          substParams ps = if Map.isEmpty substitution then ps else map (\q -> q { ty = substitute substitution q.ty }) ps
+          instantiatedRaw _ = substParams (runtimeParameters raw)
           applied = case A.last raw of
-            _ | Just _ <- layout -> map (\q -> q { ty = substitute substitution q.ty }) params
+            _ | Just _ <- layout -> substParams params
             Just p | p.rest, Just _ <- mappedOwner defs names p.ty ->
-              callParameters defs (A.snoc (A.dropEnd 1 instantiatedRaw) (p { ty = substitute substitution p.ty }))
+              callParameters defs (A.snoc (A.dropEnd 1 (instantiatedRaw unit)) (p { ty = substitute substitution p.ty }))
             -- A packed variadic tuple may retain a required suffix.
             -- Check the arguments against its element constraint rather
             -- than treating a variable-length region as a fixed slot.
             Just p | Just item <- pack, A.any isSpread args
               , Just variable <- A.find (\v -> v.name == item.name) names
               , Just bound <- Rest.arrayBound defs variable ->
-                callParameters defs (A.snoc (A.dropEnd 1 instantiatedRaw) (p { ty = substitute substitution bound }))
+                callParameters defs (A.snoc (A.dropEnd 1 (instantiatedRaw unit)) (p { ty = substitute substitution bound }))
             Just p | generic && p.rest, TNamed _ _ args' <- p.ty
               , actual <- substitute substitution p.ty
               , not (A.null args') || (case resolve defs actual, pack of
@@ -4354,9 +4408,9 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                   TUnion _, _ -> true
                   _, Just _ -> true
                   _, _ -> false) ->
-              callParameters defs (A.snoc (A.dropEnd 1 instantiatedRaw) (p { ty = actual }))
-            _ | not (A.null explicit) && not wrong -> callParameters defs instantiatedRaw
-            _ -> map (\q -> q { ty = substitute substitution q.ty }) params
+              callParameters defs (A.snoc (A.dropEnd 1 (instantiatedRaw unit)) (p { ty = actual }))
+            _ | not (A.null explicit) && not wrong -> callParameters defs (instantiatedRaw unit)
+            _ -> substParams params
           predicate = case A.head params, A.head args of
             Just p, Just arg | Library.isPredicate p -> Just (evaluate p.ty arg)
             _, _ -> Nothing

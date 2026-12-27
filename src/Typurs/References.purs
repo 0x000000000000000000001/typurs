@@ -25,13 +25,14 @@ type Site = { at :: Int, name :: String, shorthand :: Boolean }
 type EnumValues = Map.Map String (Map.Map String (Maybe String))
 type EnumRead = { at :: Int, name :: String, values :: EnumValues }
 
-data Uses = Names Names | Sites (List Site) | Candidates (Int -> String -> Boolean) Names
+data Uses = Names Names | Assigned Boolean Names | Sites (List Site) | Candidates (Int -> String -> Boolean) Names
           | Enums (Array Stmt -> EnumValues) EnumValues (List EnumRead)
           | EnumsNoLocal EnumValues (List EnumRead)
           | Writes Boolean Int (Map.Map String Int)
 
 names :: Uses -> Names
 names (Names collected) = collected
+names (Assigned _ collected) = collected
 names _ = Set.empty
 
 -- Local const enums are lexical bindings. Reuse the normal reference
@@ -112,10 +113,14 @@ forwardReferences body =
   else
     let step stmt state =
           let used = if Set.isEmpty state.pending then state.used
-                     else statements state.pending state.used [stmt]
+                     else visitStmtWith writeFlags state.pending state.used stmt
+              foundNow = names used
+              pending0 = if Set.isEmpty state.pending || Set.isEmpty foundNow then state.pending
+                         else Set.difference state.pending foundNow
               pending = case stmt of
-                Function _ name _ _ TInfer _ _ -> Set.insert name state.pending
-                _ -> state.pending
+                Function _ name _ _ TInfer _ _ ->
+                  if Set.member name foundNow then pending0 else Set.insert name pending0
+                _ -> pending0
           in { pending, used }
     in names (foldr step { pending: Set.empty, used: Names Set.empty } body).used
   where
@@ -209,13 +214,23 @@ forwardOrder roots body =
 -- A captured binding without an initializer can only become assigned
 -- through a write. One pass over its scope finds all possible writes,
 -- including those in closures invoked after their declaration.
+assignFlags :: WalkFlags
+assignFlags = { dot: false, assign: true, plain: false }
+
+plainAssignFlags :: WalkFlags
+plainAssignFlags = { dot: false, assign: false, plain: true }
+
 assignments :: Array Stmt -> Names
-assignments = names <<< statements (Set.singleton "=") (Names Set.empty)
+assignments body =
+  if A.null body then Set.empty
+  else names (visitStatementsWith assignFlags Set.empty (Assigned false Set.empty) body)
 
 -- Plain assignments (and destructuring/for-in/for-of targets) can initialize
 -- an unassigned variable. Compound assignments (+=, |=, ++, --) read first.
 plainAssignments :: Array Stmt -> Names
-plainAssignments = names <<< statements (Set.singleton ":=") (Names Set.empty)
+plainAssignments body =
+  if A.null body then Set.empty
+  else names (visitStatementsWith plainAssignFlags Set.empty (Assigned true Set.empty) body)
 
 -- A closure preserves a narrowed variable only after its last write.
 -- A write inside another function has no fixed invocation position.
@@ -290,6 +305,8 @@ recordWrite locals (Writes nested at found) target =
         | not (Set.member b.name locals) = seen
         | otherwise = Map.insertWith max b.name (if nested then 2147483647 else b.at) seen
   in Writes nested at (foldl add found (bindings target))
+recordWrite _ (Assigned plain found) target =
+  Assigned plain (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
 recordWrite locals (Names found) target | Set.member "=" locals || Set.member ":=" locals =
   Names (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
 recordWrite _ used _ = used
@@ -317,6 +334,9 @@ statements candidates used body =
   else statementsWith (flagsFor candidates) candidates used body
 
 statementsWith :: WalkFlags -> Names -> Uses -> Array Stmt -> Uses
+statementsWith fl _ used@(Assigned _ _) body =
+  if A.null body then used
+  else visitStatementsWith fl Set.empty used body
 statementsWith fl candidates (Enums collect outer found) body =
   if A.null body then Enums collect outer found
   else
@@ -413,12 +433,18 @@ visitStatementsWith fl locals used body =
             Nothing -> acc
             Just s -> go (i + 1) (visitStmtWith fl locals acc s)
   in case used of
+    Assigned _ _ -> go 0 used
     Candidates _ _ -> go 0 used
     Enums _ _ _ -> go 0 used
     _ | Set.isEmpty locals -> used
     _ -> go 0 used
 
 functionBodyWith :: WalkFlags -> Names -> Uses -> Array Param -> Array Stmt -> Uses
+functionBodyWith fl _ used@(Assigned _ _) ps body =
+  let defaults acc p = case p.pattern of
+        Just pattern -> exprWith fl Set.empty acc pattern
+        Nothing -> acc
+  in visitStatementsWith fl Set.empty (foldl defaults used ps) body
 functionBodyWith fl locals used ps body =
   let remove names p = case p.pattern of
         Just pattern -> withoutParameters names (bindings pattern)
@@ -438,6 +464,7 @@ withoutParameters :: forall r. Names -> Array { name :: String | r } -> Names
 withoutParameters = foldl (\acc p -> Set.delete p.name acc)
 
 reference :: Names -> Uses -> Int -> Boolean -> String -> Uses
+reference _ used@(Assigned _ _) _ _ _ = used
 reference _ used@(Writes _ _ _) _ _ _ = used
 reference _ used@(Candidates accept found) at _ name =
   if accept at name then Candidates accept (Set.insert name found) else used
@@ -520,6 +547,7 @@ exprWith fl locals used e = case e of
     Unary _ _ x -> exprWith fl locals used x
     Binary _ _ op x y ->
       let assigned = case used of
+            Assigned plain _ -> update (not plain)
             Writes _ _ _ -> update true
             Names _ | fl.assign -> update true
             Names _ | fl.plain -> update false

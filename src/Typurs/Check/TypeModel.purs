@@ -6,7 +6,6 @@ import Data.Array as A
 import Data.Array.ST as STA
 import Data.Foldable (any, foldl)
 import Data.List (List(..))
-import Data.List as List
 import Data.Set as Set
 import Data.Map as Map
 import Data.Int as Int
@@ -3501,11 +3500,71 @@ qualifiedValue query defs expand at root path =
       { ty: TAny, errors: [diagnostic at 2693 ("'" <> root <> "' only refers to a type, but is being used as a value here.")] }
     _ -> { ty: TAny, errors: [unknownName at root] }
 
+hasQueryType :: Type -> Boolean
+hasQueryType ty = case ty of
+  TQuery _ _ _ -> true
+  TNamed _ _ [] -> false
+  TNamed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TInstantiation _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TConditional _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TInference _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TMapped _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TKeyOf _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TIndexed _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TTemplate _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TSlot _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TTuple _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TReadonlyArray _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TArray _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TUnion _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TIntersection _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TObject _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TFunction _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  TPredicate _ _ _ _ _ -> reuseTypeFlag 5 ty hasQueryWalk
+  _ -> false
+
+hasQueryWalk :: Type -> Boolean
+hasQueryWalk = case _ of
+  TQuery _ _ _ -> true
+  TNamed _ _ args -> A.any (hasQueryType <<< _.ty) args
+  TInstantiation t args -> hasQueryType t || A.any (hasQueryType <<< _.ty) args
+  TConditional _ p b y n -> hasQueryType p || hasQueryType b || hasQueryType y || hasQueryType n
+  TInference _ _ b -> hasQueryType b
+  TMapped m -> hasQueryType m.keys || hasQueryType m.rename || hasQueryType m.value
+  TKeyOf t -> hasQueryType t
+  TIndexed _ b k -> hasQueryType b || hasQueryType k
+  TTemplate _ ps -> A.any (hasQueryType <<< _.ty) ps
+  TSlot _ _ _ _ t -> hasQueryType t
+  TTuple _ ts -> A.any hasQueryType ts
+  TReadonlyArray t -> hasQueryType t
+  TArray t -> hasQueryType t
+  TUnion ts -> A.any hasQueryType ts
+  TIntersection ts -> A.any hasQueryType ts
+  TObject fs -> A.any fieldHasQuery fs
+  TFunction ps params ret ->
+    A.any (\p -> hasQueryType p.constraint || hasQueryType p.defaultType) ps
+      || A.any (hasQueryType <<< _.ty) params || hasQueryType ret
+  TPredicate _ _ _ _ t -> hasQueryType t
+  _ -> false
+  where
+  fieldHasQuery f = hasQueryType f.ty || case f.kind of
+    IndexKey _ k -> hasQueryType k
+    ComputedKey _ k -> hasQueryType k
+    ComputedMethod k -> hasQueryType k
+    AccessorKey a -> hasQueryType a.key || hasQueryType a.write
+    ClassProperty _ _ info -> hasQueryType info.write
+    _ -> false
+
 -- Close a query over a local value before its type leaves the scope.
 -- Keep generic parameters and projections symbolic until instantiation.
 captureQueries :: (String -> Maybe Type) -> Type -> Type
 captureQueries lookup ty =
-  let sub = captureQueries lookup
+  if not (hasQueryType ty) then ty
+  else captureQueriesCore lookup ty
+
+captureQueriesCore :: (String -> Maybe Type) -> Type -> Type
+captureQueriesCore lookup ty =
+  let sub t = if not (hasQueryType t) then t else captureQueriesCore lookup t
   in case ty of
     TInstantiation target args -> TInstantiation (sub target) (map (\arg -> arg { ty = sub arg.ty }) args)
     TQuery at name parts -> case lookup name of
