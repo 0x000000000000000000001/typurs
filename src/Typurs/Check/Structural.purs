@@ -6824,11 +6824,13 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
     -- literal or enum-member sources to their base primitive types.
     TNamed _ name _, TNamed _ target _ | comparing projection
       , Just (Parameter bound) <- lookupDef name defs, Just (Parameter _) <- lookupDef target defs ->
-        let parameter (TNamed _ key _) | Just (Parameter _) <- lookupDef key defs = true
-            parameter _ = false
-        in case resolve defs bound of
-          TUnion parts -> A.any (\part -> parameter part && check part dst) parts
-          other -> parameter other && check other dst
+        if name == target then true
+        else
+          let parameter (TNamed _ key _) | Just (Parameter _) <- lookupDef key defs = true
+              parameter _ = false
+          in case resolve defs bound of
+            TUnion parts -> A.any (\part -> parameter part && check part dst) parts
+            other -> parameter other && check other dst
     _, TNamed _ name [] | comparing projection
       , Just (Parameter bound) <- lookupDef name defs ->
         inferred bound || check bound src

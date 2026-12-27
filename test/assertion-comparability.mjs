@@ -142,6 +142,17 @@ const wrong = (value => value) as (n: number) => string;
 const nested = { map: v => v } as { map: (n: number) => string };
 const invalid = (value => value.missing) as (n: number) => string;
 `, [2352, 2352, 2339]);
+  verify(`
+type Overwrite<T, V> = { [K in keyof T]: K extends keyof V ? V[K] : T[K] };
+interface Config { name: string; schema: string; }
+type MakeConfig<T extends { name: string }, N extends string> = { name: T['name']; tableName: N } & {};
+function sameParam<T extends { name: string }, N extends string>(x: Overwrite<Config, { name: N }>) {
+  return x as Overwrite<Config, { name: MakeConfig<T, N>['tableName'] }>;
+}
+function otherParam<T extends { name: string }, N extends string, N2 extends string>(x: Overwrite<Config, { name: N }>) {
+  return x as Overwrite<Config, { name: MakeConfig<T, N2>['tableName'] }>;
+}
+`, [2352]);
   console.log('Type assertions preserve structural overlap, tuple positions and generic constraints.');
 } finally {
   rmSync(cwd, { force: true, recursive: true });
