@@ -257,14 +257,14 @@ mod context_obs {
         fn push_def_interned(&mut self, h: u64, bit: u64, origin: usize, name: &Arc<str>, val: Option<&Arc<DynVal>>) {
             if self.def_overflow { return; }
             if let Some(rc) = &self.def_deps {
-                if (self.def_bloom & bit) != 0 && rc.iter().any(|(th, tn, _)| *th == h && (Arc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
+                if (self.def_bloom & bit) != 0 && rc.iter().rev().any(|(th, tn, _)| *th == h && (Arc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
                 if rc.len() >= MAX_DEF_DEPS { self.mark_def_overflow(); return; }
                 if self.def_origin != origin { self.def_origin = 0; }
             } else {
                 self.def_origin = origin;
             }
             self.def_bloom |= bit;
-            let vec = Arc::make_mut(self.def_deps.get_or_insert_with(|| Arc::new(Vec::with_capacity(4))));
+            let vec = Arc::make_mut(self.def_deps.get_or_insert_with(|| Arc::new(Vec::with_capacity(8))));
             vec.push((h, Arc::clone(name), val.map(Arc::clone)));
         }
 
@@ -528,7 +528,7 @@ mod context_obs {
         }
         (obs, external, min_d, max_d)
     }
-    #[inline] pub fn push_res_ctx(ctx: &mut Ctx) { ctx.obs.push(Obs::default()); ctx.res_obs.push(Obs::default()); }
+    #[inline] pub fn push_res_ctx(ctx: &mut Ctx) { ctx.obs.push(Obs { hit_path: true, near_limit: true, def_overflow: true, ..Obs::default() }); ctx.res_obs.push(Obs::default()); }
     #[inline] pub fn finish_res_ctx(ctx: &mut Ctx) -> Obs {
         let _ = ctx.obs.pop();
         let robs = ctx.res_obs.pop().unwrap_or_default();
@@ -639,14 +639,14 @@ mod memo_store {
         pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new() } }
         pub fn clear(&mut self) { self.live_defs.clear(); self.dirty.clear(); self.slots = None; }
         pub fn clear_in_place(&mut self) { self.live_defs.clear(); if let Some(s) = &mut self.slots { for i in self.dirty.drain(..) { s[i as usize] = None; } } else { self.dirty.clear(); } }
-        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 4095 }
+        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 8191 }
     }
 
-    pub const RES_PTR_MASK: usize = 2047;
+    pub const RES_PTR_MASK: usize = 4095;
     pub const MRES_PTR_MASK: usize = 2047;
     pub const REL_FAST_MASK: usize = 4095;
-    pub const TYPE_FLAG_MASK: usize = 16383;
-    pub const STEP_HASH_MASK: usize = 8191;
+    pub const TYPE_FLAG_MASK: usize = 32767;
+    pub const STEP_HASH_MASK: usize = 16383;
     #[inline(always)] pub fn res_ptr_idx(defs_ptr: usize, input_ptr: usize) -> usize { ((defs_ptr >> 4) ^ ((input_ptr >> 4).wrapping_mul(0x9e37_79b9))) & RES_PTR_MASK }
     #[inline(always)] pub fn mres_ptr_idx(defs_ptr: usize, input_ptr: usize, name_h: u64, site_u: usize) -> usize { ((defs_ptr >> 4) ^ ((input_ptr >> 4).wrapping_mul(0x9e37_79b9)) ^ (name_h as usize) ^ site_u.wrapping_mul(0x517c_c1b7)) & MRES_PTR_MASK }
     #[inline(always)] pub fn rel_fast_idx(defs_ptr: usize, mode_bits: usize, src_ptr: usize, dst_ptr: usize) -> usize { ((defs_ptr >> 4) ^ mode_bits.wrapping_mul(0x517c_c1b7) ^ ((src_ptr >> 4).wrapping_mul(0x9e37_79b9)) ^ ((dst_ptr >> 4).wrapping_mul(0xbf58_476d))) & REL_FAST_MASK }
@@ -658,6 +658,7 @@ mod memo_store {
     #[derive(Default)]
     pub struct ThreadMemo {
         pub epoch: usize,
+        pub mko_has_extra_ptrs: bool,
         pub live_defs: Vec<(usize, Stored)>,
         pub res_ptr: Option<Box<[Option<ResPtrEntry>]>>, pub res_ptr_dirty: Vec<u16>,
         pub mres_ptr: Option<Box<[Option<MemResPtrEntry>]>>, pub mres_ptr_dirty: Vec<u16>,
@@ -700,7 +701,8 @@ mod memo_store {
             if let Some(s) = &mut self.rel_fast { for i in self.rel_fast_dirty.drain(..) { s[i as usize] = None; } } else { self.rel_fast_dirty.clear(); }
             self.resolutions.clear(); self.member_resolutions.clear(); self.comparisons.clear();
             self.expansions.clear(); self.steps.clear(); self.shared_ctx_free.clear(); self.shared_named_ctx.clear();
-            self.rel_map.clear(); self.rel_ctx_free.clear(); self.rel_named_ctx.clear(); self.scoped_map.clear(); self.map_key_obs[0].clear(); for m in &mut self.map_key_obs[1..] { for b in m.values_mut() { for e in b.iter_mut() { e.ptrs.truncate(1); } } }
+            self.rel_map.clear(); self.rel_ctx_free.clear(); self.rel_named_ctx.clear(); self.scoped_map.clear(); self.map_key_obs[0].clear();
+            if self.mko_has_extra_ptrs { self.mko_has_extra_ptrs = false; for m in &mut self.map_key_obs[1..] { for b in m.values_mut() { for e in b.iter_mut() { e.ptrs.truncate(1); } } } }
         }
         fn clear_all(&mut self) {
             self.trim_per_defs();
@@ -829,8 +831,8 @@ mod memo_store {
             let mut dc_b = tls.def_cache.borrow_mut();
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
-            if !dc.live_defs.iter().any(|(p, _)| *p == defs_ptr) { if dc.live_defs.len() >= 64 { dc.clear_in_place(); } dc.live_defs.push((defs_ptr, Stored::new(defs.clone()))); }
-            let slots = dc.slots.get_or_insert_with(|| (0..4096).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+            if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) { if dc.live_defs.len() >= 256 { dc.clear_in_place(); } dc.live_defs.push((defs_ptr, Stored::new(defs.clone()))); }
+            let slots = dc.slots.get_or_insert_with(|| (0..8192).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
             if slots[idx].is_none() { dc.dirty.push(idx as u16); }
             slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: Arc::clone(rc_name), def_val: None, maybe_val: None });
         });
@@ -845,11 +847,11 @@ mod memo_store {
             let mut dc_b = tls.def_cache.borrow_mut();
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
-            if !dc.live_defs.iter().any(|(p, _)| *p == defs_ptr) {
-                if dc.live_defs.len() >= 64 { dc.clear_in_place(); }
+            if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) {
+                if dc.live_defs.len() >= 256 { dc.clear_in_place(); }
                 dc.live_defs.push((defs_ptr, Stored::new(defs.clone())));
             }
-            let slots = dc.slots.get_or_insert_with(|| (0..4096).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+            let slots = dc.slots.get_or_insert_with(|| (0..8192).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
             if let Some(slot) = &mut slots[idx] {
                 if slot.defs_ptr == defs_ptr && slot.hash == h && slot.name.as_ref() == name {
                     if slot.maybe_val.is_none() { if let Some(mo) = maybe_out { slot.maybe_val = Some(DynVal::new(mo.clone())); } }
@@ -1139,20 +1141,23 @@ pub fn reuseTypeValueAt<T: Deref + Clone + 'static, R: Clone + 'static>(site: i6
     });
     value
 }
-fn mko_insert(map: &mut FastMap<String, Vec<memo_store::MapKeyObsEntry>>, name: &str, base_ptr: Option<usize>, defs_ptr: usize, defs_keep: Stored, boxed: DynVal, shared: bool) {
-    let (max_keys, max_ptrs, max_bucket) = if shared { (512, 1, 2) } else { (512, 2, 1) };
-    if map.len() >= max_keys && !map.contains_key(name) { let mut keep = false; map.retain(|_, _| { keep = !keep; keep }); }
-    let bucket = map.entry(name.to_owned()).or_default();
-    if let Some(bp) = base_ptr {
-        if let Some(e) = bucket.iter_mut().rev().find(|e| e.ptrs[0].0 == bp) {
-            if max_ptrs <= 1 { return; }
-            if e.ptrs.len() >= max_ptrs { e.ptrs.swap_remove(1); }
-            e.ptrs.push((defs_ptr, defs_keep));
-            return;
+fn mko_insert(map: &mut FastMap<String, Vec<memo_store::MapKeyObsEntry>>, name: &str, base_ptr: Option<usize>, defs_ptr: usize, defs_keep: Stored, boxed: DynVal, max_keys: usize, max_ptrs: usize, max_bucket: usize) -> bool {
+    if let Some(bucket) = map.get_mut(name) {
+        if let Some(bp) = base_ptr {
+            if let Some(e) = bucket.iter_mut().rev().find(|e| e.ptrs[0].0 == bp) {
+                if max_ptrs <= 1 { return false; }
+                if e.ptrs.len() >= max_ptrs { e.ptrs.swap_remove(1); }
+                e.ptrs.push((defs_ptr, defs_keep));
+                return true;
+            }
         }
+        if bucket.len() >= max_bucket { bucket.remove(0); }
+        bucket.push(memo_store::MapKeyObsEntry { ptrs: vec![(defs_ptr, defs_keep)], value: boxed });
+        return false;
     }
-    if bucket.len() >= max_bucket { bucket.remove(0); }
-    bucket.push(memo_store::MapKeyObsEntry { ptrs: vec![(defs_ptr, defs_keep)], value: boxed });
+    if map.len() >= max_keys { let mut keep = false; map.retain(|_, _| { keep = !keep; keep }); }
+    map.insert(name.to_owned(), vec![memo_store::MapKeyObsEntry { ptrs: vec![(defs_ptr, defs_keep)], value: boxed }]);
+    false
 }
 pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
     site: i64, defs: &D, name: &str, same_deps: impl Fn(&D, &D, R) -> bool, compute: impl Fn(D, &str) -> R,
@@ -1178,7 +1183,7 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
         for (base_ptr, prev_defs, cached_val) in &local_cands {
             if same_deps(prev_defs, defs, cached_val.clone()) {
                 let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(cached_val.clone()));
-                memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(*base_ptr), defs_ptr, defs_keep, boxed, true));
+                memo_store::with_mut(cur_epoch, |m| { if mko_insert(&mut m.map_key_obs[slot_idx], name, Some(*base_ptr), defs_ptr, defs_keep, boxed, 1024, 8, 2) { m.mko_has_extra_ptrs = true; } });
                 return cached_val.clone();
             }
         }
@@ -1200,13 +1205,13 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
         }
         if let Some((bp, val)) = shared_hit {
             let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(val.clone()));
-            memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(bp), defs_ptr, defs_keep, boxed, true));
+            memo_store::with_mut(cur_epoch, |m| { if mko_insert(&mut m.map_key_obs[slot_idx], name, Some(bp), defs_ptr, defs_keep, boxed, 1024, 8, 2) { m.mko_has_extra_ptrs = true; } });
             return val;
         }
         for (base_ptr, prev_defs, cached_val) in shared_cands {
             if same_deps(&prev_defs, defs, cached_val.clone()) {
                 let (defs_keep, boxed) = (Stored::new(defs.clone()), DynVal::new(cached_val.clone()));
-                memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep, boxed, true));
+                memo_store::with_mut(cur_epoch, |m| { if mko_insert(&mut m.map_key_obs[slot_idx], name, Some(base_ptr), defs_ptr, defs_keep, boxed, 1024, 8, 2) { m.mko_has_extra_ptrs = true; } });
                 return cached_val;
             }
         }
@@ -1216,10 +1221,11 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
     if use_shared && defs_keep.val.is_inline() && boxed.is_inline() {
         if let Ok(mut g) = memo_store::shared_mko().try_write() {
             if g.epoch != cur_epoch { g.epoch = cur_epoch; for m in &mut g.slots { m.clear(); } }
-            mko_insert(&mut g.slots[slot_idx], name, None, defs_ptr, defs_keep.clone(), boxed.clone(), true);
+            mko_insert(&mut g.slots[slot_idx], name, None, defs_ptr, defs_keep.clone(), boxed.clone(), 512, 1, 2);
         }
     }
-    memo_store::with_mut(cur_epoch, |m| mko_insert(&mut m.map_key_obs[slot_idx], name, None, defs_ptr, defs_keep, boxed, use_shared));
+    let (mk, mp, mb) = if use_shared { (1024, 8, 2) } else { (512, 2, 1) };
+    memo_store::with_mut(cur_epoch, |m| { if mko_insert(&mut m.map_key_obs[slot_idx], name, None, defs_ptr, defs_keep, boxed, mk, mp, mb) { m.mko_has_extra_ptrs = true; } });
     value
 }
 

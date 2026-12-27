@@ -2,7 +2,7 @@ module Typurs.Check.Types
   ( module Model, minimumArguments, resolve, resolveMember, resolveOwnMember, directMemberTarget, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf, hasComputedObj ) where
 
 import Prelude
-import Typurs.Memo (ComparisonInput(..), markAliasCheck, markNearLimit, reuseComparison, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
+import Typurs.Memo (ComparisonInput(..), lookupDefPeek, markAliasCheck, markNearLimit, reuseComparison, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
@@ -254,9 +254,13 @@ anyComputedField fs = go 0
     | i >= n = false
     | otherwise = case A.index fs i of
         Just f -> case f.kind of
+          ComputedKey _ (TUnique _ _) -> go (i + 1)
+          ComputedKey _ TSymbol -> go (i + 1)
           ComputedKey _ _ -> true
           ComputedMethod _ -> true
-          AccessorKey a -> not (inferred a.key) || go (i + 1)
+          AccessorKey a -> case a.key of
+            TQuery _ _ _ -> true
+            _ -> go (i + 1)
           _ -> go (i + 1)
         Nothing -> false
 
@@ -294,7 +298,7 @@ sameCircularDeps a b entry = A.all same entry.deps
   sameDef (Parameter _) (Parameter _) = true
   sameDef StaticParameter StaticParameter = true
   sameDef _ _ = false
-  same k = case Map.lookup k a, Map.lookup k b of
+  same k = case lookupDefPeek k a, lookupDefPeek k b of
     Just x, Just y -> sameDef x y
     Nothing, Nothing -> true
     _, _ -> false
@@ -425,10 +429,14 @@ directMemberTarget defs name ty = walk 0 ty
     n = A.length parts
     go i foundObj foundBase baseCount
       | i >= n = case foundObj of
-          Just obj@(TObject fs)
-            | not (hasComputedObj obj fs) && hasOwnMemberName obj name fs -> Just obj
-            | baseCount == 1 && not (hasComputedObj obj fs) && not (hasSpecialOrIndex obj fs)
-            , Just b <- foundBase -> walk (d + 1) b
+          Just obj@(TObject fs) ->
+            let noComp = not (hasComputedObj obj fs)
+            in if noComp && hasOwnMemberName obj name fs then Just obj
+               else if baseCount == 1 && noComp && not (hasSpecialOrIndex obj fs)
+                 then case foundBase of
+                   Just b -> walk (d + 1) b
+                   Nothing -> Nothing
+               else Nothing
           Nothing | baseCount == 1, Just b <- foundBase -> walk (d + 1) b
           _ -> Nothing
       | otherwise = case A.index parts i of
@@ -782,7 +790,7 @@ resolveUsing select matching initial active defs input = step select initial Map
             TNamed at name args
               | name /= "this" && name /= "#outer#this"
               , Just (AliasBody _ _ _ _ _) <- lookupDef name defs ->
-                let argHasThis = not (A.null args) && A.any (usesReceiver <<< _.ty) args
+                let argHasThis = not (A.null args) && usesReceiver t
                     sentinel = TNamed (-1) "#outer#this" []
                     protect = replaceSingle "this" sentinel
                     restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
@@ -871,7 +879,7 @@ resolveUsing select matching initial active defs input = step select initial Map
             _ -> false
           hasArgThis = case matOwner of
             TNamed _ name args | not (A.null args), Just (AliasBody _ body _ _ _) <- lookupDef name defs ->
-              usesReceiver body && A.any (usesReceiver <<< _.ty) args
+              usesReceiver body && usesReceiver matOwner
             _ -> false
           sentinel = TNamed (-1) "#outer#this" []
           protect = replaceSingle "this" sentinel
@@ -1008,7 +1016,7 @@ resolveUsing select matching initial active defs input = step select initial Map
   bindMappedReceiver depth env path rawTarget transform =
     let matT = if Map.isEmpty env then rawTarget else materialize env rawTarget
         hasArgThis = case matT of
-          TNamed _ _ oargs | not (A.null oargs) -> A.any (usesReceiver <<< _.ty) oargs
+          TNamed _ _ oargs | not (A.null oargs) -> usesReceiver matT
           _ -> false
         sentinel = TNamed (-1) "#outer#this" []
         protect = replaceSingle "this" sentinel
@@ -1058,8 +1066,8 @@ resolveUsing select matching initial active defs input = step select initial Map
         let ext = if A.null extParams then extBody
                   else substitute (instantiate extParams (map (materialize curEnv <<< _.ty) args)) extBody
         in TIntersection [base, ext]
-  includeHelpers = not (memberDef "@lib#noes2025iter" defs)
-  includeDispose = not (memberDef "@lib#nodispose" defs)
+  includeHelpers _ = not (memberDef "@lib#noes2025iter" defs)
+  includeDispose _ = not (memberDef "@lib#nodispose" defs)
   evalAwaited depth env path t =
     let expand = go (depth + 1) Map.empty path
         unwrapAwaited d ty'
@@ -1104,13 +1112,13 @@ resolveUsing select matching initial active defs input = step select initial Map
               in applyRo (materialize env t.ty)
             _, _
               | Standard.typeArity name > 0 ->
-                  withGlobalAugment env name args (Standard.applicationWith includeHelpers includeDispose name (map (materialize env <<< _.ty) args))
+                  withGlobalAugment env name args (Standard.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args))
               | Web.generic name ->
                   withGlobalAugment env name args (Web.application name (map (materialize env <<< _.ty) args))
               | TypedArrays.generic name ->
                   withGlobalAugment env name args (TypedArrays.instanceType name (map (materialize env <<< _.ty) args))
               | Iterators.generic name ->
-                  withGlobalAugment env name args (Iterators.applicationWith includeHelpers includeDispose name (map (materialize env <<< _.ty) args))
+                  withGlobalAugment env name args (Iterators.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args))
               | Async.recognized name -> materialize env ty
               | name == "ImportMeta"
               , Just (AliasBody _ extension _ _ _) <- lookupDef "@global#ImportMeta" defs ->
@@ -1326,7 +1334,7 @@ resolveUsing select matching initial active defs input = step select initial Map
           Nothing -> case name, args of
             "ThisType", [_] -> TObject []
             "NoInfer", [t] -> if matching then materialize env ty else go depth env path t.ty
-            _, _ | Iterators.generic name -> Iterators.applicationWith includeHelpers includeDispose name (map (materialize env <<< _.ty) args)
+            _, _ | Iterators.generic name -> Iterators.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args)
             "Array", [t] -> TArray (materialize env t.ty)
             "ReadonlyArray", [t] -> TReadonlyArray (materialize env t.ty)
             _, [_] | Async.recognized name -> materialize env ty
@@ -1489,7 +1497,7 @@ resolveUsing select matching initial active defs input = step select initial Map
                           projectionOwner (resolveAt false (depth + 1) path) defs (go (depth + 1) Map.empty path bound)
                       _ -> owner
                 in selectFields (go (depth + 1) Map.empty path) (name == "Pick") visible matK
-            _, _ | Standard.typeArity name > 0 -> Standard.applicationWith includeHelpers includeDispose name (map (materialize env <<< _.ty) args)
+            _, _ | Standard.typeArity name > 0 -> Standard.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args)
             _, _ | Web.generic name -> Web.application name (map (materialize env <<< _.ty) args)
             _, _ | TypedArrays.generic name -> TypedArrays.instanceType name (map (materialize env <<< _.ty) args)
             _, _ | Library.owner name -> Library.definition name
@@ -1498,8 +1506,8 @@ resolveUsing select matching initial active defs input = step select initial Map
                   gk = "#global#" <> bare
                   matArgs = map (materialize env <<< _.ty) args
               in if memberDef gk defs then go depth env path (TNamed (-1) gk args)
-                 else if Iterators.generic bare then Iterators.applicationWith includeHelpers includeDispose bare matArgs
-                 else if Standard.typeArity bare > 0 then Standard.applicationWith includeHelpers includeDispose bare matArgs
+                 else if Iterators.generic bare then Iterators.applicationWith (includeHelpers unit) (includeDispose unit) bare matArgs
+                 else if Standard.typeArity bare > 0 then Standard.applicationWith (includeHelpers unit) (includeDispose unit) bare matArgs
                  else if Web.generic bare then Web.application bare matArgs
                  else if TypedArrays.generic bare then TypedArrays.instanceType bare matArgs
                  else if Library.owner bare then Library.definition bare

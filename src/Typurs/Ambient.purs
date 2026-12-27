@@ -23,7 +23,7 @@ import Typurs.Check.Standard as Standard
 import Typurs.Check.Structural (mergeFieldsAll)
 import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Web as Web
-import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, inferred, isClassKey, isNamed, sameField, sameType)
+import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, fieldIndexOf, findFieldIndexed, inferred, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
 import Typurs.Memo (reuseMapKeyObserved, sameTypeRef)
 import Typurs.Modules (Surface, Edge, Origin, emptySurface, exposeAmbient, withLocals)
@@ -894,7 +894,10 @@ applyRoutes routes surface
 mergeFields :: Type -> Type -> Type
 mergeFields old additional = case old, additional of
   TObject own, TObject more ->
-    let fresh f = not (A.any (sameField f) own)
+    let mbIdx = if A.length own >= 16 && A.length more >= 4 then Just (fieldIndexOf old) else Nothing
+        fresh f = case findFieldIndexed mbIdx own f of
+          Just _ -> false
+          Nothing -> true
     in TObject (own <> A.filter fresh more)
   _, _ -> TIntersection [old, additional]
 

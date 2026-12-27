@@ -388,20 +388,20 @@ union [] = TNever
 union [t] = case t of
   TUnion _ -> unionMany [t]
   _ -> t
-union [a, b] = case a, b of
+union types@[a, b] = case a, b of
   TNever, TUnion _ -> unionMany [b]
   TNever, _ -> b
   TUnion _, TNever -> unionMany [a]
   _, TNever -> a
   TAny, _ -> TAny
   _, TAny -> TAny
-  TUnion _, _ -> unionMany [a, b]
-  _, TUnion _ -> unionMany [a, b]
-  TUnknown, TInfer -> TUnion [a, b]
-  TInfer, TUnknown -> TUnion [a, b]
+  TUnion _, _ -> unionMany types
+  _, TUnion _ -> unionMany types
+  TUnknown, TInfer -> TUnion types
+  TInfer, TUnknown -> TUnion types
   TUnknown, _ -> TUnknown
   _, TUnknown -> TUnknown
-  _, _ -> if sameType a b then a else TUnion [a, b]
+  _, _ -> if sameType a b then a else TUnion types
 union types = unionMany types
 
 unionMany :: Array Type -> Type
@@ -410,9 +410,29 @@ unionMany types =
       large _ = false
       parts =
         if A.length types > 16 || A.any large types then distinctUnion types
-        else case collectSmall 0 types Nil of
-          Nothing -> [ TAny ]
-          Just rev -> A.fromFoldable (List.reverse rev)
+        else ST.run do
+          out <- STA.new
+          let hasSameArr t = go 0
+                where
+                go j = do
+                  mb <- STA.peek j out
+                  case mb of
+                    Nothing -> pure false
+                    Just x -> if sameTypeRef x t || sameType x t then pure true else go (j + 1)
+              collect i arr = case A.index arr i of
+                Nothing -> pure true
+                Just t -> case t of
+                  TNever -> collect (i + 1) arr
+                  TAny -> pure false
+                  TUnion nested -> do
+                    ok <- collect 0 nested
+                    if ok then collect (i + 1) arr else pure false
+                  _ -> do
+                    dup <- hasSameArr t
+                    when (not dup) (void (STA.push t out))
+                    collect (i + 1) arr
+          ok <- collect 0 types
+          if ok then STA.unsafeFreeze out else pure [ TAny ]
       isUnknown TUnknown = true
       isUnknown _ = false
       isInfer TInfer = true
@@ -422,20 +442,6 @@ unionMany types =
     [t] -> t
     ts | A.any isUnknown ts && not (A.any isInfer ts) -> TUnknown
     ts -> TUnion ts
-  where
-  hasSame _ Nil = false
-  hasSame t (Cons x xs) = if sameType t x then true else hasSame t xs
-  collectSmall i arr acc = case A.index arr i of
-    Nothing -> Just acc
-    Just t -> case t of
-      TNever -> collectSmall (i + 1) arr acc
-      TAny -> Nothing
-      TUnion nested -> case collectSmall 0 nested acc of
-        Nothing -> Nothing
-        Just acc' -> collectSmall (i + 1) arr acc'
-      _ ->
-        let acc' = if hasSame t acc then acc else Cons t acc
-        in collectSmall (i + 1) arr acc'
 
 -- A printed type is only a bucket key. Two alternatives can print
 -- alike despite different grouping or nested unique symbol identities.
@@ -610,16 +616,19 @@ optional true t = case t of
   TAny -> TAny
   TUnion xs ->
     let scan i hasUndef = case A.index xs i of
-          Nothing -> hasUndef
+          Nothing -> if hasUndef then 1 else 2
           Just TUndefined -> scan (i + 1) true
-          Just TAny -> false
-          Just TInfer -> false
-          Just TTupleOverflow -> false
-          Just TUnknown -> false
-          Just TNever -> false
-          Just (TUnion _) -> false
+          Just TAny -> 0
+          Just TInfer -> 0
+          Just TTupleOverflow -> 0
+          Just TUnknown -> 0
+          Just TNever -> 0
+          Just (TUnion _) -> 0
           Just _ -> scan (i + 1) hasUndef
-    in if scan 0 false then t else unionMany [ t, TUndefined ]
+    in case scan 0 false of
+      1 -> t
+      2 -> TUnion (A.snoc xs TUndefined)
+      _ -> unionMany [ t, TUndefined ]
   _ -> TUnion [ t, TUndefined ]
 
 -- A bare ? adds optionality just like +?. An unmodified mapping
@@ -1348,6 +1357,15 @@ sameField :: Field -> Field -> Boolean
 sameField a b = case a.kind, b.kind of
   -- Inherited methods and properties are usually rejected by spelling.
   -- Leave keys whose identity depends on a type or owner to the cases below.
+  MethodKey, MethodKey -> a.name == b.name
+  MethodKey, NamedKey -> a.name == b.name
+  MethodKey, ReadonlyKey -> a.name == b.name
+  NamedKey, NamedKey -> a.name == b.name
+  NamedKey, MethodKey -> a.name == b.name
+  NamedKey, ReadonlyKey -> a.name == b.name
+  ReadonlyKey, ReadonlyKey -> a.name == b.name
+  ReadonlyKey, NamedKey -> a.name == b.name
+  ReadonlyKey, MethodKey -> a.name == b.name
   MethodKey, _ -> a.name == b.name && isNamed b && not (privateField b)
   NamedKey, _ -> a.name == b.name && isNamed b && not (privateField b)
   ReadonlyKey, _ -> a.name == b.name && isNamed b && not (privateField b)
@@ -1544,6 +1562,7 @@ findFieldIndexed mbIdx fields p = case mbIdx of
     MethodKey -> true
     NamedKey -> true
     ReadonlyKey -> true
+    ClassProperty _ access _ | access /= "private-id" -> true
     _ -> false
 
 manyLookups :: Array Field -> Int -> Boolean
@@ -2197,8 +2216,6 @@ mapBound f p = p { constraint = f p.constraint, defaultType = f p.defaultType }
 usesReceiver :: Type -> Boolean
 usesReceiver ty = case ty of
   TNamed _ name [] -> name == "this"
-  TNamed _ _ [a] -> usesReceiver a.ty
-  TNamed _ _ [a, b] -> usesReceiver a.ty || usesReceiver b.ty
   TNamed _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TArray t -> usesReceiver t
   TReadonlyArray t -> usesReceiver t
@@ -2208,21 +2225,12 @@ usesReceiver ty = case ty of
   TInference _ _ t -> usesReceiver t
   TIndexed _ owner key -> usesReceiver owner || usesReceiver key
   TFunction [] [] result -> usesReceiver result
-  TFunction [] [p] result -> usesReceiver result || usesReceiver p.ty
-  TFunction [] [p1, p2] result -> usesReceiver result || usesReceiver p1.ty || usesReceiver p2.ty
   TFunction _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TUnion [] -> false
-  TUnion [a] -> usesReceiver a
-  TUnion [a, b] -> usesReceiver a || usesReceiver b
-  TUnion [a, b, c] -> usesReceiver a || usesReceiver b || usesReceiver c
   TUnion _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TIntersection [] -> false
-  TIntersection [a] -> usesReceiver a
-  TIntersection [a, b] -> usesReceiver a || usesReceiver b
   TIntersection _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TTuple _ [] -> false
-  TTuple _ [a] -> usesReceiver a
-  TTuple _ [a, b] -> usesReceiver a || usesReceiver b
   TTuple _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag 2 ty usesReceiverWalk
   TTemplate _ _ -> reuseTypeFlag 2 ty usesReceiverWalk

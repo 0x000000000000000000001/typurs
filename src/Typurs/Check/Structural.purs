@@ -22,7 +22,7 @@ import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.TypeModel
 import Typurs.Check.Template as Template
 import Typurs.Check.Web as Web
-import Typurs.Memo (markAssumed, markAssumedAt, markNearLimit, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
+import Typurs.Memo (lookupDefPeek, markAssumed, markAssumedAt, markNearLimit, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (parseNumber)
 import Typurs.Syntax (Field, FieldKind(..), Param, TypeParam, Type(..), syntheticTuple)
@@ -364,9 +364,36 @@ comparableWith resolve defs src dst =
   let test = compareAs Comparable resolve defs 0 [] Strict
   in test dst src || test src dst
 
+isNonUndefinedAtom :: Type -> Boolean
+isNonUndefinedAtom = case _ of
+  TObject _ -> true
+  TFunction _ _ _ -> true
+  TArray _ -> true
+  TReadonlyArray _ -> true
+  TTuple _ _ -> true
+  TString -> true
+  TNumber -> true
+  TBigInt -> true
+  TBoolean -> true
+  TSymbol -> true
+  TNull -> true
+  TLiteral _ _ -> true
+  TNonPrimitive -> true
+  TUnique _ _ -> true
+  TEnumMember _ _ _ _ -> true
+  TTemplate _ _ -> true
+  TNonNullUnknown -> true
+  _ -> false
+
 assignableMemberWith :: Resolver -> Definitions -> Type -> Field -> Boolean
-assignableMemberWith resolve defs actual expected =
-  compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual (optional expected.optional expected.ty)
+assignableMemberWith resolve defs actual expected
+  | expected.optional = case actual of
+      TUndefined -> true
+      _ | isNonUndefinedAtom actual ->
+        compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual expected.ty
+      _ -> compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual (optional true expected.ty)
+  | otherwise =
+      compareAs Direct resolve defs 0 [] (methodTarget expected.kind) actual expected.ty
 
 data SignatureMode = Strict | StrictParam | Method | Callback
 
@@ -965,7 +992,7 @@ type ObservedVariances =
 sameObservedDefs :: forall r. Definitions -> Definitions -> { deps :: Array String | r } -> Boolean
 sameObservedDefs a b entry = A.all same entry.deps
   where
-  aliasOf m k = case Map.lookup k m of
+  aliasOf m k = case lookupDefPeek k m of
     Just def@(AliasBody _ _ _ _ _) -> Just def
     _ -> Nothing
   sameDef (AliasBody ps1 b1 a1 l1 i1) (AliasBody ps2 b2 a2 l2 i2) =
@@ -3362,7 +3389,7 @@ resolvedBody projection resolve defs depth path mode src dst =
         TIntersection _ | usesAnonThis t -> TNamed (-4) "#anon#this" []
         _ -> t
       hasArgThis = case _ of
-        TNamed _ _ args | not (A.null args) -> A.any (usesReceiver <<< _.ty) args
+        t@(TNamed _ _ args) | not (A.null args) -> usesReceiver t
         _ -> false
       resolveProtected t =
         let own = owner t
@@ -3812,17 +3839,41 @@ sameRefTrue = case _ of
   TNonNullUnknown -> true
   _ -> false
 
-trivialTrue :: Type -> Type -> Boolean
-trivialTrue src dst = case src, dst of
+trivialTrueAtom :: Type -> Type -> Boolean
+trivialTrueAtom src dst = case src, dst of
   _, TInfer -> true
   _, TAny -> true
   _, TUnknown -> true
   TNever, _ -> true
   TLiteral _ base, _ | primitiveMatch base dst -> true
   _, _ | primitiveMatch src dst -> true
+  TObject _, TNonPrimitive -> true
+  TFunction _ _ _, TNonPrimitive -> true
+  TArray _, TNonPrimitive -> true
+  TReadonlyArray _, TNonPrimitive -> true
+  TTuple _ _, TNonPrimitive -> true
+  TMapped _, TNonPrimitive -> true
+  _, TObject [] | isNonUndefinedAtom src && not (case src of
+    TNull -> true
+    _ -> false) -> true
   TNamed i x as, TNamed j y bs
     | (i == -2) == (j == -2) && x == y && A.length as == A.length bs && allZip (\a b -> exactSame 0 a.ty b.ty) as bs -> true
   _, _ -> false
+
+trivialTrue :: Type -> Type -> Boolean
+trivialTrue src dst
+  | trivialTrueAtom src dst = true
+  | TUnion arms <- dst, not (A.null arms) = case src of
+      TUndefined -> A.any (\a -> case a of
+        TUndefined -> true
+        _ -> false) arms
+      TNull -> A.any (\a -> case a of
+        TNull -> true
+        _ -> false) arms
+      _ | sameRefTrue src && A.length arms <= 4 ->
+        A.any (\a -> sameTypeRef src a || (isNonUndefinedAtom src && trivialTrueAtom src a)) arms
+      _ -> false
+  | otherwise = false
 
 cacheableType :: Type -> Boolean
 cacheableType = case _ of
@@ -3976,13 +4027,37 @@ trivialFalse src dst = case src, dst of
     TSymbol -> not (primitiveMatch base TSymbol)
     _ -> false
 
+normalizeMode :: Definitions -> SignatureMode -> Type -> SignatureMode
+normalizeMode defs mode dst = case mode of
+  StrictParam -> case dst of
+    TIndexed _ _ _ -> StrictParam
+    TNamed _ nm _ -> case lookupDefPeek nm defs of
+      Just (AliasBody _ (TIndexed _ _ _) _ _ _) -> StrictParam
+      Just (AliasBody _ (TNamed _ _ _) _ _ _) -> StrictParam
+      _ -> Strict
+    _ -> Strict
+  Method -> case dst of
+    TObject _ -> Strict
+    TArray _ -> Strict
+    TReadonlyArray _ -> Strict
+    TTuple _ _ -> Strict
+    _ -> Method
+  Callback -> case dst of
+    TObject _ -> Strict
+    TArray _ -> Strict
+    TReadonlyArray _ -> Strict
+    TTuple _ _ -> Strict
+    _ -> Callback
+  Strict -> Strict
+
 compareAs :: Comparison
 compareAs projection resolve defs depth path mode src dst
   | depth <= 64 && sameTypeRef src dst && sameRefTrue src = true
   | depth < 64 && trivialTrue src dst = true
   | depth < 40 && not (comparing projection) && trivialFalse src dst = false
   | depth <= 48 && (cacheableType src || cacheableType dst) =
-      let modeBits = case mode of
+      let effMode = normalizeMode defs mode dst
+          modeBits = case effMode of
             Strict -> 0
             Method -> 256
             Callback -> 512
@@ -3991,7 +4066,7 @@ compareAs projection resolve defs depth path mode src dst
            case projection of
              Project condDepth condPath _ (Just evalFn) _ | condDepth >= 0 && condDepth < 64 ->
                reuseDefScopedRelation defs (condDepth * 2048 + modeBits + depth) condPath src dst evalFn
-             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
+             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path effMode src dst
              _ ->
                let projBits = case projection of
                      Subtype -> 4096
@@ -4000,12 +4075,12 @@ compareAs projection resolve defs depth path mode src dst
                      _ -> 0
                in reuseDefRelation defs (projBits + modeBits + depth) src dst resolve evalEmptyPathRelation
          else if growingReceiver path src dst || not (cacheableSub src dst) then
-           compareAsCore projection resolve defs depth path mode src dst
+           compareAsCore projection resolve defs depth path effMode src dst
          else
            case projection of
              Project condDepth condPath _ (Just _) _ | condDepth >= 0 && condDepth < 64 ->
                reuseDefSubScopedRelation defs (condDepth * 2048 + modeBits + depth) condPath src dst projection resolve path evalSubScopedRelation
-             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path mode src dst
+             Project _ _ _ _ _ -> compareAsCore projection resolve defs depth path effMode src dst
              _ ->
                let projBits = case projection of
                      Subtype -> 4096
@@ -4013,7 +4088,7 @@ compareAs projection resolve defs depth path mode src dst
                      Comparable -> 1024
                      _ -> 0
                in reuseDefSubRelation defs (projBits + modeBits + depth) src dst resolve path evalSubPathRelation
-  | otherwise = compareAsCore projection resolve defs depth path mode src dst
+  | otherwise = compareAsCore projection resolve defs depth path (normalizeMode defs mode dst) src dst
 
 hasAnyIndexedLiteralWalk :: Int -> Type -> Boolean
 hasAnyIndexedLiteralWalk d _ | d >= 4 = false
@@ -5835,7 +5910,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                            && A.all identity (A.zipWith fitsParam ps1 ps2)
                            && fitsRet)
                     _, _, _ -> false
-                accept sameDecl source target =
+                acceptAt d sameDecl source target =
                   -- Reopened methods can repeat the same instantiation
                   -- under different names. Share only proven comparisons
                   -- with identical binders, constraints and signature mode.
@@ -5846,14 +5921,14 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                       seenPrior 0 _ _ _ _ = false
                       seenPrior _ _ _ _ Nil = false
                       seenPrior rem m s t (Cons p rest) = proved m s t p || seenPrior (rem - 1) m s t rest
-                      unwrapAlias d n
-                        | d >= 8 = n
+                      unwrapAlias d' n
+                        | d' >= 8 = n
                         | otherwise = case lookupDef n defs of
                             Just (AliasBody ps (TNamed at tgt args) _ _ false)
                               | at /= -2 && A.length ps == A.length args
                               , A.all identity (A.zipWith (\p a -> case a.ty of
                                   TNamed _ an [] -> p.name == an
-                                  _ -> false) ps args) -> unwrapAlias (d + 1) tgt
+                                  _ -> false) ps args) -> unwrapAlias (d' + 1) tgt
                             _ -> n
                       isReducibleAlias n = case lookupDef (unwrapAlias 0 n) defs of
                         Just (AliasBody _ (TConditional _ _ _ _ _) _ _ false) -> true
@@ -5861,14 +5936,14 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                           Just (AliasBody _ (TConditional _ _ _ _ _) _ _ false) -> true
                           _ -> false
                         _ -> false
-                      normCondArg d t
-                        | d >= 20 = t
+                      normCondArg d' t
+                        | d' >= 20 = t
                         | otherwise = case t of
                             TNamed _ n args | not (A.null args) && isReducibleAlias n ->
                               let r = resolve defs t
-                              in if sameType r t then t else normCondArg (d + 1) r
+                              in if sameType r t then t else normCondArg (d' + 1) r
                             TIntersection parts ->
-                              let expanded = A.concatMap (\p -> case normCondArg d p of
+                              let expanded = A.concatMap (\p -> case normCondArg d' p of
                                     TIntersection xs -> xs
                                     x -> [x]) parts
                                   dedup = A.foldl (\acc p -> case p of
@@ -5900,27 +5975,28 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                            eDst = eraseOverload target
                        in case eSrc, eDst of
                          TFunction [] ps1 r1@(TNamed _ _ r1Args), TFunction [] ps2 r2@(TNamed _ _ r2Args)
-                           | depth <= 48 && not (A.null r1Args) && not (A.null r2Args) ->
-                             if not (compareAs projection resolve defs depth path targetMode (TFunction [] ps1 TVoid) (TFunction [] ps2 TVoid)) then
+                           | d <= 48 && not (A.null r1Args) && not (A.null r2Args) ->
+                             if not (compareAs projection resolve defs d path targetMode (TFunction [] ps1 TVoid) (TFunction [] ps2 TVoid)) then
                                Nothing
                              else
                                let nr = normOverloadRet r1 r2
                                in if seenPrior 32 Strict nr.l nr.r prior then Just prior
-                                  else if compareAs projection resolve defs depth path Strict nr.l nr.r then
+                                  else if compareAs projection resolve defs d path Strict nr.l nr.r then
                                     Just (Cons (Passed Strict nr.l nr.r) prior)
                                   else Nothing
                          _, _ ->
-                           if compareAs projection resolve defs depth path targetMode eSrc eDst then Just prior
+                           if compareAs projection resolve defs d path targetMode eSrc eDst then Just prior
                            else Nothing
                      else if reusable && seenPrior 16 targetMode source target prior then Just prior
                      else
                        let matched =
-                             compareAs projection resolve defs depth path targetMode source target
+                             compareAs projection resolve defs d path targetMode source target
                                || bivarInstantiatedMethod source target
-                               || (sameDecl unit && compareAs projection resolve defs depth path targetMode (eraseSignature source) (eraseSignature target))
+                               || (sameDecl unit && compareAs projection resolve defs d path targetMode (eraseSignature source) (eraseSignature target))
                        in if not matched then Nothing
                           else if reusable then Just (Cons (Passed targetMode source target) prior)
                           else Just prior
+                accept = acceptAt depth
                 declOrigin d n
                   | d >= 8 = n
                   | otherwise = case lookupDef n defs of
@@ -5976,6 +6052,16 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                        && (f.optional == expected.optional || expected.optional)
                        && sameRefTrue f.ty
                     then Just prior
+                    else if expected.optional && not (comparing projection) then
+                      let srcShift = if f.optional then 1 else 0
+                      in case f.ty of
+                        TUndefined -> Just prior
+                        _ | isNonUndefinedAtom f.ty ->
+                          let dstShift = case expected.ty of
+                                TUnion _ -> 0
+                                _ -> 1
+                          in acceptAt (depth + srcShift + dstShift) (\_ -> sameClassDecl f) f.ty expected.ty
+                        _ -> acceptAt (depth + srcShift) (\_ -> sameClassDecl f) f.ty (optional true expected.ty)
                     else accept (\_ -> sameClassDecl f) (optional f.optional f.ty) (optional expected.optional expected.ty)
                   else Nothing
                 -- Try the corresponding overload first. On a miss, keep the
@@ -5989,20 +6075,20 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                       Just member -> accept (\_ -> false) member (optional expected.optional expected.ty)
                       Nothing -> Nothing
                   else Nothing
-                remaining j
-                  | j == i = remaining (j + 1)
+                remaining j matchedAny
+                  | j == i = remaining (j + 1) matchedAny
                   | otherwise = case A.index actual j of
                       Nothing ->
                         let prototype = if expected.name == "prototype" then fieldNamed expected.name actual else Nothing
                         in case prototype of
                           Just field -> if sameField expected field then compatible field else Nothing
-                          Nothing -> if expected.optional && not (subtyping projection && requireOpt) && not (A.any (sameField expected) actual) then Just prior
-                                     else if not (A.any (sameField expected) actual) then inheritedObject unit
+                          Nothing -> if expected.optional && not (subtyping projection && requireOpt) && not matchedAny then Just prior
+                                     else if not matchedAny then inheritedObject unit
                                      else Nothing
                       Just f ->
-                        if (spelled && expected.name /= f.name) || not (sameField expected f) then remaining (j + 1)
+                        if (spelled && expected.name /= f.name) || not (sameField expected f) then remaining (j + 1) matchedAny
                         else case compatible f of
-                          Nothing -> remaining (j + 1)
+                          Nothing -> remaining (j + 1) true
                           next -> next
                 -- For ordinary keys the index contains exactly the same
                 -- candidates as sameField, including all method overloads.
@@ -6049,17 +6135,17 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                       Just table -> case Names.lookupGroup expected.name table of
                         Names.GroupNone -> false
                         Names.GroupOne _ -> false
-                        Names.GroupMany fs -> case remaining 0 of
+                        Names.GroupMany fs -> case remaining 0 true of
                           Nothing -> case combinedOverload (A.fromFoldable fs) of
                             Nothing -> false
                             Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
                           Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
-                      Nothing -> case remaining 0 of
+                      Nothing -> case remaining 0 true of
                         Nothing -> case combinedOverload actual of
                           Nothing -> false
                           Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
                         Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
-                  else case remaining 0 of
+                  else case remaining 0 true of
                     Nothing -> case combinedOverload actual of
                       Nothing -> false
                       Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
@@ -6067,7 +6153,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
               _ | indexedEligible ->
                   let names' = case names of
                         Just _ -> names
-                        Nothing | A.length actual >= 16 && A.length targets >= 3 -> Just (fieldIndexOf src)
+                        Nothing | A.length actual >= 16 && (A.length targets >= 3 || A.length actual >= 32) -> Just (fieldIndexOf src)
                         Nothing -> Nothing
                   in case names' of
                     Just table -> case Names.lookupGroup expected.name table of
@@ -6084,12 +6170,12 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                           Nothing -> false
                           Just next -> properties pass srcOvl dstOvl names' dstNames actual targets (i + 1) next
                         Just next -> properties pass srcOvl dstOvl names' dstNames actual targets (i + 1) next
-                    Nothing -> case remaining 0 of
+                    Nothing -> case remaining 0 false of
                       Nothing -> case combinedOverload actual of
                         Nothing -> false
                         Just next -> properties pass srcOvl dstOvl names' dstNames actual targets (i + 1) next
                       Just next -> properties pass srcOvl dstOvl names' dstNames actual targets (i + 1) next
-              _ -> case remaining 0 of
+              _ -> case remaining 0 false of
                 Nothing -> case combinedOverload actual of
                   Nothing -> false
                   Just next -> properties pass srcOvl dstOvl names dstNames actual targets (i + 1) next
