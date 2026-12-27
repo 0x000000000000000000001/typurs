@@ -79,11 +79,12 @@ fieldsWith res defs wanted origInit resolvedInit = map _.fields (fields [] Set.e
       if A.length fs < 6 then fs
       else A.filter (\f -> f.name == propName || isIndexField f || isComputedField f) fs
   fields _ visited _ obj@(TObject fs) =
-    case wanted of
+    let comp = hasComputedObj obj fs
+    in case wanted of
       Nothing ->
-        Just { fields: if hasComputedObj obj fs then map (resolveField (res defs)) fs else fs, visited }
+        Just { fields: if comp then map (resolveField (res defs)) fs else fs, visited }
       Just propName ->
-        if A.length fs >= 12 && not (hasComputedObj obj fs) then
+        if A.length fs >= 12 && not comp then
           let pack = fieldIndexPack obj
           in if not pack.hasPrivate then
                let idxFs = if A.null pack.specials then [] else A.filter isIndexField pack.specials

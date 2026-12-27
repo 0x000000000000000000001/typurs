@@ -1356,6 +1356,8 @@ sameField :: Field -> Field -> Boolean
 sameField a b = case a.kind, b.kind of
   -- Inherited methods and properties are usually rejected by spelling.
   -- Leave keys whose identity depends on a type or owner to the cases below.
+  ClassProperty o1 a1 _, ClassProperty o2 a2 _ ->
+    a.name == b.name && (if a1 == "private-id" || a2 == "private-id" then a1 == "private-id" && a2 == "private-id" && o1 == o2 else true)
   MethodKey, MethodKey -> a.name == b.name
   MethodKey, NamedKey -> a.name == b.name
   MethodKey, ReadonlyKey -> a.name == b.name

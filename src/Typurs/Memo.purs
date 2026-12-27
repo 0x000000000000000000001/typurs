@@ -433,10 +433,26 @@ hashComparisonType ty = go 0 (-2128831035) ty
               Nothing -> h3
             else h3
        else h1
+  fieldKindTag = case _ of
+    Syntax.NamedKey -> 1
+    Syntax.ReadonlyKey -> 2
+    Syntax.MethodKey -> 3
+    Syntax.CallKey -> 4
+    Syntax.MergedCallKey _ -> 5
+    Syntax.ConstructKey -> 6
+    Syntax.ClassKey -> 7
+    Syntax.ConstructorTypeKey _ -> 8
+    Syntax.IndexKey r _ -> if r then 9 else 10
+    Syntax.ComputedKey r _ -> if r then 11 else 12
+    Syntax.ComputedMethod _ -> 13
+    Syntax.AccessorKey a -> if a.getter then 14 else 15
+    Syntax.ClassProperty _ _ p -> if p.readonly then 16 else 17
+    Syntax.ClassConstructor _ -> 18
+    Syntax.AbstractClass _ _ -> 19
   hashFields d i lim h fs
     | i >= lim = h
     | otherwise = case A.index fs i of
-        Just f -> hashFields d (i + 1) lim (go d (mixBool (mixStr h f.name) f.optional) f.ty) fs
+        Just f -> hashFields d (i + 1) lim (go d (mix (mixBool (mixStr h f.name) f.optional) (fieldKindTag f.kind)) f.ty) fs
         Nothing -> h
 
 hashStepType :: Syntax.Type -> Int
@@ -560,10 +576,26 @@ hashStepType ty = go 0 (-2128831035) ty
               Nothing -> h3
             else h3
        else h1
+  fieldKindTag = case _ of
+    Syntax.NamedKey -> 1
+    Syntax.ReadonlyKey -> 2
+    Syntax.MethodKey -> 3
+    Syntax.CallKey -> 4
+    Syntax.MergedCallKey _ -> 5
+    Syntax.ConstructKey -> 6
+    Syntax.ClassKey -> 7
+    Syntax.ConstructorTypeKey _ -> 8
+    Syntax.IndexKey r _ -> if r then 9 else 10
+    Syntax.ComputedKey r _ -> if r then 11 else 12
+    Syntax.ComputedMethod _ -> 13
+    Syntax.AccessorKey a -> if a.getter then 14 else 15
+    Syntax.ClassProperty _ _ p -> if p.readonly then 16 else 17
+    Syntax.ClassConstructor _ -> 18
+    Syntax.AbstractClass _ _ -> 19
   hashFields d i lim h fs
     | i >= lim = h
     | otherwise = case A.index fs i of
-        Just f -> hashFields d (i + 1) lim (go d (mixBool (mixStr h f.name) f.optional) f.ty) fs
+        Just f -> hashFields d (i + 1) lim (go d (mix (mixBool (mixStr h f.name) f.optional) (fieldKindTag f.kind)) f.ty) fs
         Nothing -> h
   hashParams d i lim h ps
     | i >= lim = h
@@ -608,10 +640,15 @@ eqStepType a b = go 64 0 a b >= 0
             && isNothing p.pattern && isNothing q.pattern ->
           eqParams (go bud d p.ty q.ty) d (i + 1) n xs ys
         _, _ -> -1
+  eqFieldHeaders i n xs ys
+    | i >= n = true
+    | otherwise = case A.index xs i, A.index ys i of
+        Just p, Just q -> p.optional == q.optional && p.numeric == q.numeric && p.name == q.name && eqFieldHeaders (i + 1) n xs ys
+        _, _ -> false
   eqFields bud d i n xs ys
     | bud < 0 || i >= n = bud
     | otherwise = case A.index xs i, A.index ys i of
-        Just p, Just q | p.optional == q.optional && p.numeric == q.numeric && p.name == q.name ->
+        Just p, Just q ->
           let b1 = eqFieldKind bud d p.kind q.kind
           in eqFields (if b1 < 0 then -1 else go b1 (d + 1) p.ty q.ty) d (i + 1) n xs ys
         _, _ -> -1
@@ -709,14 +746,7 @@ eqStepType a b = go 64 0 a b >= 0
           in if l1 /= A.length f2 then -1
              else if l1 == 0 then rem
              else if l1 <= 64 then
-               if l1 > 1 then
-                 case A.index f1 (l1 - 1), A.index f2 (l1 - 1) of
-                   Just p, Just q | p.optional == q.optional && p.numeric == q.numeric && p.name == q.name ->
-                     let b1 = eqFieldKind rem depth p.kind q.kind
-                         b2 = if b1 < 0 then -1 else go b1 (depth + 1) p.ty q.ty
-                     in if b2 < 0 then -1 else eqFields b2 depth 0 (l1 - 1) f1 f2
-                   _, _ -> -1
-               else eqFields rem depth 0 l1 f1 f2
+               if eqFieldHeaders 0 l1 f1 f2 then eqFields rem depth 0 l1 f1 f2 else -1
              else -1
         Syntax.TFunction tp1 ps1 r1, Syntax.TFunction tp2 ps2 r2 ->
           let tl1 = A.length tp1

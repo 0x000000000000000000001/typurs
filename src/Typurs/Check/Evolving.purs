@@ -77,7 +77,9 @@ slot env obj key ty = case growing env obj of
   _ -> Nothing
 
 update :: (Context -> Expr -> Typed) -> Context -> Expr -> Maybe Context
-update infer env value =
+update infer env value
+  | Set.isEmpty env.cold.evolvingOwners = Nothing
+  | otherwise =
   let add obj@(Identifier _ name) index args = case growing env obj of
         Just b | Growing depth slots <- b.arrayState, b.fn == env.fn, TArray old <- b.ty ->
           let element (TUnion ts) = union (map element ts)

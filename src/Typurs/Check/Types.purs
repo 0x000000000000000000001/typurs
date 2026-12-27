@@ -254,6 +254,13 @@ anyComputedField fs = go 0
     | i >= n = false
     | otherwise = case A.index fs i of
         Just f -> case f.kind of
+          NamedKey -> go (i + 1)
+          ReadonlyKey -> go (i + 1)
+          MethodKey -> go (i + 1)
+          ClassProperty _ _ _ -> go (i + 1)
+          CallKey -> go (i + 1)
+          ConstructKey -> go (i + 1)
+          IndexKey _ _ -> go (i + 1)
           ComputedKey _ (TUnique _ _) -> go (i + 1)
           ComputedKey _ TSymbol -> go (i + 1)
           ComputedKey _ _ -> true

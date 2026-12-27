@@ -553,7 +553,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                             , pending: [{ weight: 1 + stmtWeight mBody
                                         , run: \fd ->
                                             let local = case updated of
-                                                  Just current -> context (defineClass fd.env current true) current m
+                                                  Just current -> context (defineClassWithBase classBase fd.env current true) current m
                                                   Nothing -> contextWith (if m.isStatic then fd.statDefs else fd.instDefs) fd.env cls m
                                                 depth = if m.isStatic then local.fn else local.fn + 1
                                                 scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
@@ -568,7 +568,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                let thunk = { weight: 1 + exprWeight m.value + sigWeight m.ty / 2
                            , run: \fd ->
                                let local = case updated of
-                                     Just current -> context (defineClass fd.env current true) current m
+                                     Just current -> context (defineClassWithBase classBase fd.env current true) current m
                                      Nothing -> contextWith (if m.isStatic then fd.statDefs else fd.instDefs) fd.env cls m
                                    depth = if m.isStatic then local.fn else local.fn + 1
                                    scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
@@ -649,7 +649,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                         | m.isStatic && m.name == "prototype" && m.access /= "private-id" = TAny
                         | otherwise = Writes.infer source writes m
                       source local value = case updated of
-                        Just current -> evaluateWrite (context (defineClass local current true) current m) value
+                        Just current -> evaluateWrite (context (defineClassWithBase classBase local current true) current m) value
                         Nothing -> evaluateWrite local value
                       implicitType = case ty of
                         TInfer -> "any"
@@ -676,7 +676,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   in { item: m { ty = actual }, errors: if provisional then [] else annotation <> issues <> missing, pending: [] }
                 else
                   let local = case updated of
-                        Just current -> context (defineClass env current true) current m
+                        Just current -> context (defineClassWithBase classBase env current true) current m
                         Nothing -> contextEnv m
                       -- Every property starts its own flow container. Only
                       -- instance fields defer lexical reads until construction.
@@ -955,10 +955,14 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
             else case m.value of
               Arrow _ ns ps result spec mBody | not spec.generator && A.all simpleParam ps ->
                 let voidRet = m.accessor == "" && not (Shape.isConstructor m) && inferred result && spec.declaration && not (hasValueReturn mBody)
+                    canDeferSet = m.accessor == "set" && A.null ns && inferred result && case ps of
+                      [p] -> not (inferred p.ty) && not p.optional && not p.rest && isNothing p.pattern && not (Defaults.defaulted p)
+                      _ -> false
                     canDeferMethod = s.fn == 0 && (
                       ((m.accessor == "" || m.accessor == "get") && not (Shape.isConstructor m) && (not (hasInferTy result) || voidRet))
+                      || canDeferSet
                       || (Shape.isConstructor m && not spec.async))
-                    retTy = if Shape.isConstructor m then TVoid
+                    retTy = if Shape.isConstructor m || canDeferSet then TVoid
                             else if voidRet then (if spec.async then Async.promise TVoid else TVoid)
                             else result
                 in if canDeferMethod then
@@ -1000,11 +1004,16 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                          else case self of
                            TNamed _ name args -> TNamed Shape.receiverSite name args
                            _ -> self
+                       canDeferSet = m.accessor == "set" && A.null ns && inferred result && case ps of
+                         [p] -> not (inferred p.ty) && not p.optional && not p.rest && isNothing p.pattern && not (Defaults.defaulted p)
+                           && not (hasInferTy p.ty) && validNamedArity true mDefs p.ty
+                         _ -> false
                        canDeferMethod = s.fn == 0 && (
                          ((m.accessor == "" || m.accessor == "get") && not (Shape.isConstructor m)
                            && (voidRet || thisRet || (not (hasInferTy result) && validNamedArity true (if A.null ns then mDefs else parameters mDefs ns) result)))
+                         || canDeferSet
                          || (Shape.isConstructor m && not spec.async && not (hasValueReturn mBody)))
-                       retTy = if Shape.isConstructor m then TVoid
+                       retTy = if Shape.isConstructor m || canDeferSet then TVoid
                                else if voidRet then (if spec.async then Async.promise TVoid else TVoid)
                                else if thisRet then thisRetTy
                                else result

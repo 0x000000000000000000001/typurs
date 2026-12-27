@@ -642,9 +642,9 @@ mod memo_store {
         #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 16383 }
     }
 
-    pub const RES_PTR_MASK: usize = 4095;
+    pub const RES_PTR_MASK: usize = 8191;
     pub const MRES_PTR_MASK: usize = 2047;
-    pub const REL_FAST_MASK: usize = 4095;
+    pub const REL_FAST_MASK: usize = 16383;
     pub const TYPE_FLAG_MASK: usize = 32767;
     pub const STEP_HASH_MASK: usize = 16383;
     #[inline(always)] pub fn res_ptr_idx(defs_ptr: usize, input_ptr: usize) -> usize { ((defs_ptr >> 4) ^ ((input_ptr >> 4).wrapping_mul(0x9e37_79b9))) & RES_PTR_MASK }
@@ -1722,16 +1722,16 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                 }
             }
         }
-        if is_sub {
-            if let Some(ac) = ctx.assumed_cache.as_ref() {
-                if let Some((es, ed, ep, val, min_d, max_d)) = ac.get(&(defs_ptr, mode_bits, 0, nh)) {
-                    if *max_d < depth && ep.is_empty() && es.matches(src, eq_ty) && ed.matches(dst, eq_ty) {
-                        if let Some(top) = ctx.assumed.last_mut() { if *min_d < top.0 { top.0 = *min_d; } if *max_d > top.1 { top.1 = *max_d; } }
-                        if let Some(top) = ctx.obs.last_mut() { top.hit_path = true; top.clear_touched(); top.mark_def_overflow(); }
-                        return Some((*val, false, 0u8, None, false));
-                    }
-                }
-            }
+        None
+    };
+    let check_assumed = |ctx: &mut context_obs::Ctx, nh: u64| {
+        if !is_sub { return None; }
+        let ac = ctx.assumed_cache.as_ref()?;
+        let (es, ed, ep, val, min_d, max_d) = ac.get(&(defs_ptr, mode_bits, 0, nh))?;
+        if *max_d < depth && ep.is_empty() && es.matches(src, eq_ty) && ed.matches(dst, eq_ty) {
+            if let Some(top) = ctx.assumed.last_mut() { if *min_d < top.0 { top.0 = *min_d; } if *max_d > top.1 { top.1 = *max_d; } }
+            if let Some(top) = ctx.obs.last_mut() { top.hit_path = true; top.clear_touched(); top.mark_def_overflow(); }
+            return Some((*val, false, 0u8, None, false));
         }
         None
     };
@@ -1787,7 +1787,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                 }
             }
             None
-        });
+        }).or_else(|| nh_fast.and_then(|nh| check_assumed(&mut ctx, nh)));
         Err((res, hs_opt, hd_opt, nh_fast))
     });
     let (found, need_named_l2, hs_prev, hd_prev) = match l1_hit {
@@ -1816,6 +1816,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
             if hd_prev.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, dst, hd); }
             let mut ctx = tls.ctx.borrow_mut();
             memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_named_l2(m, &mut ctx, nh))
+                .or_else(|| check_assumed(&mut ctx, nh))
         })
     });
     let found = found.or_else(|| {

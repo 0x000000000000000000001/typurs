@@ -1053,6 +1053,7 @@ discoverReachable opts initialLookup libDir owner files = do
                     }
               in go (i + stride) (cIdx + 1) (List.Cons chunk acc)
     in go 0 startIdx List.Nil
+  emptyNodeIdx = Names.fromPairs [] :: Names.Index Int
   inspectOne _ workerLookup (ExploreRefChunk c) = do
     afterChunk <- foldEffect (resolveOneRef workerLookup c.ownerFile c.ownerExternal) { targets: List.Nil, nTargets: 0, ok: true } c.refs
     pure (RawChunk
@@ -1076,7 +1077,7 @@ discoverReachable opts initialLookup libDir owner files = do
         jsonFile = CU.takeRight 5 item.file == ".json"
         emitFile = not opts.noEmit && not declarationFile && not jsonFile && not item.external
         lazyOk = opts.skipLibCheck && not opts.noCheck && item.external && declarationFile && not emitFile
-    input <- readInputWithLazy lazyOk (Names.fromPairs []) [] Map.empty "" item.file declarationFile emitFile (allowDefer opts)
+    input <- readInputWithLazy lazyOk emptyNodeIdx [] Map.empty "" item.file declarationFile emitFile (allowDefer opts)
     case input of
       LazyDecl s declIdx -> do
         let h = history declIdx.headerCursor
@@ -1279,7 +1280,7 @@ discoverReachable opts initialLookup libDir owner files = do
                        , pureRefBarrel, pureUmd, hasAugments: false, cleanSyntax: cleanRefs, tokenCount: S.count s, ambientNames: externalNames
                        , edges: preEdges, statements: first.node, history: Just h }
                 else Demand.emptyPrecomputed
-              hasGlobalAccess = not item.external && (S.hasEscaped s || S.containsAny s ["globalThis", "window", "self", "global"])
+              hasGlobalAccess = not item.external && S.hasEscaped s
               refChunks = if useRefChunks then mkRefChunks item.path item.file item.external refs else []
               depChunks = if useDepChunks then mkDepChunks item.path item.file item.external (A.length refChunks) pendingArr else []
               chunks = refChunks <> depChunks
@@ -1311,7 +1312,7 @@ discoverReachable opts initialLookup libDir owner files = do
               pureUmd = declarationFile && item.external && cleanRefs && hasUmd
                 && not isScript && not hasAnyGlobal && List.null spaces.external
               umdNames = if pureUmd then map (\at -> S.lexeme s (at + 3)) (A.fromFoldable h.cold.globals) else []
-              hasGlobalAccess = not item.external && (S.hasEscaped s || S.containsAny s ["globalThis", "window", "self", "global"])
+              hasGlobalAccess = not item.external && S.hasEscaped s
               rawEdges = A.fromFoldable (List.reverse afterDeps.edges)
               pre =
                 if opts.skipLibCheck && not opts.noCheck && declarationFile && item.external && cleanRefs then
@@ -5133,8 +5134,17 @@ preparePhaseC preDirs opts inputFiles = do
                       tracePhase ("A3 afterNonG (" <> show (A.length rebindNonGlobals) <> ")")
                       afterPostAmb <- if A.null extAmbientPost then pure (afterNonG { skipRef = baseSkipRef })
                                       else runAmbSccsDag ((withAmbientVals afterNonG) { skipRef = baseSkipRef, deferred = Set.empty, invalidated = Map.empty }) ambPostSccs
-                      let changedNG = if A.null rebindNonGlobals then Set.empty
-                                      else Set.fromFoldable (A.filter (surfaceChanged afterA2.graph afterPostAmb.graph) rebindNonGlobals)
+                      let changedNGList = if A.null rebindNonGlobals then [] else rebindNonGlobals
+                      changedNGArr <-
+                        if A.length changedNGList < 32 then pure (A.filter (surfaceChanged afterA2.graph afterPostAmb.graph) changedNGList)
+                        else do
+                          let nNG = A.length changedNGList
+                              stride = max 16 ((nNG + 15) / 16)
+                              mkChunks i acc
+                                | i >= nNG = A.fromFoldable (List.reverse acc)
+                                | otherwise = mkChunks (i + stride) (List.Cons (A.slice i (min nNG (i + stride)) changedNGList) acc)
+                          map A.concat (parTraverse (\ch -> pure (A.filter (surfaceChanged afterA2.graph afterPostAmb.graph) ch)) (mkChunks 0 List.Nil))
+                      let changedNG = Set.fromFoldable changedNGArr
                           staleG = A.filter (\k ->
                             (not (Set.isEmpty changedNG) && A.any (\d -> Set.member d changedNG) (planDepsOf k))
                             || needsPostAmbSlot k) extGlobals
@@ -5448,7 +5458,7 @@ preparePhaseC preDirs opts inputFiles = do
                        Nothing -> rest
                 addRouteKeys :: forall v. Set.Set String -> Map.Map String v -> Set.Set String
                 addRouteKeys s m = foldlWithIndex (\k acc _ -> Set.insert (keyOfRouteId k) acc) s m
-                computeImpacted prev next candKeys graphCheckKeys checkSlotDiff = do
+                computeImpacted prev next candKeys graphCheckKeys checkSlotDiff mbSharedCand = do
                   let surfOf key = case Map.lookup key next.graph of
                         Just { info: Checked value _ } -> Just value
                         _ -> Nothing
@@ -5462,9 +5472,18 @@ preparePhaseC preDirs opts inputFiles = do
                       changedAmbNames = foldlWithIndex (\k acc ys -> case Map.lookup k prev.ambient of
                         Just xs | sameBindings xs ys -> acc
                         _ -> A.foldl (\s b -> Set.insert (searchTokenFor b.name) s) acc ys) Set.empty next.ambient
-                      changedSharedNames = foldlWithIndex (\nm acc d2 -> case Map.lookup nm prev.shared of
-                        Just d1 | sameDef d1 d2 -> acc
-                        _ -> if isPublicGlobalName nm then Set.insert (searchTokenFor nm) acc else acc) changedAmbNames next.shared
+                      changedSharedNames = case mbSharedCand of
+                        Just cands ->
+                          let candSet = Set.fromFoldable cands
+                              allCands = Set.union candSet (Map.keys rts.links)
+                          in foldl (\acc nm -> case Map.lookup nm sh of
+                               Just d2 -> case Map.lookup nm prev.shared of
+                                 Just d1 | sameDef d1 d2 -> acc
+                                 _ -> if isPublicGlobalName nm then Set.insert (searchTokenFor nm) acc else acc
+                               Nothing -> acc) changedAmbNames (Set.toUnfoldable allCands :: Array String)
+                        Nothing -> foldlWithIndex (\nm acc d2 -> case Map.lookup nm prev.shared of
+                          Just d1 | sameDef d1 d2 -> acc
+                          _ -> if isPublicGlobalName nm then Set.insert (searchTokenFor nm) acc else acc) changedAmbNames next.shared
                       changedFragNames = foldlWithIndex (\nm acc fr2 -> case Map.lookup nm prev.fragments of
                         Just fr1 | Map.size fr1 == Map.size fr2 -> acc
                         _ -> Set.insert (searchTokenFor nm) acc) changedSharedNames next.fragments
@@ -5514,7 +5533,7 @@ preparePhaseC preDirs opts inputFiles = do
                   let impSet = Set.fromFoldable impHit
                       impOrdered = A.filter (\k -> Set.member k impSet) discOrder
                   pure { routes: rts, shared: sh, impacted: impOrdered }
-            pass1Plan <- computeImpacted readyA loaded priorKeys [] false
+            pass1Plan <- computeImpacted readyA loaded priorKeys [] false (Just initLoaded.sharedNames)
             let impactedPriorOrdered = pass1Plan.impacted
                 rebindKeys = impactedPriorOrdered <> leadKeys
                 runRebindPass curr rts sh priorPass leadPass = do
@@ -5542,7 +5561,7 @@ preparePhaseC preDirs opts inputFiles = do
                   && (Map.size pass1.registry /= Map.size loaded.registry
                       || A.any (\k -> surfaceChanged loaded.graph pass1.graph k) rebindKeys)
             passFinal <- if not changed1 then pure pass1 else do
-              pass2All <- computeImpacted loaded pass1 (priorKeys <> leadKeys) rebindKeys true
+              pass2All <- computeImpacted loaded pass1 (priorKeys <> leadKeys) rebindKeys true Nothing
               let pass2Split = A.partition (\k -> Set.member k leadKeySet) pass2All.impacted
               runRebindPass pass1 pass2All.routes pass2All.shared pass2Split.no pass2Split.yes
             let converged = Set.isEmpty passFinal.deferred && Map.isEmpty passFinal.invalidated && Set.isEmpty passFinal.cycles
@@ -5579,8 +5598,13 @@ preparePhaseC preDirs opts inputFiles = do
                       anyContribChg = A.any (\k -> case lookupNode k of
                         Just n -> n.contributor || n.isScript
                         Nothing -> true) changedKeys1
+                      touchedRegSlots = A.foldl (\s k -> case lookupNode k of
+                        Just n ->
+                          let s1 = A.foldl (flip Set.insert) s n.ambientNames
+                          in A.foldl (\s2 t -> Set.insert ("@augmentation#" <> t) s2) s1 n.augTargets
+                        Nothing -> s) Set.empty rebindKeys
                       regChanged = Map.size pass1.registry /= Map.size curr0.registry
-                        || any (\slot -> slotChanged curr0.registry pass1.registry slot) (Set.toUnfoldable (Map.keys pass1.registry) :: Array String)
+                        || any (\slot -> slotChanged curr0.registry pass1.registry slot) (Set.toUnfoldable touchedRegSlots :: Array String)
                   in if anyContribChg || regChanged || not (Map.isEmpty pass1.invalidated)
                      then rebindKeys
                      else

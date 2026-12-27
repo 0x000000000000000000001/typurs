@@ -2316,7 +2316,7 @@ statementWithInitializerBody initializer incoming stmt =
             Call _ (Identifier _ "Symbol") _ _ -> isBuiltinVal "Symbol"
             Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> isBuiltinVal "Symbol"
             _ -> false
-          annotationIssues = annotationErrors annotation
+          annotationIssues = if inferred annotation then [] else annotationErrors annotation
           -- A reference with invalid arity has no valid instantiation.
           -- Errors on nested arguments still leave the outer type intact.
           invalidReference = case annotation of
@@ -2596,9 +2596,25 @@ statementWithInitializerBody initializer incoming stmt =
                 case A.index args idx of
                   Just arg -> isStaticFalsy arg
                   Nothing -> false
-              _ -> case resolve env.defs checked.ty of
+              _ -> case checked.ty of
+                TVoid -> false
+                TUndefined -> false
+                TNull -> false
+                TBoolean -> false
+                TNumber -> false
+                TString -> false
+                TSymbol -> false
+                TBigInt -> false
+                TObject _ -> false
+                TArray _ -> false
+                TReadonlyArray _ -> false
+                TTuple _ _ -> false
+                TFunction _ _ _ -> false
+                TLiteral _ _ -> false
                 TNever -> true
-                _ -> false
+                _ -> case resolve env.defs checked.ty of
+                  TNever -> true
+                  _ -> false
             _ -> false
       in flow { env = published, writtenField = fieldWrite value checked
               , exits = flow.exits || neverExits
@@ -3066,8 +3082,12 @@ statementWithInitializerBody initializer incoming stmt =
 -- Reuse statement assignment rules and avoid touching either branch
 -- when the expression only reads values.
 conditionalWrites :: Context -> Expr -> Maybe Context
-conditionalWrites env expr =
-  if changes expr then Just (advance env expr) else Nothing
+conditionalWrites env expr = case expr of
+  Literal _ _ _ -> Nothing
+  Identifier _ _ -> Nothing
+  Missing _ -> Nothing
+  Arrow _ _ _ _ _ _ -> Nothing
+  _ -> if changes expr then Just (advance env expr) else Nothing
   where
   changes = case _ of
     Binary _ _ "=" (Identifier _ _) _ -> true

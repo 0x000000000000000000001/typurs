@@ -49,7 +49,7 @@ struct LiveShard<V> {
     in_flight: Mutex<InFlightMap<V>>,
 }
 
-const SHARDS: usize = 16;
+const SHARDS: usize = 64;
 
 #[inline]
 fn shard_index(key: &str) -> usize {

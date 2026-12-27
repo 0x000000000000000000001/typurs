@@ -1826,6 +1826,17 @@ readValue env at name = lookupValue true env at name
 
 lookupValue :: Boolean -> Context -> Int -> String -> Typed
 lookupValue suggest env at name = case findValue name env of
+  Just b
+    | b.assigned && b.fn == env.fn && at >= b.at
+    , b.storage == "const" || b.storage == "parameter" || b.storage == "let"
+    , env.initializing /= b.at && Set.isEmpty env.cold.initializingSet
+    , (case b.arrayState of
+        Ordinary -> true
+        _ -> false)
+    , not (inferred b.ty) && not (isAny b.ty)
+    , (case b.ty of
+        TNamed _ "@unresolved" _ -> false
+        _ -> true) -> ok b.ty
   Just b | b.storage == "new.target", TQuery site owner [] <- b.ty
     , Just shadow <- findValue owner env, shadow.at /= site -> ok b.declared
   Just b | b.storage == "umd" ->

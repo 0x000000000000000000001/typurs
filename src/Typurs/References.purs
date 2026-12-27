@@ -8,6 +8,7 @@ import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), split)
+import Data.String.CodeUnits as CU
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Typurs.Parser.Cursor (ExportClause, History, Namespace(..))
@@ -553,7 +554,7 @@ exprWith fl locals used e = case e of
             Names _ | fl.plain -> update false
             _ -> used
           update compound
-            | op == "=" || (compound && isCompoundAssign op) =
+            | op == "=" || (compound && CU.takeRight 1 op == "=" && isCompoundAssign op) =
                 recordWrite locals used x
             | otherwise = used
       in exprWith fl locals (exprWith fl locals assigned x) y

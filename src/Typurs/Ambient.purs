@@ -793,24 +793,38 @@ emptyRoutes = { additions: Map.empty, enums: Map.empty, conflicts: Map.empty, ta
 route :: (String -> Maybe Surface) -> Registry -> Routes
 route findModule registry = foldl owner emptyRoutes (Map.toUnfoldable registry :: Array (Tuple String (Map.Map String Variant)))
   where
+  isNamespace (TNamed _ "@namespace" _) = true
+  isNamespace _ = false
+  enumeration b = case b.ty of
+    TObject fields -> not b.typeOnly && enumName fields /= Nothing
+    _ -> false
+  insertFirst k v m = if Map.member k m then m else Map.insert k v m
   owner routes (Tuple slot parts)
     | CU.take 14 slot == "@augmentation#", key <- CU.drop 14 slot
     , Just base <- findModule key =
-        foldl (extendPart key base) routes (Map.toUnfoldable parts :: Array (Tuple String Variant))
+        let prefix = "#" <> key <> "#"
+            prefixLen = CU.length prefix
+            renamedSet = Set.fromFoldable (Map.values base.renamed)
+            baseInfo = foldl (\st b ->
+              let ns' = if b.typeOnly && isNamespace b.ty then Set.insert b.name st.nsTypeOnly else st.nsTypeOnly
+                  to' = if b.typeOnly then Set.insert b.name st.typeOnly else st.typeOnly
+                  en' = if enumeration b then Set.insert b.name st.enums else st.enums
+                  orig0 = if b.typeOnly then insertFirst b.name b st.originals else st.originals
+              in { nsTypeOnly: ns', typeOnly: to', enums: en', originals: orig0 })
+              { nsTypeOnly: Set.empty, typeOnly: Set.empty, enums: Set.empty, originals: Map.empty }
+              base.public
+            originals = foldl (\m b -> case Map.lookup b.name base.origins of
+              Just entry -> foldl (\m2 member ->
+                if member.typeOnly then insertFirst (b.name <> "." <> member.name) (member { name = b.name <> "." <> member.name }) m2
+                else m2) m entry.members
+              Nothing -> m) baseInfo.originals base.public
+        in foldl (extendPart key prefix prefixLen base renamedSet baseInfo originals) routes (Map.toUnfoldable parts :: Array (Tuple String Variant))
     | otherwise = routes
-  extendPart key base routes (Tuple id { surface: part }) =
-    let prefix = "#" <> key <> "#"
-        -- Namespace members use hidden qualified keys. Match their public
-        -- paths first, then follow each side's own key to its definition.
-        nested b = case Map.lookup b.name base.origins of
-          Just entry -> map (\member -> member { name = b.name <> "." <> member.name }) entry.members
-          Nothing -> []
-        names = base.public <> A.concatMap nested base.public
-        enumeration b = case b.ty of
-          TObject fields -> not b.typeOnly && enumName fields /= Nothing
-          _ -> false
+  extendPart key prefix prefixLen base renamedSet baseInfo originals routes (Tuple id { surface: part }) =
+    let partEnumSet = foldl (\s b -> if enumeration b then Set.insert b.name s else s) Set.empty part.public
+        partDefsByName = foldl (\m b -> insertFirst b.name b m) Map.empty part.definitions
         conflict acc added =
-          let explicit = A.elem added.name (A.fromFoldable (Map.values base.renamed))
+          let explicit = Set.member added.name renamedSet
               local = key <> "#" <> added.name
               target = case Map.lookup added.name base.origins of
                 Just origin | not explicit -> origin.id
@@ -821,19 +835,19 @@ route findModule registry = foldl owner emptyRoutes (Map.toUnfoldable registry :
         visit acc added
           | enumeration added
           , Just origin <- Map.lookup added.name base.origins, origin.namespace /= ""
-          , Just _ <- A.find (\b -> b.name == added.name && b.typeOnly && isNamespace b.ty) base.public =
+          , Set.member added.name baseInfo.nsTypeOnly =
               acc { enums = Map.insert origin.id (A.filter (\b -> b.name == added.name) part.public) acc.enums }
           | enumeration added
-          , A.any (\b -> b.name == added.name && b.typeOnly) base.public
-          , not (A.any (\b -> b.name == added.name && enumeration b) base.public) = conflict acc added
+          , Set.member added.name baseInfo.typeOnly
+          , not (Set.member added.name baseInfo.enums) = conflict acc added
           | added.typeOnly, not (isNamespace added.ty)
-          , not (A.any (\b -> b.name == added.name && enumeration b) part.public)
-          , A.any (\b -> b.name == added.name && enumeration b) base.public = conflict acc added
+          , not (Set.member added.name partEnumSet)
+          , Set.member added.name baseInfo.enums = conflict acc added
           | added.isInterface, TNamed _ ref _ <- added.ty
-          , CU.take (CU.length prefix) ref == prefix
-          , Just original <- A.find (\b -> b.typeOnly && b.name == added.name) names
+          , CU.take prefixLen ref == prefix
+          , Just original <- Map.lookup added.name originals
           , TNamed _ dest _ <- original.ty, CU.take 1 dest == "#"
-          , Just fragment <- A.find (\b -> b.name == "#" <> id <> "#" <> CU.drop (CU.length prefix) ref) part.definitions
+          , Just fragment <- Map.lookup ("#" <> id <> "#" <> CU.drop prefixLen ref) partDefsByName
           , fragment.isInterface, map _.name original.params == map _.name fragment.params =
               -- Two separately augmented aliases can have different sets
               -- of members. Only share a definition across imports when
@@ -849,8 +863,6 @@ route findModule registry = foldl owner emptyRoutes (Map.toUnfoldable registry :
               in acc { additions = additions, targets = targets, links = links }
           | otherwise = acc
     in foldl visit routes part.public
-  isNamespace (TNamed _ "@namespace" _) = true
-  isNamespace _ = false
 
 -- Export stars preserve the original declaration's location. Named
 -- re-exports introduce an explicit alias with its own diagnostic site.

@@ -3485,29 +3485,30 @@ propagateAllEdgesTop nodeIdxMap nodeArr isExternal mbNarrow st edges = go 0
         Nothing -> pure unit
         Just e -> do
           if e.bare then propagateBareEdgeTop nodeIdxMap nodeArr st e
-          else case mbNarrow, e.names of
-            Just info, [sp]
-              | not e.star && not e.forward && (sp.source == "*" || sp.source == "=")
-              , not (Set.member sp.local info.exported)
-              , not (Set.member sp.local info.refs.bare) ->
-                  case Map.lookup sp.local info.refs.qualified of
-                    Just (SubMembers m) | not (Map.isEmpty m) -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap m) false
-                    Just AllMembers -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec NeedAll false
-                    _ -> if isExternal && sp.source == "*" then pure unit else propagateRawEdgeTop nodeIdxMap nodeArr st e
-            Just info, specs
-              | not e.star && not e.forward && not (A.null specs) && not (A.any (\s -> s.source == "*" || s.source == "=") specs) -> do
-                  alreadyFull <- alreadyFullIdxTop st e.targetIdx
-                  when (not alreadyFull) do
-                    let addSpec m sp =
-                          let md =
-                                if Set.member sp.local info.exported || Set.member sp.local info.refs.bare then AllMembers
-                                else case Map.lookup sp.local info.refs.qualified of
-                                  Just sub -> sub
-                                  Nothing -> AllMembers
-                          in Map.insertWith mergeMember sp.source md m
-                        demMap = foldl addSpec Map.empty specs
-                    enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap demMap) false
-            _, _ -> propagateRawEdgeTop nodeIdxMap nodeArr st e
+          else do
+            alreadyFull <- alreadyFullIdxTop st e.targetIdx
+            when (not alreadyFull) do
+              case mbNarrow, e.names of
+                Just info, [sp]
+                  | not e.star && not e.forward && (sp.source == "*" || sp.source == "=")
+                  , not (Set.member sp.local info.exported)
+                  , not (Set.member sp.local info.refs.bare) ->
+                      case Map.lookup sp.local info.refs.qualified of
+                        Just (SubMembers m) | not (Map.isEmpty m) -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap m) false
+                        Just AllMembers -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec NeedAll false
+                        _ -> if isExternal && sp.source == "*" then pure unit else propagateRawEdgeTop nodeIdxMap nodeArr st e
+                Just info, specs
+                  | not e.star && not e.forward && not (A.null specs) && not (A.any (\s -> s.source == "*" || s.source == "=") specs) -> do
+                      let addSpec m sp =
+                            let md =
+                                  if Set.member sp.local info.exported || Set.member sp.local info.refs.bare then AllMembers
+                                  else case Map.lookup sp.local info.refs.qualified of
+                                    Just sub -> sub
+                                    Nothing -> AllMembers
+                            in Map.insertWith mergeMember sp.source md m
+                          demMap = foldl addSpec Map.empty specs
+                      enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap demMap) false
+                _, _ -> propagateRawEdgeTop nodeIdxMap nodeArr st e
           go (i + 1)
 
 enqueueUmdTriggerTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> AmbientInfoRec -> String -> String -> DemandST h -> String -> ST h Unit
@@ -4053,7 +4054,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
     Just idx -> Set.insert idx s
     Nothing -> s
   hasGlobalEscape = not (Set.isEmpty ambientInfo.lazyGlobalKeys) && A.any (\n ->
-    not n.external && (n.isScript || n.hasGlobalAccess)) nodeArr
+    not n.external && (n.isScript || n.hasGlobalAccess || mayContainAny ["globalThis", "window", "self", "global"] n.key)) nodeArr
   seedSet = foldlWithIndex (\i s n ->
     let isSeed = not n.external || not n.declaration || not n.cleanSyntax
           || (n.contributor && not n.pureAmbient && not n.pureRefBarrel && not n.pureUmd

@@ -331,12 +331,24 @@ mod par_pool {
         }
     }
 
+    struct ReservedGuard;
+    impl Drop for ReservedGuard { #[inline] fn drop(&mut self) { ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed); } }
+    struct PauseActiveGuard(bool);
+    impl PauseActiveGuard { #[inline] fn enter(a: bool) -> Self { if a { ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed); } Self(a) } }
+    impl Drop for PauseActiveGuard { #[inline] fn drop(&mut self) { if self.0 { ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed); } } }
     #[inline]
-    fn sub_pool_budget(n: usize) -> usize {
-        let active = ACTIVE_WORKERS.load(Ordering::Relaxed);
-        let idle = super::jobs().saturating_sub(active);
-        let min_sub = if n >= 6 { 6 } else if n >= 4 { 3 } else { 0 };
-        idle.max(min_sub)
+    fn reserve_sub_helpers(max_need: usize) -> usize {
+        if max_need == 0 { return 0; }
+        let limit = super::jobs();
+        let mut cur = ACTIVE_WORKERS.load(Ordering::Relaxed);
+        loop {
+            let take = limit.saturating_sub(cur).min(max_need);
+            if take == 0 { return 0; }
+            match ACTIVE_WORKERS.compare_exchange_weak(cur, cur + take, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return take,
+                Err(next) => cur = next,
+            }
+        }
     }
 
     struct SlotCell<T>(UnsafeCell<Option<T>>);
@@ -418,44 +430,23 @@ mod par_pool {
         if cur_depth >= 2 {
             return xs.into_iter().map(f).collect();
         }
-        let idle_budget = if cur_depth == 1 {
-            let budget = sub_pool_budget(n);
-            if budget == 0 {
-                return xs.into_iter().map(f).collect();
-            }
-            budget + 1
-        } else {
-            usize::MAX
-        };
         let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
-        let track_sub_active = cur_depth == 1;
+        let max_helpers = max_workers.min(n).min(pool.max_workers + 1).saturating_sub(1);
+        let (helpers, reserved_sub) = if cur_depth == 1 {
+            let take = reserve_sub_helpers(max_helpers);
+            if take == 0 { return xs.into_iter().map(f).collect(); }
+            (take, true)
+        } else { (max_helpers, false) };
         let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
-        let workers = max_workers.min(n).min(idle_budget).min(pool.max_workers + 1);
-        let helpers = workers.saturating_sub(1);
         let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
         let done = Arc::new(HelperDone::new(helpers));
-        let batch = Arc::new(Batch {
-            f,
-            xs,
-            slots,
-            next: AtomicUsize::new(0),
-            panic_msg: Mutex::new(None),
-        });
+        let batch = Arc::new(Batch { f, xs, slots, next: AtomicUsize::new(0), panic_msg: Mutex::new(None) });
         pool.dispatch_helpers(helpers, |_| {
-            let b = batch.clone();
-            let d = done.clone();
-            Box::new(move || {
-                let _g = HelperGuard(d);
-                let _active = if track_sub_active {
-                    Some(ActiveGuard::enter())
-                } else {
-                    None
-                };
-                run_loop(&b);
-            })
+            let (b, d) = (batch.clone(), done.clone());
+            Box::new(move || { let _g = HelperGuard(d); let _r = reserved_sub.then_some(ReservedGuard); let _a = (!reserved_sub).then(ActiveGuard::enter); run_loop(&b); })
         });
-        run_loop(&batch);
-        done.wait();
+        { let _a = (cur_depth == 0).then(ActiveGuard::enter); run_loop(&batch); }
+        { let _p = PauseActiveGuard::enter(cur_depth == 1); done.wait(); }
         if let Some(msg) = batch.panic_msg.lock().unwrap().take() {
             panic!("{msg}");
         }
@@ -952,19 +943,14 @@ mod par_pool {
         if cur_depth >= 2 {
             return dag_serial(&items, &deps, &dependents, &priorities, &run);
         }
-        let idle_budget = if cur_depth == 1 {
-            let budget = sub_pool_budget(n);
-            if budget == 0 {
-                return dag_serial(&items, &deps, &dependents, &priorities, &run);
-            }
-            budget + 1
-        } else {
-            usize::MAX
-        };
         let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
+        let max_helpers = max_workers.min(n).min(pool.max_workers + 1).saturating_sub(1);
+        let (helpers, reserved_sub) = if cur_depth == 1 {
+            let take = reserve_sub_helpers(max_helpers);
+            if take == 0 { return dag_serial(&items, &deps, &dependents, &priorities, &run); }
+            (take, true)
+        } else { (max_helpers, false) };
         let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
-        let workers = max_workers.min(n).min(idle_budget).min(pool.max_workers + 1);
-        let helpers = workers.saturating_sub(1);
         let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
         let done = Arc::new(HelperDone::new(helpers));
         let shared = Arc::new(DagShared {
@@ -989,6 +975,7 @@ mod par_pool {
             let d = done.clone();
             Box::new(move || {
                 let _g = HelperGuard(d);
+                let _res = if reserved_sub { Some(ReservedGuard) } else { None };
                 dag_loop(&s);
             })
         });
@@ -1406,19 +1393,14 @@ mod par_pool {
         if cur_depth >= 2 {
             return dag_fork_serial(&items, &deps, &dependents, &priorities, &run, &fork_of, &run_task, &merge_of);
         }
-        let idle_budget = if cur_depth == 1 {
-            let budget = sub_pool_budget(n);
-            if budget == 0 {
-                return dag_fork_serial(&items, &deps, &dependents, &priorities, &run, &fork_of, &run_task, &merge_of);
-            }
-            budget + 1
-        } else {
-            usize::MAX
-        };
         let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
+        let max_helpers = max_workers.min(pool.max_workers + 1).saturating_sub(1);
+        let (helpers, reserved_sub) = if cur_depth == 1 {
+            let take = reserve_sub_helpers(max_helpers);
+            if take == 0 { return dag_fork_serial(&items, &deps, &dependents, &priorities, &run, &fork_of, &run_task, &merge_of); }
+            (take, true)
+        } else { (max_helpers, false) };
         let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
-        let workers = max_workers.min(idle_budget).min(pool.max_workers + 1);
-        let helpers = workers.saturating_sub(1);
         let items: Vec<SlotCell<A>> = items.into_iter().map(|x| SlotCell(UnsafeCell::new(Some(x)))).collect();
         let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
         let merged_slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
@@ -1433,11 +1415,15 @@ mod par_pool {
             let d = done.clone();
             Box::new(move || {
                 let _g = HelperGuard(d);
+                let _res = if reserved_sub { Some(ReservedGuard) } else { None };
                 dag_fork_loop(&s);
             })
         });
         dag_fork_loop(&shared);
-        done.wait();
+        {
+            let _pause = PauseActiveGuard::enter(cur_depth == 1);
+            done.wait();
+        }
         if let Some(msg) = shared.inner.lock().unwrap().panic_msg.take() {
             panic!("{msg}");
         }
