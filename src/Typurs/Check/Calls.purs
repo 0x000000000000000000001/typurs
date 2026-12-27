@@ -3090,10 +3090,35 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
         TObject fs -> A.any (hasOpenInfer <<< _.ty) fs
         TFunction _ ps r -> A.any (hasOpenInfer <<< _.ty) ps || hasOpenInfer r
         _ -> false
+      isPlainNonLiteralTy = case _ of
+        TString -> true
+        TAny -> true
+        TUnknown -> true
+        TNumber -> true
+        TBoolean -> true
+        TBigInt -> true
+        TSymbol -> true
+        TNull -> true
+        TUndefined -> true
+        TVoid -> true
+        TObject _ -> true
+        TFunction _ _ _ -> true
+        TArray _ -> true
+        TReadonlyArray _ -> true
+        TUnion ts -> A.all isPlainNonLiteralTy ts
+        _ -> false
+      templateContextAt orderedExpanded hasGeneric i =
+        hasGeneric || A.any (\ps -> case A.index ps i of
+          Just slot -> not (isPlainNonLiteralTy slot.ty)
+          Nothing -> case A.last ps of
+            Just p | p.rest -> case Library.restType p of
+              Just rt -> not (isPlainNonLiteralTy rt)
+              Nothing -> true
+            _ -> false) orderedExpanded
       uncached ordered orderedExpanded hasGeneric i = case _ of
         ObjectLit _ _ -> true
         ArrayLit _ _ -> true
-        Template _ _ -> true
+        Template _ _ -> templateContextAt orderedExpanded hasGeneric i
         Arrow _ _ _ _ _ _ -> true
         Spread _ _ -> true
         New _ _ [] _ -> true
@@ -3257,6 +3282,22 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                             _, _ -> loop (k + 1) st
                   in loop 0 0
               _ -> 0
+            checkSubKnownOk target arg = case Map.lookup (first arg) known of
+              Nothing ->
+                let res = evalCached target arg
+                in if A.null res.errors && not (inferred target) && not (subtype defs res.ty target)
+                   then res { errors = [{ at: first arg, site: -99, code: 2345, message: "" }] }
+                   else res
+              Just value -> { ty: value.ty, errors: [] }
+            trialSubKnownOk fn = applyCallCore (Just explicitIssues) true (A.any candidate) self expectedResult env checkSubKnownOk at fn explicit arguments
+            allKnownChecked = case _ of
+              TFunction [] ps _
+                | not (Map.isEmpty known) && not hasSpreadArg && A.length args <= A.length ps ->
+                  case A.head ps of
+                    Just p0 | p0.name == "this" -> false
+                    _ -> A.all (\p -> not p.rest && not (Library.isPredicate p || Library.isEnumeration p) && p.at >= -1
+                                      && p.name /= "freezeTarget" && p.name /= "entries" && not (inferred p.ty)) ps
+              _ -> false
             runSub i retries
               | i >= nRanked = { hit: Nothing, retries: A.reverse (A.fromFoldable retries) }
               | otherwise =
@@ -3265,7 +3306,7 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                     2 -> runSub (i + 1) retries
                     1 -> runSub (i + 1) (Cons i retries)
                     _ ->
-                      let result = trialSub fn
+                      let result = if allKnownChecked fn then trialSubKnownOk fn else trialSub fn
                       in case A.find candidate result.errors of
                         Nothing -> { hit: Just result, retries: [] }
                         Just _ ->

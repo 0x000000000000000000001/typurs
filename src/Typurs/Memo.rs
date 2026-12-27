@@ -634,12 +634,12 @@ mod memo_store {
     pub struct DefCacheSlot { pub defs_ptr: usize, pub hash: u64, pub name: Arc<str>, pub def_val: Option<Arc<DynVal>>, pub maybe_val: Option<DynVal> }
     #[derive(Clone, Copy)] pub enum DefPeek { Miss, Missing, PresentSame, PresentDiff }
     #[derive(Default)]
-    pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16> }
+    pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16>, pub nothing_val: Option<DynVal> }
     impl DefLookupCache {
-        pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new() } }
+        pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new(), nothing_val: None } }
         pub fn clear(&mut self) { self.live_defs.clear(); self.dirty.clear(); self.slots = None; }
         pub fn clear_in_place(&mut self) { self.live_defs.clear(); if let Some(s) = &mut self.slots { for i in self.dirty.drain(..) { s[i as usize] = None; } } else { self.dirty.clear(); } }
-        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 8191 }
+        #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4) ^ (h as usize)) & 16383 }
     }
 
     pub const RES_PTR_MASK: usize = 4095;
@@ -832,9 +832,9 @@ mod memo_store {
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
             if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) { if dc.live_defs.len() >= 256 { dc.clear_in_place(); } dc.live_defs.push((defs_ptr, Stored::new(defs.clone()))); }
-            let slots = dc.slots.get_or_insert_with(|| (0..8192).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+            let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
             if slots[idx].is_none() { dc.dirty.push(idx as u16); }
-            slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: Arc::clone(rc_name), def_val: None, maybe_val: None });
+            slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: Arc::clone(rc_name), def_val: None, maybe_val: dc.nothing_val.clone() });
         });
     }
 
@@ -851,7 +851,8 @@ mod memo_store {
                 if dc.live_defs.len() >= 256 { dc.clear_in_place(); }
                 dc.live_defs.push((defs_ptr, Stored::new(defs.clone())));
             }
-            let slots = dc.slots.get_or_insert_with(|| (0..8192).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+            let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
+            if val.is_none() && dc.nothing_val.is_none() { if let Some(mo) = maybe_out { dc.nothing_val = Some(DynVal::new(mo.clone())); } }
             if let Some(slot) = &mut slots[idx] {
                 if slot.defs_ptr == defs_ptr && slot.hash == h && slot.name.as_ref() == name {
                     if slot.maybe_val.is_none() { if let Some(mo) = maybe_out { slot.maybe_val = Some(DynVal::new(mo.clone())); } }
@@ -860,14 +861,14 @@ mod memo_store {
                 }
             }
             let dv = val.map(|v| Arc::new(DynVal::new(v.clone())));
-            let rc_name = if record_obs {
-                let mut ctx = tls.ctx.borrow_mut();
+            let rc_name = if let Ok(mut ctx) = tls.ctx.try_borrow_mut() {
                 let rn = context_obs::intern_in_ctx(&mut ctx, h, name);
                 if active { context_obs::record_def_cached(&mut ctx, defs_ptr, h, &rn, dv.as_ref()); }
                 rn
             } else { Arc::from(name) };
             if slots[idx].is_none() { dc.dirty.push(idx as u16); }
-            slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: rc_name, def_val: dv, maybe_val: maybe_out.map(|m| DynVal::new(m.clone())) });
+            let mv = if val.is_none() { dc.nothing_val.clone().or_else(|| maybe_out.map(|m| DynVal::new(m.clone()))) } else { maybe_out.map(|m| DynVal::new(m.clone())) };
+            slots[idx] = Some(DefCacheSlot { defs_ptr, hash: h, name: rc_name, def_val: dv, maybe_val: mv });
         });
     }
 

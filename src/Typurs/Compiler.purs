@@ -938,7 +938,8 @@ discoverReachable opts initialLookup libDir owner files = do
           else targetsToWork r.targets <> A.reverse chunks
         RawChunk c -> targetsToWork c.targets
       mergeLookups _ = pure unit
-      seedItems = map ExploreFile initialSeeds
+      nExtSeeds = A.length libSeeds + A.length typeSeeds
+      seedItems = map ExploreFile (A.drop nExtSeeds initialSeeds <> A.take nExtSeeds initialSeeds)
       allowDepChunks = A.length rawFrontier < 64
   explored <- parExplore (Lookup.fork initialLookup) keyOf (inspectOne allowDepChunks) nextOf mergeLookups seedItems
   tracePhase ("disc-explore (" <> show (A.length explored) <> ")")
@@ -1154,8 +1155,8 @@ discoverReachable opts initialLookup libDir owner files = do
         mode <- fileMode workerLookup opts.moduleKind item.path
         let pendingArr = map (\spec -> { depAt: -1, depMode: mode, spec, bare: false, forward: false, star: false, typeOnly: false, names: [] }) amb.importedSpecs
             nPending = A.length pendingArr
-            useRefChunks = allowDepChunks && A.length refs >= 12
-            useDepChunks = allowDepChunks && (nPending >= 24 || (useRefChunks && nPending > 0))
+            useRefChunks = (allowDepChunks || item.external) && A.length refs >= 12
+            useDepChunks = (allowDepChunks || item.external) && (nPending >= 24 || (useRefChunks && nPending > 0))
         afterRefs <-
           if useRefChunks then pure { targets: List.Nil, nTargets: 0, ok: true }
           else foldEffect (resolveOneRef workerLookup item.file item.external) { targets: List.Nil, nTargets: 0, ok: true } refs
@@ -3918,16 +3919,19 @@ preparePhaseC preDirs opts inputFiles = do
               scanNChunk ch = pure (map (\n -> Tuple n.key (narrowSourceKey n.key n.edges)) ch)
           parts <- parTraverse scanNChunk (mkNChunks 0 List.Nil)
           pure (Names.fromPairs (A.concat parts))
-      let narrowSourceKeyCached k edges = case Names.lookup k preNarrowIdx of
+      let preNarrowRan = A.length narrowCands >= 16
+          narrowSourceKeyCached k edges = case Names.lookup k preNarrowIdx of
             Just res -> res
-            Nothing -> narrowSourceKey k edges
+            Nothing -> if preNarrowRan then Nothing else narrowSourceKey k edges
       tracePhase ("preScans (lazyAmb=" <> show (A.length lazyAmbNodes) <> ",narrow=" <> show (A.length narrowCands) <> ")")
       let scanDynGuards guardNames activeKeys =
             if A.null guardNames || A.null activeKeys then pure []
             else
-              let scanKey k =
+              let emptyIdentIdx = Names.fromKeys []
+                  combined = buildMentionIdx [] guardNames
+                  scanKey k =
                     if mayContainAny guardNames k then
-                      let found = findLazyMentions [] guardNames k
+                      let found = findLazyMentionsWith [] emptyIdentIdx combined guardNames k
                       in if A.null found.guards then Nothing else Just (Tuple k found.guards)
                     else Nothing
                   nKeys = A.length activeKeys
