@@ -1010,7 +1010,8 @@ mod par_pool {
     const MAX_PENDING_SIDE_OWNERS: usize = 32;
     #[inline]
     fn leaf_prio(p: i64) -> i64 {
-        if p >= 25_000 { SIDE_PRIO_BASE + (p / 2).clamp(0, 200_000_000) }
+        if p >= 200_000 { NODE_PRIO_BASE + (p / 2).clamp(0, 400_000_000) }
+        else if p >= 25_000 { SIDE_PRIO_BASE + (p / 2).clamp(0, 200_000_000) }
         else { LEAF_PRIO_BASE + p.clamp(0, 99_999_999) }
     }
 

@@ -3441,11 +3441,19 @@ propagateBareEdgeTop nodeIdxMap nodeArr st e =
 propagateRawEdgeTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> DemandST h -> EdgeInfo -> ST h Unit
 propagateRawEdgeTop nodeIdxMap nodeArr st e = do
   if e.bare then propagateBareEdgeTop nodeIdxMap nodeArr st e
-  else
-    let dem = if e.star || A.null e.names || A.any (\s -> s.source == "*" || s.source == "=") e.names
-              then NeedAll
-              else NeedMap (allMembersFromArray (map _.source e.names))
-    in enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec dem false
+  else do
+    alreadyFull <-
+      if e.targetIdx >= 0 && A.index st.scriptArr e.targetIdx /= Just true then do
+        cur <- peekSlot st.demandedArr e.targetIdx
+        pure (case cur of
+          Just NeedAll -> true
+          _ -> false)
+      else pure false
+    when (not alreadyFull) do
+      let dem = if e.star || A.null e.names || A.any (\s -> s.source == "*" || s.source == "=") e.names
+                then NeedAll
+                else NeedMap (allMembersFromArray (map _.source e.names))
+      enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec dem false
 
 propagateRawEdgesTop :: forall r h. Names.Index Int -> Array (NodeInfo r) -> DemandST h -> Array EdgeInfo -> ST h Unit
 propagateRawEdgesTop nodeIdxMap nodeArr st edges = do
@@ -3480,16 +3488,24 @@ propagateAllEdgesTop nodeIdxMap nodeArr isExternal mbNarrow st edges = go 0
                     Just AllMembers -> enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec NeedAll false
                     _ -> if isExternal && sp.source == "*" then pure unit else propagateRawEdgeTop nodeIdxMap nodeArr st e
             Just info, specs
-              | not e.star && not e.forward && not (A.null specs) && not (A.any (\s -> s.source == "*" || s.source == "=") specs) ->
-                  let addSpec m sp =
-                        let md =
-                              if Set.member sp.local info.exported || Set.member sp.local info.refs.bare then AllMembers
-                              else case Map.lookup sp.local info.refs.qualified of
-                                Just sub -> sub
-                                Nothing -> AllMembers
-                        in Map.insertWith mergeMember sp.source md m
-                      demMap = foldl addSpec Map.empty specs
-                  in enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap demMap) false
+              | not e.star && not e.forward && not (A.null specs) && not (A.any (\s -> s.source == "*" || s.source == "=") specs) -> do
+                  alreadyFull <-
+                    if e.targetIdx >= 0 && A.index st.scriptArr e.targetIdx /= Just true then do
+                      cur <- peekSlot st.demandedArr e.targetIdx
+                      pure (case cur of
+                        Just NeedAll -> true
+                        _ -> false)
+                    else pure false
+                  when (not alreadyFull) do
+                    let addSpec m sp =
+                          let md =
+                                if Set.member sp.local info.exported || Set.member sp.local info.refs.bare then AllMembers
+                                else case Map.lookup sp.local info.refs.qualified of
+                                  Just sub -> sub
+                                  Nothing -> AllMembers
+                          in Map.insertWith mergeMember sp.source md m
+                        demMap = foldl addSpec Map.empty specs
+                    enqueueEdgeIdxTop nodeIdxMap st e.targetIdx e.target e.spec (NeedMap demMap) false
             _, _ -> propagateRawEdgeTop nodeIdxMap nodeArr st e
           go (i + 1)
 

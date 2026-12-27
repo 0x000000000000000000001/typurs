@@ -1,4 +1,4 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, siblingPublic, sameSlot, reopened, reopenedDefinitions, allReopenedDefinitions, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, siblingPublic, sameSlot, reopened, reopenedDefinitions, allReopenedDefinitions, reopenedDefinitionsForSlots, patternSlot, bind) where
 
 import Prelude
 import Data.Array as A
@@ -350,6 +350,23 @@ siblingPublic excludeId modName registry = case Map.lookup modName registry of
                Just canon -> b { ty = reownEnumMembers canon b.ty }
                Nothing -> b
          in A.mapMaybe (\k -> map finalize (Map.lookup k built.byKey)) (A.fromFoldable (List.reverse built.order))
+
+reopenedDefinitionsForSlots :: Set.Set String -> Registry -> Array Binding
+reopenedDefinitionsForSlots slots registry
+  | Set.isEmpty slots = []
+  | otherwise =
+      foldl (\acc slot -> case Map.lookup slot registry of
+        Just variants | Map.size variants > 1 ->
+          let byAttrs = foldlWithIndex (\k m v -> Map.alter (Just <<< case _ of
+                Nothing -> Map.singleton k v
+                Just g -> Map.insert k v g) v.attributes m) Map.empty variants
+          in foldl (\acc2 matching ->
+               if Map.size matching <= 1 then acc2
+               else
+                 let ordered = A.sortWith _.order (A.fromFoldable matching)
+                 in if not (hasCrossVariantMerge ordered) then acc2
+                    else acc2 <> (collectVariantsWithUpdates matching).updatedDefs) acc byAttrs
+        _ -> acc) [] (Set.toUnfoldable slots :: Array String)
 
 allReopenedDefinitions :: Registry -> Array Binding
 allReopenedDefinitions registry =
