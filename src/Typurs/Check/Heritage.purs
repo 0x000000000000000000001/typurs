@@ -35,15 +35,15 @@ known defs = go 0
         TFunction _ _ _ -> true
         TNamed (-2) name [] | Just _ <- Library.wrapper name -> true
         TNamed (-2) "Function" [] -> true
-        r@(TNamed _ name [_]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) -> true
+        r@(TNamed _ name [_]) | Async.recognized name && (Library.isLibrary r || not (memberDef name defs)) -> true
         TIntersection ts -> A.all (go (d + 1)) ts
         TAny -> true
         _ -> false
 
 valueOnly :: Context -> String -> Boolean
-valueOnly env name = not (Map.member name env.defs) &&
+valueOnly env name = not (memberDef name env.defs) &&
   not (A.elem name Library.typeNames) &&
-  not (Map.member ("#global#" <> name) env.defs) &&
+  not (memberDef ("#global#" <> name) env.defs) &&
   (hasValue name env || name == "undefined")
 
 asType :: Int -> String -> Diagnostic
@@ -54,7 +54,7 @@ implementsErrors env ty = case ty of
   TNamed at name _
     | primitive name -> [ diagnostic at 2864 ("A class cannot implement a primitive type like '" <> name <> "'. It can only implement other named object types.") ]
     | A.elem name ["null", "true", "false"] -> [ diagnostic at 2500 "A class can only implement an identifier/qualified-name with optional type arguments." ]
-    | Map.member ("@namespace#" <> name) env.defs && not (Map.member name env.defs) && not (A.elem name Library.typeNames) && not (Map.member ("#global#" <> name) env.defs) -> typeErrors env.defs ty
+    | memberDef ("@namespace#" <> name) env.defs && not (memberDef name env.defs) && not (A.elem name Library.typeNames) && not (memberDef ("#global#" <> name) env.defs) -> typeErrors env.defs ty
     | valueOnly env name -> [ asType at name ]
     | not (known env.defs ty) -> [ diagnostic at 2422 "A class can only implement an object type or intersection of object types with statically known members." ]
   _ -> typeErrors env.defs ty
@@ -62,13 +62,13 @@ implementsErrors env ty = case ty of
 interfaceErrors :: Context -> Int -> String -> Type -> Array Diagnostic
 interfaceErrors env at name body
   | circular env.defs name body = [ diagnostic at 2310 ("Type '" <> name <> "' recursively references itself as a base type.") ]
-  | otherwise = local body <> case Map.lookup name defs of
+  | otherwise = local body <> case lookupDef name defs of
       Just (AliasBody _ merged first _ true) | first == at -> checkMerged merged
       _ -> []
   where
   -- The implicit instance parameter is scoped to the interface's own
   -- members, including index signatures and methods with type parameters.
-  defs = case Map.lookup name env.defs of
+  defs = case lookupDef name env.defs of
     Just (AliasBody ps _ _ _ _) ->
       let self = TNamed at name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) ps)
       in Map.insert "this" (Parameter self) env.defs
@@ -79,7 +79,7 @@ interfaceErrors env at name body
     base@(TNamed pos key _)
       | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
       | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
-      | Map.member ("@namespace#" <> key) defs && not (Map.member key defs) && not (A.elem key Library.typeNames) && not (Map.member ("#global#" <> key) defs) -> typeErrors defs base
+      | memberDef ("@namespace#" <> key) defs && not (memberDef key defs) && not (A.elem key Library.typeNames) && not (memberDef ("#global#" <> key) defs) -> typeErrors defs base
       | valueOnly env key -> [ asType pos key ]
       | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
     base -> typeErrors env.defs base
@@ -261,7 +261,7 @@ extendsErrors env cls = case cls.parent of
               defs = parameters env.defs cls.params
               actual = baseConstructor defs cls binding.ty
               mixin = case resolve defs binding.ty of
-                TNamed _ key _ | Just (Parameter _) <- Map.lookup key defs -> true
+                TNamed _ key _ | Just (Parameter _) <- lookupDef key defs -> true
                 _ -> false
               validMixin = case constructSignatures actual, constructor cls of
                 [base], Nothing -> mixinSignature defs base
@@ -342,7 +342,7 @@ extendsErrors env cls = case cls.parent of
         Nothing -> case Library.parent name >>= constructSignature of
           Just _ | name == "Array" && A.null args -> []
           Just _ -> typeErrors (parameters env.defs cls.params) cls.parent
-          Nothing -> case Map.lookup name env.defs of
+          Nothing -> case lookupDef name env.defs of
             Just (AliasBody _ _ _ _ true) -> [ diagnostic at 2689 ("Cannot extend an interface '" <> name <> "'. Did you mean 'implements'?") ]
             Just (AliasBody _ _ _ _ false) -> [ diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here.") ]
             _ -> A.cons (unknownName at name) (A.concatMap (typeErrors (parameters env.defs cls.params) <<< _.ty) args)

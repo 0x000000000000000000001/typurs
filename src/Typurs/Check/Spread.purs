@@ -55,8 +55,8 @@ withArguments defs evaluate source apply =
           app ->
             let item = iterableType defs (first value) actual.ty
                 symbolicRest = case actual.ty, app of
-                  TNamed _ n [], TArray _ | Just (Parameter _) <- Map.lookup n defs -> true
-                  TNamed _ n [], TReadonlyArray _ | Just (Parameter _) <- Map.lookup n defs -> true
+                  TNamed _ n [], TArray _ | Just (Parameter _) <- lookupDef n defs -> true
+                  TNamed _ n [], TReadonlyArray _ | Just (Parameter _) <- lookupDef n defs -> true
                   _, _ -> false
                 part = if symbolicRest && A.null item.errors
                        then { arg, slot: Just (TSlot { at: first arg, start: first arg } "" false true actual.ty) }
@@ -180,7 +180,7 @@ copiedFields env source ty =
         _ -> true
   in case ty of
     TIntersection [parameter@(TNamed _ name []), selected]
-      | Just (Parameter _) <- Map.lookup name defs
+      | Just (Parameter _) <- lookupDef name defs
       , TUnion arms <- apparent defs parameter
       , A.any (sameType selected) arms ->
           if explicit parameter then objectFields defs selected
@@ -198,7 +198,7 @@ objectFields :: Definitions -> Type -> Maybe (Array Field)
 objectFields defs ty = case apparent defs ty of
   -- A type parameter with an explicit any bound behaves like unknown
   -- here. A value of type any itself may always be spread.
-  TAny | TNamed _ n [] <- ty, Just (Parameter _) <- Map.lookup n defs -> Nothing
+  TAny | TNamed _ n [] <- ty, Just (Parameter _) <- lookupDef n defs -> Nothing
   TAny -> Just []
   TNonPrimitive -> Just []
   TFunction _ _ _ -> Just []
@@ -214,7 +214,7 @@ objectFields defs ty = case apparent defs ty of
   TUnion ts ->
     let contributes t = reaches defs "&&" (apparent defs t)
         isParam t = case resolve defs t of
-          TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+          TNamed _ n [] | Just (Parameter _) <- lookupDef n defs -> true
           _ -> false
         isPhantom f = f.at == -1 && f.optional && sameType (resolve defs f.ty) TUndefined
         branch t
@@ -236,7 +236,7 @@ objectFields defs ty = case apparent defs ty of
     Just fs -> Just (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t))) fs)
     Nothing ->
       let isOpenParam p = case resolve defs p of
-            TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs ->
+            TNamed _ n [] | Just (Parameter bound) <- lookupDef n defs ->
               inferred bound || isAny (resolve defs bound) || sameType (resolve defs bound) TUnknown
             _ -> false
           nonParamParts = A.filter (not <<< isOpenParam) parts
@@ -256,9 +256,9 @@ objectFields defs ty = case apparent defs ty of
   isClassType depth ty
     | depth > 16 = false
     | otherwise = case ty of
-        TNamed _ name args -> case Map.lookup (queryKey name) defs of
+        TNamed _ name args -> case lookupDef (queryKey name) defs of
           Just (AliasBody _ (TObject fs) _ _ _) | A.any isClassKey fs -> true
-          _ -> case Map.lookup name defs of
+          _ -> case lookupDef name defs of
             Just (Parameter bound) -> isClassType (depth + 1) bound
             Just (AliasBody [] rhs _ _ false) -> isClassType (depth + 1) rhs
             Nothing | A.elem name ["Pick", "Omit", "Partial", "Required", "Readonly"], Just firstArg <- A.head args ->
@@ -279,7 +279,7 @@ objectFields defs ty = case apparent defs ty of
     _ -> isNamed f && isPublic f
 
 parameter :: Definitions -> Type -> Boolean
-parameter defs (TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs = true
+parameter defs (TNamed _ name []) | Just (Parameter _) <- lookupDef name defs = true
 parameter _ _ = false
 
 -- The keys of an unconstrained parameter or deferred mapped type become
@@ -301,7 +301,7 @@ deferredSpread defs ty = case resolve defs ty of
     TUnion ks -> A.all concreteKey ks
     _ -> false
   open t = case t of
-    TNamed _ name [] | Just (Parameter TInfer) <- Map.lookup name defs -> true
+    TNamed _ name [] | Just (Parameter TInfer) <- lookupDef name defs -> true
     TMapped _ -> true
     _ -> false
   -- An unknown bound contributes no fields to an intersection.
@@ -454,7 +454,7 @@ objectLiteral env infer property props =
                  else
                    let isNarrowedUnionArm = case parts, operand of
                          [param@(TNamed _ name []), selected], Identifier _ local
-                           | Just (Parameter _) <- Map.lookup name defs
+                           | Just (Parameter _) <- lookupDef name defs
                            , TUnion arms <- apparent defs param
                            , A.all (isJust <<< fieldsOf defs) arms
                            , A.any (sameType selected) arms

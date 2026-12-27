@@ -5,7 +5,7 @@ import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Tuple (Tuple(..))
-import Typurs.Check.Types (Definition(..), Definitions, resolve, unquote)
+import Typurs.Check.Types (Definition(..), Definitions, lookupDef, resolve, unquote)
 import Typurs.Syntax (Type(..))
 
 data Coverage = Other | Included Type | Exceeded
@@ -17,7 +17,7 @@ data Coverage = Other | Included Type | Exceeded
 compareIntersection :: Definitions -> Type -> Type -> Coverage
 compareIntersection defs source target = case source of
   TIntersection parts -> inspect parts
-  TNamed _ key [] | Just (AliasBody [] (TIntersection parts) _ _ _) <- Map.lookup key defs -> inspect parts
+  TNamed _ key [] | Just (AliasBody [] (TIntersection parts) _ _ _) <- lookupDef key defs -> inspect parts
   _ -> Other
   where
   -- Follow finite aliases only. Open domains still require the regular
@@ -28,7 +28,7 @@ compareIntersection defs source target = case source of
     | otherwise = case value of
         TNamed _ name []
           | Map.member name state.seen -> state
-          | Just (AliasBody [] body _ _ _) <- Map.lookup name defs ->
+          | Just (AliasBody [] body _ _ _) <- lookupDef name defs ->
               visit (depth + 1) (state { seen = Map.insert name unit state.seen }) body
         TUnion ts -> A.foldl (visit (depth + 1)) state ts
         TTemplate _ _ -> case resolve defs value of

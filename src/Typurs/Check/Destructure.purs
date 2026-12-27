@@ -55,7 +55,7 @@ related writes env pattern source = case resolve env.defs source of
         generic d t
           | d > 16 = true
           | otherwise = case resolve env.defs t of
-              TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs -> true
+              TNamed _ n [] | Just (Parameter _) <- lookupDef n env.defs -> true
               TIndexed _ _ _ -> true
               TConditional _ _ _ _ _ -> true
               TKeyOf _ -> true
@@ -418,7 +418,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                         -- by the caller. Keep the symbolic remainder when
                         -- omitting keys describes the copy exactly. A class
                         -- can also lose methods and non-public members.
-                        copied | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs
+                        copied | TNamed _ name [] <- ty, Just (Parameter _) <- lookupDef name defs
                                , isBuiltinDef defs "Omit"
                                , (case copied, apparent defs ty of
                                    Just own, TObject all -> A.length own == A.length all
@@ -431,7 +431,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                         Nothing | deferredSpread defs ty ->
                           let arg t = { at: p.at, ty: t }
                               keys = A.mapMaybe excluded (A.take pair.i props)
-                          in ok (if A.null keys || Map.member "Omit" defs then ty else TNamed p.at "Omit" [arg ty, arg (union keys)])
+                          in ok (if A.null keys || memberDef "Omit" defs then ty else TNamed p.at "Omit" [arg ty, arg (union keys)])
                         Nothing -> invalid (diagnostic (first lhs) 2700 "Rest types may only be created from object types.")
                     next = restPosition acc (if assigning then p.value else lhs) pair.i (A.length props)
                     bind scope = visit scope lhs result.ty (Missing p.at)

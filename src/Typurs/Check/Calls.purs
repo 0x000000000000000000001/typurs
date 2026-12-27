@@ -105,7 +105,7 @@ primitiveConstraint defs = go 0 []
   where
   stringMapping n =
     (n == "Uppercase" || n == "Lowercase" || n == "Capitalize" || n == "Uncapitalize")
-      && not (Map.member n defs)
+      && not (memberDef n defs)
   go d seen ty
     | d >= 8 = false
     | otherwise = case resolve defs ty of
@@ -127,7 +127,7 @@ primitiveConstraint defs = go 0 []
         TNamed _ n [_] | stringMapping n -> true
         TNamed _ n []
           | not (A.elem n seen)
-          , Just (Parameter bound) <- Map.lookup n defs
+          , Just (Parameter bound) <- lookupDef n defs
           , not (inferred bound) -> go (d + 1) (A.cons n seen) bound
         TIndexed _ owner key -> case readBound resolve defs owner key of
           Just bound -> go (d + 1) seen bound
@@ -192,7 +192,7 @@ commonType defs types =
 -- and contextual typing, before ordinary alias resolution erases it.
 identityArgument :: Definitions -> String -> Array TypeArg -> Maybe Type
 identityArgument defs alias args
-  | not (A.null args), Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- Map.lookup alias defs
+  | not (A.null args), Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- lookupDef alias defs
   , Just selected <- identityPosition defs 32 ps body, Just arg <- A.index args selected.index = Just arg.ty
   | otherwise = Nothing
 -- Follow forwarding declarations by parameter position. The inner
@@ -202,7 +202,7 @@ identityPosition :: Definitions -> Int -> Array TypeParam -> Type -> Maybe { ind
 identityPosition _ fuel params (TNamed _ key []) =
   map (\index -> { index, fuel }) (A.findIndex (\p -> p.name == key) params)
 identityPosition defs fuel params (TNamed _ next inputs)
-  | fuel > 0, Just (AliasBody ps body _ _ _) <- Map.lookup next defs = do
+  | fuel > 0, Just (AliasBody ps body _ _ _) <- lookupDef next defs = do
       selected <- identityPosition defs (fuel - 1) ps body
       input <- A.index inputs selected.index
       identityPosition defs selected.fuel params input.ty
@@ -219,7 +219,7 @@ nullish _ = false
 resultContext :: Definitions -> Type -> Type
 resultContext defs expected = case expected of
   TUnion ts -> select ts
-  TNamed _ n _ | Just (AliasBody _ _ _ _ _) <- Map.lookup n defs
+  TNamed _ n _ | Just (AliasBody _ _ _ _ _) <- lookupDef n defs
     , TUnion ts <- resolve defs expected -> select ts
   _ -> expected
   where
@@ -287,7 +287,7 @@ resultEvidence defs names result expected =
                       || (Async.recognized name && (Async.recognized n || isJust (thenableArg defs arm)))
                       || (name == "Map" && n == "ReadonlyMap")
                       || (name == "Set" && n == "ReadonlySet")
-                    padded = case Map.lookup n defs of
+                    padded = case lookupDef n defs of
                       Just (AliasBody params _ _ _ _) -> A.length inputs >= minimumArity params && A.length params == A.length args
                       _ -> false
                 in sameName && (A.length inputs == A.length args || padded)
@@ -361,7 +361,7 @@ mappedAlias defs = go []
           , optional: if n == "Partial" then "?" else if n == "Required" then "-?" else "" })
   go path n args
     | not (A.elem n path)
-    , Just (AliasBody ps body _ _ _) <- Map.lookup n defs =
+    , Just (AliasBody ps body _ _ _) <- lookupDef n defs =
         let apply = substitute (instantiate ps (map _.ty args))
         in case body of
           TMapped _ -> Just (apply body)
@@ -428,7 +428,7 @@ conditionalMap defs target =
       arms fuel _ _ | fuel <= 0 = []
       arms fuel (Cons { path, ty } restTypes) found = case ty of
         TNamed _ n args | not (A.null args || A.elem n path)
-          , Just (AliasBody ps body _ _ _) <- Map.lookup n defs ->
+          , Just (AliasBody ps body _ _ _) <- lookupDef n defs ->
             let next = substitute (instantiate ps (map _.ty args)) body
             in arms (fuel - 1) (Cons { path: A.cons n path, ty: next } restTypes) found
         TConditional binder input bound yes no | not (hasInference bound) ->
@@ -450,7 +450,7 @@ conditionalMap defs target =
 
 conditionalOwner :: Definitions -> Array TypeParam -> Type -> Maybe { name :: String, plan :: ConditionalMap }
 conditionalOwner defs names ty = case ty of
-  TNamed _ key args | not (A.null args), Just (AliasBody _ body _ _ _) <- Map.lookup key defs ->
+  TNamed _ key args | not (A.null args), Just (AliasBody _ body _ _ _) <- lookupDef key defs ->
     case body of
       TConditional _ _ _ _ _ -> find unit
       TNamed _ _ inputs | not (A.null inputs) -> find unit
@@ -645,7 +645,7 @@ inferScopedWith forResult defs names projection locals = go
             let branch = if binder /= "" then substitute (Map.singleton binder check) no else no
             in go contra (depth + 1) active branch actual table
         TNamed _ alias [t, _], _
-          | (alias == "Extract" || alias == "Exclude") && not (Map.member alias defs)
+          | (alias == "Extract" || alias == "Exclude") && not (memberDef alias defs)
           , not contra, Nothing <- projection ->
             go contra (depth + 1) active t.ty actual table
         TConditional b1 p1 _ y1 n1, TConditional b2 p2 _ y2 n2
@@ -696,7 +696,7 @@ inferScopedWith forResult defs names projection locals = go
         TNamed _ alias args, _ | Just ty <- identityArgument defs alias args ->
             go contra (depth + 1) active ty actual table
         TNamed _ alias args, _ | Just _ <- projection
-          , Just (AliasBody params (TMapped m) _ _ _) <- Map.lookup alias defs
+          , Just (AliasBody params (TMapped m) _ _ _) <- lookupDef alias defs
           , identityMap m, TKeyOf owner <- m.keys ->
             go contra (depth + 1) active (substitute (instantiate params (map _.ty args)) owner) actual table
         TNamed _ alias args, _ | Nothing <- projection
@@ -849,7 +849,7 @@ inferScopedWith forResult defs names projection locals = go
         -- against the resulting parameter at applicability.
         TUnion rawParts, _ | not contra, Nothing <- projection
           , parts <- if A.any naked rawParts || A.any (\arm -> case arm of
-              TNamed _ n args -> not (A.null args) && Map.member n defs
+              TNamed _ n args -> not (A.null args) && memberDef n defs
               _ -> false) rawParts
             then A.concatMap (\arm -> case arm of
               TNamed _ _ _ | not (naked arm), TUnion expanded <- inferencePattern defs arm -> expanded
@@ -911,7 +911,7 @@ inferScopedWith forResult defs names projection locals = go
         -- For a call signature the positions of its type arguments
         -- determine variance, even when the aliases have the same name.
         TNamed _ x ps, TNamed _ y _ | x == y && not (A.null ps)
-          , Just (AliasBody _ body _ _ _) <- Map.lookup x defs
+          , Just (AliasBody _ body _ _ _) <- lookupDef x defs
           , structuralAlias body ->
             let pair = { pattern: x, actual: y }
             in if A.elem pair active then table
@@ -940,7 +940,7 @@ inferScopedWith forResult defs names projection locals = go
           foldZip (\m p t -> go contra (depth + 1) active p.ty t.ty m) table ps ts
         TNamed _ x ps, TNamed _ y ts
           | x == y && A.length ps /= A.length ts
-          , Just (AliasBody params _ _ _ _) <- Map.lookup x defs
+          , Just (AliasBody params _ _ _ _) <- lookupDef x defs
           , A.length ps >= minimumArity params && A.length ps <= A.length params
           , A.length ts >= minimumArity params && A.length ts <= A.length params ->
           let pad xs =
@@ -954,7 +954,7 @@ inferScopedWith forResult defs names projection locals = go
           , not (unfoldedStructural ux) ->
           if A.length ps == A.length ts then
             foldZip (\m p t -> go contra (depth + 1) active p.ty t.ty m) table ps ts
-          else case Map.lookup ux defs of
+          else case lookupDef ux defs of
             Just (AliasBody params _ _ _ _)
               | A.length ps >= minimumArity params && A.length ps <= A.length params
               , A.length ts >= minimumArity params && A.length ts <= A.length params ->
@@ -970,7 +970,7 @@ inferScopedWith forResult defs names projection locals = go
         -- (including polymorphic `this`), infer from its constraint.
         _, TNamed _ y []
           | not (A.elem y locals)
-          , Just (Parameter bound) <- Map.lookup y defs, not (inferred bound) ->
+          , Just (Parameter bound) <- lookupDef y defs, not (inferred bound) ->
           let pair = { pattern: "#param", actual: y }
           in if A.elem pair active then table
              else go contra (depth + 1) (A.cons pair active) pattern bound table
@@ -1053,7 +1053,7 @@ inferScopedWith forResult defs names projection locals = go
           ux == uy && A.length ps == A.length ts && not (A.null ps) && not (unfoldedStructural ux)
         _, _ -> false
     _, _ -> false
-  unfoldedStructural n = case Map.lookup n defs of
+  unfoldedStructural n = case lookupDef n defs of
     Just (AliasBody _ body _ _ _) -> structuralAlias body
     _ -> false
 
@@ -1465,7 +1465,7 @@ expandRest defs ps = case A.last ps of
       t@(TNamed at "NoInfer" [a]) | Library.isLibrary t || isBuiltinDef defs "NoInfer" ->
         expand (\element -> TNamed at "NoInfer" [a { ty = element }]) (resolve defs a.ty)
       TAny | Conditional.pending defs p.ty -> ps
-      TAny | TNamed _ n [] <- p.ty, not (Map.member n defs) && n /= "@unresolved" -> ps
+      TAny | TNamed _ n [] <- p.ty, not (memberDef n defs) && n /= "@unresolved" -> ps
       ty -> expand identity ty
   _ -> ps
 
@@ -1737,7 +1737,7 @@ propagate defs names params result args types
           reserve taken param =
             let unique i =
                   let key = if i == 0 then param.name else param.name <> show i
-                  in if Map.member key defs || A.elem key taken then unique (i + 1) else key
+                  in if memberDef key defs || A.elem key taken then unique (i + 1) else key
             in A.snoc taken (unique 0)
           -- An intersection of callback signatures supplies no unique
           -- input type. Instantiate local return variables from their
@@ -1813,7 +1813,7 @@ genericCallback defs r =
         TFunction ns _ _ -> not (A.null ns)
         _ -> false
   in case r.ty of
-    TNamed _ key _ | Just (AliasBody _ body _ _ _) <- Map.lookup key defs -> case body of
+    TNamed _ key _ | Just (AliasBody _ body _ _ _) <- lookupDef key defs -> case body of
       TNamed _ _ _ -> generic (resolve defs r.ty)
       TQuery _ _ _ -> generic (resolve defs r.ty)
       _ -> generic body
@@ -1971,7 +1971,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               fields = A.filter (not <<< inferred <<< _.ty) (map member props)
           in if A.null fields then TInfer else TObject fields
       hint (TNamed _ alias args') (ArrayLit _ xs)
-        | Just (AliasBody ps (TMapped m) _ _ _) <- Map.lookup alias defs, identityMap m
+        | Just (AliasBody ps (TMapped m) _ _ _) <- lookupDef alias defs, identityMap m
         , TKeyOf owner <- m.keys
         , TIndexed _ _ _ <- substitute (instantiate ps (map _.ty args')) owner
         , A.all simple xs =
@@ -2936,7 +2936,7 @@ sharedSignatures :: Definitions -> Array (Array Type) -> Maybe Type
 sharedSignatures defs = UnionSignatures.combine defs (callParameters defs) merge (sharedResult defs)
   where
   isKnownAny t = isAny t || case t of
-    TNamed _ n _ | not (Map.member n defs) -> false
+    TNamed _ n _ | not (memberDef n defs) -> false
     _ -> isAny (resolve defs t)
   merge a b
     | sameType a b = a
@@ -3437,7 +3437,7 @@ invoke expectedResult env evaluate start callee actual fn types args =
         _ -> Nothing
       deferred ty = case ty of
         TConditional _ _ _ _ _ -> true
-        TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+        TNamed _ n [] | Just (Parameter _) <- lookupDef n defs -> true
         _ -> false
       isGetterKind = case _ of
         AccessorKey a -> a.getter
@@ -3544,7 +3544,7 @@ wholeRest defs names ty = case ty of
     TTuple _ slots | A.any restSlot slots -> true
     TMapped _ | Just _ <- Mapped.sequenceBound defs (resolve defs) ty -> true
     TConditional _ _ _ _ _ -> isTupleOrArray 0 (apparent defs ty)
-    TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs -> isTupleOrArray 0 (apparent defs bound)
+    TNamed _ n [] | Just (Parameter bound) <- lookupDef n defs -> isTupleOrArray 0 (apparent defs bound)
     _ -> false
   where
   isTupleOrArray d t
@@ -3563,7 +3563,7 @@ wholeRest defs names ty = case ty of
 enumerated :: Definitions -> Type -> Maybe Type
 enumerated defs source =
   let open depth t = case t of
-        TNamed _ n _ | depth < 64 -> case Map.lookup n defs of
+        TNamed _ n _ | depth < 64 -> case lookupDef n defs of
           Just (AliasBody _ body _ _ iface) -> iface || open (depth + 1) body
           _ -> false
         _ -> false
@@ -3742,7 +3742,7 @@ callResult defs = go 0
     | otherwise = case ty of
         t@(TNamed _ "Awaited" [_]) -> resolve defs t
         TNamed _ n [fn] | A.elem n ["InstanceType", "ReturnType", "Parameters", "ConstructorParameters"]
-          , not (Map.member n defs)
+          , not (memberDef n defs)
           , Just result <- signatureResult (n == "InstanceType" || n == "ConstructorParameters")
               (n == "Parameters" || n == "ConstructorParameters") (resolve defs) fn.ty -> result
         TNamed pos kind [a] | Async.recognized kind ->
@@ -3909,12 +3909,12 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
       -- An inline type parameter is narrowed in its own true arm.
       -- Upon alias instantiation the caller supplies the input type.
       localParameter (TNamed _ n []) | TConditional _ _ _ _ _ <- fn
-        , Just (Parameter _) <- Map.lookup n defs = true
+        , Just (Parameter _) <- lookupDef n defs = true
       localParameter _ = false
       branchType binder probe branch =
         if binder == "" then branch else substitute (Map.singleton binder probe) branch
   in case resolve defs fn of
-    TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs
+    TNamed _ n [] | Just (Parameter bound) <- lookupDef n defs
       , not (inferred bound) && not (isAny bound) && not (sameType bound TUnknown) && not (isAny (apparent defs fn)) ->
       recurse bound
     TConditional binder probe bound yes@(TFunction _ _ _) TNever | not (hasInference bound) ->
@@ -4315,7 +4315,7 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
             TNamed _ "NonNullable" [arg] | isBuiltinDef defs "NonNullable" ->
               exposed key seen arg.ty
             TNamed _ n args' | not (A.null args'), not (A.elem n seen)
-              , Just (AliasBody ps body _ _ _) <- Map.lookup n defs ->
+              , Just (AliasBody ps body _ _ _) <- lookupDef n defs ->
                 exposed key (A.cons n seen) (substitute (instantiate ps (map _.ty args')) body)
             _ -> false
           freshUnionBranch = case _ of
@@ -4387,7 +4387,7 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
             -- In an F-bounded signature, keyof T and T[K] inside T's
             -- constraint refer to the current candidate. Earlier parameters
             -- have already been checked and take precedence over raw inputs.
-            let shadowedOuter = case Map.lookup p.name defs of
+            let shadowedOuter = case lookupDef p.name defs of
                   Just (Parameter _) -> case Map.lookup p.name provisional of
                     Just cand -> mayReferTo (_ == p.name) cand
                     Nothing -> false

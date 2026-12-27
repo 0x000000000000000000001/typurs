@@ -68,7 +68,7 @@ constraintSource defs = go 0
   -- the original parameter, never a transformation of its members.
   recursive t alias = follow 0 alias
     where
-    follow depth (TNamed _ name [arg]) | depth < 32 && sameType t arg.ty = case Map.lookup name defs of
+    follow depth (TNamed _ name [arg]) | depth < 32 && sameType t arg.ty = case lookupDef name defs of
       Just (AliasBody [p] (TMapped m) _ _ _)
         | TKeyOf (TNamed _ owner []) <- m.keys
         , TIndexed _ (TNamed _ source []) (TNamed _ index []) <- m.value
@@ -78,7 +78,7 @@ constraintSource defs = go 0
         | n == p.name -> follow (depth + 1) (TNamed at other [arg])
       _ -> Nothing
     follow _ _ = Nothing
-  go _ t@(TNamed _ name []) | Just (Parameter bound) <- Map.lookup name defs
+  go _ t@(TNamed _ name []) | Just (Parameter bound) <- lookupDef name defs
     , Just refined <- recursive t bound = refined
   go depth t@(TIndexed _ owner key) | depth < 64
     , Just direct <- project (apparent defs) (apparent defs (go (depth + 1) owner)) (apparent defs key)
@@ -194,9 +194,9 @@ checkArguments proof defs params args
                      TIndexed _ _ _ -> assignable defs (constraintSource defs arg.ty) bound
                      -- A narrowed parameter retains its original bound. Either
                      -- constituent can establish the entire required constraint.
-                     TNamed _ n [] | Just (Parameter (TIntersection parts)) <- Map.lookup n defs
+                     TNamed _ n [] | Just (Parameter (TIntersection parts)) <- lookupDef n defs
                        , A.any (\part -> assignable defs part bound) parts -> true
-                     TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs ->
+                     TNamed _ n [] | Just (Parameter _) <- lookupDef n defs ->
                        assignable defs (constraintSource defs arg.ty) bound
                      TNamed _ _ _ | projection@(TIndexed _ _ _) <- resolve defs arg.ty ->
                        assignable defs (constraintSource defs projection) bound
@@ -241,7 +241,7 @@ cycle defs root = go []
     TNamed _ n args
       | n == root -> true
       | A.elem n path -> false
-      | otherwise -> case Map.lookup n defs of
+      | otherwise -> case lookupDef n defs of
           Just (Parameter bound) -> go (A.cons n path) bound
           Just (AliasBody ps body _ _ _) ->
             go (A.cons n path) (substitute (instantiate ps (map _.ty args)) body)
@@ -336,7 +336,7 @@ validateParameters outer params shared =
                               target = resolve defs uniform.value
                           in assignable inner value uniform.value || case value of
                             TNamed _ name _ | closedBound target
-                              , Just (AliasBody ps body@(TObject _) _ _ _) <- Map.lookup name defs ->
+                              , Just (AliasBody ps body@(TObject _) _ _ _) <- lookupDef name defs ->
                                 assignable (parameters defs ps) body target
                             _ -> false
                       _ -> false
@@ -397,15 +397,15 @@ argumentCycles defs issue root body = case mapped true [] body.ty of
     TArray _ -> true
     TReadonlyArray _ -> true
     TTuple _ _ -> true
-    TNamed _ name _ -> A.elem name ["Array", "ReadonlyArray"] && not (Map.member name defs)
+    TNamed _ name _ -> A.elem name ["Array", "ReadonlyArray"] && not (memberDef name defs)
     _ -> false
   mapped rootActive path t = case t of
-    TNamed _ name [arg] | A.elem name ["Readonly", "Required", "Partial"], not (Map.member name defs) ->
+    TNamed _ name [arg] | A.elem name ["Readonly", "Required", "Partial"], not (memberDef name defs) ->
       let forceArg = eager rootActive path
       in case arg.ty of
         TTuple info ts -> map (A.cons (tupleErrorAt info arg.at)) (A.findMap forceArg ts)
         TArray item -> map (append (error arg.at "Array")) (forceArg item)
-        TNamed pos array [item] | A.elem array ["Array", "ReadonlyArray"] && not (Map.member array defs) ->
+        TNamed pos array [item] | A.elem array ["Array", "ReadonlyArray"] && not (memberDef array defs) ->
           map (append (error pos array)) (forceArg item.ty)
         other | self other && A.null path && (rootActive || arrayRoot) -> Just []
         other -> forceArg other
@@ -437,7 +437,7 @@ argumentCycles defs issue root body = case mapped true [] body.ty of
     TNamed _ name _
       | name == root -> A.length keys > A.length path && A.all identity (A.zipWith matches path keys)
       | A.length seen >= 64 || A.elem name seen -> false
-      | Just (AliasBody [] alias _ _ false) <- Map.lookup name defs ->
+      | Just (AliasBody [] alias _ _ false) <- lookupDef name defs ->
           let pending = A.cons name seen
               follow = force path pending
           in case alias of
@@ -475,7 +475,7 @@ argumentCycles defs issue root body = case mapped true [] body.ty of
     TSlot _ _ _ _ item -> visit path at item
     TNamed pos name args | not (A.null args) ->
       let forced = A.findMap (eager false path <<< _.ty) args
-      in case Map.lookup name defs of
+      in case lookupDef name defs of
         Just (AliasBody params _ _ _ true)
           | Just chain <- forced -> error pos name <> chain
           | A.any identity (A.zipWith forcesBound params args) -> error pos name
@@ -501,7 +501,7 @@ aliasCycles defs at name body@{ ty } =
 
 originalKey :: Definitions -> Type -> Type -> Boolean
 originalKey defs (TNamed _ "NonNullable" [arg]) key =
-  not (Map.member "NonNullable" defs) && isKeyOf defs arg.ty key
+  not (memberDef "NonNullable" defs) && isKeyOf defs arg.ty key
 originalKey _ _ _ = false
 
 -- A union exposes private or protected properties only if all of its
@@ -543,7 +543,7 @@ indexedErrors defs at base key =
                 in A.length owners > 1
               impossibleInter _ = false
               paramPrivate t = case t of
-                TNamed _ name [] | Just (Parameter bound) <- Map.lookup name defs ->
+                TNamed _ name [] | Just (Parameter bound) <- lookupDef name defs ->
                   not (impossibleInter (resolve defs bound)) && hasRestricted bound
                 TUnion arms -> A.any paramPrivate arms
                 _ -> false
@@ -601,7 +601,7 @@ indexedErrors defs at base key =
     | d >= 8 = false
     | otherwise = case a, b of
         TNamed _ x [], TNamed _ y [] ->
-          let follow n = case Map.lookup n defs of
+          let follow n = case lookupDef n defs of
                 Just (AliasBody [] (TNamed at next []) _ _ _) | at /= -2 -> next
                 _ -> n
               x' = follow x
@@ -698,7 +698,7 @@ indexedErrors defs at base key =
                      _ -> Nothing
                    _ -> Nothing
              paramNames ty = case ty of
-               TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> [n]
+               TNamed _ n [] | Just (Parameter _) <- lookupDef n defs -> [n]
                TNamed _ _ args -> A.concatMap (paramNames <<< _.ty) args
                TIndexed _ o ix -> paramNames o <> paramNames ix
                TUnion ts -> A.concatMap paramNames ts
@@ -707,7 +707,7 @@ indexedErrors defs at base key =
                TConditional b p t y n -> paramNames p <> paramNames t <> A.filter (_ /= b) (paramNames y <> paramNames n)
                _ -> []
              resolvedK = resolve defs k
-             fitsParam m pName = case Map.lookup pName defs of
+             fitsParam m pName = case lookupDef pName defs of
                Just (Parameter bound) ->
                  (sameType bound m.keys || assignable defs bound m.keys)
                    && sameType resolvedK (resolve defs (substitute (Map.singleton m.name (TNamed (-1) pName [])) m.rename))
@@ -717,7 +717,7 @@ indexedErrors defs at base key =
               Nothing -> false) -> []
     -- In a homomorphic mapped type over an array/tuple parameter,
     -- the mapped key K ranges over numeric element indices.
-    _ | TNamed _ kName [] <- k, Just (Parameter (TKeyOf target)) <- Map.lookup kName defs
+    _ | TNamed _ kName [] <- k, Just (Parameter (TKeyOf target)) <- lookupDef kName defs
       , (case apparent defs target of
           TArray _ -> true
           TReadonlyArray _ -> true
@@ -844,7 +844,7 @@ computedKeyErrors defs context site key =
       in invalid <> A.concatMap checkArg args
     TInstantiation _ targs ->
       let checkParam = case _ of
-            TNamed pos n [] | Just (Parameter _) <- Map.lookup n defs ->
+            TNamed pos n [] | Just (Parameter _) <- lookupDef n defs ->
               [diagnostic pos 2467 "A computed property name cannot reference a type parameter from its containing type."]
             TNamed _ _ xs -> A.concatMap (checkParam <<< _.ty) xs
             TArray t -> checkParam t
@@ -959,11 +959,11 @@ trueBranch defs probe bound names = parameters narrowed (map withImplied names)
              Nothing -> p
   boundNames = Conditional.replaceInferences (\at n _ -> TNamed at n []) bound
   narrowed = case probe of
-    TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, not (sameType probe boundNames) ->
+    TNamed _ n [] | Just (Parameter prior) <- lookupDef n defs, not (sameType probe boundNames) ->
       let tested = if inferred prior then boundNames else TIntersection [prior, boundNames]
       in insertParam n tested defs
     TIndexed at (TNamed _ n []) (TLiteral raw TString)
-      | Just (Parameter prior) <- Map.lookup n defs ->
+      | Just (Parameter prior) <- lookupDef n defs ->
           let refined = TObject [{ at, numeric: false, kind: NamedKey, name: unquote raw, ty: boundNames, optional: false }]
               tested = if inferred prior then refined else TIntersection [prior, refined]
           in insertParam n tested defs
@@ -1015,7 +1015,7 @@ deferredBound defs source target =
                 let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
                     local = trueBranch scope probe bound (inferences bound)
                     guaranteed = case probe of
-                      TNamed _ n [] | Just (Parameter prior) <- Map.lookup n scope
+                      TNamed _ n [] | Just (Parameter prior) <- lookupDef n scope
                         , not (isAny prior), A.null (inferences bound) -> assignable scope prior bound
                       _ -> false
                 in next local (subst yes) expected && (guaranteed || part (subst no))
@@ -1038,7 +1038,7 @@ deferredBound defs source target =
               TIndexed _ _ _, _ -> assignable scope (constraintSource scope t) expected
               _, _ -> assignable scope t expected
         in case item of
-          TNamed _ name args | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- Map.lookup name scope
+          TNamed _ name args | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- lookupDef name scope
             , Conditional.pending scope item ->
               let visited node = node.name == name && sameType node.expected expected
                   instantiated = not (A.null args) &&
@@ -1071,7 +1071,7 @@ mappedCycles defs at name params args body =
               reenters = case _ of
                 TNamed _ self actual | self == name -> A.length actual == A.length params &&
                   A.all identity (A.zipWith unchanged params actual)
-                TNamed _ n actual | not (Map.member n defs) &&
+                TNamed _ n actual | not (memberDef n defs) &&
                   (Standard.collection n || A.elem n ["Array", "ReadonlyArray", "Promise", "PromiseLike"]) ->
                     A.any (reenters <<< _.ty) actual
                 TArray t -> reenters t
@@ -1147,13 +1147,13 @@ checkInstantiation defs value args =
 -- (codes 2314, 2315, 2707, and optionally 2526 for 'this').
 hasNamedArityError :: Boolean -> Definitions -> Type -> Boolean
 hasNamedArityError checkThis defs = case _ of
-  TNamed _ "this" [] -> checkThis && not (Map.member "this" defs)
+  TNamed _ "this" [] -> checkThis && not (memberDef "this" defs)
   TNamed _ name args ->
     let n = A.length args
         bad ps = n < minimumArity ps || n > A.length ps
         effectiveDef = case lookupType defs name of
           Just d@(AliasBody _ (TNamed _ "@namespace" []) _ _ _) ->
-            case Map.lookup ("#global#" <> name) defs of
+            case lookupDef ("#global#" <> name) defs of
               Just g -> Just g
               Nothing | A.elem name Library.typeNames -> Nothing
               Nothing -> Just d
@@ -1167,7 +1167,7 @@ hasNamedArityError checkThis defs = case _ of
       Nothing
         | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" -> false
         | isJust (missingImportMember 0 name) -> false
-        | Map.member ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> false
+        | memberDef ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> false
         | isJust (Library.namespace name) -> false
         | name == "InstanceType" || name == "ConstructorParameters" || name == "ReturnType" || name == "Parameters" || name == "ThisParameterType" -> n /= 1
         | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] -> n /= 1
@@ -1180,7 +1180,7 @@ hasNamedArityError checkThis defs = case _ of
         | TypedArrays.generic name -> bad [TypedArrays.parameter name]
         | Iterators.generic name -> bad (Iterators.parameters name)
         | Library.owner name -> n /= 0
-        | CU.take 11 name == "globalThis." -> case Map.lookup ("#global#" <> CU.drop 11 name) defs of
+        | CU.take 11 name == "globalThis." -> case lookupDef ("#global#" <> CU.drop 11 name) defs of
             Just (AliasBody ps _ _ _ _) -> bad ps
             Just _ -> n /= 0
             Nothing -> if Library.owner (CU.drop 11 name) then n /= 0 else false
@@ -1207,12 +1207,12 @@ hasUnknownNamed defs = go []
       || TypedArrays.generic name
       || Iterators.generic name
       || Library.owner name
-      || (CU.take 11 name == "globalThis." && (Map.member ("#global#" <> CU.drop 11 name) defs || Library.owner (CU.drop 11 name)))
+      || (CU.take 11 name == "globalThis." && (memberDef ("#global#" <> CU.drop 11 name) defs || Library.owner (CU.drop 11 name)))
       || isJust (Library.namespace name)
   knownName locals name =
     name == "this" || A.elem name locals || isJust (lookupType defs name)
       || isBuiltin name || isJust (qualified defs name)
-      || Map.member ("@namespace#" <> name) defs
+      || memberDef ("@namespace#" <> name) defs
       || (CU.take 7 name == "import(" && CU.takeRight 1 name == ")")
       || isJust (missingImportMember 0 name)
   goField locals f = go locals f.ty || case f.kind of
@@ -1271,7 +1271,7 @@ validateTypeWith suggestMissing proof defs ty = case proof, ty of
 
 validateTypeCoreWith :: Boolean -> Evidence -> Definitions -> Type -> Array Diagnostic
 validateTypeCoreWith suggestMissing proof defs ty = case ty of
-  TNamed at "this" [] | not (Map.member "this" defs) ->
+  TNamed at "this" [] | not (memberDef "this" defs) ->
     [diagnostic at 2526 "A 'this' type is available only in a non-static member of a class or interface."]
   TNamed at name args ->
     let arity ps
@@ -1287,15 +1287,15 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
           let parts = split (Pattern ".") name
           in if unresolved parts then []
              else if A.length parts > 1 then [Qualified.missing defs at name]
-             else if Map.member ("@aliasValue#" <> name) defs || Map.member (queryKey name) defs then
+             else if memberDef ("@aliasValue#" <> name) defs || memberDef (queryKey name) defs then
                [diagnostic at 2749 ("'" <> name <> "' refers to a value, but is being used as a type here. Did you mean 'typeof " <> name <> "'?")]
              else [if suggestMissing then missingType defs at name else unknownName at name]
-        unresolved parts = case A.head parts >>= (flip Map.lookup defs) of
+        unresolved parts = case A.head parts >>= (flip lookupDef defs) of
           Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> true
           _ -> false
         effectiveDef = case lookupType defs name of
           Just d@(AliasBody _ (TNamed _ "@namespace" []) _ _ _) ->
-            case Map.lookup ("#global#" <> name) defs of
+            case lookupDef ("#global#" <> name) defs of
               Just g -> Just g
               Nothing | A.elem name Library.typeNames -> Nothing
               Nothing -> Just d
@@ -1318,7 +1318,7 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
             | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" ->
                 [diagnostic at 1340 "Module does not refer to a type, but is used as a type here."]
             | Just error <- missingImportMember at name -> [error]
-            | Map.member ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> asNamespace unit
+            | memberDef ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> asNamespace unit
             | Just _ <- Library.namespace name -> asNamespace unit
             | name == "InstanceType" || name == "ConstructorParameters" -> case args of
                 [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
@@ -1353,7 +1353,7 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
             | TypedArrays.generic name -> arity [TypedArrays.parameter name]
             | Iterators.generic name -> arity (Iterators.parameters name)
             | Library.owner name -> arity []
-            | CU.take 11 name == "globalThis." -> case Map.lookup ("#global#" <> CU.drop 11 name) defs of
+            | CU.take 11 name == "globalThis." -> case lookupDef ("#global#" <> CU.drop 11 name) defs of
                 Just (AliasBody ps _ _ _ _) -> arity ps
                 Just _ -> arity []
                 Nothing | Library.owner (CU.drop 11 name) -> arity []
@@ -1372,8 +1372,8 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
           [issue] | issue.code == 2693 || issue.code == 2708
                   , Just error <- missingImportMember at root -> [error]
           _ -> reported
-    in case Map.lookup (queryKey root) defs of
-      Just (AliasBody _ _ _ level _) | level < 0 && Map.member ("@umd#" <> root) defs -> A.cons (umdAccess at root) issues
+    in case lookupDef (queryKey root) defs of
+      Just (AliasBody _ _ _ level _) | level < 0 && memberDef ("@umd#" <> root) defs -> A.cons (umdAccess at root) issues
       Just (AliasBody _ _ site _ _) -> Implicit.read defs site at root <> issues
       _ -> issues
   TConditional _ probe bound yes no ->
@@ -1383,8 +1383,8 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
         -- Its dependents still range over the original parameter, so
         -- B extends A no longer proves B extends this constituent of A.
         distributed = case probe of
-          TNamed at n [] | Just (Parameter prior) <- Map.lookup n defs ->
-            case Map.lookup ("@paramDeps#" <> n) defs of
+          TNamed at n [] | Just (Parameter prior) <- lookupDef n defs ->
+            case lookupDef ("@paramDeps#" <> n) defs of
               Just (AliasBody _ (TUnion depRefs) _ _ _) ->
                 let fresh = "#original" <> show at <> n
                     retain (TNamed _ key []) | n == key = TNamed at fresh []
@@ -1403,7 +1403,7 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
           _ -> defs
         inner = trueBranch distributed probe bound names
         newFact = case probe of
-          TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> Nothing
+          TNamed _ name [] | Just (Parameter _) <- lookupDef name defs -> Nothing
           _ | A.null names -> Just { probe, bound }
           _ -> Just { probe, bound: Conditional.replaceInferences (\at n _ -> TNamed at n []) bound }
         keptProof = unbind (map _.name names) proof
@@ -1414,7 +1414,7 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
           let clash p = A.any (\q -> q.name == p.name && not (sameDeclarationType defs p.constraint q.constraint)) names
           in A.mapMaybe (\p -> if clash p then Just (diagnostic (p.at + 1) 2838 ("All declarations of '" <> p.name <> "' must have identical constraints.")) else Nothing) names
         negDefs = case probe of
-          TNamed _ n [] | A.null names, Just (Parameter prior) <- Map.lookup n distributed
+          TNamed _ n [] | A.null names, Just (Parameter prior) <- lookupDef n distributed
             , TUnion arms <- resolve distributed prior ->
               let remaining = A.filter (\arm -> not (assignable distributed arm bound)) arms
               in if not (A.null remaining) && A.length remaining < A.length arms
@@ -1552,7 +1552,7 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
   TObject [{ kind: ConstructorTypeKey _, ty: signature }] -> inspect signature
   TObject fs ->
     -- Nested object literals introduce a separate instance scope.
-    let local = if Map.member "this" defs then Map.delete "this" defs else defs
+    let local = if memberDef "this" defs then Map.delete "this" defs else defs
     in validateMembersWith suggestMissing proof local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
   TFunction names ps result ->
     let withNames = parameters defs names

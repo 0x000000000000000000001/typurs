@@ -2463,7 +2463,7 @@ narrowBy env expr positive predicate = case expr of
         -- Only a concrete object instance can exclude alternatives on
         -- the negative edge. A broad or union prototype cannot do so.
         canonicalName seen = case _ of
-          TNamed _ n _ | not (A.elem n seen) -> case Map.lookup n env.defs of
+          TNamed _ n _ | not (A.elem n seen) -> case lookupDef n env.defs of
             Just (AliasBody _ (TNamed _ next _) _ _ _) | next /= n ->
               canonicalName (A.cons n seen) (TNamed (-1) next [])
             Just (AliasBody _ _ _ _ _) -> Just n
@@ -2474,7 +2474,7 @@ narrowBy env expr positive predicate = case expr of
           _ -> false
         isNominalClass t = case canonicalName [] t of
           Just n ->
-            Map.member ("@base#" <> n) env.defs || case Map.lookup (queryKey n) env.defs of
+            memberDef ("@base#" <> n) env.defs || case lookupDef (queryKey n) env.defs of
               Just (AliasBody _ (TObject fs) _ _ _) -> A.any isClassKey fs
               _ -> case resolve env.defs t of
                 TObject fs -> A.any (\f -> case f.kind of
@@ -2487,7 +2487,7 @@ narrowBy env expr positive predicate = case expr of
           go seen cur
             | cur == targetNm = true
             | A.elem cur seen = false
-            | otherwise = case Map.lookup ("@base#" <> cur) env.defs of
+            | otherwise = case lookupDef ("@base#" <> cur) env.defs of
                 Just (AliasBody _ base _ _ _) ->
                   let baseName = case base of
                         TIntersection parts -> A.findMap (canonicalName []) parts
@@ -2495,7 +2495,7 @@ narrowBy env expr positive predicate = case expr of
                   in case baseName of
                     Just next -> go (A.cons cur seen) next
                     Nothing -> false
-                _ -> case Map.lookup cur env.defs of
+                _ -> case lookupDef cur env.defs of
                   Just (AliasBody _ (TIntersection parts) _ _ _)
                     | A.any (\part -> case canonicalName [] part of
                         Just next | next /= cur -> go (A.cons cur seen) next
@@ -2629,7 +2629,7 @@ narrowBy env expr positive predicate = case expr of
             TUnique _ _ -> true
             _ -> false
           isParamVal t = case resolve env.defs t of
-            TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs -> true
+            TNamed _ n [] | Just (Parameter _) <- lookupDef n env.defs -> true
             _ -> false
           isSamePrim a b = case a, b of
             TString, TString -> true
@@ -2823,7 +2823,7 @@ narrowBy env expr positive predicate = case expr of
   nullable loose ty = if loose then TUnion [TNull, TUndefined] else ty
   objectGuard keep ty = case ty of
     TNonNullUnknown -> if keep then TNonPrimitive else TNonNullUnknown
-    TNamed _ name [] | Just (Parameter bound) <- Map.lookup name env.defs
+    TNamed _ name [] | Just (Parameter bound) <- lookupDef name env.defs
       , inferred bound || sameType (resolve env.defs bound) TUnknown ->
         if keep then intersectTypes [ty, union [TNonPrimitive, TNull]] else ty
     _ -> case apparent env.defs ty of
@@ -2924,7 +2924,7 @@ narrowBy env expr positive predicate = case expr of
         TEnumMember _ _ { literal: Just value } TString -> retain (unquote value /= "")
         TEnumMember _ _ { literal: Just value } TNumber | Just n <- parseNumber value -> retain (n /= 0.0)
         TUnknown | positive -> TNonNullUnknown
-        TNamed _ name [] | positive, Just (Parameter bound) <- Map.lookup name env.defs
+        TNamed _ name [] | positive, Just (Parameter bound) <- lookupDef name env.defs
           , inferred bound || sameType (resolve env.defs bound) TUnknown ->
           TIntersection [ty, TObject []]
         TConditional binder probe test yes TNever
@@ -2933,7 +2933,7 @@ narrowBy env expr positive predicate = case expr of
         TNonPrimitive -> retain true
         -- Only an anonymous empty object admits falsy primitive values.
         TObject [] | Just _ <- namedInstance true env ty -> retain true
-        TNamed _ name [] | Just (Parameter _) <- Map.lookup name env.defs
+        TNamed _ name [] | Just (Parameter _) <- lookupDef name env.defs
           , Just _ <- namedInstance true env ty -> retain true
         TObject fs | not (A.null fs) -> retain true
         -- A structural intersection with fields is an object. A branded
@@ -2980,7 +2980,7 @@ narrowBy env expr positive predicate = case expr of
   -- appear impossible because the caller may pass a narrower subtype.
   distribute f t =
     let filterArm d arm = case resolve env.defs arm of
-          TNamed _ name [] | Just (Parameter _) <- Map.lookup name env.defs
+          TNamed _ name [] | Just (Parameter _) <- lookupDef name env.defs
             , TUnion choices <- apparent env.defs arm ->
               let parts = map f choices
                   narrowed part = case part of
@@ -3106,7 +3106,7 @@ narrowBy env expr positive predicate = case expr of
           _ -> unitType ty
         generic depth _ | depth > 16 = true
         generic depth ty = case resolve env.defs ty of
-          TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs -> true
+          TNamed _ n [] | Just (Parameter _) <- lookupDef n env.defs -> true
           TIndexed _ _ _ -> true
           TConditional _ _ _ _ _ -> true
           TKeyOf _ -> true
@@ -3160,7 +3160,7 @@ narrowBy env expr positive predicate = case expr of
               kept = present <> nullableArms
           in if A.length kept == A.length flatArms then t else union (map wrap kept)
     in case resolve env.defs t of
-      TNamed _ name [] | Just (Parameter _) <- Map.lookup name env.defs
+      TNamed _ name [] | Just (Parameter _) <- lookupDef name env.defs
         , TUnion arms <- apparent env.defs t -> choose (\arm -> TIntersection [t, arm]) arms
       TIndexed _ _ _ | TUnion arms <- apparent env.defs t -> choose (\arm -> TIntersection [t, arm]) arms
       TConditional _ _ _ _ _ | TUnion arms <- apparent env.defs t -> choose (\arm -> TIntersection [t, arm]) arms
@@ -3193,7 +3193,7 @@ narrowBy env expr positive predicate = case expr of
         isGlobalObject = case _ of
           TNamed (-2) "Object" [] -> true
           TNamed _ "#global#Object" [] -> true
-          TNamed _ "Object" [] -> case Map.lookup "Object" ctx.defs of
+          TNamed _ "Object" [] -> case lookupDef "Object" ctx.defs of
             Nothing -> true
             Just (AliasBody _ _ _ level _) -> level < 0
             _ -> false
@@ -3409,7 +3409,7 @@ narrowBy env expr positive predicate = case expr of
                       _ -> t
                   | not keep, Nothing <- predicate
                   , TNamed _ name [] <- rt
-                  , Just (Parameter _) <- Map.lookup name ctx.defs -> case target of
+                  , Just (Parameter _) <- lookupDef name ctx.defs -> case target of
                       TUnion [TNull, TUndefined] -> TIntersection [t, TObject []]
                       TUnion [TUndefined, TNull] -> TIntersection [t, TObject []]
                       TNull -> TIntersection [t, TUnion [TObject [], TUndefined]]
@@ -3455,7 +3455,7 @@ narrowBy env expr positive predicate = case expr of
                       TObject [] -> target
                       TObject fs | A.any (\f -> isCall f || isConstruct f) fs -> t
                       -- Retain the original generic type alongside the guard.
-                      TNamed _ name [] | Just (Parameter bound) <- Map.lookup name ctx.defs ->
+                      TNamed _ name [] | Just (Parameter bound) <- lookupDef name ctx.defs ->
                         case resolve ctx.defs bound of
                           TInfer -> TIntersection [t, target]
                           TUnknown -> TIntersection [t, target]
@@ -3475,7 +3475,7 @@ narrowBy env expr positive predicate = case expr of
         -- every arm already failed the direct checks, so run only the fallback intersection checks.
         refineFallback t
           | TNamed _ name [] <- resolve ctx.defs t
-          , Just (Parameter bound) <- Map.lookup name ctx.defs
+          , Just (Parameter bound) <- lookupDef name ctx.defs
           , inferred bound || isAny bound || sameType (resolve ctx.defs bound) TUnknown || assignable ctx.defs target bound =
               TIntersection [t, target]
           | canFallbackIntersect t = TIntersection [t, target]
@@ -3485,7 +3485,7 @@ narrowBy env expr positive predicate = case expr of
           TEnumMember _ _ _ _ -> true
           _ -> false
         refineFull t = case resolve ctx.defs t of
-          TNamed _ name [] | isLiteralExclusion, Just (Parameter _) <- Map.lookup name ctx.defs -> t
+          TNamed _ name [] | isLiteralExclusion, Just (Parameter _) <- lookupDef name ctx.defs -> t
           _ -> case distribute refineDirect t of
             TNever | keep, Just _ <- predicate -> distribute refineFallback t
             other -> other
@@ -3515,7 +3515,7 @@ narrowBy env expr positive predicate = case expr of
               TMapped _ -> true
               TConditional _ _ _ _ _ -> true
               TIndexed _ _ _ -> true
-              TNamed _ name [] | Just (Parameter _) <- Map.lookup name ctx.defs -> true
+              TNamed _ name [] | Just (Parameter _) <- lookupDef name ctx.defs -> true
               TNamed _ name _ | Async.recognized name -> true
               TIntersection parts -> A.any (isObjectLike (d + 1)) parts
               TUnion parts -> A.any (isObjectLike (d + 1)) parts
