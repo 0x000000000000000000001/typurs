@@ -1,15 +1,34 @@
-module Typurs.Modules.Qualification (Scope, binding) where
+module Typurs.Modules.Qualification (Scope, binding, keepBareGlobalType) where
 
 import Prelude
 import Data.Array as A
+import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
+import Data.String (Pattern(..))
 import Data.String.CodeUnits as CU
-import Typurs.Check.Types (hasInference, inferences)
+import Typurs.Check.Standard as Standard
+import Typurs.Check.TypedArrays as TypedArrays
+import Typurs.Check.Types (Definitions, hasInference, inferences)
 import Typurs.Checker (Binding)
 import Typurs.Memo (memoTypeInScope)
 import Typurs.NameIndex as Names
 import Typurs.Syntax (Field, FieldKind(..), Param, TemplatePart, Type(..), TypeArg, TypeParam)
+
+keepBareGlobalIndex :: Names.Index Unit
+keepBareGlobalIndex = Names.fromKeys
+  ( [ "Array", "ReadonlyArray", "ArrayLike", "Partial", "Required", "Pick", "Omit", "Readonly", "Record"
+    , "ReturnType", "Parameters", "ConstructorParameters", "InstanceType", "Exclude", "Extract"
+    , "NonNullable", "Awaited", "ThisType", "ThisParameterType", "OmitThisParameter", "NoInfer"
+    , "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
+    , "Promise", "PromiseLike", "Iterable", "Iterator", "IterableIterator", "AsyncIterable", "AsyncIterator", "AsyncIterableIterator"
+    , "Generator", "AsyncGenerator", "IteratorResult", "IteratorYieldResult", "IteratorReturnResult"
+    , "Object", "Function", "Symbol", "String", "Number", "Boolean", "BigInt", "RegExp", "Date", "Error"
+    , "PropertyKey", "IArguments", "TemplateStringsArray", "ImportMeta", "Disposable", "AsyncDisposable"
+    ] <> Standard.names <> TypedArrays.names )
+
+keepBareGlobalType :: String -> Boolean
+keepBareGlobalType nm = Names.member nm keepBareGlobalIndex
 
 -- Resolve references before a declaration leaves its lexical scope.
 -- Type parameters shadow the module's names only inside their binder.
@@ -19,8 +38,10 @@ type Scope =
   , linked :: Boolean
   , hasPrivate :: Boolean
   , localNames :: Names.Index String
+  , enumNames :: Set.Set String
   , queryNames :: Set.Set String
   , globalInterfaces :: Set.Set String
+  , ambientGlobals :: Definitions
   }
 
 binding :: Scope -> Binding -> Binding
@@ -239,7 +260,16 @@ rewriteCore scope bound t = case t of
          Just target ->
            let name = if not (Set.isEmpty scope.globalInterfaces) && Set.member n scope.globalInterfaces then "#global#" <> n else target
            in Just (TNamed at name (fromMaybe args changed))
+         Nothing | not hasArgs && not (Set.isEmpty scope.enumNames)
+           , Just dot <- CU.lastIndexOf (Pattern ".") n
+           , owner <- CU.take dot n
+           , Set.member owner scope.enumNames
+           , Just target <- Names.lookup owner scope.localNames ->
+             Just (TNamed at (target <> CU.drop dot n) args)
          Nothing | hasArgs && n == "NoInfer" -> Just (TNamed (-2) n (fromMaybe args changed))
+         Nothing | not (Map.isEmpty scope.ambientGlobals) && not (keepBareGlobalType n)
+           , Map.member ("#global#" <> n) scope.ambientGlobals ->
+             Just (TNamed at ("#global#" <> n) (fromMaybe args changed))
          _ -> map (TNamed at n) changed
   TQuery at n path | at /= -2 && Set.member n scope.queryNames -> Just (TQuery at (scope.prefix <> n) path)
   TEnumMember owner key raw base

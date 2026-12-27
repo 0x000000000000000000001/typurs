@@ -17,10 +17,10 @@ import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
 -- In particular, a constraint is not the eventual choice of the caller.
 pending :: Definitions -> Type -> Boolean
 pending defs = case _ of
-  TNamed _ "#outer#this" [] -> case Map.lookup "this" defs of
+  TNamed _ "#outer#this" [] -> case lookupDef "this" defs of
     Just (Parameter bound) -> not (sameType bound TNever)
     _ -> true
-  TNamed _ n args -> case Map.lookup n defs of
+  TNamed _ n args -> case lookupDef n defs of
     Just (Parameter bound) -> not (sameType bound TNever)
     _ -> A.any (pending defs <<< _.ty) args
   TTemplate _ slots -> A.any (pending defs <<< _.ty) slots
@@ -47,6 +47,25 @@ pending defs = case _ of
   TUnion ts -> A.any (pending defs) ts
   TIntersection ts -> A.any (pending defs) ts
   _ -> false
+
+pendingObject :: Definitions -> Type -> Boolean
+pendingObject defs = case _ of
+  TObject fs ->
+    let localDefs = Map.delete "this" defs
+        fieldPending f = pendingObject localDefs f.ty || case f.kind of
+          ComputedKey _ k -> pendingObject localDefs k
+          ComputedMethod k -> pendingObject localDefs k
+          IndexKey _ k -> pendingObject localDefs k
+          AccessorKey a -> pendingObject localDefs a.key || pendingObject localDefs a.write
+          _ -> false
+    in A.any fieldPending fs
+  TUnion ts -> A.any (pendingObject defs) ts
+  TIntersection ts -> A.any (pendingObject defs) ts
+  TArray t -> pendingObject defs t
+  TReadonlyArray t -> pendingObject defs t
+  TTuple _ ts -> A.any (pendingObject defs) ts
+  TSlot _ _ _ _ t -> pendingObject defs t
+  other -> pending defs other
 
 -- Replace the infer declarations, not other references with the same
 -- spelling. A nested conditional introduces an independent set of binders.
@@ -75,27 +94,37 @@ replaceInferences f = go
 -- relation. A matching field alone cannot satisfy unrelated requirements.
 inferPattern :: Definitions -> (Type -> Type) -> (Type -> Type) -> Type -> Type -> Substitution
 inferPattern defs expand match pattern actual =
-  go 0 [] pattern actual Map.empty
+  map finalize (go false 0 [] pattern actual Map.empty)
   where
-  go depth active pat src table
+  finalize { co, contra }
+    | not (A.null co) = union co
+    | Just { head, tail } <- A.uncons contra = foldl (\a b -> intersectTypes [a, b]) head tail
+    | otherwise = TInfer
+  go isContra depth active pat src table
     | depth > 64 = table
     -- Only a subtree containing one of this conditional's infer binders
     -- can contribute a candidate. The final relation below still checks
     -- every member, including constraints unrelated to the captures.
     | depth > 0 && not (hasInference pat) = table
     | otherwise =
-        let collect = go (depth + 1) active
+        let collect = go isContra (depth + 1) active
             pairs ps vs = foldZip (\m p v -> collect p v m) table ps vs
             -- A blocked binder is in scope, but contributes no evidence.
             -- Other occurrences can still supply its actual candidate.
-            blocked acc p = if Map.member p.name acc then acc else Map.insert p.name TInfer acc
+            blocked acc p = if Map.member p.name acc then acc else Map.insert p.name { co: [], contra: [] } acc
             remember name t = Map.insert name (case Map.lookup name table of
-              Just prev | not (inferred prev) -> union [prev, t]
-              _ -> t) table
+              Just prev ->
+                if isContra then prev { contra = A.snoc prev.contra t }
+                else prev { co = A.snoc prev.co t }
+              Nothing ->
+                if isContra then { co: [], contra: [t] }
+                else { co: [t], contra: [] }) table
             structural nextActive =
-              let collectS = go (depth + 1) nextActive
+              let collectS = go isContra (depth + 1) nextActive
+                  collectContra = go (not isContra) (depth + 1) nextActive
                   pairsS ps vs = foldZip (\m p v -> collectS p v m) table ps vs
-              in case match pat, expand src of
+                  pairsContra ps vs = foldZip (\m p v -> collectContra p v m) table ps vs
+              in case match pat, if isGlobalThisQuery defs src then src else expand src of
                 TNamed _ "NoInfer" [_], _ -> foldl blocked table (inferences pat)
                 p', TUnion ss | (case p' of
                   TUnion _ -> false
@@ -121,13 +150,22 @@ inferPattern defs expand match pattern actual =
                         Just restP | restP.rest, hasInference restP.ty ->
                           let fixed = A.dropEnd 1 ps
                               nFixed = A.length fixed
-                              headTable = pairsS (map _.ty fixed) (map _.ty (A.take nFixed qMapped))
+                              headTable = pairsContra (map _.ty fixed) (map _.ty (A.take nFixed qMapped))
                               tailTuple = parameterTuple (A.drop nFixed qMapped)
-                          in collectS restP.ty tailTuple headTable
-                        _ -> pairsS (map _.ty ps) (map _.ty qMapped)
+                          in collectContra restP.ty tailTuple headTable
+                        _ -> pairsContra (map _.ty ps) (map _.ty qMapped)
                   in collectS r (project t) paramTable
                 p'@(TFunction _ _ _), TObject fs | Just callField <- A.last (A.filter isCall fs) ->
                   collectS p' callField.ty table
+                p'@(TFunction _ _ _), TIntersection parts ->
+                  let isFnPart = case _ of
+                        TFunction _ _ _ -> true
+                        TObject fs -> A.any isCall fs
+                        _ -> false
+                  in case A.last (A.filter isFnPart (map expand parts)) of
+                    Just callPart -> collectS p' callPart table
+                    Nothing -> table
+                TPredicate _ _ _ _ p, TPredicate _ _ _ _ a -> collectS p a table
                 TObject fs, source ->
                   -- The same property can be declared by several constituents.
                   -- Merge the declarations before collecting candidates so
@@ -137,9 +175,16 @@ inferPattern defs expand match pattern actual =
                         TNamed _ name [arg] | Async.recognized name -> TObject (Async.fields name arg.ty)
                         _ -> source
                       mbIdx = case members of
-                        TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (reuseTypeValue members buildFieldIndex)
+                        TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (fieldIndexOf members)
                         _ -> Nothing
                       field p = case members of
+                        _ | isGlobalThisQuery defs members && isNamed p -> case lookupDef ("@globalVal#" <> p.name) defs of
+                          Just (AliasBody _ ty _ _ _) -> Just ty
+                          _ -> case globalWindowFallback defs of
+                            Just win -> case expand win of
+                              TObject gs -> map _.ty (A.find (\g -> isNamed g && g.name == p.name) gs)
+                              _ -> Nothing
+                            Nothing -> Nothing
                         TObject gs -> map _.ty (findFieldIndexed mbIdx gs p)
                         -- An array, function or primitive with extra properties
                         -- need not have an object-only intersection shape.
@@ -160,7 +205,15 @@ inferPattern defs expand match pattern actual =
                 TIntersection ps, t -> foldl (\m p -> collectS p t m) table ps
                 TUnion ps, src' ->
                   let split = A.partition hasInference ps
-                      dropFixed s = A.any (\fixed -> sameType fixed s) split.no
+                      sameExpanded d a b
+                        | sameType a b = true
+                        | d >= 6 = false
+                        | otherwise = case expand a, expand b of
+                            TObject fs, TObject gs | A.length fs == A.length gs ->
+                              A.all identity (A.zipWith (\f g ->
+                                f.name == g.name && f.optional == g.optional && sameExpanded (d + 1) f.ty g.ty) fs gs)
+                            ea, eb -> sameType ea eb
+                      dropFixed s = A.any (\fixed -> sameExpanded 0 fixed s) split.no
                       remaining = case src' of
                         TUnion ss -> A.filter (not <<< dropFixed) ss
                         _ -> if dropFixed src' then [] else [src']
@@ -223,14 +276,14 @@ reference defs (TNamed _ target _) raw fallback = go [] raw
   where
   go path t@(TNamed at name args)
     | name == target
-    , Just (AliasBody params _ _ _ _) <- Map.lookup name defs
+    , Just (AliasBody params _ _ _ _) <- lookupDef name defs
     , A.length args < A.length params && A.length args >= minimumArity params =
         let bindings = instantiate params (map _.ty args)
             fill p = { at: p.at, ty: fromMaybe TUnknown (Map.lookup p.name bindings) }
         in TNamed at name (map fill params)
     | name == target = t
     | A.length path < 64 && not (A.elem name path)
-    , Just (AliasBody params body@(TNamed _ _ _) _ _ _) <- Map.lookup name defs =
+    , Just (AliasBody params body@(TNamed _ _ _) _ _ _) <- lookupDef name defs =
         go (A.cons name path) (substitute (instantiate params (map _.ty args)) body)
   go _ _ = fallback
 reference _ (TMapped _) raw@(TMapped _) _ = raw
@@ -250,20 +303,36 @@ type Reduction =
 reduce :: Definitions -> Reduction -> Maybe Type -> Type -> Type
 reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _ of
   original@(TConditional binder test pattern yes no) ->
-    let value = expand test
+    let value = if isGlobalThisQuery defs test then test else expand test
         distribute = binder /= ""
+        -- Hoist loop-invariant pattern analysis once when distributing over a union.
+        invPat = distribute && not (mayReferTo (_ == binder) pattern)
+        invCaptures = if invPat then inferences pattern else []
+        invNoCap = invPat && A.null invCaptures
+        invExpanded = if invNoCap then expand pattern else TNever
+        invDiscs = case invExpanded of
+          TObject patFs | invNoCap && not (A.null patFs) -> extractUnitDiscriminants invExpanded patFs
+          _ -> []
         select _ TNever | distribute = TNever
         select evidence t@(TIntersection _) | distribute && not (pending defs t) = case prepare t pattern of
           TNever -> TNever
           projected -> branch evidence t projected
         select evidence t = branch evidence t t
         branch evidence t tested =
-          let env = if distribute then Map.singleton binder t else Map.empty
-              pat = substitute env pattern
-              captures = inferences pat
+          let pat = if invPat then pattern else substitute (if distribute then Map.singleton binder t else Map.empty) pattern
+              captures = if invPat then invCaptures else inferences pat
+              noCap = A.null captures
+              expanded = if invNoCap then invExpanded else expand (if noCap then pat else replaceInferences fill pat)
+              -- Fast path for distributive literal-discriminant checks (e.g. Extract/Exclude
+              -- over large discriminated unions): reject mismatched literal tags before
+              -- building substitution maps or running full structural object checks.
+              fastLiteralReject = invNoCap && not (A.null invDiscs) && case tested of
+                TObject armFs -> objectsDisjointByDiscs false invDiscs tested armFs
+                _ -> false
+              env = if distribute then Map.singleton binder t else Map.empty
               -- Use the projected object for a single required member,
               -- but keep the full subject for the distributed binder.
-              subject = if A.null captures then evidence else reference defs pat evidence tested
+              subject = if noCap then evidence else reference defs pat evidence tested
               -- A missing optional field or NoInfer contributes no
               -- candidate. Use its bound only after checking every
               -- occurrence for positive evidence.
@@ -276,22 +345,23 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                 Just TInfer -> Map.insert p.name (fallback table p) table
                 Nothing -> Map.insert p.name (fallback table p) table
                 _ -> table
-              choices = if A.null captures then Map.empty
+              choices = if noCap then Map.empty
                         else foldl defaultChoice (inferPattern defs expand match pat subject) captures
               pick n = fromMaybe TUnknown (Map.lookup n choices)
               fill _ n _ = pick n
               possible p = inferred p.constraint || compatible (pick p.name) (substitute choices p.constraint)
-              target = if A.null captures then pat else replaceInferences fill pat
+              target = if noCap then pat else replaceInferences fill pat
               -- Substitution erases the difference between a map over
               -- keyof T and a concrete declaration over keyof string.
               -- Preserve the primitive before that distinction is lost.
               keepNamed t = case t of
-                TNamed _ name _ -> case Map.lookup name defs of
+                TNamed _ name _ -> case lookupDef name defs of
                   Just (AliasBody _ (TObject _) _ _ _) -> true
                   Just (AliasBody _ _ _ _ true) -> true
                   _ -> false
                 _ -> false
               selected inUnion bindings arm = case arm of
+                TNever -> TNever
                 TMapped m | TKeyOf (TNamed _ name []) <- m.keys
                   , Just owner <- Map.lookup name bindings, Mapped.primitive owner -> owner
                 _ ->
@@ -299,7 +369,6 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   in if inUnion && keepNamed sub then sub else finish sub
               positive inUnion = selected inUnion (Map.union choices env) yes
               negative inUnion = selected inUnion env no
-              expanded = expand target
               -- Once both sides are objects the relation can reuse a
               -- comparison keyed by the original target application.
               -- A mapped value can vary by key. Named properties and
@@ -323,10 +392,12 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                          TLiteral b TString -> a == b || qa == unquote b
                          _ -> false) xs
                   TObject fields, TObject _ ->
-                    let valid = case subject, pat of
-                          TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
-                          _, _ -> true
-                    in valid && objects tested target expanded
+                    if fastLiteralReject then false
+                    else
+                      let valid = case subject, pat of
+                            TMapped _, TMapped _ | not (A.null captures) -> A.all (consistent fields) fields
+                            _, _ -> true
+                      in valid && objects tested target expanded
                   _, _ -> compatible tested target
               -- A template with a single choice per slot can be
               -- compared as a string pattern even when its parameters
@@ -389,13 +460,13 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
               -- and must retain the deferred conditional.
               knownObject _ = case evidence, t of
                 TNamed _ name _, TIntersection _
-                  | Just (AliasBody _ _ _ _ true) <- Map.lookup name defs -> true
+                  | Just (AliasBody _ _ _ _ true) <- lookupDef name defs -> true
                 _, _ -> false
               -- A concrete structural wrapper (tuple, object, interface)
               -- matching an `infer` pattern unconditionally reduces when
               -- the instantiated pattern holds with rigid type parameters.
               openTop = case _ of
-                TNamed _ n _ -> case Map.lookup n defs of
+                TNamed _ n _ -> case lookupDef n defs of
                   Just (Parameter _) -> true
                   _ -> false
                 TConditional _ _ _ _ _ -> true
@@ -415,14 +486,23 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                       _ -> Just (A.snoc acc s)
                 in foldM step [] xs
               fastRigidSlot a b = case a, b of
-                TSlot _ _ oa false ta, TSlot _ _ ob false tb -> oa == ob && sameType ta tb
+                TSlot _ _ oa false ta, TSlot _ _ ob false tb -> oa == ob && fastRigid ta tb
                 TSlot _ _ true false _, _ -> false
                 _, TSlot _ _ true false _ -> false
-                _, _ -> sameType (slotType a) (slotType b)
+                _, _ -> fastRigid (slotType a) (slotType b)
               fastRigidParam a b = case a, b of
                 p1, p2 | p1.rest == p2.rest ->
                   (not p1.optional || p2.optional) && fastRigid p2.ty p1.ty
                 _, _ -> false
+              splitRestSlot slots = case A.findIndex restSlot slots of
+                Just idx | Just (TSlot _ _ false true restTy) <- A.index slots idx ->
+                  let pre = A.take idx slots
+                      suf = A.drop (idx + 1) slots
+                  in if A.any restSlot suf then Nothing
+                     else case flattenSlots pre, flattenSlots suf of
+                       Just flatPre, Just flatSuf -> Just { pre: flatPre, rest: restTy, suf: flatSuf }
+                       _, _ -> Nothing
+                _ -> Nothing
               fastRigidParams ps1 ps2 = case ps2 of
                 [p2] | p2.rest -> case p2.ty of
                   TArray elem | isAny elem || sameType elem TUnknown -> true
@@ -430,17 +510,33 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   TTuple _ slots -> case flattenSlots slots of
                     Just flat | A.length ps1 == A.length flat ->
                       A.all identity (A.zipWith (\p1 s -> not p1.rest && fastRigid (slotType s) p1.ty) ps1 flat)
-                    _ -> false
+                    _ -> case splitRestSlot slots of
+                      Just { pre, rest: restTy, suf } ->
+                        case A.findIndex _.rest ps1 of
+                          Just pIdx | Just pRest <- A.index ps1 pIdx ->
+                            let pPre = A.take pIdx ps1
+                                pSuf = A.drop (pIdx + 1) ps1
+                            in A.length pPre == A.length pre && A.length pSuf == A.length suf
+                                 && A.all identity (A.zipWith (\p1 s -> not p1.rest && fastRigid (slotType s) p1.ty) pPre pre)
+                                 && fastRigid restTy pRest.ty
+                                 && A.all identity (A.zipWith (\p1 s -> not p1.rest && fastRigid (slotType s) p1.ty) pSuf suf)
+                          _ -> false
+                      Nothing -> false
                   _ -> A.length ps1 == 1 && case A.head ps1 of
                     Just p1 -> fastRigidParam p1 p2
                     Nothing -> false
                 _ -> A.length ps1 <= A.length ps2
                   && A.all identity (A.zipWith fastRigidParam ps1 (A.take (A.length ps1) ps2))
-              fastRigid a b = sameType a b || case a, b of
+              fastRigid a b = fastRigidWith [] a b
+              fastRigidWith seen a b = sameType a b || case a, b of
                 _, TAny -> true
                 _, TUnknown -> true
+                TNamed _ n [], _
+                  | not (A.elem n seen)
+                  , Just (Parameter bound) <- lookupDef n defs, not (inferred bound) ->
+                    fastRigidWith (A.cons n seen) (expand bound) b
                 TFunction [] ps1 r1, TFunction [] ps2 r2 ->
-                  fastRigid r1 r2 && fastRigidParams ps1 ps2
+                  fastRigidWith seen r1 r2 && fastRigidParams ps1 ps2
                 TTuple { readonly: false } _, TArray TUnknown -> true
                 TTuple { readonly: false } _, TArray TAny -> true
                 TTuple _ _, TReadonlyArray TUnknown -> true
@@ -454,6 +550,7 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                     Just fxs, Just fys | A.length fxs == A.length fys ->
                       A.all identity (A.zipWith fastRigidSlot fxs fys)
                     _, _ -> false
+                _, _ | not (pending defs a) && not (pending defs b) -> compatible a b
                 _, _ -> false
               rigidSelfMatch _ =
                 not distribute && A.null captures && sameType t expanded && case t of
@@ -466,9 +563,30 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                   && not (pending defs pat)
                   && A.all (\p -> inferred p.constraint || fastRigid (pick p.name) (substitute choices p.constraint)) captures
                   && fastRigid tested target
-          in if definite && knownObject unit then positive false
+              rigidDisjoint _ =
+                not (openTop t) && not (pending defs pat) && case tested, target of
+                  TTuple _ xs, TTuple _ [] ->
+                    A.any (\s -> not (restSlot s) && not (optionalSlot s)) xs
+                  TTuple _ xs, TTuple _ ys
+                    | not (A.any restSlot xs)
+                    , Just lastEl <- A.last xs
+                    , not (optionalSlot lastEl)
+                    , Just lastPat <- A.last ys
+                    , not (restSlot lastPat)
+                    , A.null (inferences (slotType lastPat)) ->
+                      let elTy = expand (slotType lastEl)
+                          patTy = expand (slotType lastPat)
+                      in not (pending defs elTy) && not (pending defs patTy)
+                         && not (isAny elTy) && not (sameType elTy TNever)
+                         && not (compatible elTy patTy)
+                  _, _ -> false
+          in if fastLiteralReject && not (deferred t) && not (deferred expanded) && not (pendingObject defs expanded) then
+               (case no of
+                 TNever -> TNever
+                 _ -> negative false)
+             else if definite && knownObject unit then positive false
              else if deferred t || deferred expanded then
-               (if identityFilter unit then t else if fixedMatch unit || rigidSelfMatch unit || rigidInferMatch unit then positive false else original)
+               (if identityFilter unit then t else if fixedMatch unit || rigidSelfMatch unit || rigidInferMatch unit then positive false else if rigidDisjoint unit then negative false else original)
              -- Reflexive named comparisons need no member expansion.
              -- A recursively constrained type can contain this very test.
              else if (case evidence, target of
@@ -481,6 +599,7 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
                ((case subject, target of
                  TNamed _ _ _, TNamed _ _ _ -> sameArgument subject target
                  _, _ -> false) || matches unit) then positive false
+             else if pendingObject defs expanded then original
              else negative false
     in case value of
       TNever | distribute -> TNever
@@ -489,10 +608,13 @@ reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _
             -- A mapped property or transparent alias can itself
             -- produce a union. Distribute its members separately,
             -- retaining each named reference for inference.
-            alternatives part = case expand part of
-              TUnion choices -> map alternative choices
-              ty -> [{ part, ty }]
-        in union (map (\a -> select a.part a.ty) (stringAlternatives _.ty (A.concatMap alternatives ts)))
+            alternatives d part
+              | d >= 4 = [{ part, ty: expand part }]
+              | otherwise = case expand part of
+                  TUnion choices -> A.concatMap (alternatives (d + 1)) choices
+                  TBoolean -> [{ part: TBoolean, ty: TLiteral "true" TBoolean }, { part: TBoolean, ty: TLiteral "false" TBoolean }]
+                  ty -> [{ part, ty }]
+        in union (map (\a -> select a.part a.ty) (stringAlternatives _.ty (A.concatMap (alternatives 0) ts)))
       TBoolean | distribute -> union [select TBoolean (TLiteral "true" TBoolean), select TBoolean (TLiteral "false" TBoolean)]
       _ -> select (fromMaybe test raw) value
   t -> t

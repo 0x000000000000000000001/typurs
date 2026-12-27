@@ -16,3 +16,4 @@ foreign import commonDir :: Array String -> String
 foreign import outputPath :: String -> String -> String -> String -> String
 foreign import canonical :: String -> Effect String
 foreign import relativeTo :: String -> String -> String
+foreign import exePath :: Effect String

@@ -1005,8 +1005,14 @@ mod par_pool {
     }
 
     const NODE_PRIO_BASE: i64 = 1_000_000_000;
-    const LEAF_PRIO_BASE: i64 = 900_000_000;
-    const SIDE_PRIO_BASE: i64 = 500_000_000;
+    const SIDE_PRIO_BASE: i64 = 700_000_000;
+    const LEAF_PRIO_BASE: i64 = 300_000_000;
+    const MAX_PENDING_SIDE_OWNERS: usize = 32;
+    #[inline]
+    fn leaf_prio(p: i64) -> i64 {
+        if p >= 25_000 { SIDE_PRIO_BASE + (p / 2).clamp(0, 200_000_000) }
+        else { LEAF_PRIO_BASE + p.clamp(0, 99_999_999) }
+    }
 
     #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
     enum DagWork {
@@ -1014,7 +1020,7 @@ mod par_pool {
         Side(usize, usize),
     }
 
-    struct SideTasksCell<T>(UnsafeCell<Option<Vec<T>>>);
+    struct SideTasksCell<T>(UnsafeCell<Option<Vec<SlotCell<T>>>>);
     unsafe impl<T: Send> Sync for SideTasksCell<T> {}
 
     struct SideSlotsCell<C>(UnsafeCell<Option<Vec<SlotCell<C>>>>);
@@ -1022,15 +1028,34 @@ mod par_pool {
 
     struct DagForkInner {
         in_degree: Vec<usize>,
-        ready: BinaryHeap<(i64, Reverse<DagWork>)>,
+        ready_nodes: BinaryHeap<(i64, Reverse<usize>)>,
+        ready_sides: BinaryHeap<(i64, Reverse<(usize, usize)>)>,
+        pending_side_owners: usize,
         in_flight: usize,
         waiters: usize,
         aborted: bool,
         panic_msg: Option<String>,
     }
 
+    impl DagForkInner {
+        #[inline]
+        fn pop_next(&mut self) -> Option<DagWork> {
+            if self.aborted { return None; }
+            let prefer_side = match (self.ready_sides.peek(), self.ready_nodes.peek()) {
+                (Some(&(sp, _)), Some(&(np, _))) => self.pending_side_owners >= MAX_PENDING_SIDE_OWNERS || sp >= np,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if prefer_side {
+                self.ready_sides.pop().map(|(_, Reverse((o, j)))| DagWork::Side(o, j))
+            } else {
+                self.ready_nodes.pop().map(|(_, Reverse(i))| DagWork::Node(i))
+            }
+        }
+    }
+
     struct DagForkShared<A, B, C, T, FR, FF, FW, FT, FM> {
-        items: Vec<A>,
+        items: Vec<SlotCell<A>>,
         deps: Vec<Vec<usize>>,
         dependents: Vec<Vec<usize>>,
         priorities: Vec<i64>,
@@ -1041,6 +1066,7 @@ mod par_pool {
         merge_of: FM,
         slots: Vec<SlotCell<B>>,
         merged_slots: Vec<SlotCell<B>>,
+        slot_readers: Vec<AtomicUsize>,
         remaining_sides: Vec<AtomicUsize>,
         side_tasks: Vec<SideTasksCell<T>>,
         side_slots: Vec<SideSlotsCell<C>>,
@@ -1062,7 +1088,7 @@ mod par_pool {
         let mut current = {
             let mut g = shared.inner.lock().unwrap();
             loop {
-                if let Some((_, Reverse(work))) = if g.aborted { None } else { g.ready.pop() } {
+                if let Some(work) = g.pop_next() {
                     g.in_flight += 1;
                     break Some(work);
                 }
@@ -1086,26 +1112,34 @@ mod par_pool {
                             let mut dep_vals = Vec::with_capacity(ds.len());
                             for &d in ds {
                                 let val = unsafe { (*shared.slots[d].0.get()).as_ref().unwrap().clone() };
+                                if shared.slot_readers[d].fetch_sub(1, Ordering::AcqRel) == 1 {
+                                    unsafe { *shared.slots[d].0.get() = None; }
+                                }
                                 dep_vals.push(val);
                             }
-                            let val = (shared.run)(shared.items[idx].clone(), dep_vals);
+                            let item = unsafe { (*shared.items[idx].0.get()).take().expect("parDagFork: duplicate node") };
+                            let val = (shared.run)(item, dep_vals);
                             let side_arr = (shared.fork_of)(val.clone());
-                            let side_weights: Vec<i64> = side_arr
-                                .iter()
-                                .map(|t| (shared.task_weight)(t.clone()))
-                                .collect();
-                            (val, side_arr, side_weights)
+                            let side_weights: Vec<i64> = side_arr.iter().map(|t| (shared.task_weight)(t.clone())).collect();
+                            let stripped = if side_arr.is_empty() { Some((shared.merge_of)(val.clone(), Vec::new())) } else { None };
+                            (val, side_arr, side_weights, stripped)
                         }))
                     };
                     let ok = match res {
-                        Ok((val, side_arr, side_weights)) => {
+                        Ok((val, side_arr, side_weights, stripped)) => {
                             let side_len = side_arr.len();
                             unsafe {
-                                *shared.slots[idx].0.get() = Some(val);
-                                if side_len > 0 {
-                                    *shared.side_tasks[idx].0.get() = Some(side_arr);
-                                    let cells: Vec<SlotCell<C>> =
-                                        (0..side_len).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+                                if let Some(merged) = stripped {
+                                    *shared.merged_slots[idx].0.get() = Some(merged);
+                                    if !shared.dependents[idx].is_empty() {
+                                        *shared.slots[idx].0.get() = Some(val);
+                                    }
+                                    shared.slot_readers[idx].fetch_sub(1, Ordering::AcqRel);
+                                } else {
+                                    *shared.slots[idx].0.get() = Some(val);
+                                    let tcells: Vec<SlotCell<T>> = side_arr.into_iter().map(|t| SlotCell(UnsafeCell::new(Some(t)))).collect();
+                                    *shared.side_tasks[idx].0.get() = Some(tcells);
+                                    let cells: Vec<SlotCell<C>> = (0..side_len).map(|_| SlotCell(UnsafeCell::new(None))).collect();
                                     *shared.side_slots[idx].0.get() = Some(cells);
                                     shared.remaining_sides[idx].store(side_len, Ordering::Release);
                                 }
@@ -1123,31 +1157,23 @@ mod par_pool {
                                 for &u in &shared.dependents[idx] {
                                     g.in_degree[u] -= 1;
                                     if g.in_degree[u] == 0 {
-                                        let prio = if shared.dependents[u].is_empty() {
-                                            LEAF_PRIO_BASE + shared.priorities[u].clamp(0, 99_999_999)
-                                        } else {
-                                            NODE_PRIO_BASE + shared.priorities[u]
-                                        };
-                                        g.ready.push((prio, Reverse(DagWork::Node(u))));
+                                        let prio = if shared.dependents[u].is_empty() { leaf_prio(shared.priorities[u]) } else { NODE_PRIO_BASE + shared.priorities[u] };
+                                        g.ready_nodes.push((prio, Reverse(u)));
                                         pushed_deps += 1;
                                     }
                                 }
                                 if g.aborted {
                                     None
                                 } else {
+                                    if !side_weights.is_empty() { g.pending_side_owners += 1; }
                                     for (j, &w) in side_weights.iter().enumerate() {
-                                        g.ready.push((
-                                            SIDE_PRIO_BASE + w.saturating_mul(128).clamp(0, 400_000_000),
-                                            Reverse(DagWork::Side(idx, j)),
-                                        ));
+                                        g.ready_sides.push((SIDE_PRIO_BASE + w.saturating_mul(128).clamp(0, 400_000_000), Reverse((idx, j))));
                                     }
                                     let total_pushed = pushed_deps + side_weights.len();
-                                    if let Some((_, Reverse(next_work))) = g.ready.pop() {
+                                    if let Some(next_work) = g.pop_next() {
                                         g.in_flight += 1;
                                         let extra = total_pushed.saturating_sub(1);
-                                        if extra > 0 && g.waiters > 0 {
-                                            wake_n = extra.min(g.waiters);
-                                        }
+                                        if extra > 0 && g.waiters > 0 { wake_n = extra.min(g.waiters); }
                                         Some(next_work)
                                     } else if g.in_flight == 0 {
                                         wake_all = g.waiters > 0;
@@ -1157,15 +1183,11 @@ mod par_pool {
                                             g.waiters += 1;
                                             g = shared.cond.wait(g).unwrap();
                                             g.waiters -= 1;
-                                            if let Some((_, Reverse(next_work))) =
-                                                if g.aborted { None } else { g.ready.pop() }
-                                            {
+                                            if let Some(next_work) = g.pop_next() {
                                                 g.in_flight += 1;
                                                 break Some(next_work);
                                             }
-                                            if g.aborted || g.in_flight == 0 {
-                                                break None;
-                                            }
+                                            if g.aborted || g.in_flight == 0 { break None; }
                                         }
                                     }
                                 }
@@ -1186,7 +1208,7 @@ mod par_pool {
                         let _active = ActiveGuard::enter();
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             let task = unsafe {
-                                (&(*shared.side_tasks[owner].0.get()).as_ref().unwrap()[task_idx]).clone()
+                                (*(*shared.side_tasks[owner].0.get()).as_ref().unwrap()[task_idx].0.get()).take().expect("parDagFork: duplicate side")
                             };
                             if let Some(start) = super::phase_trace_start() {
                                 let t0 = std::time::Instant::now();
@@ -1207,6 +1229,7 @@ mod par_pool {
                             }
                         }))
                     };
+                    let mut finished_owner = false;
                     let ok = match res {
                         Ok(sval) => {
                             unsafe {
@@ -1214,6 +1237,7 @@ mod par_pool {
                                 *cell.0.get() = Some(sval);
                             }
                             if shared.remaining_sides[owner].fetch_sub(1, Ordering::AcqRel) == 1 {
+                                finished_owner = true;
                                 let _active = ActiveGuard::enter();
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                     let val = unsafe { (*shared.slots[owner].0.get()).as_ref().unwrap().clone() };
@@ -1221,12 +1245,12 @@ mod par_pool {
                                         *shared.side_tasks[owner].0.get() = None;
                                         (*shared.side_slots[owner].0.get()).take().unwrap()
                                     };
-                                    let svals: Vec<C> = sslots
-                                        .iter()
-                                        .map(|c| unsafe { (*c.0.get()).take().expect("parDagFork: missing side result") })
-                                        .collect();
+                                    let svals: Vec<C> = sslots.iter().map(|c| unsafe { (*c.0.get()).take().expect("parDagFork: missing side result") }).collect();
                                     let merged = (shared.merge_of)(val, svals);
                                     unsafe { *shared.merged_slots[owner].0.get() = Some(merged); }
+                                    if shared.slot_readers[owner].fetch_sub(1, Ordering::AcqRel) == 1 {
+                                        unsafe { *shared.slots[owner].0.get() = None; }
+                                    }
                                 }))
                             } else {
                                 Ok(())
@@ -1237,11 +1261,10 @@ mod par_pool {
                     current = {
                         let mut g = shared.inner.lock().unwrap();
                         g.in_flight -= 1;
+                        if finished_owner { g.pending_side_owners -= 1; }
                         match ok {
                             Ok(()) => {
-                                if g.aborted {
-                                    None
-                                } else if let Some((_, Reverse(next_work))) = g.ready.pop() {
+                                if let Some(next_work) = g.pop_next() {
                                     g.in_flight += 1;
                                     Some(next_work)
                                 } else if g.in_flight == 0 {
@@ -1252,15 +1275,11 @@ mod par_pool {
                                         g.waiters += 1;
                                         g = shared.cond.wait(g).unwrap();
                                         g.waiters -= 1;
-                                        if let Some((_, Reverse(next_work))) =
-                                            if g.aborted { None } else { g.ready.pop() }
-                                        {
+                                        if let Some(next_work) = g.pop_next() {
                                             g.in_flight += 1;
                                             break Some(next_work);
                                         }
-                                        if g.aborted || g.in_flight == 0 {
-                                            break None;
-                                        }
+                                        if g.aborted || g.in_flight == 0 { break None; }
                                     }
                                 }
                             }
@@ -1369,7 +1388,7 @@ mod par_pool {
         let n = items.len();
         let mut in_degree = vec![0usize; n];
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut ready = BinaryHeap::with_capacity(n);
+        let mut ready_nodes = BinaryHeap::with_capacity(n);
         for i in 0..n {
             in_degree[i] = deps[i].len();
             for &d in &deps[i] {
@@ -1378,12 +1397,8 @@ mod par_pool {
         }
         for i in 0..n {
             if in_degree[i] == 0 {
-                let prio = if dependents[i].is_empty() {
-                    LEAF_PRIO_BASE + priorities[i].clamp(0, 99_999_999)
-                } else {
-                    NODE_PRIO_BASE + priorities[i]
-                };
-                ready.push((prio, Reverse(DagWork::Node(i))));
+                let prio = if dependents[i].is_empty() { leaf_prio(priorities[i]) } else { NODE_PRIO_BASE + priorities[i] };
+                ready_nodes.push((prio, Reverse(i)));
             }
         }
         let cur_depth = IN_POOL.with(|c| c.get());
@@ -1403,37 +1418,15 @@ mod par_pool {
         let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
         let workers = max_workers.min(idle_budget).min(pool.max_workers + 1);
         let helpers = workers.saturating_sub(1);
+        let items: Vec<SlotCell<A>> = items.into_iter().map(|x| SlotCell(UnsafeCell::new(Some(x)))).collect();
         let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
         let merged_slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
+        let slot_readers: Vec<AtomicUsize> = (0..n).map(|i| AtomicUsize::new(dependents[i].len() + 1)).collect();
         let remaining_sides: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
         let side_tasks: Vec<SideTasksCell<T>> = (0..n).map(|_| SideTasksCell(UnsafeCell::new(None))).collect();
         let side_slots: Vec<SideSlotsCell<C>> = (0..n).map(|_| SideSlotsCell(UnsafeCell::new(None))).collect();
         let done = Arc::new(HelperDone::new(helpers));
-        let shared = Arc::new(DagForkShared {
-            items,
-            deps,
-            dependents,
-            priorities,
-            run,
-            fork_of,
-            task_weight,
-            run_task,
-            merge_of,
-            slots,
-            merged_slots,
-            remaining_sides,
-            side_tasks,
-            side_slots,
-            inner: Mutex::new(DagForkInner {
-                in_degree,
-                ready,
-                in_flight: 0,
-                waiters: 0,
-                aborted: false,
-                panic_msg: None,
-            }),
-            cond: Condvar::new(),
-        });
+        let shared = Arc::new(DagForkShared { items, deps, dependents, priorities, run, fork_of, task_weight, run_task, merge_of, slots, merged_slots, slot_readers, remaining_sides, side_tasks, side_slots, inner: Mutex::new(DagForkInner { in_degree, ready_nodes, ready_sides: BinaryHeap::new(), pending_side_owners: 0, in_flight: 0, waiters: 0, aborted: false, panic_msg: None }), cond: Condvar::new() });
         pool.dispatch_helpers(helpers, |_| {
             let s = shared.clone();
             let d = done.clone();

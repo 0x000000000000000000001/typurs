@@ -1,5 +1,5 @@
 module Typurs.Check.Library
-  ( global, namespace, globalNames, typeNames, parent, stringKeys, arrayKeys, arrayMember, fresh, reference, definition, isLibrary, wrapper, owner, member, restType, isPredicate, isEnumeration, hasOverloads, bindCall ) where
+  ( global, namespace, globalNames, typeNames, parent, stringKeys, arrayKeys, arrayMember, fresh, reference, definition, functionFields, isLibrary, wrapper, owner, member, memberWith, restType, isPredicate, isEnumeration, hasOverloads, bindCall ) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -11,6 +11,7 @@ import Typurs.Check.Standard as Standard
 import Typurs.Check.Intl as Intl
 import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Web as Web
+import Typurs.NameIndex as Names
 import Typurs.Syntax (syntheticTuple, typeParam, FieldKind(..), Field, Param, Type(..))
 
 -- Signatures for the built-in subset. Negative source positions distinguish
@@ -36,13 +37,26 @@ wrapper = case _ of
 conversions :: Array String
 conversions = ["BigInt", "BigIntConstructor", "Symbol", "String", "Number", "Boolean", "StringConstructor", "NumberConstructor", "BooleanConstructor"]
 
+errorClasses :: Array String
+errorClasses =
+  ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "AggregateError"]
+
+ownerIndex :: Names.Index Unit
+ownerIndex = Names.fromKeys
+  (conversions
+    <> ["ImportMeta", "ImportCallOptions", "ImportAttributes", "ImportAssertions", "TemplateStringsArray", "IArguments", "Object", "Function", "FunctionConstructor", "SymbolConstructor", "IteratorConstructor", "ObjectConstructor", "ArrayConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "RegExpConstructor", "RegExpMatchArray", "RegExpExecArray", "RegExpIndicesArray", "PropertyKey", "ErrorOptions"]
+    <> errorClasses
+    <> map (\n -> n <> "Constructor") errorClasses
+    <> map (\n -> "Intl." <> n) Intl.names
+    <> Standard.names
+    <> TypedArrays.names
+    <> Web.names)
+
 owner :: String -> Boolean
-owner name = A.elem name conversions || A.elem name ["ImportMeta", "ImportCallOptions", "ImportAttributes", "ImportAssertions", "TemplateStringsArray", "IArguments", "Object", "Function", "FunctionConstructor", "SymbolConstructor", "IteratorConstructor", "ObjectConstructor", "ArrayConstructor", "PromiseConstructor", "Math", "Console", "RegExp", "RegExpConstructor", "RegExpMatchArray", "RegExpExecArray", "RegExpIndicesArray", "PropertyKey", "ErrorOptions"] ||
-  errorClass name || Intl.owner name || A.elem name Standard.names || A.elem name TypedArrays.names || A.elem name Web.names || (CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name))
+owner name = Names.member name ownerIndex
 
 errorClass :: String -> Boolean
-errorClass name = A.elem name
-  ["Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError"]
+errorClass name = A.elem name errorClasses
 
 field :: FieldKind -> String -> Type -> Boolean -> Field
 field kind name ty optional = { at: -1, numeric: false, kind, name, ty, optional }
@@ -101,8 +115,9 @@ definition name
   | name == "PromiseConstructor" = Async.constructor
   | name == "ErrorOptions" = TObject [field NamedKey "cause" TUnknown true]
   | errorClass name = TObject
-      [ field NamedKey "name" TString false, field NamedKey "message" TString false
-      , field NamedKey "stack" TString true, field NamedKey "cause" TUnknown true ]
+      ([ field NamedKey "name" TString false, field NamedKey "message" TString false
+       , field NamedKey "stack" TString true, field NamedKey "cause" TUnknown true ]
+       <> if name == "AggregateError" then [field NamedKey "errors" (TArray TAny) false] else [])
   | CU.takeRight 11 name == "Constructor" && errorClass (CU.dropRight 11 name) =
       errorValue (CU.dropRight 11 name)
   | A.elem name Standard.names = Standard.definition name
@@ -155,8 +170,11 @@ conversion name =
 errorValue :: String -> Type
 errorValue name =
   let instanceType = reference name
-      args = [ (param "message" TString) { optional = true }
-             , (param "options" (reference "ErrorOptions")) { optional = true } ]
+      baseArgs = [ (param "message" TString) { optional = true }
+                 , (param "options" (reference "ErrorOptions")) { optional = true } ]
+      args = if name == "AggregateError"
+             then A.cons (param "errors" (Standard.ref "Iterable" [TAny])) baseArgs
+             else baseArgs
       signature = TFunction [] args instanceType
       methods = if name == "Error" then [field MethodKey "isError" (fn [TUnknown] [] TBoolean) false] else []
   in TObject
@@ -245,6 +263,14 @@ objectConstructor =
        , method "getPrototypeOf" (fn [TAny] [] TAny)
        , method "setPrototypeOf" (fn [TAny,proto] [] TAny)
        , method "getOwnPropertyDescriptor" (fn [TAny,key] [] (maybeType descriptor))
+       , method "getOwnPropertyDescriptors"
+           (let tp = typeParam (-1) "T"
+                t = TNamed (-1) "T" []
+                mapped = TMapped { at: -1, name: "P", keys: TKeyOf t, rename: TInfer, renameAt: -1
+                                 , value: Standard.ref "TypedPropertyDescriptor" [TIndexed (-1) t (TNamed (-1) "P" [])]
+                                 , readonly: "", optional: "" }
+                idx = TObject [field (IndexKey false TString) "x" descriptor false]
+            in TFunction [tp] [param "target" t] (TIntersection [mapped, idx]))
        , method "getOwnPropertyNames" (fn [TAny] [] (TArray TString))
        , method "getOwnPropertySymbols" (fn [TAny] [] (TArray TSymbol))
        , method "defineProperty" (genericTarget [key,descriptor])
@@ -331,9 +357,9 @@ isEnumeration p = p.at == -1 && p.name == "o"
 typeNames :: Array String
 typeNames =
   [ "Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited", "Record", "Pick", "Omit", "Partial"
-  , "Required", "Readonly", "Parameters", "ReturnType", "InstanceType", "ConstructorParameters"
+  , "Required", "Readonly", "Parameters", "ReturnType", "InstanceType", "ConstructorParameters", "ThisParameterType"
   , "NonNullable", "NoInfer", "ThisType", "Extract", "Exclude", "Capitalize", "Uncapitalize", "Uppercase", "Lowercase"
-  , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
+  , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError", "AggregateError"
   , "Symbol", "Object", "Function", "RegExp", "Math", "Console", "PropertyKey", "ErrorOptions" ]
   <> conversions <> Standard.names <> Web.names <> TypedArrays.names <> Iterators.names
 
@@ -346,7 +372,7 @@ globalObject :: Type
 globalObject =
   let names = [ "globalThis", "window", "self", "Object", "Function", "Array", "Symbol", "Iterator", "Promise", "Intl", "Reflect", "Proxy", "Math", "console"
               , "String", "Boolean", "Number", "BigInt", "RegExp", "eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"
-              , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError"
+              , "Error", "RangeError", "ReferenceError", "EvalError", "SyntaxError", "TypeError", "URIError", "AggregateError"
               , "alert", "fetch", "crypto", "localStorage", "sessionStorage", "document", "btoa", "atob" ] <> Web.events <> Web.timers <> Web.names <> Standard.names <> TypedArrays.names
       memberOf key = map (\ty -> field (if key == "globalThis" then ReadonlyKey else NamedKey) key ty false) (global key)
   in TObject ([ field NamedKey "undefined" TUndefined false, field NamedKey "NaN" TNumber false
@@ -439,9 +465,12 @@ maybeType :: Type -> Type
 maybeType t = TUnion [t, TUndefined]
 
 member :: Type -> String -> Maybe Type
-member (TNamed pos kind []) name | pos == -2, Just primitive <- wrapper kind = member primitive name
-member (TEnumMember _ _ _ base) name = member base name
-member receiver name = case ownMember receiver name of
+member = memberWith identity
+
+memberWith :: (Type -> Type) -> Type -> String -> Maybe Type
+memberWith expand (TNamed pos kind []) name | pos == -2, Just primitive <- wrapper kind = memberWith expand primitive name
+memberWith expand (TEnumMember _ _ _ base) name = memberWith expand base name
+memberWith expand receiver name = case ownMember expand receiver name of
   Just t -> Just t
   Nothing -> inherited receiver name
 
@@ -479,6 +508,19 @@ functionProperty = case _ of
   "arguments" -> Just TAny
   _ -> Nothing
 
+functionFields :: Array Field
+functionFields =
+  [ field MethodKey "apply" (fn [TAny] [TAny] TAny) false
+  , field MethodKey "call" (TFunction [] [param "thisArg" TAny, restParam "args" TAny] TAny) false
+  , field MethodKey "bind" (TFunction [] [param "thisArg" TAny, restParam "args" TAny] TAny) false
+  , field MethodKey "toString" (fn [] [] TString) false
+  , field NamedKey "prototype" TAny false
+  , field ReadonlyKey "length" TNumber false
+  , field NamedKey "arguments" TAny false
+  , field NamedKey "caller" (reference "Function") false
+  , field ReadonlyKey "name" TString false
+  ]
+
 -- CallableFunction and NewableFunction share the incoming argument list.
 -- An explicit this parameter never consumes a slot in the apply tuple.
 -- A constructor called against an existing receiver returns void.
@@ -507,6 +549,11 @@ functionMember make (TFunction variables raw result) key =
           target = if make then TObject [field ConstructKey "" fnType false] else fnType
       in Just (TFunction variables (A.cons (self { at = -4 }) (map (\p -> p { optional = not p.rest }) args)) target)
     _ -> functionProperty key
+functionMember make (TIntersection parts) key
+  | not (A.null parts)
+  , members <- A.mapMaybe (\p -> functionMember make p key) parts
+  , A.length members == A.length parts =
+      Just (TIntersection members)
 functionMember _ _ key = functionProperty key
 
 -- Build just the selected bind prefix instead of generating an overload
@@ -557,14 +604,22 @@ bindCall count (TFunction _ ps target)
       _ -> Nothing
 bindCall _ _ = Nothing
 
-ownMember :: Type -> String -> Maybe Type
-ownMember receiver name = case receiver of
+ownMember :: (Type -> Type) -> Type -> String -> Maybe Type
+ownMember expand receiver name = case receiver of
   TNamed (-2) "Function" [] -> case name of
     "apply" -> Just (fn [TAny] [TAny] TAny)
     _ | name == "bind" || name == "call" ->
       Just (TFunction [] [param "thisArg" TAny, restParam "args" TAny] TAny)
-    _ -> functionProperty name
+    _ -> case functionProperty name of
+      Just t -> Just t
+      Nothing -> inherited receiver name
   TFunction _ _ _ -> functionMember false receiver name
+  TIntersection parts
+    | not (A.null parts)
+    , A.all (\p -> case p of
+        TFunction _ _ _ -> true
+        _ -> false) parts ->
+      functionMember false receiver name
   TObject fs | A.elem name ["length","name","prototype","arguments","caller","apply","call","bind"] ->
     let call f = case f.kind of
           CallKey -> true
@@ -576,14 +631,19 @@ ownMember receiver name = case receiver of
           ClassConstructor _ -> true
           AbstractClass _ _ -> true
           _ -> false
-    in case A.last (A.filter call fs) of
-      Just f -> functionMember false f.ty name
-      Nothing -> A.last (A.filter construct fs) >>= \f -> functionMember true f.ty name
+        calls = A.filter call fs
+    in case calls of
+      _ | name == "bind", A.length calls > 1
+        , binds <- A.mapMaybe (\f -> functionMember false f.ty name) calls
+        , A.length binds == A.length calls -> Just (TIntersection binds)
+      _ -> case A.last calls of
+        Just f -> functionMember false f.ty name
+        Nothing -> A.last (A.filter construct fs) >>= \f -> functionMember true f.ty name
   TNamed (-2) "Object" [] | name == "valueOf" -> Just (fn [] [] (reference "Object"))
   TNamed (-2) "Object" [] | name == "constructor" -> Just (reference "Function")
   TNamed _ kind [t] | Async.recognized kind -> Async.member fresh kind t.ty name
-  TReadonlyArray t | not (A.elem name mutableArrayMethods) -> arrayMember receiver t name
-  TArray t -> arrayMember receiver t name
+  TReadonlyArray t | not (A.elem name mutableArrayMethods) -> arrayMemberWith expand receiver t name
+  TArray t -> arrayMemberWith expand receiver t name
   TString -> stringMember name
   TTemplate _ _ -> stringMember name
   TNamed (-3) _ _ -> stringMember name
@@ -701,7 +761,10 @@ arrayKeys ro =
   <> if ro then [] else mutableArrayMethods
 
 arrayMember :: Type -> Type -> String -> Maybe Type
-arrayMember receiver t name =
+arrayMember = arrayMemberWith identity
+
+arrayMemberWith :: (Type -> Type) -> Type -> Type -> String -> Maybe Type
+arrayMemberWith expand receiver t name =
   let array = TArray t
       params = [param "value" t, param "index" TNumber, param "array" receiver]
       callback result = TFunction [] params result
@@ -773,17 +836,20 @@ arrayMember receiver t name =
     _ | name == "sort" || name == "toSorted" -> Just (fn [] [fn [t, t] [] TNumber] array)
     "concat" -> Just (TIntersection [variadic (TReadonlyArray t) array, variadic (TUnion [t, TReadonlyArray t]) array])
     "flat" ->
-      let flattenOne = case _ of
-            TArray u -> u
-            TReadonlyArray u -> u
-            TTuple _ xs -> TUnion (map (\s -> case s of
-              TSlot _ _ _ true inner -> inner
-              TSlot _ _ _ false inner -> inner
-              other -> other) xs)
-            other -> other
-          flatElem = case t of
-            TUnion arms -> TUnion (map flattenOne arms)
-            other -> flattenOne other
+      let flattenOne d ty
+            | d >= 4 = ty
+            | otherwise = case expand ty of
+                TArray u -> u
+                TReadonlyArray u -> u
+                TNamed _ "Array" [u] -> u.ty
+                TNamed _ "ReadonlyArray" [u] -> u.ty
+                TTuple _ xs -> TUnion (map (\s -> case s of
+                  TSlot _ _ _ true inner -> flattenOne (d + 1) inner
+                  TSlot _ _ _ false inner -> inner
+                  other -> other) xs)
+                TUnion arms -> TUnion (map (flattenOne (d + 1)) arms)
+                _ -> ty
+          flatElem = flattenOne 0 t
       in Just (TIntersection
            [ fn [] [] (TArray flatElem)
            , fn [TNumber] [] (TArray TAny) ])

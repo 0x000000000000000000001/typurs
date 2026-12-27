@@ -1,4 +1,4 @@
-module Typurs.Literal (unquote, decode, quoted, synthesized, bigInt) where
+module Typurs.Literal (unquote, sameCooked, decode, quoted, synthesized, bigInt) where
 
 import Prelude
 import Data.Array as A
@@ -14,12 +14,32 @@ import Data.String.CodeUnits as CU
 -- comparisons instead need the cooked sequence of UTF-16 code units.
 unquote :: String -> String
 unquote text =
-  let first = CU.take 1 text
-  in if (first == "'" || first == "\"" || first == "`") && CU.length text >= 2 then
-       let value = CU.dropRight 1 (CU.drop 1 text)
-       in if contains (Pattern "\\") value || first == "`" && contains (Pattern "\r") value
-          then decode (CU.toCharArray value) else value
+  let len = CU.length text
+  in if len >= 2 then case CU.charAt 0 text of
+       Just ch | ch == '\'' || ch == '"' || ch == '`' ->
+         let value = CU.slice 1 (len - 1) text
+         in if contains (Pattern "\\") value || (ch == '`' && contains (Pattern "\r") value)
+            then decode (CU.toCharArray value) else value
+       _ -> text
      else text
+
+sameCooked :: String -> String -> Boolean
+sameCooked a b
+  | a == b = true
+  | otherwise =
+      let la = CU.length a
+          lb = CU.length b
+      in case CU.charAt 0 a, CU.charAt 0 b of
+           Just ca, Just cb ->
+             if la >= 2 && lb >= 2 && (ca == '\'' || ca == '"') && (cb == '\'' || cb == '"') then
+               if contains (Pattern "\\") a || contains (Pattern "\\") b then unquote a == unquote b
+               else if la /= lb then false
+               else if ca == cb && CU.charAt (la - 1) a == CU.charAt (lb - 1) b then false
+               else CU.slice 1 (la - 1) a == CU.slice 1 (lb - 1) b
+             else if ca /= '\'' && ca /= '"' && ca /= '`' && cb /= '\'' && cb /= '"' && cb /= '`' then
+               false
+             else unquote a == unquote b
+           _, _ -> unquote a == unquote b
 
 decode :: Array Char -> String
 decode units = loop 0 Nil

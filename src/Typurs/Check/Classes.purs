@@ -12,6 +12,7 @@ import Typurs.Check.FieldWrites as Writes
 import Typurs.Check.FieldVariance as FieldVariance
 import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
 import Data.String (Pattern(..), joinWith, split)
+import Data.String.CodeUnits as CU
 import Typurs.Check.AccessorCycles as AccessorCycles
 import Typurs.Check.Async as Async
 import Typurs.Check.Bindings (ambientErrors, classMemberErrors)
@@ -25,8 +26,8 @@ import Typurs.Check.Collection as Collection
 import Typurs.Check.Library as Library
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
-import Typurs.Check.Structural (disjointWeak)
-import Typurs.Check.Scope (Context, Scope, Typed, bind, captureParameters, captureParametersLeave, classArguments, classInstance, classReference, derivedClass, defineClass, defineClassWithBase, fixedArgument, nullish, parentValue, prepareClassBase, put)
+import Typurs.Check.Structural (disjointWeak, rebindObjectReceiverSite)
+import Typurs.Check.Scope (findValue, Context, Scope, Typed, bind, captureParameters, captureParametersLeave, classArguments, classInstance, classReference, closureScope, derivedClass, defineClass, defineClassWithBase, fixedArgument, nullish, parentValue, prepareClassBase, put)
 import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, indexSignatureErrors, hasNamedArityError)
 import Typurs.Check.Types
 import Typurs.Memo (sameTypeRef)
@@ -70,7 +71,7 @@ construct env arg at expected value types args =
       let signature = case signatures of
             [one] -> one
             _ -> TIntersection signatures
-          checked = callWith TInfer expected env arg at (Collection.signature defs arg types args (receiverType value signature)) types args
+          checked = callWith TInfer expected env arg at (Collection.signature defs expected arg types args (receiverType value signature)) types args
       in if A.null restricted then checked else checked { errors = restricted }
     _ ->
       let fallback = call env arg at (if isAny actual then actual else TInfer) types args
@@ -96,9 +97,16 @@ classExpression :: Evaluate -> RunBlock -> FieldContext -> Context -> ClassDecl 
 classExpression check run hint env cls =
   let local = env { level = env.level + 1, defs = Map.delete cls.name env.defs }
       result = checkClassForm false (Just hint) check run (defineClass local cls true) cls
-      value = case Map.lookup cls.name result.env.values, Map.lookup cls.name result.env.defs of
+      instanceUsesReceiver = case _ of
+        TObject fs -> A.any (usesReceiver <<< _.ty) fs
+        TIntersection parts -> A.any instanceUsesReceiver parts
+        other -> usesReceiver other
+      value = case findValue cls.name result.env, Map.lookup cls.name result.env.defs of
         Just binding, Just (AliasBody params instanceTy _ _ _) ->
-          inlineAlias cls.name params instanceTy binding.ty
+          let anonThis = TNamed Shape.receiverSite "#anon#this" []
+              t1 = if instanceUsesReceiver instanceTy then replaceSingle "this" anonThis instanceTy else instanceTy
+              safeInstance = rebindObjectReceiverSite anonThis t1
+          in inlineAlias cls.name params safeInstance binding.ty
         _, _ -> TAny
   in { ty: value, errors: result.errors }
 
@@ -186,7 +194,7 @@ checkClassFormStep provisional useFork defer expression check run env cls =
   let prepared = prepareBase check env cls
       base = parentValue prepared.env cls
       initialize state b =
-        let receiver = case Map.lookup cls.name state.env.values of
+        let receiver = case findValue cls.name state.env of
               Just binding -> binding.ty
               Nothing -> TAny
             defs = foldl (\table p -> Map.insert p.name StaticParameter table) state.env.defs cls.params
@@ -234,6 +242,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       instDefs0 = memberDefs env false
       statDefs0 = memberDefs env true
       ctorDefs0 = Map.delete "this" instDefs0
+      clsLocalDefs =
+        let withParams = foldl (\s p -> Set.insert p.name s) env.localDefs cls.params
+        in Set.insert "this" (if Set.member "this" env.cold.queries then Set.insert (queryKey "this") withParams else withParams)
       canApplyFinal fDefs = isNothing cls.baseExpression && isNothing expression
         && not (A.any (\p -> Map.member p.name fDefs || Map.member ("#captured#" <> p.name) fDefs) cls.params)
       receiverField f = case f.ty of
@@ -246,6 +257,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
             A.any stmtUsesReceiver stmts
         Cast _ e ty -> usesReceiver ty || exprUsesReceiver e
         Satisfies _ e ty -> usesReceiver ty || exprUsesReceiver e
+        Instantiation _ e targs -> A.any (usesReceiver <<< _.ty) targs || exprUsesReceiver e
         Call _ fn targs args -> exprUsesReceiver fn || A.any (usesReceiver <<< _.ty) targs || A.any exprUsesReceiver args
         New _ fn targs args -> exprUsesReceiver fn || A.any (usesReceiver <<< _.ty) targs || A.any exprUsesReceiver args
         Binary _ _ _ a b -> exprUsesReceiver a || exprUsesReceiver b
@@ -269,6 +281,11 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         Loop a _ _ b -> A.any stmtUsesReceiver a || A.any stmtUsesReceiver b
         ForEach _ _ _ _ a _ b -> A.any stmtUsesReceiver a || A.any stmtUsesReceiver b
         _ -> false
+      clsBaseType = Shape.baseType cls base
+      clsEnclosing = enclosing env cls
+      selfReceiver = case self of
+        TNamed _ name args -> TNamed Shape.receiverSite name args
+        _ -> self
       contextWith mDefs current decl m =
         let receiver = case m.ty of
               _ | m.isStatic -> Shape.classValue decl base
@@ -279,14 +296,12 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               -- Keep the class and its arguments for ordinary checking.
               -- A declaration must still distinguish this polymorphic
               -- receiver from an independently constructed instance.
-              _ -> case self of
-                TNamed _ name args -> TNamed Shape.receiverSite name args
-                _ -> self
+              _ -> selfReceiver
             -- An unbound extends operand already has a diagnostic. Static
             -- super still has a base syntactically, so do not add TS2335.
             super
               | nullBase = TNull
-              | not m.isStatic = Shape.baseType cls base
+              | not m.isStatic = clsBaseType
               | inferred base && not (inferred cls.parent) = TAny
               | otherwise = base
             ctorFn = if Shape.isConstructor m then current.fn + 1 else -1
@@ -294,8 +309,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               case map (\ps -> TFunction [] ps TVoid) (Shape.superParameters decl base) of
                 [one] -> one
                 signatures -> TIntersection signatures
-            receiverEnv = bind (current { defs = mDefs
-              , cold = current.cold { className = cls.name, enclosingClasses = enclosing current cls, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn, superCall = superCall } }) m.at "this" "this" receiver true
+            receiverEnv = bind (current { defs = mDefs, localDefs = clsLocalDefs
+              , cold = current.cold { className = cls.name, enclosingClasses = clsEnclosing, protectedOwners = protectedOwners, privateNames = privateNames, constructorFn = ctorFn, superCall = superCall } }) m.at "this" "this" receiver true
             arguments = classArguments receiverEnv m.at m.method
             local = case m.value of
               Arrow _ _ _ _ info _ | ctorFn >= 0 && info.ownsNewTarget ->
@@ -303,6 +318,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               _ -> arguments
         in bind local m.at "super" "super" super true
       context current decl m = contextWith (memberDefs current m.isStatic) current decl m
+      contextEnv m = contextWith (if m.isStatic then statDefs0 else instDefs0) env cls m
       ctor = Shape.constructor cls
       body = case ctor of
         Just {value: Arrow _ _ _ _ _ stmts} -> stmts
@@ -320,7 +336,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       ctorScope = case ctor of
         Just m@{value: Arrow _ _ ps _ _ _}
           | A.any (\f -> not f.method && not f.isStatic && inferred f.ty) cls.members ->
-              let outer = context env cls m
+              let outer = contextEnv m
                   inner = outer { level = outer.level + 1, fn = outer.fn + 1, cold = outer.cold { fnLevel = outer.level + 1 } }
               in Just (Defaults.parameters check bindInput inner ps ps).scope.env
         _ -> Nothing
@@ -329,7 +345,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         _ -> false) cls.members
       evaluateWrite local value = (check local Assignment (first value) TInfer value).ty
       writes = if provisional && not hasUninitImplicitField then Map.empty
-               else Writes.collect evaluateWrite (context env cls) cls ctorScope body
+               else Writes.collect evaluateWrite contextEnv cls ctorScope body
       -- Null bases, including expressions and aliases, have no super
       -- constructor. Keep the original expression for binding and emit.
       initializationClass current = case current.parent of
@@ -339,8 +355,11 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       hasUninitField = A.any (\m -> case m.value of
         Missing _ -> true
         _ -> false) nonMethodFields
+      hasInferredInitField = A.any (\m -> not m.method && inferred m.ty && not (case m.value of
+        Missing _ -> true
+        _ -> false)) cls.members
       deferInitAnalysis = defer && isNothing expression && not provisional && not hasUninitField && A.length nonMethodFields <= 1 && Map.isEmpty writes
-      analysis = if provisional || deferInitAnalysis then { pending: Set.empty, dependencies: Map.empty, errors: [] }
+      analysis = if (provisional && not hasInferredInitField && Map.isEmpty writes) || deferInitAnalysis then { pending: Set.empty, dependencies: Map.empty, softDependencies: Map.empty, errors: [] }
                  else Init.analyze env (Map.insert "this" (Parameter self) defs) (initializationClass cls) ctor body writes
       -- The first property declaration determines the symbol's type for
       -- implicit-any and definite assignment. Keep each subsequent type
@@ -409,6 +428,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               Conditional _ c t f -> goExpr (goExpr (goExpr a c) t) f
               Cast _ x _ -> goExpr a x
               Satisfies _ x _ -> goExpr a x
+              Instantiation _ x _ -> goExpr a x
               _ -> a
       exprWeight e = stmtWeight [Expression e]
       hasValueReturn = A.any hasRetStmt
@@ -478,7 +498,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 -- A computed key shares the enclosing super binding. Its own
                 -- class type parameters and receiver are unavailable.
                 let outer = if m.method then env { fn = env.fn + 1 } else env { cold = env.cold { propertyFn = env.fn } }
-                    scope = bind (outer { defs = memberDefs outer true }) m.at "computed-this" "this" self true
+                    scope = bind (outer { defs = memberDefs outer true, localDefs = clsLocalDefs }) m.at "computed-this" "this" self true
                     checked = check scope Assignment (first expr) TInfer expr
                     ty = apparent keyDefs checked.ty
                     invalid = if assignable keyDefs ty (TUnion [TString, TNumber, TSymbol]) then []
@@ -552,7 +572,17 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                      Nothing -> contextWith (if m.isStatic then fd.statDefs else fd.instDefs) fd.env cls m
                                    depth = if m.isStatic then local.fn else local.fn + 1
                                    scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
-                               in computeAnnotationIn fd <> (check scope Assignment m.at (optional m.optional m.ty) m.value).errors }
+                                   isBuiltinSymbol = case findValue "Symbol" scope of
+                                     Nothing -> true
+                                     Just b -> b.level < 0 || b.storage == "ambient" || (b.at < 0 && b.storage == "import")
+                                   symbolInit = case m.value of
+                                     Call _ (Identifier _ "Symbol") _ _ -> isBuiltinSymbol
+                                     Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> isBuiltinSymbol
+                                     _ -> false
+                                   initTarget = case m.ty of
+                                     TUnique _ _ | m.readonly && symbolInit -> TSymbol
+                                     _ -> optional m.optional m.ty
+                               in computeAnnotationIn fd <> (check scope Assignment m.at initTarget m.value).errors }
                in { item: m { ty = m.ty }, errors: [], pending: [thunk] }
            else if deferUninitField then
              if provisional then { item: m { ty = m.ty }, errors: [], pending: [] }
@@ -571,7 +601,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
             Nothing ->
              if m.parameter >= 0 then
                   let ty = if not (inferred m.ty) then m.ty else case ctorScope of
-                        Just local | Just p <- Map.lookup m.name local.values, p.at == m.at, not (inferred p.ty) -> p.ty
+                        Just local | Just p <- findValue m.name local, p.at == m.at, not (inferred p.ty) -> p.ty
                         _ -> TAny
                   in { item: m { ty = ty }, errors: [], pending: [] }
                 else if m.method && uninitialized && m.accessor /= "" then
@@ -647,7 +677,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 else
                   let local = case updated of
                         Just current -> context (defineClass env current true) current m
-                        Nothing -> context env cls m
+                        Nothing -> contextEnv m
                       -- Every property starts its own flow container. Only
                       -- instance fields defer lexical reads until construction.
                       depth = if m.isStatic then local.fn else local.fn + 1
@@ -655,6 +685,16 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                       -- A class expression can inherit context for static fields.
                       -- Infer each initializer with that hint, then check the
                       -- class as a whole to avoid excess-property errors here.
+                      isBuiltinSymbol = case findValue "Symbol" scope of
+                        Nothing -> true
+                        Just b -> b.level < 0 || b.storage == "ambient" || (b.at < 0 && b.storage == "import")
+                      symbolInit = case m.value of
+                        Call _ (Identifier _ "Symbol") _ _ -> isBuiltinSymbol
+                        Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> isBuiltinSymbol
+                        _ -> false
+                      initTarget = case declaredTy of
+                        TUnique _ _ | m.readonly && symbolInit -> TSymbol
+                        _ -> optional m.optional declaredTy
                       checked = case expression of
                         Just hint | implicit && m.isStatic && not m.method && not (inferred hint.target) ->
                           let key = case m.computed of
@@ -665,12 +705,12 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                 other -> other
                           in case project (resolve env.defs) target key of
                             Just expected -> hint.evaluate scope expected m.value
-                            Nothing -> check scope Assignment m.at (optional m.optional declaredTy) m.value
-                        _ -> check scope Assignment m.at (optional m.optional declaredTy) m.value
+                            Nothing -> check scope Assignment m.at initTarget m.value
+                        _ -> check scope Assignment m.at initTarget m.value
                       -- Class fields adopt the declaration-site type of an
                       -- explicitly annotated initializer reference.
                       source = case m.value of
-                        Identifier _ key | Just b <- Map.lookup key scope.values, b.explicit, not (inferred b.declared) -> b.declared
+                        Identifier _ key | Just b <- findValue key scope, b.explicit, not (inferred b.declared) -> b.declared
                         _ -> checked.ty
                       ambient = if provisional then []
                                 else if (cls.ambient || m.declared) && m.readonly && implicit
@@ -698,7 +738,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                       Just current -> current.members
                                       Nothing -> cls.members
                                 in A.any (\f -> f.name == prop && f.isStatic == m.isStatic && ((f.method && f.accessor == "") || f.bivariant)) membersNow
-                                   || case Map.lookup "this" scope.values >>= (\b -> fieldsOf scope.defs b.ty) >>= readField prop of
+                                   || case findValue "this" scope >>= (\b -> fieldsOf scope.defs b.ty) >>= readField prop of
                                         Just f -> methodFieldKind f.kind
                                         Nothing -> false
                               _ -> case fieldsOf scope.defs (check scope Assignment m.at TInfer recv).ty >>= readField prop of
@@ -708,7 +748,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                      , errors: if provisional then [] else annotation <> checked.errors <> ambient, pending: [] }
       -- A structural comparison can read a field indirectly while
       -- inferring it. Reuse the ordinary property dependency graph.
-      inspect m value = evaluateWrite (context env cls m) value
+      inspect m value = evaluateWrite (contextEnv m) value
       dependencies = if provisional then analysis else case FieldVariance.dependency defs cls inspect of
         Nothing -> analysis
         Just at ->
@@ -717,8 +757,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       fields = Init.inferFields cls dependencies field
       typed = cls { members = map _.item fields }
       -- Instance methods can run after flow refinements have expired.
-      -- Keep the class and its fields, but use declared outer types.
-      captured = if env.level == 0 then env else env { values = map (\b -> b { ty = b.declared }) env.values, dirtyValues = Nothing }
+      -- Keep the class, its fields, and narrowed outer const / unmodified let bindings.
+      captured = if env.level == 0 then env else closureScope env cls.at
       paramsShadowOuter = not (A.null cls.params) && A.any (\p -> Map.member p.name outerEnv.defs) cls.params
       reuseOuterTyped = not provisional && env.level == 0 && isNothing expression && not paramsShadowOuter
       outerTyped = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv typed true) else Nothing
@@ -728,7 +768,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                        Nothing -> defineClass captured typed true
       scope = case expression of
         Just { binding: Just var }
-          | var.name /= cls.name, Just classVal <- Map.lookup cls.name definedScope.values ->
+          | var.name /= cls.name, Just classVal <- findValue cls.name definedScope ->
             bind definedScope var.at var.storage var.name classVal.ty false
         _ -> definedScope
       -- Accessors share a type when only one side has an annotation.
@@ -786,8 +826,11 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           <> (if m.access == "private-id" then "#" else "")
           <> m.name
       sigKeys = foldl (\acc m -> if Shape.signatureOnly m && not (Shape.isConstructor m) then Set.insert (overloadKey m) acc else acc) Set.empty typed.members
+      isVoidOnlyMethod m = case m.value of
+        Arrow _ _ _ _ spec mBody -> m.accessor == "" && not spec.generator && not (hasValueReturn mBody)
+        _ -> false
       unfinishedMethod entry = entry.item.method && entry.item.accessor /= "set" && not entry.item.abstract && not (Shape.isConstructor entry.item) && hasBody entry.item && hasInferTy entry.item.ty && not (Set.member (overloadKey entry.item) sigKeys)
-      unannotatedMethod m = m.method && m.accessor /= "set" && not m.abstract && not (Shape.isConstructor m) && hasBody m && hasInferTy m.ty && not (Set.member (overloadKey m) sigKeys)
+      unannotatedMethod m = m.method && m.accessor /= "set" && not m.abstract && not (Shape.isConstructor m) && hasBody m && hasInferTy m.ty && not (Set.member (overloadKey m) sigKeys) && not (isVoidOnlyMethod m)
       unannotatedGetter m = m.method && m.accessor == "get" && not m.abstract && hasBody m && hasInferTy m.ty
       hasUnannotatedGetter = not provisional && A.any unannotatedGetter typed.members
       unannotatedNames = if provisional then Set.empty
@@ -795,7 +838,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       stmtsCallSelfMember names stmts = A.any stmtCalls stmts
         where
         go = case _ of
-          Member _ (Identifier _ "this") prop -> Set.member prop names
+          Member _ (Identifier _ objName) prop | objName == "this" || (cls.name /= "" && objName == cls.name) -> Set.member prop names
           Call _ fn _ args -> go fn || A.any go args
           New _ fn _ args -> go fn || A.any go args
           Member _ e _ -> go e
@@ -808,6 +851,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           Arrow _ _ _ _ _ bodyStmts -> A.any stmtCalls bodyStmts
           Cast _ e _ -> go e
           Satisfies _ e _ -> go e
+          Instantiation _ e _ -> go e
           Optional e -> go e
           Chain _ _ e -> go e
           Spread _ e -> go e
@@ -827,13 +871,26 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           Throw e -> go e
           Labelled _ _ s -> stmtCalls s
           _ -> false
-      callsOtherUnannotated m = case m.value of
+      callsOtherUnannotatedIn pool m = case m.value of
         Arrow _ _ _ _ _ stmts ->
-          let others = Set.delete m.name unannotatedNames
+          let others = Set.delete m.name pool
           in not (Set.isEmpty others) && stmtsCallSelfMember others stmts
         _ -> false
-      hasTier2 = not provisional && Set.size unannotatedNames >= 2 && A.any (\m -> unannotatedMethod m && callsOtherUnannotated m) typed.members
-      isTier1 m = not provisional && (unannotatedGetter m || (hasTier2 && unannotatedMethod m && not (callsOtherUnannotated m)))
+      callsOtherUnannotated = callsOtherUnannotatedIn unannotatedNames
+      fieldNeedsRepair fItem =
+        not fItem.item.method &&
+          (A.any (\d -> d.code == 7008) fItem.errors
+            || hasInferTy fItem.item.ty
+            || (not (Set.isEmpty unannotatedNames)
+                  && case A.find (\m -> m.at == fItem.item.at) cls.members of
+                       Just rawM | inferred rawM.ty -> stmtsCallSelfMember unannotatedNames [Expression rawM.value]
+                       _ -> false))
+      hasField7008 = not provisional && A.any fieldNeedsRepair fields
+      hasTier2 = not provisional && not (Set.isEmpty unannotatedNames)
+        && (hasField7008 || A.any (\m -> m.method && not m.abstract && hasBody m && callsOtherUnannotated m) typed.members)
+      isTier1 m = not provisional && ((unannotatedGetter m && not (callsOtherUnannotated m)) || (hasTier2 && unannotatedMethod m && not (callsOtherUnannotated m)))
+      isTier1b m = not provisional && unannotatedMethod m && callsOtherUnannotated m
+      hasTier1b = not provisional && A.any isTier1b typed.members
       runTier1 = hasUnannotatedGetter || (hasTier2 && A.any isTier1 typed.members)
       hasDeferrableInnerFn = A.any stmtHasFn
         where
@@ -850,6 +907,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           Conditional _ c a b -> exprHasFn c || exprHasFn a || exprHasFn b
           Cast _ e _ -> exprHasFn e
           Satisfies _ e _ -> exprHasFn e
+          Instantiation _ e _ -> exprHasFn e
           Optional e -> exprHasFn e
           Chain _ _ e -> exprHasFn e
           Spread _ e -> exprHasFn e
@@ -910,6 +968,11 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                          elided = if hasInferTy knownTy then elideInferTy knownTy else knownTy
                          kept = if sameType m.ty elided then m.ty else elided
                      in Left { item: m { ty = kept }, errors: [], pending: [] }
+                   else if (m.accessor == "" || m.accessor == "get") && not (Shape.isConstructor m)
+                           && inferred result && hasValueReturn mBody then
+                     let mDefs = if m.isStatic then sStatDefs else sInstDefs
+                         checked = methodInWith mDefs s t m
+                     in Left { item: checked.item, errors: [], pending: [] }
                    else
                      let provTy = case m.ty of
                            TFunction pns pps TInfer | not spec.generator && not (hasValueReturn mBody) ->
@@ -962,7 +1025,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                  _ -> Right (\_ -> methodInWith mDefs s t m)
         | m.method && not m.abstract && hasBody m = Right (\_ -> methodInWith (if m.isStatic then sStatDefs else sInstDefs) s t m)
         | otherwise = Left (methodInWith (if m.isStatic then sStatDefs else sInstDefs) s t m)
-      finalizeMethods allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped methods =
+      finalizeMethods fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped methods =
         let final = cls { members = map _.item methods }
             derived = final { parent = classBase.baseParent }
             -- A self-referential property can depend on the inferred result
@@ -974,7 +1037,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               _ | provisional && isNothing cls.baseExpression && isNothing expression && inferred cls.parent
                 , A.length cls.members == A.length methods
                 , A.all identity (A.zipWith (\a b -> sameTypeRef a.ty b.item.ty) cls.members methods)
-                , Just prevVal <- Map.lookup cls.name outerEnv.values
+                , Just prevVal <- findValue cls.name outerEnv
                 , prevVal.at == cls.at && not prevVal.assigned && prevVal.storage == (if cls.ambient then "ambient-class" else "class")
                 , Just (AliasBody _ _ site _ false) <- Map.lookup cls.name outerEnv.defs
                 , site == cls.at ->
@@ -986,7 +1049,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   env' = fd.env
                   cycles = AccessorCycles.classMembers env' cls.name getterBody typed.members
                   decorators
-                    | A.null final.decorators && A.all (A.null <<< _.decorators) final.members = []
+                    | A.null final.decorators && A.all (\m -> A.null m.decorators && A.null m.paramDecorators) final.members = []
                     | otherwise =
                         let local = completed' { cold = completed'.cold { privateNames = privateNames, protectedOwners = protectedOwners
                                               , className = cls.name, enclosingClasses = enclosing outerEnv' cls } }
@@ -1058,7 +1121,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                 Nothing -> []
                                 Just expr ->
                                   let outer = env' { cold = env'.cold { propertyFn = env'.fn } }
-                                      scope = bind (outer { defs = memberDefs outer true }) m.at "computed-this" "this" self true
+                                      scope = bind (outer { defs = memberDefs outer true, localDefs = clsLocalDefs }) m.at "computed-this" "this" self true
                                       keyTy = apparent table (check scope Assignment (first expr) TInfer expr).ty
                                       valTy = optional m.optional m.ty
                                       numErr = if hasSynthNum && assignable table keyTy TNumber && not (assignable table valTy numTy)
@@ -1077,7 +1140,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   initialization = if Map.isEmpty writes then initResult.errors
                                    else (Init.analyze env' defs' (initializationClass typed) ctor body Map.empty).errors
               in classMemberErrors defs' final <> extendsErrors outerEnv' cls <> instanceErrors <> staticErrors <>
-                 inheritedErrors (not (isNothing expression)) defs' derived base <> overrideErrors defs' derived inherited initResult.pending <> indexErrors <> initialization
+                 inheritedErrors (not (isNothing expression)) defs' derived base <> overrideErrors env'.cold.useDefineForClassFields defs' derived inherited initResult.pending <> indexErrors <> initialization <>
+                 unusedPrivateFieldErrors env'.cold.noUnusedLocals cls
             validateClass fd =
               validateClassPre fd <> Overloads.validate fd.defs final <> validateClassPost fd
             buildFinalDefs mbDefs = case mbDefs of
@@ -1113,13 +1177,13 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 , completed
                 , contractDefs: completedInstDefs
                 }
-            duplicateClass = isNothing expression && case Map.lookup cls.name outerEnv.values of
+            duplicateClass = isNothing expression && case findValue cls.name outerEnv of
               Just prior | prior.level == outerEnv.level && prior.at /= cls.at
                 && (prior.storage == "class" || prior.storage == "ambient-class") -> true
               _ -> false
-            fieldPending = A.concatMap _.pending fields
+            fieldPending = A.concatMap _.pending fieldsUsed
             methodPending = A.concatMap _.pending methods
-            syncErrors = A.concatMap _.errors fields <> A.concatMap _.errors methods
+            syncErrors = A.concatMap _.errors fieldsUsed <> A.concatMap _.errors methods
             safeComputed m = isNothing m.keyExpr && case m.computed of
               TInfer -> true
               TQuery _ _ _ -> true
@@ -1136,7 +1200,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                         TBigInt -> true
                         _ -> false
                       _ -> false)
-            fieldsAllDefer = A.all (\f -> not (A.null f.pending) || f.item.parameter >= 0 || isSimpleLiteralField f || (f.item.method && (hasBody f.item || f.item.accessor == ""))) fields
+            fieldsAllDefer = A.all (\f -> not (A.null f.pending) || f.item.parameter >= 0 || isSimpleLiteralField f || (f.item.method && (hasBody f.item || f.item.accessor == ""))) fieldsUsed
             mergedBaseIface = not (inferred classBase.baseParent) && case Map.lookup cls.name outerEnv.defs of
               Just (AliasBody _ _ _ level true) | level == outerEnv.level -> true
               _ -> false
@@ -1170,9 +1234,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 , allDeferred: classAllDeferred }
            else
              { errors: validateClass (buildFinalDefs Nothing) <> syncErrors, env: if duplicateClass then outerEnv else completed, pending: \_ -> [], allDeferred: false }
-      finishWithPass1 allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1 =
+      finishWithPass1 fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1 =
         if provisional || not (A.any unfinishedMethod pass1) then
-          CheckDone (finalizeMethods allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1)
+          CheckDone (finalizeMethods fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1)
         else
           let seed entry = if not (unfinishedMethod entry) then entry.item else case entry.item.ty of
                 TFunction ns ps _ -> entry.item { ty = TFunction ns ps TAny }
@@ -1197,41 +1261,93 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                     Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
                     Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
           in if useFork && A.length recheckThunks >= 2 then
-               CheckFork recheckThunks (\results -> CheckDone (finalizeMethods false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (mergeRecheck results)))
+               CheckFork recheckThunks (\results -> CheckDone (finalizeMethods fieldsUsed false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (mergeRecheck results)))
              else
-               CheckDone (finalizeMethods false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (map (\entry -> if unfinishedMethod entry then recheckOne entry else entry) pass1))
+               CheckDone (finalizeMethods fieldsUsed false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (map (\entry -> if unfinishedMethod entry then recheckOne entry else entry) pass1))
       methodWeight m = case m.value of
         Arrow _ _ _ _ _ mBody -> 1 + stmtWeight mBody
         _ -> 1
-      runAfterGetters getterPass =
-        let typed1 = if A.null getterPass then typed else cls { members = map _.item getterPass }
-            outerTyped1 = if A.null getterPass then outerTyped
-                          else if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv typed1 true)
-                          else Nothing
-            scope1 = if A.null getterPass then scope else
-              let defined1 = case outerTyped1 of
+      runAfterGetters getterPass0 =
+        let buildScope baseTyped =
+              let outerT = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv baseTyped true) else Nothing
+                  defined = case outerT of
                     Just baseC -> if A.null cls.params then baseC else (captureParameters baseC cls.params).env
-                    Nothing -> defineClass captured typed1 true
-              in case expression of
-                Just { binding: Just var }
-                  | var.name /= cls.name, Just classVal <- Map.lookup cls.name defined1.values ->
-                    bind defined1 var.at var.storage var.name classVal.ty false
-                _ -> defined1
+                    Nothing -> defineClass captured baseTyped true
+                  sc = case expression of
+                    Just { binding: Just var }
+                      | var.name /= cls.name, Just classVal <- findValue cls.name defined ->
+                        bind defined var.at var.storage var.name classVal.ty false
+                    _ -> defined
+              in { outerTyped: outerT, scope: sc }
+            after1 = if A.null getterPass0 then { typed: typed, outerTyped, scope, entries: getterPass0, done: Set.empty }
+                     else
+                       let t1 = cls { members = map _.item getterPass0 }
+                           b1 = buildScope t1
+                           done1 = foldl (\s m -> if isTier1 m then Set.insert m.at s else s) Set.empty typed.members
+                       in { typed: t1, outerTyped: b1.outerTyped, scope: b1.scope, entries: getterPass0, done: done1 }
+            -- Run topological waves (up to 4 hops) for chained unannotated
+            -- methods/getters so each wave sees previously inferred return types.
+            runWaves remaining state =
+              if remaining <= 0 || A.null state.entries then state
+              else
+                let pendingPool = foldl (\s m ->
+                      if unannotatedMethod m && not (Set.member m.at state.done) then Set.insert m.name s else s) Set.empty state.typed.members
+                    ready m = unannotatedMethod m && not (Set.member m.at state.done) && not (callsOtherUnannotatedIn pendingPool m)
+                in if not (A.any ready state.typed.members) then state
+                   else
+                     let sInst = memberDefs state.scope false
+                         sStat = memberDefs state.scope true
+                         runOne m g =
+                           if ready m then methodInWith (if m.isStatic then sStat else sInst) state.scope state.typed m
+                           else g
+                         nextEntries = A.zipWith runOne state.typed.members state.entries
+                         nextDone = foldl (\s m -> if ready m then Set.insert m.at s else s) state.done state.typed.members
+                         tNext = cls { members = map _.item nextEntries }
+                         bNext = buildScope tNext
+                     in runWaves (remaining - 1) { typed: tNext, outerTyped: bNext.outerTyped, scope: bNext.scope, entries: nextEntries, done: nextDone }
+            afterWaves = if not hasTier1b || A.null after1.entries then after1 else runWaves 4 after1
+            -- Re-infer any unannotated fields that previously emitted TS7008
+            -- because their initializer or constructor write called an
+            -- unannotated method whose return type is now resolved.
+            repaired =
+              if not hasField7008 || A.null afterWaves.entries then
+                { pre: afterWaves, fieldsUsed: fields }
+              else
+                let repairOne fItem gEntry =
+                      if fieldNeedsRepair fItem then
+                        let rawM = fromMaybe fItem.item (A.find (\m -> m.at == fItem.item.at) cls.members)
+                            re = field (Just afterWaves.typed) rawM
+                        in { f: re, g: gEntry { item = re.item } }
+                      else { f: fItem, g: gEntry }
+                    pairs = A.zipWith repairOne fields afterWaves.entries
+                    fields' = map _.f pairs
+                    entries' = map _.g pairs
+                    tRep = cls { members = map _.item entries' }
+                    bRep = buildScope tRep
+                in { pre: { typed: tRep, outerTyped: bRep.outerTyped, scope: bRep.scope, entries: entries', done: afterWaves.done }
+                   , fieldsUsed: fields' }
+            finalPre = repaired.pre
+            fieldsUsed = repaired.fieldsUsed
+            getterPass = finalPre.entries
+            typed1 = finalPre.typed
+            outerTyped1 = finalPre.outerTyped
+            scope1 = finalPre.scope
             sUse = if A.null getterPass then scope else scope1
             sInstDefs = memberDefs sUse false
             sStatDefs = memberDefs sUse true
+            isPreDone m = Set.member m.at finalPre.done
             classified = if A.null getterPass then map (classifyMethod scope sInstDefs sStatDefs typed) typed.members
                          else A.zipWith (\m g ->
-                           if isTier1 m then
+                           if isPreDone m then
                              if not (A.null g.pending) then
                                let w = methodWeight m
                                    runMethod fd = (methodInWith (if m.isStatic then fd.sStatDefs else fd.sInstDefs) fd.sEnv typed1 m).errors
                                in Left (g { pending = [{ weight: w, run: runMethod }] })
                              else Left g
-                           else classifyMethod scope1 sInstDefs sStatDefs typed1 m) typed.members getterPass
+                           else classifyMethod scope1 sInstDefs sStatDefs typed1 m) typed1.members getterPass
             forkPairs = A.zipWith (\m c -> case c of
               Right f -> Just { w: methodWeight m, f }
-              Left _ -> Nothing) typed.members classified
+              Left _ -> Nothing) typed1.members classified
             forkItems = A.mapMaybe identity forkPairs
             totalForkWeight = foldl (\acc it -> acc + it.w) 0 forkItems
             forkThunks = map _.f forkItems
@@ -1243,12 +1359,12 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
                   Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
         in if useFork && A.length forkThunks >= 2 && totalForkWeight >= 8 then
-             CheckFork forkThunks (\results -> finishWithPass1 false sUse sInstDefs sStatDefs typed1 outerTyped1 (mergeBack results))
+             CheckFork forkThunks (\results -> finishWithPass1 fieldsUsed false sUse sInstDefs sStatDefs typed1 outerTyped1 (mergeBack results))
            else
              let pass1 = map (case _ of
                    Left entry -> entry
                    Right f -> f unit) classified
-             in finishWithPass1 (A.null forkThunks) sUse sInstDefs sStatDefs typed1 outerTyped1 pass1
+             in finishWithPass1 fieldsUsed (A.null forkThunks) sUse sInstDefs sStatDefs typed1 outerTyped1 pass1
   in if not runTier1 then runAfterGetters []
      else
        let tier1Run m =
@@ -1417,8 +1533,8 @@ staticContract defs cls base = case base of
 
 -- Structural compatibility alone cannot detect an instance field hiding
 -- a prototype method, or an uninitialized field erasing its parent's value.
-overrideErrors :: Definitions -> ClassDecl -> Array Field -> Set.Set Int -> Array Diagnostic
-overrideErrors defs cls inherited pending
+overrideErrors :: Boolean -> Definitions -> ClassDecl -> Array Field -> Set.Set Int -> Array Diagnostic
+overrideErrors useDefineForClassFields defs cls inherited pending
   | inferred cls.parent = []
   | otherwise = A.mapMaybe check cls.members
   where
@@ -1463,7 +1579,7 @@ overrideErrors defs cls inherited pending
               | info.abstract -> Nothing
               | info.accessor && not accessor && not method -> replace 2610 "an accessor" "instance property"
               | not info.method && not info.accessor && accessor -> replace 2611 "a property" "accessor"
-              | not info.method && not info.accessor && not m.method && not cls.ambient && not m.abstract && not m.declared &&
+              | useDefineForClassFields && not info.method && not info.accessor && not m.method && not cls.ambient && not m.abstract && not m.declared &&
                 m.parameter < 0 && unassigned unit, Missing _ <- m.value ->
                 issue 2612 ("Property '" <> m.name <> "' will overwrite the base property in '" <> parent unit <>
                   "'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.")
@@ -1509,6 +1625,7 @@ contract env cls atBase target =
         Nothing -> fromMaybe [] (fieldsOf defs target)
       instanceMember m = not m.isStatic && m.access /= "private-id"
       namedMember m = instanceMember m && inferred m.indexKey
+        && not (m.accessor == "set" && A.any (\o -> instanceMember o && o.name == m.name && o.accessor == "get") cls.members)
       -- A member lookup selects the first overload in source order.
       -- NameIndex keeps the last entry, so insert in reverse order.
       named = if A.length requiredFields < 16 || A.length cls.members < 16 then
@@ -1526,6 +1643,8 @@ contract env cls atBase target =
                Nothing -> A.find (\m -> instanceMember m && not (inferred m.indexKey) &&
                  indexAccepts (resolve defs m.indexKey) expectedKey) cls.members
         ComputedKey _ key -> A.find (\m -> instanceMember m &&
+          sameType (resolve defs m.computed) (resolve defs key)) cls.members
+        ComputedMethod key -> A.find (\m -> instanceMember m &&
           sameType (resolve defs m.computed) (resolve defs key)) cls.members
         _ | isNamed expected && not (privateField expected) -> named expected.name
         _ -> Nothing
@@ -1551,7 +1670,18 @@ contract env cls atBase target =
       -- Overload declarations, excluding the implementation, form the
       -- visible method. Every target must match a source signature.
       compatible member expected =
-        let accepts ty = assignableMember defs ty expected || case ty, expected.ty, expected.kind of
+        let isOverloaded =
+              (Shape.signatureOnly member &&
+                A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m) cls.members)
+              || (isNamed expected && case expected.ty of
+                    TFunction _ _ _ ->
+                      A.length (A.filter (\f -> isNamed f && f.name == expected.name && case f.ty of
+                        TFunction _ _ _ -> true
+                        _ -> false) requiredFields) > 1
+                    _ -> false)
+            accepts ty = assignableMember defs ty expected
+              || (isOverloaded && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))
+              || case ty, expected.ty, expected.kind of
               TFunction [] ps ret, TFunction [] [rest] result, MethodKey
                 | rest.rest, TUnion choices <- rest.ty
                 , A.all isTuple choices, A.all (\p -> p.name /= "this") ps ->
@@ -1579,9 +1709,22 @@ contract env cls atBase target =
           -- A base member without an override is already inherited.
           -- Only an implements clause can report it as missing.
           Nothing | not atBase && not expected.optional ->
-             case A.find (sameField expected) providedFields of
-               Just f | not f.optional && visible f expected && assignableMember defs f.ty expected -> acc
-               _ -> acc { missing = true }
+            case expected.kind of
+              IndexKey _ key | sameType (resolve defs key) TString && isAny (resolve defs expected.ty) -> acc
+              _ ->
+                let isOverloadedTarget = isNamed expected && case expected.ty of
+                      TFunction _ _ _ ->
+                        A.length (A.filter (\f -> isNamed f && f.name == expected.name && case f.ty of
+                          TFunction _ _ _ -> true
+                          _ -> false) requiredFields) > 1
+                      _ -> false
+                    acceptsInherited ty = assignableMember defs ty expected
+                      || (isOverloadedTarget && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))
+                    directOk = A.any (\f -> sameField expected f && not f.optional && visible f expected && acceptsInherited f.ty) providedFields
+                    mergedOk = isNamed expected && case readField expected.name providedFields of
+                      Just f -> not f.optional && visible f expected && acceptsInherited f.ty
+                      Nothing -> false
+                in if directOk || mergedOk then acc else acc { missing = true }
           _ -> acc
       -- Array contracts have indexed elements and prototype members even
       -- when they have no ordinary object fields. An array subclass inherits
@@ -1604,7 +1747,7 @@ contract env cls atBase target =
                 name <> "'. Did you mean to extend '" <> name <> "' and inherit its members as a subclass?")
           in case classInstance env target of
             Just ref -> [classError (describeType ref.ty)]
-            Nothing | TNamed _ key _ <- target, Just binding <- Map.lookup key env.values
+            Nothing | TNamed _ key _ <- target, Just binding <- findValue key env
               , binding.storage == "import", TObject fs <- binding.ty, A.any isClassKey fs ->
                 [classError (describeType target)]
             Nothing -> [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> describeType target <> "'.")]
@@ -1617,3 +1760,145 @@ contract env cls atBase target =
         else []
       invalid = if atBase then [] else implementsErrors env target
   in if A.null invalid then missing <> weak <> issues.errors else invalid
+
+unusedPrivateFieldErrors :: Boolean -> ClassDecl -> Array Diagnostic
+unusedPrivateFieldErrors noUnusedLocals cls
+  | not noUnusedLocals || cls.ambient = []
+  | otherwise =
+      let isCandidate m =
+            (m.access == "private" || m.access == "private-id")
+              && not m.declared && not m.abstract && not m.method && not m.constructor
+              && m.accessor == "" && m.parameter < 0 && A.null m.decorators
+              && inferred m.indexKey && inferred m.computed && isNothing m.keyExpr
+              && not m.literalName && m.name /= ""
+          dedup acc m =
+            let key = m.name <> "#" <> (if m.isStatic then "s" else "i") <> "#" <> (if m.access == "private-id" then "h" else "p")
+            in if Set.member key acc.seen then acc
+               else { seen: Set.insert key acc.seen, list: A.snoc acc.list m }
+          candidates = (foldl dedup { seen: Set.empty, list: [] } (A.filter isCandidate cls.members)).list
+      in if A.null candidates then []
+         else
+           let isThisOrClass = case _ of
+                 Identifier _ nm -> nm == "this" || (cls.name /= "" && nm == cls.name)
+                 Optional inner -> isThisOrClass inner
+                 Chain _ _ inner -> isThisOrClass inner
+                 Cast _ inner _ -> isThisOrClass inner
+                 Satisfies _ inner _ -> isThisOrClass inner
+                 _ -> false
+               walkDecs acc ds = foldl (\a d -> foldl (\b ta -> walkType b ta.ty) (walkExpr a d.value) d.typeArgs) acc ds
+               walkTypeParams acc tps = foldl (\a tp -> walkType (walkType a tp.constraint) tp.defaultType) acc tps
+               walkParams acc ps = foldl (\a p -> maybe (walkType a p.ty) (walkPattern (walkType a p.ty)) p.pattern) acc ps
+               walkClass acc c =
+                 let a1 = walkTypeParams (walkDecs acc c.decorators) c.params
+                     a2 = foldl walkType (walkType (maybe a1 (walkExpr a1) c.baseExpression) c.parent) c.implements
+                     a3 = foldl (\a sb -> walkStmts a sb.body) a2 c.staticBlocks
+                     walkMember a m =
+                       let b1 = walkDecs a m.decorators
+                           b2 = foldl (\x pd -> walkDecs x pd.decorators) b1 m.paramDecorators
+                           b3 = walkType (walkType (walkType b2 m.indexKey) m.computed) m.ty
+                           b4 = maybe b3 (walkExpr b3) m.keyExpr
+                       in walkExpr b4 m.value
+                 in foldl walkMember a3 c.members
+               walkStmts acc ss = foldl walkStmt acc ss
+               walkStmt acc = case _ of
+                 Var _ _ _ ty val -> walkExpr (walkType acc ty) val
+                 Destructure _ pat ty val -> walkExpr (walkType (walkPattern acc pat) ty) val
+                 Class c -> walkClass acc c
+                 Function _ _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
+                 ImportAlias _ -> acc
+                 Alias _ _ tps arg _ -> walkType (walkTypeParams acc tps) arg.ty
+                 Return _ e -> walkExpr acc e
+                 Expression (Binary _ _ "=" (Member _ recv _) rhs) -> walkExpr (walkExpr acc recv) rhs
+                 Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> walkExpr (walkExpr acc recv) rhs
+                 Expression (Binary _ _ "=" lhs rhs) -> walkExpr (walkPattern acc lhs) rhs
+                 Expression e -> walkExpr acc e
+                 Block ss -> walkStmts acc ss
+                 If c y n -> walkStmts (walkStmts (walkExpr acc c.expr) y) n
+                 Loop init c step body -> walkStmts (walkExpr (walkExpr (walkStmts acc init) c.expr) step) body
+                 ForEach _ _ _ target decls col body -> walkStmts (walkExpr (walkStmts (walkPattern acc target) decls) col) body
+                 Switch e cs -> foldl (\a cl -> walkStmts (walkExpr a cl.test) cl.body) (walkExpr acc e) cs
+                 Try b mc f ->
+                   let a1 = walkStmts acc b
+                       a2 = maybe a1 (\c -> walkStmts (walkExpr (walkType a1 c.ty) c.init) c.body) mc
+                   in walkStmts a2 f
+                 Throw e -> walkExpr acc e
+                 Labelled _ _ s -> walkStmt acc s
+                 Jump _ _ _ -> acc
+               walkPattern acc = case _ of
+                 ObjectLit _ ps -> foldl (\a p -> case p.value of
+                   Spread _ _ -> walkExpr (a { dyn = true }) p.value
+                   _ ->
+                     let a0 = if p.name /= "" then a { reads = Set.insert p.name a.reads } else a
+                     in walkPattern (maybe a0 (walkExpr a0) p.keyExpr) p.value) acc ps
+                 ArrayLit _ xs -> foldl walkPattern acc xs
+                 Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
+                 Spread _ inner -> walkPattern acc inner
+                 other -> walkExpr acc other
+               walkExpr acc = case _ of
+                 Identifier _ nm -> if CU.take 1 nm == "#" then acc { reads = Set.insert nm acc.reads } else acc
+                 Template _ t -> foldl walkExpr acc t.values
+                 ObjectLit _ ps -> foldl (\a p -> walkExpr (maybe a (walkExpr a) p.keyExpr) p.value) acc ps
+                 Spread _ inner ->
+                   let a1 = walkExpr acc inner
+                   in if isThisOrClass inner then a1 { dyn = true } else a1
+                 ArrayLit _ xs -> foldl walkExpr acc xs
+                 Optional e -> walkExpr acc e
+                 Chain _ _ e -> walkExpr acc e
+                 Member _ recv prop ->
+                   let a1 = walkExpr acc recv
+                   in a1 { reads = Set.insert prop a1.reads }
+                 Index _ recv key ->
+                   let a1 = walkExpr (walkExpr acc recv) key
+                   in case key of
+                     Literal _ raw TString -> a1 { reads = Set.insert (unquote raw) a1.reads }
+                     Literal _ _ TNumber -> a1
+                     _ -> if isThisOrClass recv then a1 { dyn = true } else a1
+                 ClassExpr _ c -> walkClass acc c
+                 New _ fn targs args -> foldl walkExpr (foldl (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
+                 Call _ fn targs args -> foldl walkExpr (foldl (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
+                 Unary _ _ e -> walkExpr acc e
+                 Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
+                 Binary _ _ _ l r -> walkExpr (walkExpr acc l) r
+                 Conditional _ c y n -> walkExpr (walkExpr (walkExpr acc c) y) n
+                 Arrow _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
+                 Cast _ e t -> walkType (walkExpr acc e) t
+                 Satisfies _ e t -> walkType (walkExpr acc e) t
+                 Instantiation _ e targs -> foldl (\a ta -> walkType a ta.ty) (walkExpr acc e) targs
+                 _ -> acc
+               addStrKeys a = case _ of
+                 TLiteral raw TString -> a { reads = Set.insert (unquote raw) a.reads }
+                 TUnion ts -> foldl addStrKeys a ts
+                 _ -> a
+               walkType acc = case _ of
+                 TQuery _ _ parts -> acc { reads = foldl (flip Set.insert) acc.reads parts }
+                 TIndexed _ owner key -> addStrKeys (walkType (walkType acc owner) key) key
+                 TNamed _ _ args -> foldl (\a ta -> walkType a ta.ty) acc args
+                 TArray t -> walkType acc t
+                 TReadonlyArray t -> walkType acc t
+                 TTuple _ ts -> foldl walkType acc ts
+                 TSlot _ _ _ _ t -> walkType acc t
+                 TInstantiation t args -> foldl (\a ta -> walkType a ta.ty) (walkType acc t) args
+                 TKeyOf t -> walkType acc t
+                 TConditional _ a b c d -> walkType (walkType (walkType (walkType acc a) b) c) d
+                 TInference _ _ t -> walkType acc t
+                 TMapped m -> walkType (walkType (walkType acc m.keys) m.rename) m.value
+                 TUnion ts -> foldl walkType acc ts
+                 TIntersection ts -> foldl walkType acc ts
+                 TObject fs -> foldl (\a f ->
+                   let a1 = walkType a f.ty
+                   in case f.kind of
+                     ComputedKey _ k -> walkType a1 k
+                     ComputedMethod k -> walkType a1 k
+                     IndexKey _ k -> walkType a1 k
+                     AccessorKey ak -> walkType (walkType a1 ak.key) ak.write
+                     ClassProperty _ _ info -> walkType a1 info.write
+                     _ -> a1) acc fs
+                 TPredicate _ _ _ _ t -> walkType acc t
+                 TFunction tps ps ret -> walkType (walkParams (walkTypeParams acc tps) ps) ret
+                 TTemplate _ ps -> foldl (\a p -> walkType a p.ty) acc ps
+                 _ -> acc
+               info = walkClass { reads: Set.empty, dyn: false } cls
+           in if info.dyn then []
+              else A.mapMaybe (\m ->
+                if Set.member m.name info.reads then Nothing
+                else Just (diagnostic m.at 6133 ("'" <> m.name <> "' is declared but its value is never read."))) candidates

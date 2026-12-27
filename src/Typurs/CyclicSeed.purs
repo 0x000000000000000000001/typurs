@@ -84,6 +84,7 @@ isClosedType bound = go bound
     ReadonlyKey -> true
     MethodKey -> true
     CallKey -> true
+    MergedCallKey _ -> true
     ConstructKey -> true
     ConstructorTypeKey _ -> true
     IndexKey _ kt -> go b kt
@@ -156,17 +157,24 @@ collectDecls nsNames stmts = foldl step Map.empty stmts
               closed = isClosedType bound ty && A.all (\p -> isClosedType bound p.constraint && isClosedType bound p.defaultType) params
           in Map.insert name (if closed then Just (InlineDecl { params, ty }) else Nothing) acc
         _ -> Map.insert name Nothing acc
+  isEnumTy = case _ of
+    TEnumMember _ _ _ _ -> true
+    TUnion xs -> not (A.null xs) && A.all (\x -> case x of
+      TEnumMember _ _ _ _ -> true
+      _ -> false) xs
+    _ -> false
   step acc = case _ of
     Block xs -> foldl step acc xs
     Alias _ name params { ty } isIface ->
       if isSharedShape params ty isIface then addShared name params isIface acc
+      else if not isIface && A.null params && isEnumTy ty then addShared name [] false acc
       else if not isIface then addInline name params ty acc
       else Map.insert name Nothing acc
     Class cls ->
       addShared cls.name cls.params false acc
     Var _ storage name _ _
       | storage == "enum" || storage == "const-enum" || storage == "ambient-enum" || storage == "ambient-const-enum" ->
-        Map.insert name Nothing acc
+        addShared name [] false acc
     _ -> acc
 
 -- Build syntactic type-identity stubs and placeholder shared definitions for a

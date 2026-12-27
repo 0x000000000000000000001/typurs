@@ -14,7 +14,7 @@ import Typurs.Scanner as S
 
 type Config =
   { files :: Array String, include :: Array String, exclude :: Array String
-  , typePackages :: Array String, typeRoots :: Array String
+  , typePackages :: Array String, typeRoots :: Array String, libs :: Array String
   , bases :: Array Reference, rootDirs :: Array String, specified :: Array String
   , mappings :: Array Paths.Entry, pathsBase :: String, optionSite :: Paths.Site, parseIssues :: Array Paths.Issue
   , baseUrl :: String, baseUrlSite :: Paths.Site
@@ -22,22 +22,23 @@ type Config =
   , outDir :: String, rootDir :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean, resolveJsonModule :: Boolean
   , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
+  , allowUnreachableCode :: Boolean, noUnusedLocals :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
 
 defaults :: Config
 defaults =
-  { files: [], include: [], exclude: [], typePackages: [], typeRoots: []
+  { files: [], include: [], exclude: [], typePackages: [], typeRoots: [], libs: []
   , hasFiles: false, hasInclude: false, bases: [], rootDirs: [], specified: []
   , mappings: [], pathsBase: "", optionSite: { file: "", index: 0, position: "" }, parseIssues: []
   , baseUrl: "", baseUrlSite: { file: "", index: 0, position: "" }
   , outDir: "", rootDir: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, resolveJsonModule: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, allowUnreachableCode: true, noUnusedLocals: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error: ""
   }
 
@@ -153,6 +154,9 @@ option cfg key raw =
     "noUncheckedIndexedAccess" | bool -> cfg { noUncheckedIndexedAccess = flag }
     "useUnknownInCatchVariables" | bool -> cfg { useUnknownInCatchVariables = flag }
     "useDefineForClassFields" | bool -> cfg { useDefineForClassFields = flag }
+    "allowUnreachableCode" | bool -> cfg { allowUnreachableCode = flag }
+    "noUnusedLocals" | bool -> cfg { noUnusedLocals = flag }
+    "resolveJsonModule" | bool -> cfg { resolveJsonModule = flag }
     "noCheck" | bool -> cfg { noCheck = flag }
     "strict" | flag -> cfg
     "skipLibCheck" | bool -> cfg { skipLibCheck = flag }
@@ -170,14 +174,14 @@ option cfg key raw =
         , "noImplicitThis", "alwaysStrict"
         , "noImplicitReturns", "noFallthroughCasesInSwitch", "noImplicitOverride"
         , "noPropertyAccessFromIndexSignature", "noErrorTruncation", "allowJs", "checkJs"
-        , "removeComments", "preserveConstEnums", "resolveJsonModule"
+        , "removeComments", "preserveConstEnums"
         , "noUnusedLocals", "noUnusedParameters", "noUncheckedSideEffectImports"
         ] -> cfg
     _ | raw == "false" && A.elem key
         [ "declarationMap", "allowJs", "checkJs", "composite", "incremental"
         , "exactOptionalPropertyTypes", "allowUnusedLabels", "allowUnreachableCode"
         , "isolatedModules", "stripInternal", "noErrorTruncation"
-        , "removeComments", "preserveConstEnums", "resolveJsonModule"
+        , "removeComments", "preserveConstEnums"
         , "noUnusedLocals", "noUnusedParameters", "noUncheckedSideEffectImports"
         ] -> cfg
     _ -> unsupported
@@ -227,6 +231,7 @@ fields file s i compiler cfg = case token of
                   changed = case key of
                     "types" -> (mark key) { typePackages = items.values }
                     "typeRoots" -> (mark key) { typeRoots = items.values }
+                    "lib" -> (mark key) { libs = items.values }
                     _ -> cfg
               in if items.error /= "" then failAt items.next items.error
                  else resume items.next true changed
@@ -270,6 +275,7 @@ overlay parent child =
      , typePackages: pick "types" child.typePackages parent.typePackages
      , rootDirs: pick "rootDirs" child.rootDirs parent.rootDirs
      , typeRoots: pick "typeRoots" child.typeRoots parent.typeRoots
+     , libs: pick "lib" child.libs parent.libs
      , mappings: pick "paths" child.mappings parent.mappings
      , pathsBase: pick "paths" child.pathsBase parent.pathsBase
      , optionSite: child.optionSite, parseIssues: A.nub (parent.parseIssues <> child.parseIssues)
@@ -286,9 +292,12 @@ overlay parent child =
      , experimentalDecorators: pick "experimentalDecorators" child.experimentalDecorators parent.experimentalDecorators
      , allowUmdGlobalAccess: pick "allowUmdGlobalAccess" child.allowUmdGlobalAccess parent.allowUmdGlobalAccess
      , allowImportingTsExtensions: pick "allowImportingTsExtensions" child.allowImportingTsExtensions parent.allowImportingTsExtensions
+     , resolveJsonModule: pick "resolveJsonModule" child.resolveJsonModule parent.resolveJsonModule
      , noUncheckedIndexedAccess: pick "noUncheckedIndexedAccess" child.noUncheckedIndexedAccess parent.noUncheckedIndexedAccess
      , useUnknownInCatchVariables: pick "useUnknownInCatchVariables" child.useUnknownInCatchVariables parent.useUnknownInCatchVariables
      , useDefineForClassFields: pick "useDefineForClassFields" child.useDefineForClassFields parent.useDefineForClassFields
+     , allowUnreachableCode: pick "allowUnreachableCode" child.allowUnreachableCode parent.allowUnreachableCode
+     , noUnusedLocals: pick "noUnusedLocals" child.noUnusedLocals parent.noUnusedLocals
      , noCheck: pick "noCheck" child.noCheck parent.noCheck
      , noEmitOnError: pick "noEmitOnError" child.noEmitOnError parent.noEmitOnError
      , sourceMap: pick "sourceMap" child.sourceMap parent.sourceMap

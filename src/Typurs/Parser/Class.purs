@@ -13,7 +13,7 @@ import Typurs.Parser.ParameterProperties as Properties
 import Typurs.Parser.Cursor
 import Typurs.Parser.Types (annotation, returnAnnotation, classParameters, qualifiedName, heritage, expressionKey, indexSignature, propertyName, publicKey, typeArguments, typeParameters, declarationParameters)
 import Typurs.Scanner as S
-import Typurs.Syntax (Decorator, Param, TypeArg, ClassDecl, ClassMember, Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (Decorator, Param, ParamDecorator, TypeArg, ClassDecl, ClassMember, Expr(..), Stmt(..), Type(..))
 
 type ExpressionParser = Cursor -> Parsed Expr
 type DecoratorParser = Cursor -> Parsed (Array Decorator)
@@ -239,7 +239,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
         definite = at "!" after
         a = if optional || definite then erase after (next after) else after
         method = at "(" a || at "<" a
-        result = if method then methodBody block expression
+        result = if method then methodBody block expression decoratorList
                    { ambient, declared: false, abstract: false, async: false, generator: false, constructor, derived, accessor: false } c a
                  else field expression ambient false a
         implemented = case result.node.value of
@@ -247,7 +247,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
           _ -> true
         erased = method && not implemented
         item =
-          { decorators: [], start: index c, at: index c, name: tok, numeric: false, isStatic: false
+          { decorators: [], paramDecorators: if erased then [] else result.node.paramDecorators, start: index c, at: index c, name: tok, numeric: false, isStatic: false
           , literalName: false, optional, definite, declared: false, method, bivariant: false
           , abstract: false, override: false, indexKey: TInfer, computed: TInfer, keyExpr: Nothing
           , parameter: -1, access, readonly: false, accessor: "", constructor: method && constructor, ty: result.node.ty, value: result.node.value
@@ -283,7 +283,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
                     Just sig ->
                       let f = sig.node
                           item =
-                            { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
+                            { decorators: [], paramDecorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
                             , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false
                             , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
                             , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
@@ -335,7 +335,7 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
                  Just sig ->
                    let f = sig.node
                        item =
-                         { decorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
+                         { decorators: [], paramDecorators: [], start: index c, at: if f.override then index c else f.at, name: f.name, numeric: false
                          , isStatic: f.isStatic, optional: false, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false
                          , abstract: false, override: f.override, indexKey: f.key, computed: TInfer, keyExpr: Nothing
                          , parameter: -1, access: "public", readonly: f.readonly, accessor: "", ty: f.ty, value: Missing f.at
@@ -428,12 +428,12 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
             a = if optional || definite then erase after (next after) else after
             method = generator || token a == "(" || token a == "<"
             declared = declareAt >= 0
-            result = if method then methodBody block expression
+            result = if method then methodBody block expression decoratorList
                        { ambient, declared, abstract, async, generator, constructor, derived, accessor: pair } key a
                      else field expression (ambient || declared) readonly a
             erased = abstract || declared || method && not implemented
             item =
-              { decorators: if erased then [] else decorators, start: index c, at: index key, name: keyName, numeric: numberKey, isStatic
+              { decorators: if erased then [] else decorators, paramDecorators: if erased then [] else result.node.paramDecorators, start: index c, at: index key, name: keyName, numeric: numberKey, isStatic
               , literalName: kind key == "string" || kind key == "number"
               , optional: optional && not auto, definite, declared, method, bivariant: false
               , abstract, override: override && declareAt < 0, indexKey: TInfer, computed: computed.computed, keyExpr: computed.keyExpr
@@ -526,22 +526,31 @@ members block expression decoratorList ambient abstractClass derived = loop Nil 
        in (word == "static" || not (S.hasLineBreak s nIdx))
             && (nt == 1 || nt == 10 || nt == 3 || nt == 2 || (nt == 6 && (S.isToken s nIdx "[" || S.isToken s nIdx "*"))))
 
-type Content = { ty :: Type, value :: Expr, properties :: Array ClassMember }
+type Content = { ty :: Type, value :: Expr, properties :: Array ClassMember, paramDecorators :: Array ParamDecorator }
 
 type MethodContext =
   { ambient :: Boolean, declared :: Boolean, abstract :: Boolean, async :: Boolean
   , generator :: Boolean, constructor :: Boolean, derived :: Boolean, accessor :: Boolean }
 
-methodBody :: BodyParser -> ExpressionParser -> MethodContext -> Cursor -> Cursor -> Parsed Content
-methodBody block expression { ambient, declared, abstract, async, generator, constructor, derived, accessor } key c =
+methodBody :: BodyParser -> ExpressionParser -> DecoratorParser -> MethodContext -> Cursor -> Cursor -> Parsed Content
+methodBody block expression decoratorList { ambient, declared, abstract, async, generator, constructor, derived, accessor } key c =
   let generics = typeParameters c
-      parsed = functionBody async generator (classParameters expression) (erase c generics.rest)
+      parsed = functionBody async generator (classParameters decoratorList expression) (erase c generics.rest)
       ps = map _.param parsed.node
+      hasThis = case A.head parsed.node of
+        Just p -> p.param.name == "this"
+        Nothing -> false
+      paramDecorators = A.mapMaybe identity (A.mapWithIndex (\idx cp ->
+        if A.null cp.decorators then Nothing
+        else Just { index: if hasThis then idx - 1 else idx, decorators: cp.decorators }) parsed.node)
+      firstParamDec = case A.head paramDecorators >>= (A.head <<< _.decorators) of
+        Just d -> d.at
+        Nothing -> -1
       annotationType = returnAnnotation ps parsed.rest
-      invalid = constructor && token parsed.rest == ":"
+      invalid = constructor && at ":" parsed.rest
       ret = if invalid then done TInfer (issueAt (index parsed.rest + 1) 1093 "Type annotation cannot appear on a constructor declaration." annotationType.rest)
             else annotationType
-      returnAt = if token parsed.rest == ":" && not invalid then index parsed.rest + 1 else 0
+      returnAt = if at ":" parsed.rest && not invalid then index parsed.rest + 1 else 0
       -- A recovered signature may contain an illegal initializer.
       -- Use its literal type for overload comparison and avoid reporting
       -- a second implicit-any error for the same invalid parameter.
@@ -558,25 +567,32 @@ methodBody block expression { ambient, declared, abstract, async, generator, con
       recovered = if signature then map recover ps else ps
       args = if privateSignature then map (\p -> p { ty = annotated p.ty }) recovered else recovered
       ty = TFunction generics.node args (annotated ret.node)
-      signature = token ret.rest /= "{" && (not accessor || ambient || declared || abstract)
+      signature = not (at "{" ret.rest) && (not accessor || ambient || declared || abstract)
       allowed = constructor && not (signature || ambient || declared || abstract)
       validate cursor p =
         let noProperty = if not allowed && p.start >= 0 then issueAt p.start 2369
                 "A parameter property is only allowed in a constructor implementation." cursor else cursor
+            noParamDec = case A.head p.decorators of
+              Just d | signature || ambient || declared || abstract ->
+                issueAt d.at 1206 "Decorators are not valid here." noProperty
+              _ -> noProperty
         in case p.param.pattern of
           Just (Binary _ _ "=" _ _) | signature -> issueAt p.param.at 2371
-            "A parameter initializer is only allowed in a function or constructor implementation." noProperty
-          _ -> noProperty
-      valid = foldl validate ret.rest parsed.node
+            "A parameter initializer is only allowed in a function or constructor implementation." noParamDec
+          _ -> noParamDec
+      valid0 = foldl validate ret.rest parsed.node
+      valid = if firstParamDec < 0 then valid0
+              else rememberDecorator firstParamDec (signature || ambient || declared || abstract) valid0
   in if signature then done { ty, value: Missing (index key)
-                            , properties: if constructor then A.mapMaybe Properties.property parsed.node else [] } (semi valid)
+                            , properties: if constructor then A.mapMaybe Properties.property parsed.node else []
+                            , paramDecorators: [] } (semi valid)
      else
        let start = if ambient || declared && not constructor then issue 1183 "An implementation cannot be declared in ambient contexts." valid else valid
            body = functionBody async generator (block ps) (expect "{" start)
            value = Arrow (index key) generics.node ps ret.node { at: returnAt, async, generator, declaration: true, dynamicThis: false, ownsNewTarget: constructor && (history body.rest).cold.lastNewTarget >= index key, concise: false, self: Nothing } body.node
            properties = if allowed then A.mapMaybe Properties.property parsed.node else []
            rest = Properties.initialize derived (index start) properties body.node body.rest
-       in done { ty, value, properties } rest
+       in done { ty, value, properties, paramDecorators } rest
 
 field :: ExpressionParser -> Boolean -> Boolean -> Cursor -> Parsed Content
 field expression ambient readonly c =
@@ -589,7 +605,7 @@ field expression ambient readonly c =
       rest = if token checked == "@" && not (lineBreak checked)
              then syntaxError 1436 "Decorators must precede the name and all keywords of property declarations." checked
              else semi checked
-  in done { ty: t.node, value: init.node, properties: [] } rest
+  in done { ty: t.node, value: init.node, properties: [], paramDecorators: [] } rest
 
 -- Ambient constants and readonly fields may supply a literal in place of
 -- a type annotation. Keep the initializer available for type inference.

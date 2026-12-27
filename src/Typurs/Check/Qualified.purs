@@ -69,7 +69,7 @@ missing defs at name =
               in visit (pos + 2) target current TInfer tail
             _, Just _ | not (A.null (members defs full)) -> descend unit
             Just { ty: TObject _ }, Just _ -> descend unit
-            _, Just { head: leaf } | Map.member full defs || label == "globalThis" && Library.owner key ->
+            _, Just { head: leaf } | Map.member full defs || label == "globalThis" && (Map.member ("#global#" <> key) defs || Library.owner key) ->
               diagnostic (pos + 2) 2713 ("Cannot access '" <> key <> "." <> leaf <> "' because '" <> key <>
                 "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> key <> "' with '" <> key <> "[\"" <> leaf <> "\"]'?")
             _, _ -> case Suggestion.suggest key candidates of

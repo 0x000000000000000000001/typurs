@@ -1,5 +1,5 @@
 module Typurs.Check.Standard
-  ( receiverFunction, names, global, definition, ref, param, field, method, fn, collection, application, iterator, typeArity, parameters ) where
+  ( receiverFunction, names, global, definition, ref, param, field, method, fn, collection, application, applicationWith, iterator, typeArity, parameters ) where
 
 import Prelude
 import Data.Array as A
@@ -34,16 +34,17 @@ decoratorTypes :: Array String
 decoratorTypes = memberContexts <> ["ClassAccessorDecoratorTarget", "ClassAccessorDecoratorResult"]
 
 names :: Array String
-names = decoratorTypes <> [ "ClassDecoratorContext", "ClassMemberDecoratorContext", "DecoratorContext", "Date", "DateConstructor", "PropertyDescriptor", "TypedPropertyDescriptor", "PropertyDescriptorMap"
-        , "PromiseWithResolvers", "SetConstructor", "MapConstructor"
+names = decoratorTypes <> [ "ClassDecoratorContext", "ClassMemberDecoratorContext", "DecoratorContext", "ClassDecorator", "MethodDecorator", "PropertyDecorator", "ParameterDecorator", "Date", "DateConstructor", "PropertyDescriptor", "TypedPropertyDescriptor", "PropertyDescriptorMap"
+        , "PromiseWithResolvers", "PromiseFulfilledResult", "PromiseRejectedResult", "PromiseSettledResult", "SetConstructor", "MapConstructor"
         , "ProxyConstructor", "ProxyHandler"
         , "WeakKey", "WeakSetConstructor", "WeakMapConstructor", "WeakMap", "WeakSet"
+        , "WeakRefConstructor", "WeakRef", "FinalizationRegistryConstructor", "FinalizationRegistry"
         , "Set", "ReadonlySet", "Map", "ReadonlyMap", "SetIterator", "MapIterator" ]
 
 typeArity :: String -> Int
 typeArity name
   | name == "Map" || name == "ReadonlyMap" || name == "WeakMap" = 2
-  | A.elem name ["Set", "ReadonlySet", "WeakSet", "SetIterator", "MapIterator", "PromiseWithResolvers", "TypedPropertyDescriptor", "ClassDecoratorContext", "ProxyHandler"] = 1
+  | A.elem name ["Set", "ReadonlySet", "WeakSet", "WeakRef", "FinalizationRegistry", "SetIterator", "MapIterator", "PromiseWithResolvers", "PromiseFulfilledResult", "PromiseSettledResult", "TypedPropertyDescriptor", "ClassDecoratorContext", "ProxyHandler"] = 1
   | A.elem name decoratorTypes = 2
   | otherwise = 0
 
@@ -52,7 +53,7 @@ collection name = A.elem name ["Map", "ReadonlyMap", "WeakMap", "Set", "Readonly
 
 global :: String -> Maybe Type
 global name
-  | A.elem name ["Date", "Set", "Map", "WeakMap", "WeakSet", "Proxy"] = Just (ref (name <> "Constructor") [])
+  | A.elem name ["Date", "Set", "Map", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "Proxy"] = Just (ref (name <> "Constructor") [])
   | otherwise = Nothing
 
 weakKey :: Type
@@ -67,6 +68,8 @@ parameters :: String -> Array TypeParam
 parameters name
   | name == "ClassDecoratorContext" = [(typeParam (-1) "Class") { defaultType = decoratorClass, constraint = decoratorClass }]
   | name == "ProxyHandler" = [(typeParam (-1) "T") { constraint = TNonPrimitive }]
+  | name == "WeakRef" = [(typeParam (-1) "T") { constraint = weakKey }]
+  | name == "FinalizationRegistry" = [typeParam (-1) "T"]
   | A.elem name memberContexts =
       let bound = methodBound (TNamed (-1) "This" [])
           value = typeParam (-1) "Value"
@@ -94,6 +97,9 @@ definition name = case name of
   "PropertyDescriptorMap" -> TObject
     [ field (IndexKey false TString) "key" (ref "PropertyDescriptor" [])
     , field (IndexKey false TSymbol) "key" (ref "PropertyDescriptor" []) ]
+  "PromiseRejectedResult" -> TObject
+    [ field NamedKey "status" (TLiteral "\"rejected\"" TString)
+    , field NamedKey "reason" TAny ]
   "Date" ->
     let getter key = method key [] [] TNumber
         setter count key = method key [TNumber] (A.replicate count TNumber) TNumber
@@ -128,6 +134,19 @@ definition name = case name of
   "MapConstructor" -> constructor "Map"
   "WeakSetConstructor" -> constructor "WeakSet"
   "WeakMapConstructor" -> constructor "WeakMap"
+  "WeakRefConstructor" ->
+    let tp = (typeParam (-1) "T") { constraint = weakKey }
+        t = TNamed (-1) "T" []
+    in TObject
+         [ field ClassKey "" (TFunction [tp] [(param false t) { name = "target" }] (ref "WeakRef" [t]))
+         , field ReadonlyKey "prototype" (ref "WeakRef" [TAny]) ]
+  "FinalizationRegistryConstructor" ->
+    let tp = typeParam (-1) "T"
+        t = TNamed (-1) "T" []
+        cleanup = (param false (fn [t] [] TVoid)) { name = "cleanupCallback" }
+    in TObject
+         [ field ClassKey "" (TFunction [tp] [cleanup] (ref "FinalizationRegistry" [t]))
+         , field ReadonlyKey "prototype" (ref "FinalizationRegistry" [TAny]) ]
   "ProxyConstructor" ->
     let tp = (typeParam (-1) "T") { constraint = TNonPrimitive }
         t = TNamed (-1) "T" []
@@ -137,6 +156,17 @@ definition name = case name of
          [ field ConstructKey "" (TFunction [tp] args t)
          , field MethodKey "revocable" (TFunction [tp] args revocable) ]
   "WeakKey" -> TUnion [TNonPrimitive, TSymbol]
+  "ClassDecorator" ->
+    let tp = (typeParam (-1) "TFunction") { constraint = ref "Function" [] }
+        tf = TNamed (-1) "TFunction" []
+    in TFunction [tp] [(param false tf) { name = "target" }] (TUnion [tf, TVoid])
+  "PropertyDecorator" -> fn [ref "Object" [], TUnion [TString, TSymbol]] [] TVoid
+  "MethodDecorator" ->
+    let tp = typeParam (-1) "T"
+        t = TNamed (-1) "T" []
+        desc = ref "TypedPropertyDescriptor" [t]
+    in TFunction [tp] [(param false (ref "Object" [])) { name = "target" }, (param false (TUnion [TString, TSymbol])) { name = "propertyKey" }, (param false desc) { name = "descriptor" }] (TUnion [desc, TVoid])
+  "ParameterDecorator" -> fn [ref "Object" [], TUnion [TString, TSymbol, TUndefined], TNumber] [] TVoid
   _ -> ref name []
   where
   constructor kind =
@@ -216,7 +246,10 @@ accessor result receiver value =
       if result then [entry "init" [value] value] else [])
 
 application :: String -> Array Type -> Type
-application name types = case types of
+application = applicationWith true true
+
+applicationWith :: Boolean -> Boolean -> String -> Array Type -> Type
+applicationWith includeHelpers includeDispose name types = case types of
   [t,v] | name == "ClassAccessorDecoratorTarget" -> accessor false t v
   [t,v] | name == "ClassAccessorDecoratorResult" -> accessor true t v
   _ | A.elem name memberContexts ->
@@ -230,7 +263,7 @@ application name types = case types of
     in memberContext name receiver value
   [] | name == "ClassDecoratorContext" -> classContext decoratorClass
   [t] | name == "ClassDecoratorContext" -> classContext t
-  [_] | name == "SetIterator" || name == "MapIterator" -> Iterators.application name types
+  [_] | name == "SetIterator" || name == "MapIterator" -> Iterators.applicationWith includeHelpers includeDispose name types
   [t] | name == "TypedPropertyDescriptor" -> descriptor t
   [t] | name == "ProxyHandler" ->
     let optM key req opts res = (method key req opts res) { optional = true }
@@ -255,6 +288,17 @@ application name types = case types of
     TObject [ field NamedKey "promise" (ref "Promise" [t])
             , field NamedKey "resolve" (fn [TUnion [t, ref "PromiseLike" [t]]] [] TVoid)
             , field NamedKey "reject" (fn [] [TAny] TVoid) ]
+  [t] | name == "PromiseFulfilledResult" ->
+    TObject [ field NamedKey "status" (TLiteral "\"fulfilled\"" TString)
+            , field NamedKey "value" t ]
+  [t] | name == "WeakRef" ->
+    TObject [ method "deref" [] [] (TUnion [t, TUndefined]) ]
+  [t] | name == "FinalizationRegistry" ->
+    TObject
+      [ method "register" [weakKey, t] [weakKey] TVoid
+      , method "unregister" [weakKey] [] TBoolean ]
+  [t] | name == "PromiseSettledResult" ->
+    TUnion [ref "PromiseFulfilledResult" [t], ref "PromiseRejectedResult" []]
   [t] -> members t t false
   [k,v] -> members k v true
   _ -> TUnknown
@@ -266,14 +310,16 @@ application name types = case types of
         sequence ty = ref iteratorType [ty]
         callback = fn [value, key, self] [] TVoid
         has = method "has" [key] [] TBoolean
+        toStringTag = { at: -1, kind: ComputedKey true (TUnique (-2) "Symbol.toStringTag"), name: "[Symbol.toStringTag]", numeric: false, optional: false, ty: TString }
         shared =
           [ field ReadonlyKey "size" TNumber, has
           , method "forEach" [callback] [TUnknown] TVoid
           , method "entries" [] [] (sequence pair), method "keys" [] [] (sequence key)
-          , method "values" [] [] (sequence value), iterator iteratorType (if isMap then pair else value) ]
+          , method "values" [] [] (sequence value), iterator iteratorType (if isMap then pair else value)
+          , toStringTag ]
         read = if isMap then [method "get" [key] [] (TUnion [value,TUndefined])] else []
         update = if isMap then method "set" [key,value] [] self else method "add" [value] [] self
         write = [update, method "delete" [key] [] TBoolean]
         mutable = if name == "Set" || name == "Map" then A.snoc write (method "clear" [] [] TVoid) else []
-    in if weak name then TObject ([has] <> read <> write)
+    in if weak name then TObject ([has] <> read <> write <> [toStringTag])
        else TObject (shared <> read <> mutable)

@@ -9,7 +9,7 @@ import Typurs.Check.Bindings (bindProperties)
 import Typurs.Check.Classes (accessorErrors)
 import Typurs.Check.ObjectKeys as Keys
 import Typurs.Check.Library as Library
-import Typurs.Check.Scope (Context, Typed, classArguments, bind, provisional)
+import Typurs.Check.Scope (Context, Typed, classArguments, bind, deleteSpecial, provisional)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type(..))
 
@@ -125,7 +125,7 @@ prepareWith env infer target marker props =
                       _ -> true) arms
                 in if A.null present then target else union present
               _ -> target
-          scope = classArguments (bind (env { values = Map.delete "super" env.values, dirtyValues = map (Set.insert "super") env.dirtyValues })
+          scope = classArguments (bind (deleteSpecial "super" env)
                      firstMethod.at "this" "this" self true) firstMethod.at true
       in { scope, props: visible, errors, pairs }
 

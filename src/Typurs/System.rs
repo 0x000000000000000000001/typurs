@@ -111,6 +111,13 @@ pub fn fileExists(path: &str) -> bool {
     Path::new(path).is_file()
 }
 
+pub fn exePath() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(|s| s.to_owned()))
+        .unwrap_or_default()
+}
+
 pub fn writeText(path: &str, text: &str) -> String {
     let dst = Path::new(path);
     let result = match std::fs::write(dst, text) {

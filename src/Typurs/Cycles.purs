@@ -59,6 +59,7 @@ reads = case _ of
   Binary _ _ _ x y -> reads x <> reads y
   Conditional _ _ yes no -> reads yes <> reads no
   Satisfies _ x _ -> reads x
+  Instantiation _ x _ -> reads x
   _ -> []
   where
   -- Walk the receiver once. A dynamic receiver still contributes its

@@ -8,7 +8,7 @@ import Typurs.Check.Bindings (forInErrors)
 import Typurs.Check.Destructure (unpack)
 import Typurs.Check.Generators as Generators
 import Typurs.Check.Relation (Use(..), assignable, mismatch)
-import Typurs.Check.Scope (Context, Scope, Typed, hoist, invalid, put, variable)
+import Typurs.Check.Scope (findValue, Context, Scope, Typed, hoist, invalid, put, variable)
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
 import Typurs.Pattern (bindings)
@@ -21,6 +21,7 @@ type Check = Context -> Use -> Int -> Type -> Expr -> Typed
 reference :: Expr -> Expr
 reference (Cast _ x _) = reference x
 reference (Satisfies _ x _) = reference x
+reference (Instantiation _ x _) = reference x
 reference (Unary _ "nonNull" x) = reference x
 reference x = x
 
@@ -35,14 +36,26 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
         _ -> -1
       value = infer (scope.env { initializing = start }) collection
       loop = if ofValues then "for...of" else "for...in"
-      forInKey defs ty = case resolve defs ty of
-        TMapped _ ->
+      isGenericForIn defs ty = go 0 ty
+        where
+        go d t
+          | d >= 8 = false
+          | otherwise = case resolve defs t of
+              TMapped _ -> true
+              TIndexed _ _ _ -> true
+              TConditional _ _ _ _ _ -> true
+              TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+              TUnion ts -> A.any (go (d + 1)) ts
+              TIntersection ts -> A.any (go (d + 1)) ts
+              _ -> false
+      forInKey defs ty =
+        if isGenericForIn defs ty then
           let key = resolve defs (TKeyOf ty)
               raw = TNamed (-1) "Extract" [{ at: -1, ty: key }, { at: -1, ty: TString }]
           in case resolve defs raw of
-               TConditional "@element" _ _ _ _ | not (Map.member "Extract" defs) -> raw
+               TConditional "@element" _ _ _ _ -> raw
                reduced -> reduced
-        _ -> TString
+        else TString
       element = if ofValues then consume env async collectionAt collection value.ty
                 else { ty: forInKey env.defs value.ty, errors: forInErrors env.defs collectionAt value.ty }
       info = case _ of
@@ -111,8 +124,15 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
           Index _ _ _ -> true
           _ -> false
         dest = if valid then writable ctx lhs else infer ctx lhs
+        collectionKey =
+          let keys = keyType (resolve ctx.defs) (apparent ctx.defs (infer ctx collection).ty)
+              strKeys = case resolve ctx.defs keys of
+                TUnion parts -> union (A.filter (\k -> assignable ctx.defs k TString) parts)
+                k -> if assignable ctx.defs k TString then k else TNever
+          in strKeys
         accepts = if ofValues then mismatch ctx.defs Assignment pos ty dest.ty
-                  else if assignable ctx.defs TString dest.ty || assignable ctx.defs ty dest.ty then []
+                  else if assignable ctx.defs TString dest.ty || assignable ctx.defs ty dest.ty
+                       || (not (sameType collectionKey TNever) && assignable ctx.defs collectionKey dest.ty) then []
                   else [diagnostic pos 2405 "The left-hand side of a 'for...in' statement must be of type 'string' or 'any'."]
         kind = if ofValues then "for...of" else "for...in"
         invalidTarget = case reference lhs of
@@ -122,8 +142,10 @@ head check writable env {ofValues, async, collectionAt} at storage target declar
           _ -> [diagnostic pos (if ofValues then 2487 else 2406)
             ("The left-hand side of a '" <> kind <> "' statement must be a variable or a property access.")]
         assigned = case lhs of
-          Identifier _ name | Just b <- Map.lookup name ctx.values ->
-            put ctx name (b { assigned = true, ty = if isAny b.declared || not (A.null accepts) then b.declared else ty })
+          Identifier _ name | Just b <- findValue name ctx ->
+            let nextTy = if isAny b.declared || not (A.null accepts) || (not ofValues && not (assignable ctx.defs ty b.declared))
+                         then b.declared else ty
+            in put ctx name (b { assigned = true, ty = nextTy })
           _ -> ctx
     in { env: assigned, errors: dest.errors <> accepts <> invalidTarget }
 

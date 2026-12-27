@@ -48,7 +48,12 @@ type Protocol = { types :: Channels, errors :: Array Diagnostic }
 -- A standalone next method suffices for a generator's declared return type,
 -- but yield* and consumers must be able to acquire the iterator.
 protocol :: Definitions -> Boolean -> Boolean -> Int -> Type -> Maybe Protocol
-protocol defs async annotation at ty =
+protocol defs async annotation at = protocolAt 0 defs async annotation at
+
+protocolAt :: Int -> Definitions -> Boolean -> Boolean -> Int -> Type -> Maybe Protocol
+protocolAt depth defs async annotation at ty
+  | depth >= 16 = Nothing
+  | otherwise =
   let expand = resolve defs
       valid types = { types, errors: [] }
       builtin t = Just (valid { yielded: t, returned: TUndefined, input: TUnknown })
@@ -149,12 +154,12 @@ protocol defs async annotation at ty =
     TString -> builtin TString
     TObject fs -> fields fs
     TUnion ts ->
-      let parts = A.mapMaybe (protocol defs async annotation at) ts
+      let parts = A.mapMaybe (protocolAt (depth + 1) defs async annotation at) ts
       in if annotation || A.length parts == A.length ts then
            map (\types -> { types, errors: A.concatMap _.errors parts }) (combine defs (map _.types parts))
          else Nothing
     TIntersection _ | annotation, Just fs <- fieldsOf defs ty -> fields fs
-    TIntersection ts -> case A.uncons (A.mapMaybe (protocol defs async annotation at) ts) of
+    TIntersection ts -> case A.uncons (A.mapMaybe (protocolAt (depth + 1) defs async annotation at) ts) of
       Just {head, tail} -> Just (foldl overlap head tail)
       Nothing -> fieldsOf defs ty >>= fields
     TNever -> Nothing
@@ -166,7 +171,7 @@ protocol defs async annotation at ty =
 iterableHint :: Definitions -> Type -> Maybe Type
 iterableHint defs target =
   let element (TNamed pos "Iterable" args)
-        | pos == -2 || not (Map.member "Iterable" defs) = map _.ty (A.head args)
+        | pos == -2 || isBuiltinDef defs "Iterable" = map _.ty (A.head args)
       element _ = Nothing
   in case target of
     TUnion choices -> case A.mapMaybe element choices of
@@ -330,6 +335,7 @@ collect check inferExpr env stmt =
         Conditional _ test yes no -> walk test <> visit target yes <> visit target no
         Cast _ e ty -> visit ty e
         Satisfies _ e ty -> visit ty e
+        Instantiation _ e _ -> walk e
         Template _ t -> A.concatMap walk t.values
         ObjectLit _ fields -> A.concatMap (\p -> case p.keyExpr of
           Just key -> walk key <> walk p.value

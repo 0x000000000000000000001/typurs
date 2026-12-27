@@ -1,14 +1,14 @@
-module Typurs.Check.Destructure (destructure, contextualParameter, assignment, shorthand, related, unpack) where
+module Typurs.Check.Destructure (destructure, destructureWithSource, contextualParameter, assignment, shorthand, related, unpack) where
 
 import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.Set as Set
 import Data.String.Common (joinWith)
-import Typurs.Check.Relation (Use(..), mismatch, assignable)
-import Typurs.Check.Scope (Context, Scope, Typed, aliasTag, assignedType, beforeDeclaration, guarded, invalid, ok, refined, variable)
+import Typurs.Check.Relation (Use(..), fieldsOf, mismatch, assignable)
+import Typurs.Check.Scope (findValue, putValue, Context, Scope, Typed, aliasTag, assignedType, beforeDeclaration, guarded, invalid, ok, refined, variable)
 import Typurs.Check.Spread (isSpread, copiedFields, deferredSpread, withoutUndefined)
 import Typurs.Check.Generators as Generators
 import Typurs.Check.Operators as Ops
@@ -26,19 +26,45 @@ related :: Set.Set String -> Context -> Expr -> Type -> Context
 related writes env pattern source = case resolve env.defs source of
   TUnion arms ->
     let column key (Identifier at name) | not (Set.member name writes) =
-          let types = A.mapMaybe (\arm -> project (apparent env.defs) (apparent env.defs arm) key) arms
-          in if A.length types == A.length arms then Just { at, name, types } else Nothing
+          let readArm arm = case project (apparent env.defs) (apparent env.defs arm) key of
+                Just t -> Just t
+                Nothing -> case fieldsOf env.defs arm of
+                  Just _ -> Just TUndefined
+                  Nothing -> Nothing
+              types = A.mapMaybe readArm arms
+          in if A.length types == A.length arms && not (A.all (sameType TUndefined) types)
+             then Just { at, name, types } else Nothing
         column _ _ = Nothing
         columns = case pattern of
           ObjectLit _ ps -> A.mapMaybe (\p -> column (TLiteral (show p.name) TString) p.value) ps
           ArrayLit _ xs -> A.catMaybes (A.mapWithIndex (\i -> column (TLiteral (show i) TNumber)) xs)
           _ -> []
-        literal t = case resolve env.defs t of
+        unitType t = case resolve env.defs t of
           TLiteral _ _ -> true
           TEnumMember _ _ _ _ -> true
-          TUnion parts -> not (A.null parts) && A.all literal parts
+          TUnique _ _ -> true
+          TNull -> true
+          TUndefined -> true
+          TVoid -> true
+          TBoolean -> true
           _ -> false
-        tagged = A.filter (\tag -> A.all literal tag.types) columns
+        literal t = case resolve env.defs t of
+          TUnion parts -> not (A.null parts) && A.all unitType parts
+          TTemplate _ _ -> true
+          _ -> unitType t
+        generic d t
+          | d > 16 = true
+          | otherwise = case resolve env.defs t of
+              TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs -> true
+              TIndexed _ _ _ -> true
+              TConditional _ _ _ _ _ -> true
+              TKeyOf _ -> true
+              TUnion parts -> A.any (generic (d + 1)) parts
+              _ -> false
+        isDiscriminant tag = case A.find literal tag.types of
+          Just firstTag -> not (A.any (generic 0) tag.types) && A.any (not <<< sameType firstTag) tag.types
+          Nothing -> false
+        tagged = A.filter isDiscriminant columns
     in if A.length columns < 2 || A.null tagged then env
        else env { cold = env.cold { correlations = foldl (\acc tag -> Map.insert tag.name { tag, siblings: columns } acc) env.cold.correlations tagged } }
   _ -> env
@@ -53,7 +79,7 @@ bindingInputs env = case _ of
         fields = A.filter (not <<< inferred <<< _.ty) (map field props)
     in if A.null fields then TInfer else TObject fields
   Binary _ _ "=" _ (Arrow _ [] ps _ _ _) | A.all (not <<< inferred <<< _.ty) ps -> TFunction [] ps TInfer
-  Binary _ _ "=" _ (Identifier _ name) | Just b <- Map.lookup name env.values
+  Binary _ _ "=" _ (Identifier _ name) | Just b <- findValue name env
     , TFunction [] ps _ <- resolve env.defs b.ty -> TFunction [] ps TInfer
   _ -> TInfer
 
@@ -61,6 +87,10 @@ bindingInputs env = case _ of
 -- left to right, binding each name before checking later defaults.
 destructure :: Check -> (Context -> Type -> Expr -> Typed) -> Context -> String -> Expr -> Type -> Expr -> Scope
 destructure check inferSource env storage pattern annotation value =
+  (destructureWithSource check inferSource env storage pattern annotation value).scope
+
+destructureWithSource :: Check -> (Context -> Type -> Expr -> Typed) -> Context -> String -> Expr -> Type -> Expr -> { scope :: Scope, source :: Typed }
+destructureWithSource check inferSource env storage pattern annotation value =
   let names = bindings pattern
       at = first pattern
       pending = case names of
@@ -77,14 +107,22 @@ destructure check inferSource env storage pattern annotation value =
                  <> (if inferred annotation then map implicit names else []) }
         _ | inferred annotation, hint <- bindingInputs pending pattern, not (inferred hint) ->
           inferSource pending hint value
+        _ | inferred annotation, ArrayLit _ slots <- pattern
+          , not (A.any (\e -> case e of
+              Spread _ _ -> true
+              _ -> false) slots)
+          , (case value of
+              Conditional _ _ _ _ -> true
+              Binary _ _ op _ _ -> op == "??" || op == "||"
+              _ -> false) ->
+          check pending Assignment at (syntheticTuple false (map (const TInfer) slots)) value
         _ -> check pending Assignment at annotation value
       annotated = not (inferred annotation)
       linked = if storage == "const" && A.length names > 1 then related Set.empty env pattern (if annotated then annotation else source.ty) else env
       seededEnv = if not annotated && isAny source.ty then
-                    let markAny ctx b = case Map.lookup b.name ctx.values of
+                    let markAny ctx b = case findValue b.name ctx of
                           Just old | old.at == b.at && inferred old.ty ->
-                            ctx { values = Map.insert b.name (old { ty = TAny, declared = TAny }) ctx.values
-                                , dirtyValues = map (Set.insert b.name) ctx.dirtyValues }
+                            putValue ctx b.name (old { ty = TAny, declared = TAny })
                           _ -> ctx
                     in foldl markAny linked names
                   else linked
@@ -105,13 +143,14 @@ destructure check inferSource env storage pattern annotation value =
       link ctx prop = case prop.value of
         Identifier site _ -> aliasTag ctx site (Member site value prop.name)
         _ -> ctx
-  in if annotated then unpack check bind initial pattern annotation annotation (Missing at) false
-     else
-       let result = unpack check bind initial pattern annotation source.ty value false
-       in case pattern of
-         ObjectLit _ ps | storage == "const" && A.null result.errors ->
-           result { env = foldl link result.env ps }
-         _ -> result
+  in { scope: if annotated then unpack check bind initial pattern annotation annotation (Missing at) false
+       else
+         let result = unpack check bind initial pattern annotation source.ty value false
+         in case pattern of
+           ObjectLit _ ps | storage == "const" && A.null result.errors ->
+             result { env = foldl link result.env ps }
+           _ -> result
+     , source }
 
 -- A contextual input supplies the source shape of the pattern. Unlike
 -- a written annotation, it does not constrain a binding's own default.
@@ -142,7 +181,40 @@ shorthand p errors =
 -- Each fallback must fit the target independently of the source type.
 assignment :: Check -> (Context -> Expr -> Typed) -> Context -> Expr -> Expr -> { env :: Context, result :: Typed }
 assignment check writable env pattern value =
-  let source = check env Assignment (first value) TInfer value
+  let isSpreadExpr = case _ of
+        Spread _ _ -> true
+        _ -> false
+      targetOf = case _ of
+        ObjectLit _ ps | not (A.any (\p -> isSpreadExpr p.value) ps)
+          , not (A.any (\p -> isJust p.keyExpr) ps) ->
+            let mkField p =
+                  let inner = case p.value of
+                        Binary _ _ "=" lhs _ -> lhs
+                        other -> other
+                  in { at: p.at, numeric: false, kind: NamedKey, name: p.name, optional: false, ty: targetOf inner }
+            in TObject (map mkField ps)
+        ArrayLit _ xs | not (A.any isSpreadExpr xs) ->
+          let mkSlot x =
+                let inner = case x of
+                      Binary _ _ "=" lhs _ -> lhs
+                      other -> other
+                in targetOf inner
+          in syntheticTuple true (map mkSlot xs)
+        expr ->
+          let w = writable env expr
+          in if A.null w.errors && not (isAny w.ty) then w.ty else TInfer
+      hasHint = case _ of
+        TObject fs -> A.any (hasHint <<< _.ty) fs
+        TTuple _ xs -> A.any (hasHint <<< slotType) xs
+        t -> not (inferred t)
+      hint = case value, pattern of
+        ObjectLit _ _, _ -> TInfer
+        _, ObjectLit _ _ -> let t = targetOf pattern in if hasHint t then t else TInfer
+        _, ArrayLit _ _ -> let t = targetOf pattern in if hasHint t then t else TInfer
+        _, _ -> TInfer
+      rawSource = check env Assignment (first value) hint value
+      source = if inferred hint then rawSource
+               else rawSource { errors = A.filter (\d -> not (d.at == first value && A.elem d.code [2322, 2739, 2740, 2741, 4104])) rawSource.errors }
       write ctx lhs ty fallback =
         let dest = writable env lhs
             pos = first lhs
@@ -152,7 +224,7 @@ assignment check writable env pattern value =
             errors = dest.errors <> initial.errors <> mismatch ctx.defs Assignment pos ty dest.ty
             result = { ty: union [ty, initial.ty], errors }
             next = case lhs of
-              Identifier at name | Just b <- Map.lookup name ctx.values, not (beforeDeclaration ctx at b) ->
+              Identifier at name | Just b <- findValue name ctx, not (beforeDeclaration ctx at b) ->
                 refined ctx name (b { assigned = true, ty = assignedType ctx.defs b.declared result })
               _ -> ctx
         in { env: next, errors }
@@ -193,7 +265,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
     ArrayLit _ xs -> foldl effects ctx xs
     ObjectLit _ ps -> foldl (\acc p -> effects (foldl effects acc p.keyExpr) p.value) ctx ps
     Binary _ _ "," a b -> effects (effects ctx a) b
-    Binary _ _ "=" (Identifier at name) _ | Just b <- Map.lookup name ctx.values
+    Binary _ _ "=" (Identifier at name) _ | Just b <- findValue name ctx
       , not (beforeDeclaration ctx at b), actual <- infer ctx expr, A.null actual.errors ->
         refined ctx name (b { assigned = true, ty = assignedType defs b.declared actual })
     _ -> ctx
@@ -241,7 +313,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
             _, TQuery _ name [] -> local name
             _, TQuery _ _ _ -> Nothing
             _, _ -> Just p.name
-          local name = case Map.lookup name state.env.values of
+          local name = case findValue name state.env of
             Just b | TLiteral raw _ <- apparent defs b.ty -> Just (unquote raw)
             _ -> Nothing
           names = A.mapMaybe fixed (A.filter (not <<< isSpread <<< _.value) props)
@@ -258,7 +330,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
           -- A generic rest binding excludes key types, even when the
           -- corresponding property names are only known to the caller.
           excluded p = case p.keyExpr of
-            Just (Identifier _ name) | Just b <- Map.lookup name state.env.values -> Just b.ty
+            Just (Identifier _ name) | Just b <- findValue name state.env -> Just b.ty
             _ -> map (\name -> TLiteral (show name) TString) (fixed p)
           -- Failed property and rest projections have no declaration
           -- type to compare against an earlier binding of the same name.
@@ -347,7 +419,7 @@ unpackWith check bind assigning initial pattern annotation sourceTy value freshE
                         -- omitting keys describes the copy exactly. A class
                         -- can also lose methods and non-public members.
                         copied | TNamed _ name [] <- ty, Just (Parameter _) <- Map.lookup name defs
-                               , not (Map.member "Omit" defs)
+                               , isBuiltinDef defs "Omit"
                                , (case copied, apparent defs ty of
                                    Just own, TObject all -> A.length own == A.length all
                                    Nothing, _ -> deferredSpread defs ty

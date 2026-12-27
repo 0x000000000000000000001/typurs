@@ -88,6 +88,7 @@ implementation expand defs bodyAt positions public body =
                   arguments params = TFunction [] (expand params) TVoid
                   output = case expected of
                     TVoid -> true
+                    TPredicate _ _ _ false _ -> assignable scope (returnValue result) TBoolean || assignable scope TBoolean (returnValue result)
                     _ -> assignable scope (returnValue expected) (returnValue result) ||
                          assignable scope (returnValue result) (returnValue expected)
               in thisArg && output && assignable scope (arguments ps) (arguments qs)

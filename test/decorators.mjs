@@ -198,26 +198,67 @@ class A {
   assert.ok(members.includes('@(d?.x) value'));
   assert.ok(members.includes('@(d()()) method'));
 
-  // Parameter decorators require legacy semantics. Standard decorators
-  // can be checked at older targets when no JavaScript is requested.
-  put('use.ts', 'class A { handler(@d x: number) {} }');
-  assert.deepEqual(run(cli, 'use.ts').diagnostics, ['use.ts(1,19) TS90001']);
+  // Parameter decorators require legacy semantics. Without experimentalDecorators
+  // they are rejected with TS1206, matching TypeScript. Standard decorators can be
+  // checked at older targets when no JavaScript is requested.
+  verify('declare const d: any;\nclass A { handler(@d x: number) {} }', [1206]);
   put('use.ts', 'declare const d: any;\nexport class A { @d handler() {} }');
-  for (const args of [['--noEmit', '--experimentalDecorators'], ['--noCheck', '--target', 'es2024']]) {
+  for (const args of [['--experimentalDecorators'], ['--noCheck', '--target', 'es2024']]) {
     assert.deepEqual(run(cli, 'use.ts', args).diagnostics, ['use.ts(2,18) TS90001']);
   }
+  assert.equal(run(cli, 'use.ts', ['--noEmit', '--experimentalDecorators']).status, 0);
   assert.equal(run(cli, 'use.ts', ['--noEmit', '--target', 'es2024']).status, 0);
   assert.equal(run(cli, 'use.ts', ['--target', 'es2024', '--declaration', '--emitDeclarationOnly', '--outDir', 'types']).status, 0);
   assert.doesNotMatch(read('types/use.d.ts'), /@d/);
   put('use.ts', 'declare function d(x: Function): void;\n@d class A {}');
-  for (const args of [['--noEmit', '--experimentalDecorators'], ['--noCheck', '--target', 'es2024']]) {
+  for (const args of [['--experimentalDecorators'], ['--noCheck', '--target', 'es2024']]) {
     assert.deepEqual(run(cli, 'use.ts', args).diagnostics, ['use.ts(2,1) TS90001']);
   }
+  assert.equal(run(cli, 'use.ts', ['--noEmit', '--experimentalDecorators']).status, 0);
   assert.equal(run(cli, 'use.ts', ['--noEmit', '--target', 'es2024']).status, 0);
+  // Legacy class, method, property, and parameter decorator validation vs TS7.
+  put('legacy.ts', `
+declare function classDec(ctor: Function): void;
+declare function classDecBad(x: number): void;
+declare function classDecRet(ctor: Function): number;
+declare function propDec(target: Object, key: string | symbol): void;
+declare function propDecRet(target: Object, key: string): number;
+declare function methDec(target: any, key: string, desc: PropertyDescriptor): void;
+declare function methDec2(target: any, key: string): void;
+declare function methDecBad(target: any, key: number, desc: PropertyDescriptor): void;
+declare function paramDec(target: Function, key: string | undefined, index: number): void;
+declare function paramDecMeth(target: Object, key: string | symbol | undefined, index: number): void;
+declare function paramDecBad(target: any, key: any, index: string): void;
+
+@classDec
+class Ok {
+  @propDec
+  x: number = 1;
+  constructor(@paramDec readonly a: number) {}
+  @methDec
+  @methDec2
+  m(@paramDecMeth p: string) {}
+}
+
+@classDecBad
+@classDecRet
+class Bad {
+  @propDecRet
+  y: number = 1;
+  constructor(@paramDecBad a: number) {}
+  @methDecBad
+  m() {}
+}
+`);
+  const legacyArgs = ['--noEmit', '--strict', '--experimentalDecorators'];
+  const legacyTypurs = run(cli, 'legacy.ts', legacyArgs);
+  if (reference) assert.deepEqual(legacyTypurs, run(reference, 'legacy.ts', legacyArgs));
+  assert.deepEqual(legacyTypurs.diagnostics.map(d => Number(d.split(' TS')[1])).sort((a, b) => a - b), [1238, 1239, 1241, 1270, 1271]);
   put('base.json', JSON.stringify({ compilerOptions: { experimentalDecorators: true, target: 'ES2023' } }));
   put('tsconfig.json', JSON.stringify({ extends: './base.json', files: ['use.ts'] }));
   const project = args => check({ path: cli, args: [...args, '-p'] }, cwd, '.').result;
-  assert.deepEqual(project(['--noEmit']).diagnostics, ['use.ts(2,1) TS90001']);
+  assert.equal(project(['--noEmit']).status, 0);
+  assert.deepEqual(project([]).diagnostics, ['use.ts(2,1) TS90001']);
   assert.deepEqual(project(['--experimentalDecorators', 'false']).diagnostics, ['use.ts(2,1) TS90001']);
   assert.equal(project(['--experimentalDecorators', 'false', '--target', 'esnext']).status, 0);
   console.log('ESNext class decorator checks passed.');

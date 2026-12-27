@@ -23,7 +23,7 @@ property p
             Just (Binary _ _ "=" _ _) -> false
             _ -> param.optional
       in Just
-        { decorators: [], start: p.start, at: param.at, name: param.name, numeric: false, isStatic: false
+        { decorators: [], paramDecorators: [], start: p.start, at: param.at, name: param.name, numeric: false, isStatic: false
         , parameter: p.start, access: p.access, readonly: p.readonly, override: p.override
         , optional, literalName: false, definite: false, declared: false, method: false, bivariant: false, constructor: false, abstract: false
         , accessor: "", indexKey: TInfer, computed: TInfer, keyExpr: Nothing, ty: param.ty, value: Missing param.at

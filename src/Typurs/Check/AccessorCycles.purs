@@ -8,7 +8,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Typurs.Check.Bindings (memberKey)
-import Typurs.Check.Scope (Context)
+import Typurs.Check.Scope (findValue, Context)
 import Typurs.Check.Types (diagnostic, inferred, unquote)
 import Typurs.Syntax (isUpdate, ClassMember, Diagnostic, Expr(..), Property, Stmt(..), Type(..))
 
@@ -52,7 +52,7 @@ dependencies env owner table method = case method.value of
     _ -> false
   key ctx = case _ of
     Literal _ raw _ -> Just (memberKey (unquote raw) TInfer)
-    Identifier _ name | not (Map.member name ctx), Just b <- Map.lookup name env.values -> case b.ty of
+    Identifier _ name | not (Map.member name ctx), Just b <- findValue name env -> case b.ty of
       ty@(TUnique _ _) -> Just (memberKey name ty)
       TLiteral raw _ -> Just (memberKey (unquote raw) TInfer)
       _ -> Nothing
@@ -88,6 +88,7 @@ dependencies env owner table method = case method.value of
       ArrayLit _ xs -> many xs
       Cast _ x _ -> read x
       Satisfies _ x _ -> read x
+      Instantiation _ x _ -> read x
       Spread _ x -> read x
       _ -> Map.empty
   block :: Scope -> Array Stmt -> Reads
@@ -183,7 +184,7 @@ object env at receiver pairs props
   | not (A.any (\p -> p.accessor == "get") props) = []
   | otherwise = diagnose env owner (A.mapMaybe member props)
   where
-  owner name = at == env.initializing && case Map.lookup name env.values of
+  owner name = at == env.initializing && case findValue name env of
     Just b -> b.at == at && inferred b.declared
     _ -> false
   member p = case p.value of

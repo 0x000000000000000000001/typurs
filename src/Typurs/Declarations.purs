@@ -450,6 +450,7 @@ typeAt position context bound rawTy =
                combine "" [plain (if ro then "readonly " else ""), keyName f,
                            plain (optional f.optional <> ": "), render f.ty, plain ";"]
         CallKey, TFunction names ps result -> member (plain "") names ps result
+        MergedCallKey _, TFunction names ps result -> member (plain "") names ps result
         ConstructKey, TFunction names ps result -> member (plain "new ") names ps result
         ClassKey, TFunction names ps result -> member (plain "new ") names ps result
         ClassConstructor info, TFunction names ps result | info.access == "public" -> member (plain "new ") names ps result
@@ -1011,7 +1012,7 @@ builtinAvailable :: Set.Set String
 builtinAvailable = Set.fromFoldable
   (Iterators.names <> ["Symbol", "SymbolConstructor", "Array", "ReadonlyArray", "Record", "ReturnType", "InstanceType", "Parameters", "ConstructorParameters", "Partial", "Required", "Pick", "Omit"
     , "Readonly", "Exclude", "Extract", "NonNullable", "NoInfer", "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
-    , "Promise", "PromiseLike", "Awaited", "PromiseConstructor"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch", "globalThis", "Intl"])
+    , "Promise", "PromiseLike", "Awaited", "PromiseConstructor", "AggregateError"] <> Web.names <> Standard.names <> TypedArrays.names <> ["fetch", "globalThis", "Intl"])
 
 declarationsFor :: Names.Context -> Set.Set Int -> Boolean -> Array Binding -> Array Binding -> Map.Map Int (Array Binding) -> S.Stream -> Cursor -> Array Stmt -> Array Binding -> Result
 declarationsFor context augmenting forceModule ambientValues importedValues snapshots s cursor statements bindings =

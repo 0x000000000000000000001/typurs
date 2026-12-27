@@ -7,9 +7,9 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Data.Tuple (Tuple(..))
-import Typurs.Check.Relation (assignable)
-import Typurs.Check.Scope (Context)
-import Typurs.Check.Types (diagnostic, inferred, isAny, resolve, sameType)
+import Typurs.Check.Relation (assignable, fieldsOfMember)
+import Typurs.Check.Scope (findValue, Context)
+import Typurs.Check.Types (diagnostic, inferred, isAny, readField, resolve, sameType)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (Diagnostic, Expr(..), Stmt(..), Type(..))
 
@@ -37,12 +37,19 @@ dependencies env names = go
     Spread _ x -> go x
     Template _ t -> several t.values
     Satisfies _ x _ -> go x
+    Instantiation _ x _ -> go x
     -- A single non-generic signature fixes the return type before
     -- checking arguments. Generic inference and overload selection
     -- can depend on those arguments.
     Call _ fn@(Identifier _ key) _ _
-      | Just b <- Map.lookup key env.values
+      | Just b <- findValue key env
       , TFunction [] _ result <- resolve env.defs b.ty
+      , not (inferred result) -> go fn
+    Call _ fn@(Member _ (Identifier _ key) prop) _ _
+      | Just b <- findValue key env
+      , Just fs <- fieldsOfMember env.defs prop b.ty
+      , Just f <- readField prop fs
+      , TFunction [] _ result <- resolve env.defs f.ty
       , not (inferred result) -> go fn
     Call _ fn _ args -> both (go fn) (several args)
     New _ fn _ args -> both (go fn) (several args)
@@ -66,7 +73,7 @@ errors env body step =
         Var _ _ name _ _ -> key == name
         Destructure _ pattern _ _ -> A.any (\b -> key == b.name) (bindings pattern)
         _ -> false
-      eligible key = case Map.lookup key env.values of
+      eligible key = case findValue key env of
         Just b | b.assigned && not (isAny b.ty)
                , not (A.any (shadow key) statements)
                , TUnion _ <- resolve env.defs b.declared ->

@@ -51,3 +51,8 @@ pub fn offsets(keys: Vec<String>) -> Offsets {
 pub fn position(table: &Offsets, key: &str) -> i64 {
     table.0.get(key).map_or(-1, |i| *i as i64)
 }
+
+#[inline]
+pub fn uniqueCount(table: &Offsets) -> i64 {
+    table.0.len() as i64
+}

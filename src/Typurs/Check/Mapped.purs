@@ -9,13 +9,16 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Traversable (traverse)
 import Typurs.Check.TypeModel
+import Typurs.Memo (sameTypeRef)
 import Typurs.Syntax (Type(..), Field, FieldKind(..), Mapped)
 
 readonly :: Type -> Type
 readonly = case _ of
   TTuple info xs -> TTuple (info { readonly = true }) xs
   TArray t -> TReadonlyArray t
-  TObject fs -> TObject (map (copyReadonly true) fs)
+  TObject fs -> TObject (map (copyReadonly true) (A.filter isPublic fs))
+  TUnion ts -> TUnion (map readonly ts)
+  TIntersection ts -> TIntersection (map readonly ts)
   t -> t
 
 -- Each ordinary key has one source member and produces one result member.
@@ -78,18 +81,22 @@ primitive = case _ of
 -- maps. Match the original binders, before alias substitution. Recurse only
 -- through unbound positions. A conditional binds infer names only inside
 -- its branches, so its indexed test can use the same member evidence.
-application :: Mapped -> Mapped -> Type -> Type -> Type -> Type -> Type
-application raw m key item = go
+application :: Type -> Boolean -> Mapped -> Mapped -> Type -> Type -> Type -> Type -> Type
+application owner ownerHasKey raw m key item = go
   where
   ordinary f = case f.kind of
     NamedKey -> true
     ReadonlyKey -> true
     _ -> false
-  subst = substitute (Map.singleton m.name key)
+  subst v = if not ownerHasKey && sameTypeRef v owner then v else replaceSingle m.name key v
   go original value = case original, value of
+    _, _ | not ownerHasKey && sameTypeRef value owner -> value
     TIndexed _ (TNamed _ base []) (TNamed _ k []), _
       | TKeyOf (TNamed _ source []) <- raw.keys
       , source == base && base /= k && k == m.name -> item
+    TIndexed _ base (TNamed _ k []), _
+      | TKeyOf source <- raw.keys
+      , sameType source base && k == m.name -> item
     -- A conditional or an outer alias can have substituted a concrete
     -- object for the owner before this map runs. Project the requested
     -- member before substituting the key, even for a different object.
@@ -98,14 +105,23 @@ application raw m key item = go
       | k == m.name, TLiteral label _ <- key
       , A.all ordinary fields, Just field <- readFieldObj obj (unquote label) fields ->
           optional field.optional (subst field.ty)
-    TIndexed _ owner index, TIndexed at target prop ->
-      TIndexed at (go owner target) (go index prop)
-    TConditional _ test@(TIndexed _ _ _) _ _ _, TConditional binder actual pattern yes no ->
-      -- Substitute the branches with their own scopes. The replacement
-      -- of the test must not capture a free name in the selected member.
-      case subst (TConditional binder TInfer pattern yes no) of
-        TConditional _ _ pat positive negative -> TConditional binder (go test actual) pat positive negative
-        _ -> subst value
+    TIndexed _ ownerOrig index, TIndexed at target prop ->
+      TIndexed at (go ownerOrig target) (go index prop)
+    TConditional _ rawTest rawPat rawYes rawNo, TConditional binder actual pattern yes no ->
+      let infs = if hasInference pattern then inferences pattern else []
+          keyShadowed = binder == m.name || A.any (\p -> p.name == m.name) infs
+          itemCapturedByBinder = binder /= "" && mayReferTo (_ == binder) item
+          itemCapturedByInf = not (A.null infs) && A.any (\p -> mayReferTo (_ == p.name) item) infs
+          test' = go rawTest actual
+      in if keyShadowed then
+           case subst (TConditional binder TInfer pattern yes no) of
+             TConditional _ _ pat positive negative -> TConditional binder test' pat positive negative
+             _ -> subst value
+         else
+           let pat' = if itemCapturedByBinder then subst pattern else go rawPat pattern
+               yes' = if itemCapturedByBinder || itemCapturedByInf then subst yes else go rawYes yes
+               no' = if itemCapturedByBinder then subst no else go rawNo no
+           in TConditional binder test' pat' yes' no'
     TNamed _ name params, TNamed pos ty args
       | name == ty && name /= m.name && not (A.null params) && A.length params == A.length args ->
         TNamed pos ty (A.zipWith (\p a -> a { ty = go p.ty a.ty }) params args)
@@ -157,7 +173,8 @@ reduce owner expand generic raw m =
             TUnion choices -> union (A.filter present choices)
             actual -> actual
         | otherwise = v
-      specialize k = substitute (Map.singleton m.name k)
+      specialize k = replaceSingle m.name k
+      ownerHasKey = mayReferTo (_ == m.name) owner
       -- For an identity projection the materialized member already carries
       -- the value of T[K]. Reprojecting it separately for every key would
       -- repeatedly reconstruct the same nested mapped intersection.
@@ -165,10 +182,11 @@ reduce owner expand generic raw m =
         TKeyOf base, TIndexed _ item (TNamed _ n []) -> n == m.name && sameType base item
         _, _ -> false
       template origin k original current =
-        let applyItem t = application raw m k t original current
+        let applyItem t = application owner ownerHasKey raw m k t original current
         in case origin of
           Just f -> applyItem (optional f.optional f.ty)
           Nothing -> case owner, k of
+            TAny, _ -> applyItem TAny
             TArray t, TNumber -> applyItem t
             TReadonlyArray t, TNumber -> applyItem t
             TTuple _ _, _ -> case project expand owner k of
@@ -189,7 +207,10 @@ reduce owner expand generic raw m =
         let result = recordType expand renamed (value origin key)
             modify f =
               let prop = copyReadonly (ro (maybe false isReadonly origin)) f
-              in prop { optional = opt (maybe false _.optional origin) }
+                  isOpt = opt (maybe false _.optional origin)
+              in case prop.kind of
+                IndexKey _ _ -> prop { optional = false, ty = optional isOpt prop.ty }
+                _ -> prop { optional = isOpt }
         in case result of
           TObject fs -> map modify fs
           _ -> []
@@ -219,7 +240,8 @@ reduce owner expand generic raw m =
             TSlot pos label false true (TArray (member key))
           TSlot pos label _ true (TReadonlyArray _) ->
             TSlot pos label false true (TReadonlyArray (member key))
-          _ -> member key
+          _ -> if opt false then TSlot { at: -1, start: -1 } "" true false (value Nothing key)
+               else required false (value Nothing key)
       -- A restricted mapped domain such as keyof T & keyof Schema
       -- can enumerate a finite constituent once all domains are known.
       choices (TUnion ts) = ts
@@ -273,17 +295,54 @@ reduce owner expand generic raw m =
                 _ -> keyType expand (TObject [f])
           in union (map key members)
         _ -> expand m.keys
+      mappableObject fs =
+        let named = A.filter isNamed fs
+            okOther f = case f.kind of
+              IndexKey _ _ -> true
+              ComputedKey _ _ -> true
+              ComputedMethod _ -> true
+              CallKey -> true
+              ConstructKey -> true
+              MergedCallKey _ -> true
+              _ -> isNamed f
+        in A.all (\f -> okOther f && isPublic f) fs && distinctNames named
+      mappedAny f = case f.kind of
+        CallKey -> Nothing
+        ConstructKey -> Nothing
+        MergedCallKey _ -> Nothing
+        IndexKey r k -> Just (f { at = -1, kind = IndexKey (ro r) k, optional = false, ty = optional (opt false) (value (Just f) k) })
+        ComputedKey _ k -> Just (f { at = -1, kind = ComputedKey (ro (isReadonly f)) k, optional = opt f.optional, ty = value (Just f) k })
+        ComputedMethod k -> Just (f { at = -1, kind = ComputedKey (ro false) k, optional = opt f.optional, ty = value (Just f) k })
+        _ -> Just (mapped f)
   in case owner of
     _ | generic && primitive owner -> owner
     TObject fs | distinctNames fs ->
       if inferred m.rename then TObject (map mapped fs)
       else TObject (mergeFields (remap fs))
+    TObject fs | inferred m.rename && mappableObject fs ->
+      TObject (A.mapMaybe mappedAny fs)
     TTuple frozen xs | inferred m.rename ->
       TTuple (frozen { readonly = ro frozen.readonly }) (A.mapWithIndex tupleMember xs)
     TArray _ | inferred m.rename ->
       if ro false then TReadonlyArray (member TNumber) else TArray (member TNumber)
     TReadonlyArray _ | inferred m.rename ->
       if ro true then TReadonlyArray (member TNumber) else TArray (member TNumber)
+    TIntersection parts | inferred m.rename
+      , A.any (\p -> case expand p of
+          TArray _ -> true
+          TReadonlyArray _ -> true
+          _ -> false) parts ->
+      let mapPart p = case expand p of
+            TArray t ->
+              let elem = optional (opt false) (application owner ownerHasKey raw m TNumber t raw.value m.value)
+              in if ro false then TReadonlyArray elem else TArray elem
+            TReadonlyArray t ->
+              let elem = optional (opt false) (application owner ownerHasKey raw m TNumber t raw.value m.value)
+              in if ro true then TReadonlyArray elem else TArray elem
+            TObject fs | distinctNames fs -> TObject (map mapped fs)
+            TObject fs -> TObject (mergeFields (remap fs))
+            other -> other
+      in TIntersection (map mapPart parts)
     _ ->
       let openDomain = case _ of
             TKeyOf _ -> true
@@ -297,10 +356,13 @@ reduce owner expand generic raw m =
       in if openRename then TMapped m else case domain unit of
       d | openDomain d -> TMapped m
       TIntersection parts | TIntersection _ <- m.keys -> restricted parts
-      TUnion keys | not (A.null keys) && A.all deferredKeyOf keys -> TMapped m
-      TUnion keys | TInfer <- owner, inferred m.rename
-        , members <- A.concatMap propertyKeys keys, A.all namedKey members -> group members
-      TUnion keys -> make keys
+      TUnion keys -> case union (map expand keys) of
+        TUnion expKeys | not (A.null expKeys) && A.all deferredKeyOf expKeys -> TMapped m
+        d | openDomain d -> TMapped m
+        TUnion expKeys | TInfer <- owner, inferred m.rename
+          , members <- A.concatMap propertyKeys expKeys, A.all namedKey members -> group members
+        TUnion expKeys -> make expKeys
+        key -> make [key]
       key -> make [key]
 
 -- Project a single named property from a mapped type without evaluating
@@ -321,14 +383,15 @@ reduceMember targetKey owner expand generic raw m
                 TUnion choices -> union (A.filter present choices)
                 actual -> actual
             | otherwise = v
-          specialize k = substitute (Map.singleton m.name k)
+          specialize k = replaceSingle m.name k
+          ownerHasKey = mayReferTo (_ == m.name) owner
           direct = case m.keys, m.value of
             TKeyOf base, TIndexed _ item (TNamed _ n []) -> n == m.name && sameType base item
             _, _ -> false
           value origin k =
             let v = case origin of
                   Just f | direct -> f.ty
-                  Just f -> application raw m k (optional f.optional f.ty) raw.value m.value
+                  Just f -> application owner ownerHasKey raw m k (optional f.optional f.ty) raw.value m.value
                   Nothing -> specialize k m.value
             in required (maybe false _.optional origin) v
           keyOf f = if f.numeric then TLiteral f.name TNumber else TLiteral (show f.name) TString
@@ -381,10 +444,10 @@ sequenceBound defs expand = mapped [] 0
   -- outer map of another generic map has no concrete key set yet.
   mapped _ depth _ | depth >= 32 = Nothing
   mapped seen depth (TNamed _ name args)
-    | Just (AliasBody ps (TMapped raw) _ _ _) <- Map.lookup name defs
+    | Just (AliasBody ps (TMapped raw) _ _ _) <- lookupDef name defs
     , TMapped actual <- substitute (instantiate ps (map _.ty args)) (TMapped raw) =
         apply seen depth raw actual
-    | not (A.elem name seen), Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- Map.lookup name defs =
+    | not (A.elem name seen), Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- lookupDef name defs =
         mapped (A.cons name seen) (depth + 1) (substitute (instantiate ps (map _.ty args)) body)
   mapped seen depth (TMapped m) = apply seen depth m m
   mapped _ _ _ = Nothing
@@ -402,9 +465,9 @@ sequenceBound defs expand = mapped [] 0
     | otherwise = Nothing
   base _ depth _ | depth >= 32 = Nothing
   base seen depth t = case t of
-    TNamed _ name [] | Just (Parameter bound) <- Map.lookup name defs, not (inferred bound) ->
+    TNamed _ name [] | Just (Parameter bound) <- lookupDef name defs, not (inferred bound) ->
       if A.elem name seen then Nothing else base (A.cons name seen) (depth + 1) bound
-    TNamed _ name _ | Just (AliasBody _ (TMapped _) _ _ _) <- Map.lookup name defs -> mapped seen depth t
+    TNamed _ name _ | Just (AliasBody _ (TMapped _) _ _ _) <- lookupDef name defs -> mapped seen depth t
     _ -> case expand t of
       u@(TArray _) -> Just u
       u@(TReadonlyArray _) -> Just u
@@ -422,10 +485,10 @@ uniformIndex :: Definitions -> (Type -> Type) -> Type -> Maybe UniformIndex
 uniformIndex defs expand = inspect []
   where
   inspect seen _ | A.length seen >= 32 = Nothing
-  inspect _ (TNamed _ "Record" [k, t]) | not (Map.member "Record" defs) =
+  inspect _ (TNamed _ "Record" [k, t]) | not (memberDef "Record" defs) =
     Just { keys: expand k.ty, value: t.ty, optional: false }
   inspect seen (TNamed _ n args)
-    | not (A.elem n seen), Just (AliasBody ps body _ _ _) <- Map.lookup n defs =
+    | not (A.elem n seen), Just (AliasBody ps body _ _ _) <- lookupDef n defs =
         inspect (A.cons n seen) (substitute (instantiate ps (map _.ty args)) body)
   inspect _ (TMapped m) | inferred m.rename
     , not (mayReferTo (_ == m.name) m.value) =
@@ -435,7 +498,7 @@ uniformIndex defs expand = inspect []
 genericIndex :: Definitions -> (Type -> Type) -> Type -> Maybe UniformIndex
 genericIndex defs expand target =
   let generic view = case view.keys of
-        TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> Just view
+        TNamed _ n [] | Just (Parameter _) <- lookupDef n defs -> Just view
         _ -> Nothing
   in case target of
     TObject [{ kind: IndexKey _ k, ty, optional }] -> generic { keys: expand k, value: ty, optional }
@@ -450,7 +513,7 @@ indexTemplate defs expand = inspect []
   where
   inspect seen _ | A.length seen >= 32 = Nothing
   inspect seen (TNamed _ name args)
-    | not (A.elem name seen), Just (AliasBody ps body _ _ _) <- Map.lookup name defs =
+    | not (A.elem name seen), Just (AliasBody ps body _ _ _) <- lookupDef name defs =
         case body of
           TMapped _ -> inspect (A.cons name seen) (substitute (instantiate ps (map _.ty args)) body)
           TNamed _ _ _ -> inspect (A.cons name seen) (substitute (instantiate ps (map _.ty args)) body)
@@ -469,7 +532,7 @@ indexTemplate defs expand = inspect []
           _ -> Nothing
     in map (optional (mappedOptional m.optional false)) (template m.value)
   inspect _ _ = Nothing
-  open (TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs = true
+  open (TNamed _ name []) | Just (Parameter _) <- lookupDef name defs = true
   open (TIntersection parts) = A.any open parts
   open (TUnion parts) = A.any open parts
   open _ = false
@@ -478,14 +541,14 @@ indexTemplate defs expand = inspect []
 -- A string index covers those additions. Other signatures and named
 -- members, including symbol keys, can contribute further value types.
 indexValues :: Definitions -> (Type -> Type) -> Type -> Type
-indexValues defs expand = values []
+indexValues defs expand = values 0 []
   where
-  values seen _ | A.length seen >= 32 = TUnknown
-  values seen t = case expand t of
-    TNamed _ name [] | Just (Parameter bound) <- Map.lookup name defs, not (inferred bound) ->
-      if A.elem name seen then TUnknown else values (A.cons name seen) bound
-    TIntersection parts -> intersectTypes (map (values seen) parts)
-    TUnion parts -> union (map (values seen) parts)
+  values d seen _ | d >= 16 || A.length seen >= 32 = TUnknown
+  values d seen t = case expand t of
+    TNamed _ name [] | Just (Parameter bound) <- lookupDef name defs, not (inferred bound) ->
+      if A.elem name seen then TUnknown else values (d + 1) (A.cons name seen) bound
+    TIntersection parts -> intersectTypes (map (values (d + 1) seen) parts)
+    TUnion parts -> union (map (values (d + 1) seen) parts)
     TObject fs | A.any stringIndex fs -> union (map (\f -> optional f.optional f.ty) fs)
     _ -> TUnknown
   stringIndex f = case f.kind of
@@ -540,20 +603,29 @@ atKey :: Mapped -> Type -> Type
 atKey m key = optional (mappedOptional m.optional false) (substitute (Map.singleton m.name key) m.value)
 
 parameterRead :: Definitions -> (Type -> Type) -> Type -> Type -> Maybe Type
-parameterRead defs expand owner key@(TNamed _ name [])
-  | Just (Parameter _) <- Map.lookup name defs =
-      case owner of
-        TMapped m | preservesKeys m && covers [] (expand m.keys) key -> Just (atKey m key)
-        TObject fs -> A.findMap (case _ of
-          {kind: IndexKey _ k, ty, optional: opt} | covers [] k key -> Just (optional opt ty)
-          _ -> Nothing) fs
-        _ -> Nothing
+parameterRead defs expand owner key = case key of
+  TNamed _ name [] | Just (Parameter _) <- lookupDef name defs ->
+    case owner of
+      TMapped m | preservesKeys m && covers [] (expand m.keys) key -> Just (atKey m key)
+      TObject fs -> A.findMap (case _ of
+        {kind: IndexKey _ k, ty, optional: opt} | covers [] k key -> Just (optional opt ty)
+        _ -> Nothing) fs
+      _ -> Nothing
+  TConditional binder probe _ yes no
+    | (sameType no TNever && (sameType yes probe || (binder /= "" && sameType yes (TNamed (-1) binder []))))
+      || (sameType yes TNever && (sameType no probe || (binder /= "" && sameType no (TNamed (-1) binder [])))) ->
+        case owner of
+          TMapped m | preservesKeys m && covers [] (expand m.keys) probe -> Just (atKey m key)
+          _ -> Nothing
+  _ -> Nothing
   where
-  covers seen domain t@(TNamed _ n []) | Just (Parameter bound) <- Map.lookup n defs =
-    sameType domain t || (not (A.elem n seen) && not (inferred bound) && covers (A.cons n seen) domain (expand bound))
-  covers _ (TKeyOf x) (TKeyOf y) = sameType x y
-  covers _ _ _ = false
-parameterRead _ _ _ _ = Nothing
+  covers seen domain t = sameType domain t || case t of
+    TNamed _ n [] | Just (Parameter bound) <- lookupDef n defs ->
+      not (A.elem n seen) && not (inferred bound) && covers (A.cons n seen) domain (expand bound)
+    TKeyOf y -> case domain of
+      TKeyOf x -> sameType x y
+      _ -> false
+    _ -> false
 
 -- The keys of a constrained object include its known members. Distribute
 -- key filters over the requested literal only, so unknown keys remain
@@ -562,25 +634,27 @@ type KnownMember = { ty :: Type, indexed :: Boolean }
 
 knownMember :: (Type -> Type) -> (Type -> Type) -> Type -> Type -> Maybe KnownMember
 knownMember expand apparent owner key = case key of
-  TLiteral _ _ -> lookup unit
-  TString -> lookup unit
-  TNumber -> lookup unit
-  TUnique _ _ -> lookup unit
+  TLiteral _ _ -> lookup 0 owner
+  TString -> lookup 0 owner
+  TNumber -> lookup 0 owner
+  TUnique _ _ -> lookup 0 owner
   _ -> Nothing
   where
   -- A declared key is writable. A key supplied only by the index
   -- signature of the constraint is safe for reading but not writing.
-  lookup _ = case owner of
-    TMapped m | preservesKeys m, Just indexed <- includes 0 m.keys ->
-      Just { ty: atKey m key, indexed }
-    TObject fs -> A.findMap (case _ of
-      {kind: IndexKey _ domain, ty, optional: opt} | Just indexed <- includes 0 domain ->
-        Just { ty: optional opt ty, indexed }
-      _ -> Nothing) fs
-    TIntersection parts -> case A.mapMaybe (\p -> knownMember expand apparent (expand p) key) parts of
-      [] -> Nothing
-      xs -> Just { ty: intersectTypes (map _.ty xs), indexed: A.all _.indexed xs }
-    _ -> Nothing
+  lookup d cur
+    | d >= 16 = Nothing
+    | otherwise = case cur of
+        TMapped m | preservesKeys m, Just indexed <- includes 0 m.keys ->
+          Just { ty: atKey m key, indexed }
+        TObject fs -> A.findMap (case _ of
+          {kind: IndexKey _ domain, ty, optional: opt} | Just indexed <- includes 0 domain ->
+            Just { ty: optional opt ty, indexed }
+          _ -> Nothing) fs
+        TIntersection parts -> case A.mapMaybe (\p -> lookup (d + 1) (expand p)) parts of
+          [] -> Nothing
+          xs -> Just { ty: intersectTypes (map _.ty xs), indexed: A.all _.indexed xs }
+        _ -> Nothing
   includes depth domain
     | depth >= 32 = Nothing
     | otherwise = case expand domain of
@@ -588,6 +662,7 @@ knownMember expand apparent owner key = case key of
           TObject fs
             | TLiteral raw _ <- key, isJust (readField (unquote raw) fs) -> Just false
             | isJust (indexField expand key fs) -> Just true
+          TMapped inner | preservesKeys inner -> includes (depth + 1) inner.keys
           _ -> Nothing
         TConditional binder input test yes no | binder /= "", Just indexed <- includes (depth + 1) input
           , sameType key (expand (TConditional binder key test yes no)) -> Just indexed

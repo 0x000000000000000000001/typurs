@@ -20,11 +20,12 @@ type Project =
   { files :: Array String, outDir :: String, rootDir :: String
   , rootDirs :: Array String
   , mappings :: Array Paths.Rule, issues :: Array { file :: String, errors :: Array String }
-  , typePackages :: Array String, typeRoots :: Array String, configFile :: String
+  , typePackages :: Array String, typeRoots :: Array String, libs :: Array String, configFile :: String
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String, skipLibCheck :: Boolean
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean, resolveJsonModule :: Boolean
   , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
+  , allowUnreachableCode :: Boolean, noUnusedLocals :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean, sourceMap :: Boolean
   , error :: String
   }
@@ -39,10 +40,10 @@ foreign import enumerate :: Array String -> (String -> Boolean -> Boolean) ->
 failure :: String -> Project
 failure error =
   { files: [], outDir: "", rootDir: ""
-  , rootDirs: [], mappings: [], issues: [], typePackages: [], typeRoots: [], configFile: ""
+  , rootDirs: [], mappings: [], issues: [], typePackages: [], typeRoots: [], libs: [], configFile: ""
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, resolveJsonModule: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, allowUnreachableCode: true, noUnusedLocals: false, declaration: false, emitDeclarationOnly: false
   , sourceMap: false, error
   }
 
@@ -173,7 +174,7 @@ discover file base cfg = do
       { dirs: found.dirs
       , project:
           { files, outDir, rootDir, mappings, issues, rootDirs: cfg.rootDirs
-          , typePackages: cfg.typePackages, typeRoots: cfg.typeRoots, configFile: file
+          , typePackages: cfg.typePackages, typeRoots: cfg.typeRoots, libs: cfg.libs, configFile: file
           , moduleKind: cfg.moduleKind, moduleResolution: cfg.moduleResolution, moduleDetection: cfg.moduleDetection, skipLibCheck: cfg.skipLibCheck
           , noEmit: cfg.noEmit, noEmitOnError: cfg.noEmitOnError
           -- Invalid effective options block semantic diagnostics in TS7. Parse
@@ -184,10 +185,13 @@ discover file base cfg = do
           , noUncheckedIndexedAccess: cfg.noUncheckedIndexedAccess
           , useUnknownInCatchVariables: cfg.useUnknownInCatchVariables
           , useDefineForClassFields: cfg.useDefineForClassFields
+          , allowUnreachableCode: cfg.allowUnreachableCode
+          , noUnusedLocals: cfg.noUnusedLocals
           , target: cfg.target
           , experimentalDecorators: cfg.experimentalDecorators
           , allowUmdGlobalAccess: cfg.allowUmdGlobalAccess
           , allowImportingTsExtensions: cfg.allowImportingTsExtensions
+          , resolveJsonModule: cfg.resolveJsonModule
           , sourceMap: cfg.sourceMap, error: ""
           }
       }

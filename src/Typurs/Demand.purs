@@ -337,6 +337,7 @@ isCleanConstExpr = case _ of
   Binary _ _ _ l r -> isCleanConstExpr l && isCleanConstExpr r
   Cast _ inner _ -> isCleanConstExpr inner
   Satisfies _ inner _ -> isCleanConstExpr inner
+  Instantiation _ inner _ -> isCleanConstExpr inner
   _ -> false
 
 isCleanDeclStmt :: Stmt -> Boolean
@@ -822,12 +823,18 @@ refsInExprWith cfg = go
     Literal _ raw ty -> inTy ty (checkGuardText cfg raw acc)
     Identifier _ name -> scanBare cfg name acc
     Member _ base prop -> case memberChain expr of
-      Just { root, segs } -> scanQual cfg root segs acc
+      Just { root, segs } ->
+        let acc1 = scanQual cfg root segs acc
+        in if root == "globalThis" then case A.head segs of
+             Just member -> scanBare cfg member acc1
+             Nothing -> acc1
+           else acc1
       Nothing -> go base (checkGuardWord cfg prop acc)
     Unary _ _ inner -> go inner acc
     Binary _ _ _ l r -> go r (go l acc)
     Cast _ inner ty -> inTy ty (go inner acc)
     Satisfies _ inner ty -> inTy ty (go inner acc)
+    Instantiation _ inner targs -> foldl (\a arg -> inTy arg.ty a) (go inner acc) targs
     _ -> acc
 
 refsInStmtWith :: ScanCfg -> Stmt -> RefAcc -> RefAcc
@@ -1159,7 +1166,12 @@ precomputePrune declaration external isScript contributor pureUmd hasAugments cl
                  let mMap = foldl (\m (Namespace n) -> foldl addStmt m n.body) Map.empty nsList
                  in if Map.isEmpty mMap then acc else Map.insert nm mMap acc
                else acc) Map.empty localNs
-             directExports = Set.fromFoldable (map _.name h.exports)
+             explicitExports = any (\c -> c.from >= -1 || c.from == -3) h.clauses
+             directExports =
+               let explicitSet = Set.fromFoldable (map _.name h.exports)
+               in if declaration && not isScript && not explicitExports
+                  then Set.union explicitSet localNamesSet
+                  else explicitSet
              addClause acc c
                | c.from == -1 =
                    let addSpec m s = Map.insertWith (<>) s.local [s.source] m
@@ -1525,7 +1537,7 @@ precomputeAmbientFile external declaration isScript cleanSyntax contributor pure
                                    if e.target == Nothing && e.spec == modSpec then
                                      foldl (\m2 s -> Map.insertWith (<>) s.local [s.source] m2) d e.names
                                    else d) Map.empty blockEdges
-                                 explicit = any (\c -> c.from >= -1) m.clauses
+                                 explicit = any (\c -> c.from >= -1 || c.from == -3) m.clauses
                                  directExports =
                                    if explicit then Set.fromFoldable (map _.name m.exports)
                                    else Set.union (Map.keys localDecls) (Map.keys localNs)
@@ -1878,9 +1890,10 @@ precomputeLazyDecl edges declIdx =
       declSpansArr = map (\(Tuple _ xs) -> A.fromFoldable (List.reverse xs)) localPairs
       localIsNs = if Set.isEmpty nsNamesSet then [] else map (\nm -> Set.member nm nsNamesSet) localIdNames
       headerExports = Set.fromFoldable (map _.name h.exports)
+      explicitExports = any (\c -> c.from >= -1 || c.from == -3) h.clauses
       directExports = foldl (\s d ->
         if d.isDefault then Set.insert "default" s
-        else if d.exported then Set.insert d.name s
+        else if d.exported || not explicitExports then Set.insert d.name s
         else s) headerExports declIdx.decls
       addClause acc c
         | c.from == -1 =
@@ -3205,6 +3218,7 @@ type DemandST h =
   , starIndexArr :: STA.STArray h (Maybe StarBarrelIndex)
   , queueArr :: STA.STArray h QueueItem
   , auxRef :: STRef.STRef h AuxWorkState
+  , scriptArr :: Array Boolean
   }
 
 stForArray :: forall h a. Array a -> (a -> ST h Unit) -> ST h Unit
@@ -3305,18 +3319,36 @@ enqueueMemberIdxTop st depIdx source md = do
 
 enqueueEdgeIdxTop :: forall h. Names.Index Int -> DemandST h -> Int -> Maybe String -> String -> Demand -> Boolean -> ST h Unit
 enqueueEdgeIdxTop nodeIdxMap st targetIdx target spec demand fromStar =
-  if targetIdx >= 0 then enqueueDepIdxTop st targetIdx demand fromStar
+  if targetIdx >= 0 then do
+    enqueueDepIdxTop st targetIdx demand fromStar
+    when (A.index st.scriptArr targetIdx == Just true) do
+      enqueueSpecDemandTop st spec demand fromStar
   else enqueueEdgeTop nodeIdxMap st target spec demand fromStar
+
+enqueueSpecDemandTop :: forall h. DemandST h -> String -> Demand -> Boolean -> ST h Unit
+enqueueSpecDemandTop st spec demand fromStar =
+  case demand of
+    NeedMap m | Map.isEmpty m -> pure unit
+    _ -> do
+      aux <- STRef.read st.auxRef
+      case Map.lookup spec aux.specDemanded of
+        Just NeedAll -> pure unit
+        _ -> pushSpecTop st spec demand fromStar
 
 enqueueBindingIdxTop :: forall h. Names.Index Int -> Array EdgeInfo -> DemandST h -> MemberDemand -> PreImportBinding -> ST h Unit
 enqueueBindingIdxTop nodeIdxMap edges st combinedMd b =
   case A.index edges b.edgeIdx of
-    Just e | e.targetIdx >= 0 ->
+    Just e | e.targetIdx >= 0 -> do
+      let dem = if b.source == "=" || b.source == "*" then
+                  case combinedMd of
+                    AllMembers -> NeedAll
+                    SubMembers m -> NeedMap m
+                else NeedMap (Map.singleton b.source combinedMd)
       if b.source == "=" || b.source == "*" then
-        case combinedMd of
-          AllMembers -> enqueueDepIdxTop st e.targetIdx NeedAll false
-          SubMembers m -> enqueueDepIdxTop st e.targetIdx (NeedMap m) false
+        enqueueDepIdxTop st e.targetIdx dem false
       else enqueueMemberIdxTop st e.targetIdx b.source combinedMd
+      when (A.index st.scriptArr e.targetIdx == Just true) do
+        enqueueSpecDemandTop st b.spec dem false
     mbE ->
       let dem = if b.source == "=" || b.source == "*" then
                   case combinedMd of
@@ -3375,15 +3407,11 @@ enqueueEdgeTop nodeIdxMap st target spec demand fromStar = do
   case target of
     Just depKey -> case Names.lookup depKey nodeIdxMap of
       Nothing -> pure unit
-      Just depIdx -> enqueueDepIdxTop st depIdx demand fromStar
-    Nothing -> do
-      case demand of
-        NeedMap m | Map.isEmpty m -> pure unit
-        _ -> do
-          aux <- STRef.read st.auxRef
-          case Map.lookup spec aux.specDemanded of
-            Just NeedAll -> pure unit
-            _ -> pushSpecTop st spec demand fromStar
+      Just depIdx -> do
+        enqueueDepIdxTop st depIdx demand fromStar
+        when (A.index st.scriptArr depIdx == Just true) do
+          enqueueSpecDemandTop st spec demand fromStar
+    Nothing -> enqueueSpecDemandTop st spec demand fromStar
 
 flushEnqueuesTop :: forall h. Names.Index Int -> DemandST h -> List.List { target :: Maybe String, spec :: String, demand :: Demand, fromStar :: Boolean } -> ST h Unit
 flushEnqueuesTop nodeIdxMap st ops = do
@@ -3705,7 +3733,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
     defHeadRef <- STRef.new 0
     qHeadRef <- STRef.new 0
     let st :: DemandST h
-        st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, visitedImpArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef }
+        st = { demandedArr, activeArr, pendingArr, closedArr, visitedIdsArr, visitedImpArr, globalClosedArr, scannedUmdArr, scannedGuardsArr, starIndexArr, queueArr, auxRef, scriptArr: map _.isScript nodeArr }
     stForArray (Set.toUnfoldable seedSet :: Array Int) \i -> do
       let dem = case A.index nodeArr i of
             Just { pre: Precomputed { prune } } | prune.hasGlobalBlock && not prune.hasOpaqueStmt ->
@@ -3822,8 +3850,10 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                 Nothing -> pure unit
               Nothing -> pure unit
             STA.unsafeFreeze arr
-        ambientPlans = buildAmbientPlansWith allAmbientFiles active stOut.finalAux.blockStates stOut.finalAux.triggeredGuardedBlocks stOut.finalAux.ambGlobalFull
-        skippedAmbient = Set.union ambientInfo.allBarrel (Set.difference ambientInfo.allPure stOut.finalAux.triggeredAmbient)
+        directPureAmb = Set.difference (Set.intersection ambientInfo.allPure active) stOut.finalAux.triggeredAmbient
+        neededAmbAll = Set.union stOut.finalAux.triggeredAmbient directPureAmb
+        ambientPlans = buildAmbientPlansWith allAmbientFiles (Set.difference active directPureAmb) stOut.finalAux.blockStates stOut.finalAux.triggeredGuardedBlocks stOut.finalAux.ambGlobalFull
+        skippedAmbient = Set.union ambientInfo.allBarrel (Set.difference ambientInfo.allPure neededAmbAll)
     in CoreDemand
        { nodeArr: finalNodeArr
        , active
@@ -3838,7 +3868,7 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
        , ambOuterCache: stOut.finalAux.ambOuterCache
        , ambGlobalFull: stOut.finalAux.ambGlobalFull
        , ambientPlans
-       , neededAmbient: stOut.finalAux.triggeredAmbient
+       , neededAmbient: neededAmbAll
        , skippedAmbient
        , materialized: stOut.finalDynMat
        }
@@ -3967,16 +3997,16 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                   propagateRawEdgesTop nodeIdxMap nodeArr runSt.st hit.blk.guardedEdges
                   void (STRef.write true triggeredRef)
           STRef.read triggeredRef
-        loop = do
+        loop _ = do
           toSub <- liftST drainUntilSubmitST
           if not (A.null toSub) then do
             forEachEff ambHooks.submit toSub
-            loop
+            loop unit
           else do
             batch <- liftST popDeferredBatchST
             if not (A.null batch) then do
               forEachEff applyOne batch
-              loop
+              loop unit
             else do
               mbWork <- liftST collectDynGuardWorkST
               case mbWork of
@@ -3984,9 +4014,9 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                 Just w -> do
                   hits <- ambHooks.scanGuards w.guardNames w.activeKeys
                   hit <- liftST (applyDynGuardHitsST w.guardMap hits)
-                  when hit loop
+                  when hit (loop unit)
     when (not (A.null initPrefetchKeys)) (ambHooks.submitBatch initPrefetchKeys)
-    loop
+    loop unit
     res <- liftST (finishCoreST runSt)
     pure (assembleCore res)
 
@@ -4472,11 +4502,19 @@ mkCoreEngine findMentions mayContainAny parsedOf narrowSource preScans nodeArr n
                                Just AllMembers -> true
                                Just (SubMembers s) -> Map.isEmpty s
                                Nothing -> false
-                         in if hasEq || bareDef then escalate
+                             bareSelf = Map.member ea.target ea.nsReexports && case Map.lookup ea.target freshDelta0 of
+                               Just AllMembers -> true
+                               Just (SubMembers s) -> Map.isEmpty s
+                               Nothing -> false
+                         in if hasEq || bareDef || bareSelf then escalate
                             else
-                              let freshDelta = case defDem of
-                                    Just (SubMembers sub) -> diffDemandMap prev.wanted (mergeDemandMap (Map.delete "default" freshDelta0) sub)
+                              let unwrapSelf m = case Map.lookup ea.target m of
+                                    Just (SubMembers sub) | not (Map.isEmpty sub) -> mergeDemandMap m sub
+                                    _ -> m
+                                  freshDelta1 = case defDem of
+                                    Just (SubMembers sub) -> mergeDemandMap (Map.delete "default" freshDelta0) sub
                                     _ -> freshDelta0
+                                  freshDelta = diffDemandMap prev.wanted (unwrapSelf freshDelta1)
                               in if Map.isEmpty freshDelta then keepPrev
                                  else do
                                    aCur <- STRef.read st.auxRef

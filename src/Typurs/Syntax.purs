@@ -95,7 +95,7 @@ type ConstructorAccess = { owner :: String, access :: String, protectedOwners ::
 
 -- Keep structural signatures separate from ordinary properties. Even a
 -- quoted property can have an arbitrary spelling, including the empty string.
-data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | ConstructKey | ConstructorTypeKey Boolean | ClassKey
+data FieldKind = ComputedKey Boolean Type | ComputedMethod Type | NamedKey | ReadonlyKey | MethodKey | IndexKey Boolean Type | CallKey | MergedCallKey Int | ConstructKey | ConstructorTypeKey Boolean | ClassKey
   -- A property can accept values of a different type from the one it
   -- returns. Field.ty remains its read type for structural comparisons.
   | AccessorKey { key :: Type, write :: Type, getter :: Boolean, otherAt :: Int }
@@ -142,6 +142,7 @@ data Expr
   | Arrow Int (Array TypeParam) (Array Param) Type ReturnSpec (Array Stmt)
   | Cast Int Expr Type
   | Satisfies Int Expr Type
+  | Instantiation Int Expr (Array TypeArg)
   | Missing Int
 
 -- Missing stores the token just past an uninitialized declarator. A
@@ -175,8 +176,10 @@ type ClassDecl =
   , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean, abstract :: Boolean
   }
 
+type ParamDecorator = { index :: Int, decorators :: Array Decorator }
+
 type ClassMember =
-  { decorators :: Array Decorator, start :: Int, at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
+  { decorators :: Array Decorator, paramDecorators :: Array ParamDecorator, start :: Int, at :: Int, name :: String, numeric :: Boolean, isStatic :: Boolean, optional :: Boolean
   -- For a parameter property, the first modifier token precedes the name.
   , parameter :: Int, access :: String, readonly :: Boolean, accessor :: String
   , abstract :: Boolean, override :: Boolean, indexKey :: Type, computed :: Type, keyExpr :: Maybe Expr

@@ -5,7 +5,7 @@ import Data.Array as A
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Async as Async
-import Typurs.Check.Scope (Context, Typed)
+import Typurs.Check.Scope (hasValue, findValue, Context, Typed)
 import Typurs.Check.Types (diagnostic, enumName, fieldNamed, describeType, first, isCall, resolve, returnValue, unquote)
 import Typurs.Parser.Enum (parseNumber)
 import Typurs.References (usedIn)
@@ -19,7 +19,7 @@ constant env = case _ of
   Literal _ _ TBigInt -> Just true
   Literal _ raw TString -> Just (unquote raw /= "")
   Literal _ _ TNull -> Just false
-  Literal _ _ TUndefined | not (Map.member "undefined" env.values) -> Just false
+  Literal _ _ TUndefined | not (hasValue "undefined" env) -> Just false
   Literal _ _ (TNamed _ "RegExp" _) -> Just true
   ObjectLit _ _ -> Just true
   ArrayLit _ _ -> Just true
@@ -29,6 +29,7 @@ constant env = case _ of
   Unary _ "nonNull" value -> constant env value
   Cast _ value _ -> constant env value
   Satisfies _ value _ -> constant env value
+  Instantiation _ value _ -> constant env value
   Conditional _ _ yes no -> case constant env yes, constant env no of
     Just a, Just b | a == b -> Just a
     _, _ -> Nothing
@@ -48,7 +49,7 @@ comparison :: Context -> Int -> String -> Expr -> Expr -> Array Diagnostic
 comparison env at op a b
   | (op == "==" || op == "===" || op == "!=" || op == "!==")
   , nan a || nan b
-  , not (Map.member "NaN" env.values) =
+  , not (hasValue "NaN" env) =
       let result = if op == "===" || op == "==" then "false" else "true"
       in [diagnostic at 2845 ("This condition will always return '" <> result <> "'.")]
   | otherwise = []
@@ -67,18 +68,20 @@ known env expr body value =
         Member _ (Cast _ _ _) _ -> false
         Member _ _ _ -> true
         _ -> false
-      callable t = case t of
-        TFunction _ _ _ -> true
-        TObject fs -> A.any isCall fs
-        TIntersection parts -> A.any (callable <<< resolve env.defs) parts
-        TUnion parts -> not (A.null parts) && A.all (callable <<< resolve env.defs) parts
-        _ -> false
+      callable d t
+        | d >= 16 = false
+        | otherwise = case t of
+            TFunction _ _ _ -> true
+            TObject fs -> A.any isCall fs
+            TIntersection parts -> A.any (callable (d + 1) <<< resolve env.defs) parts
+            TUnion parts -> not (A.null parts) && A.all (callable (d + 1) <<< resolve env.defs) parts
+            _ -> false
       -- A namespace path can refer directly to the enum even through
       -- an import alias. A variable holding the same object is not a
       -- reference to the enum declaration.
       namespaceValue = case _ of
         Identifier _ root | Map.member ("@namespace#" <> root) env.defs ->
-          map _.ty (Map.lookup root env.values)
+          map _.ty (findValue root env)
         Member _ parent key -> do
           ty <- namespaceValue parent
           case resolve env.defs ty of
@@ -103,7 +106,7 @@ known env expr body value =
     _ | Member _ (Cast _ _ _) _ <- expr -> value
     t@(TNamed _ name [_]) | Async.recognized name && (not named || not (usedIn expr body)) ->
       add 2801 ("This condition will always return true since this '" <> describeType t <> "' is always defined.")
-    t | named && callable t && not (usedIn expr body) ->
+    t | named && callable 0 t && not (usedIn expr body) ->
       add 2774 "This condition will always return true since this function is always defined. Did you mean to call it instead?"
     _ -> value
 
@@ -113,7 +116,7 @@ data Outcome = Always | Never | Sometimes
 outcome :: Context -> Expr -> Outcome
 outcome env = case _ of
   Literal _ _ TNull -> Always
-  Literal _ _ TUndefined -> if Map.member "undefined" env.values then Sometimes else Always
+  Literal _ _ TUndefined -> if hasValue "undefined" env then Sometimes else Always
   Identifier _ _ -> Sometimes
   Member _ _ _ -> Sometimes
   Index _ _ _ -> Sometimes
@@ -124,6 +127,7 @@ outcome env = case _ of
   Unary _ op _ | op == "await" || op == "yield" || op == "yield*" -> Sometimes
   Cast _ value _ -> outcome env value
   Satisfies _ value _ -> outcome env value
+  Instantiation _ value _ -> outcome env value
   Binary _ _ op a b | op == "??" || op == "??=" -> case outcome env a of
     Never -> Never
     Always -> outcome env b
@@ -143,6 +147,7 @@ coalescing env site expr value =
   let position = case _ of
         Cast _ x _ -> position x
         Satisfies _ x _ -> position x
+        Instantiation _ x _ -> position x
         Unary _ "nonNull" x -> position x
         Binary start _ _ _ _ -> start
         Conditional start _ _ _ -> start

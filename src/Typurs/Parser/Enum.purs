@@ -123,8 +123,8 @@ enumDecl parse params previous scope runtime start id =
       -- Member names are in scope throughout an initializer, including in
       -- calls. Use the normal lexical reference walker so that nested
       -- parameters and object keys never become enum member accesses.
-      expressions = A.mapMaybe _.runtime parsed.node.items
-      check e = Expression (if runtime then Unary e.first "enum-initializer" e.expr else e.expr)
+      expressions = A.mapMaybe (\m -> map (\r -> { first: r.first, expr: r.expr, key: m.key }) m.runtime) parsed.node.items
+      check e = Expression (if runtime then Unary e.first ("enum-initializer:" <> owner <> ":" <> e.key) e.expr else e.expr)
       checks = map check expressions
       sites = if A.null checks then Nil else namespaceSites (Map.keys parsed.node.values) checks
       bindMember name = do
@@ -302,6 +302,7 @@ computed = case _ of
   Chain _ _ x -> computed x
   Cast _ x _ -> computed x
   Satisfies _ x _ -> computed x
+  Instantiation _ x _ -> computed x
   Unary _ op x -> case op of
     "+" -> nonNumeric x || computed x
     "-" -> nonNumeric x || computed x

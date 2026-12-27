@@ -3,9 +3,12 @@ module Typurs.Memo
   , MemoSnapshot
   , captureMemoSnapshot
   , withMemoSnapshot
+  , withFileMemo
   , sameTypeRef
+  , hashStr
   , reuseTypeFlag
   , reuseTypeValue
+  , reuseTypeValueAt
   , reuseMapKeyObserved
   , withTypeMemo
   , memoTypeInScope
@@ -13,16 +16,29 @@ module Typurs.Memo
   , markAssumedAt
   , markAliasCheck
   , markNearLimit
+  , lookupDef
+  , lookupDefPeek
+  , memberDef
+  , observeDefDeps
   , reuseResolution
+  , reuseResolutionWith
   , reuseMemberResolution
+  , reuseMemberResolutionWith
   , reuseStep
+  , reuseStepWith
   , reuseExpansion
+  , reuseExpansionWith
   , reuseComparison
   , reuseRelation
+  , reuseRelationWith
   , reuseSubRelation
+  , reuseSubRelationWith
   , reuseScopedRelation
+  , reuseScopedRelationWith
   , reuseSubScopedRelation
+  , reuseSubScopedRelationWith
   , clearResolutions
+  , trimFileMemo
   , reportVerified
   ) where
 
@@ -46,6 +62,7 @@ foreign import reuseTypeFlag :: Int -> Syntax.Type -> (Syntax.Type -> Boolean) -
 
 -- Memoize a pure derived value of one immutable Type root by pointer identity.
 foreign import reuseTypeValue :: forall a. Syntax.Type -> (Syntax.Type -> a) -> a
+foreign import reuseTypeValueAt :: forall a. Int -> Syntax.Type -> (Syntax.Type -> a) -> a
 
 -- Memoize a pure derived value keyed by a String key and observed entries of
 -- an immutable Map, reusing cached results across scopes whose relevant keys
@@ -80,30 +97,95 @@ foreign import markAliasCheck :: String -> Boolean -> Boolean
 -- depth limit. Pure identity on non-memoizing hosts.
 foreign import markNearLimit :: Boolean -> Boolean
 
+-- Record an observed definition-map lookup for sound cross-scope memo reuse.
+-- Pure identity on non-memoizing hosts.
+foreign import markDefMissing :: forall d a. Map.Map String d -> String -> a -> a
+foreign import markDefMissingMaybe :: forall d m. Map.Map String d -> String -> m -> m
+foreign import markDefFound :: forall d. Map.Map String d -> String -> d -> d
+foreign import markDefFoundWith :: forall d a. Map.Map String d -> String -> d -> a -> a
+foreign import markDefFoundMaybe :: forall d m. Map.Map String d -> String -> d -> m -> m
+foreign import markDefPeekMissing :: forall d m. Map.Map String d -> String -> m -> m
+foreign import markDefPeekFound :: forall d m. Map.Map String d -> String -> d -> m -> m
+foreign import lookupDefImpl :: forall d m. Map.Map String d -> String -> (Map.Map String d -> String -> m) -> m
+foreign import observeDefKeyImpl :: forall d a. Map.Map String d -> String -> (Map.Map String d -> String -> a -> a) -> a -> a
+foreign import lookupDefPeekImpl :: forall d m. Map.Map String d -> String -> (Map.Map String d -> String -> m) -> m
+foreign import memberDefImpl :: forall d. Map.Map String d -> String -> (Map.Map String d -> String -> Boolean) -> Boolean
+
+lookupDefMiss :: forall d. Map.Map String d -> String -> Maybe d
+lookupDefMiss defs k = case Map.lookup k defs of
+  Nothing -> markDefMissingMaybe defs k Nothing
+  Just v -> markDefFoundMaybe defs k v (Just v)
+
+lookupDefPeekMiss :: forall d. Map.Map String d -> String -> Maybe d
+lookupDefPeekMiss defs k = case Map.lookup k defs of
+  Nothing -> markDefPeekMissing defs k Nothing
+  Just v -> markDefPeekFound defs k v (Just v)
+
+memberDefMiss :: forall d. Map.Map String d -> String -> Boolean
+memberDefMiss defs k = case Map.lookup k defs of
+  Nothing -> markDefMissing defs k false
+  Just v -> markDefFoundWith defs k v true
+
+observeDefKeyMiss :: forall d a. Map.Map String d -> String -> a -> a
+observeDefKeyMiss defs k acc = case Map.lookup k defs of
+  Nothing -> markDefMissing defs k acc
+  Just v -> markDefFoundWith defs k v acc
+
+lookupDef :: forall d. String -> Map.Map String d -> Maybe d
+lookupDef k defs = lookupDefImpl defs k lookupDefMiss
+
+lookupDefPeek :: forall d. String -> Map.Map String d -> Maybe d
+lookupDefPeek k defs = lookupDefPeekImpl defs k lookupDefPeekMiss
+
+memberDef :: forall d. String -> Map.Map String d -> Boolean
+memberDef k defs = memberDefImpl defs k memberDefMiss
+
+observeDefDeps :: forall d a. Map.Map String d -> Array String -> a -> a
+observeDefDeps defs deps out = go 0 out
+  where
+  go i acc
+    | i >= A.length deps = acc
+    | otherwise = case A.index deps i of
+        Nothing -> acc
+        Just k -> go (i + 1) (observeDefKeyImpl defs k observeDefKeyMiss acc)
+
+matchDefMissing :: forall d. Map.Map String d -> String -> Boolean
+matchDefMissing defs k = isNothing (lookupDefPeek k defs)
+
+noDefPresent :: forall d. Map.Map String d -> String -> d -> Boolean
+noDefPresent _ _ _ = false
+
 -- Conditional type expansion depends on the active alias path and the
 -- remaining depth budget. The subject and definition map are separate
 -- immutable roots, so the native cache can hold them by pointer identity.
 data ComparisonInput = ComparisonInput Boolean Int (Array String) Syntax.Type
 
 foreign import reuseResolutionImpl :: forall d.
+  Boolean ->
   Map.Map String d ->
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
 foreign import reuseMemberResolutionImpl :: forall d.
+  Boolean ->
   Int ->
   Map.Map String d ->
   String ->
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
 foreign import reuseStepImpl :: forall d.
+  Boolean ->
   Int ->
   Map.Map String d ->
   Int ->
@@ -111,10 +193,13 @@ foreign import reuseStepImpl :: forall d.
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
 foreign import reuseExpansionImpl :: forall d i.
+  Boolean ->
   Map.Map String d ->
   String ->
   i ->
@@ -124,6 +209,8 @@ foreign import reuseExpansionImpl :: forall d i.
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (Map.Map String d -> i -> Syntax.Type) ->
   Syntax.Type
 
@@ -144,6 +231,7 @@ foreign import reuseComparisonImpl :: forall d i.
   Boolean
 
 foreign import reuseRelationImpl :: forall r d.
+  Boolean ->
   Map.Map String d ->
   Int ->
   Syntax.Type ->
@@ -152,21 +240,29 @@ foreign import reuseRelationImpl :: forall r d.
   r ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
-foreign import reuseSubRelationImpl :: forall d.
+foreign import reuseSubRelationImpl :: forall r p d.
+  Boolean ->
   Map.Map String d ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   Boolean ->
+  r ->
+  p ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Unit -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
+  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
 foreign import reuseScopedRelationImpl :: forall d.
+  Boolean ->
   Map.Map String d ->
   Int ->
   Array String ->
@@ -175,22 +271,31 @@ foreign import reuseScopedRelationImpl :: forall d.
   Boolean ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
   (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
-foreign import reuseSubScopedRelationImpl :: forall d.
+foreign import reuseSubScopedRelationImpl :: forall p r s d.
+  Boolean ->
   Map.Map String d ->
   Int ->
   Array String ->
   Syntax.Type ->
   Syntax.Type ->
   Boolean ->
+  p ->
+  r ->
+  s ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Unit -> Boolean) ->
+  (Map.Map String d -> String -> Boolean) ->
+  (Map.Map String d -> String -> d -> Boolean) ->
+  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
 foreign import clearResolutions :: Effect Unit
+foreign import trimFileMemo :: Effect Unit
 foreign import reportVerified :: Effect Unit
 
 -- Immutable snapshot of the calling worker's memo tables, shared lock-free
@@ -198,12 +303,13 @@ foreign import reportVerified :: Effect Unit
 foreign import data MemoSnapshot :: Type
 foreign import captureMemoSnapshot :: Int -> MemoSnapshot
 foreign import withMemoSnapshot :: forall a. MemoSnapshot -> (Unit -> a) -> a
+foreign import withFileMemo :: forall a. (Unit -> a) -> a
 
 -- Shallow structural hashing and equality for immutable syntax types, used by
 -- the native memo tables on pointer-identity misses.
 
 mix :: Int -> Int -> Int
-mix h v = (h * 16777619) `xor` v
+mix h v = (h * 2097143) `xor` v
 
 mixBool :: Int -> Boolean -> Int
 mixBool h b = mix h (if b then 1 else 0)
@@ -292,7 +398,12 @@ hashComparisonType ty = go 0 (-2128831035) ty
     Syntax.TObject fields ->
       let len = A.length fields
           h1 = mix (mix h 30) len
-      in if len > 0 && len <= 16 && depth < 3 then hashFields (depth + 1) 0 (min len 4) h1 fields
+      in if len > 0 && len <= 16 && depth < 3 then
+           let h2 = hashFields (depth + 1) 0 (min len 4) h1 fields
+           in if len > 4 then case A.index fields (len - 1) of
+                Just lf -> go (depth + 1) (mixBool (mixStr h2 lf.name) lf.optional) lf.ty
+                Nothing -> h2
+              else h2
          else if len > 16 then mix h1 (typePtrHash t)
          else h1
     _ -> mix (mix h 29) (typePtrHash t)
@@ -309,14 +420,18 @@ hashComparisonType ty = go 0 (-2128831035) ty
   hashEnds tag d h xs =
     let len = A.length xs
         h1 = mix (mix h tag) len
-    in if d < 2 && len > 0 then
+    in if d < 3 && len > 0 then
          let h2 = case A.index xs 0 of
                Just first -> go (d + 1) h1 first
                Nothing -> h1
+             h3 = if len > 2 then case A.index xs (len / 2) of
+                    Just mid -> go (d + 1) h2 mid
+                    Nothing -> h2
+                  else h2
          in if len > 1 then case A.index xs (len - 1) of
-              Just last -> go (d + 1) h2 last
-              Nothing -> h2
-            else h2
+              Just last -> go (d + 1) h3 last
+              Nothing -> h3
+            else h3
        else h1
   hashFields d i lim h fs
     | i >= lim = h
@@ -393,7 +508,17 @@ hashStepType ty = go 0 (-2128831035) ty
           h1 = mix (mix h 32) len
       in if len == 0 then h1
          else if len <= 64 then
-           if depth < 3 then hashFields (depth + 1) 0 (min len 4) h1 fields else h1
+           if depth < 3 then
+             let h2 = hashFields (depth + 1) 0 (min len 8) h1 fields
+                 h3 = if len > 9 then case A.index fields (len / 2) of
+                        Just mf -> go (depth + 1) (mixBool (mixStr h2 mf.name) mf.optional) mf.ty
+                        Nothing -> h2
+                      else h2
+             in if len > 8 then case A.index fields (len - 1) of
+                  Just lf -> go (depth + 1) (mixBool (mixStr h3 lf.name) lf.optional) lf.ty
+                  Nothing -> h3
+                else h3
+           else h1
          else mix h1 (typePtrHash t)
     Syntax.TFunction tparams params ret ->
       let tlen = A.length tparams
@@ -422,14 +547,18 @@ hashStepType ty = go 0 (-2128831035) ty
   hashEnds tag d h xs =
     let len = A.length xs
         h1 = mix (mix h tag) len
-    in if d < 2 && len > 0 then
+    in if d < 3 && len > 0 then
          let h2 = case A.index xs 0 of
                Just first -> go (d + 1) h1 first
                Nothing -> h1
+             h3 = if len > 2 then case A.index xs (len / 2) of
+                    Just mid -> go (d + 1) h2 mid
+                    Nothing -> h2
+                  else h2
          in if len > 1 then case A.index xs (len - 1) of
-              Just last -> go (d + 1) h2 last
-              Nothing -> h2
-            else h2
+              Just last -> go (d + 1) h3 last
+              Nothing -> h3
+            else h3
        else h1
   hashFields d i lim h fs
     | i >= lim = h
@@ -447,101 +576,169 @@ hashStepType ty = go 0 (-2128831035) ty
         Just tp -> hashTParams d (i + 1) lim (go d (go d (mixStr (mixStr h tp.name) tp.modifier) tp.constraint) tp.defaultType) tps
         Nothing -> h
 
-allZip :: forall a. (a -> a -> Boolean) -> Array a -> Array a -> Boolean
-allZip f xs ys =
-  let n = A.length xs
-  in n == A.length ys && go 0 n
+eqStepType :: Syntax.Type -> Syntax.Type -> Boolean
+eqStepType a b = go 64 0 a b >= 0
   where
-  go i n
+  eqStrings i n xs ys
     | i >= n = true
     | otherwise = case A.index xs i, A.index ys i of
-        Just a, Just b -> f a b && go (i + 1) n
+        Just x, Just y -> x == y && eqStrings (i + 1) n xs ys
         _, _ -> false
-
-eqStepType :: Syntax.Type -> Syntax.Type -> Boolean
-eqStepType = go 0
-  where
-  eqFieldKind d k1 k2 = case k1, k2 of
-    Syntax.NamedKey, Syntax.NamedKey -> true
-    Syntax.ReadonlyKey, Syntax.ReadonlyKey -> true
-    Syntax.MethodKey, Syntax.MethodKey -> true
-    Syntax.CallKey, Syntax.CallKey -> true
-    Syntax.ConstructKey, Syntax.ConstructKey -> true
-    Syntax.ClassKey, Syntax.ClassKey -> true
-    Syntax.ConstructorTypeKey x, Syntax.ConstructorTypeKey y -> x == y
-    Syntax.IndexKey r1 t1, Syntax.IndexKey r2 t2 -> r1 == r2 && go (d + 1) t1 t2
-    Syntax.ComputedKey r1 t1, Syntax.ComputedKey r2 t2 -> r1 == r2 && go (d + 1) t1 t2
-    Syntax.ComputedMethod t1, Syntax.ComputedMethod t2 -> go (d + 1) t1 t2
+  eqTypes bud d i n xs ys
+    | bud < 0 || i >= n = bud
+    | otherwise = case A.index xs i, A.index ys i of
+        Just x, Just y -> eqTypes (go bud d x y) d (i + 1) n xs ys
+        _, _ -> -1
+  eqArgs bud d i n xs ys
+    | bud < 0 || i >= n = bud
+    | otherwise = case A.index xs i, A.index ys i of
+        Just x, Just y -> eqArgs (go bud d x.ty y.ty) d (i + 1) n xs ys
+        _, _ -> -1
+  eqTParams bud d i n xs ys
+    | bud < 0 || i >= n = bud
+    | otherwise = case A.index xs i, A.index ys i of
+        Just p, Just q | p.name == q.name && p.modifier == q.modifier ->
+          let b1 = go bud d p.constraint q.constraint
+          in eqTParams (if b1 < 0 then -1 else go b1 d p.defaultType q.defaultType) d (i + 1) n xs ys
+        _, _ -> -1
+  eqParams bud d i n xs ys
+    | bud < 0 || i >= n = bud
+    | otherwise = case A.index xs i, A.index ys i of
+        Just p, Just q | p.optional == q.optional && p.rest == q.rest && p.name == q.name
+            && isNothing p.pattern && isNothing q.pattern ->
+          eqParams (go bud d p.ty q.ty) d (i + 1) n xs ys
+        _, _ -> -1
+  eqFields bud d i n xs ys
+    | bud < 0 || i >= n = bud
+    | otherwise = case A.index xs i, A.index ys i of
+        Just p, Just q | p.optional == q.optional && p.numeric == q.numeric && p.name == q.name ->
+          let b1 = eqFieldKind bud d p.kind q.kind
+          in eqFields (if b1 < 0 then -1 else go b1 (d + 1) p.ty q.ty) d (i + 1) n xs ys
+        _, _ -> -1
+  eqFieldKind bud d k1 k2 = case k1, k2 of
+    Syntax.NamedKey, Syntax.NamedKey -> bud
+    Syntax.ReadonlyKey, Syntax.ReadonlyKey -> bud
+    Syntax.MethodKey, Syntax.MethodKey -> bud
+    Syntax.CallKey, Syntax.CallKey -> bud
+    Syntax.MergedCallKey x, Syntax.MergedCallKey y -> if x == y then bud else -1
+    Syntax.ConstructKey, Syntax.ConstructKey -> bud
+    Syntax.ClassKey, Syntax.ClassKey -> bud
+    Syntax.ConstructorTypeKey x, Syntax.ConstructorTypeKey y -> if x == y then bud else -1
+    Syntax.IndexKey r1 t1, Syntax.IndexKey r2 t2 -> if r1 == r2 then go bud (d + 1) t1 t2 else -1
+    Syntax.ComputedKey r1 t1, Syntax.ComputedKey r2 t2 -> if r1 == r2 then go bud (d + 1) t1 t2 else -1
+    Syntax.ComputedMethod t1, Syntax.ComputedMethod t2 -> go bud (d + 1) t1 t2
     Syntax.AccessorKey a1, Syntax.AccessorKey a2 ->
-      a1.getter == a2.getter && a1.otherAt == a2.otherAt && go (d + 1) a1.key a2.key && go (d + 1) a1.write a2.write
+      if a1.getter == a2.getter && a1.otherAt == a2.otherAt then
+        let b1 = go bud (d + 1) a1.key a2.key
+        in if b1 < 0 then -1 else go b1 (d + 1) a1.write a2.write
+      else -1
     Syntax.ClassProperty o1 a1 p1, Syntax.ClassProperty o2 a2 p2 ->
-      o1 == o2 && a1 == a2 && p1.declaredBy == p2.declaredBy && p1.readonly == p2.readonly
-        && p1.method == p2.method && p1.bivariant == p2.bivariant && p1.accessor == p2.accessor
-        && p1.abstract == p2.abstract && p1.isStatic == p2.isStatic && p1.writeAccess == p2.writeAccess
-        && go (d + 1) p1.write p2.write
-    _, _ -> false
-  go depth a b
-    | sameTypeRef a b = true
-    | depth >= 12 = false
-    | otherwise = case a, b of
-        Syntax.TInfer, Syntax.TInfer -> true
-        Syntax.TAny, Syntax.TAny -> true
-        Syntax.TUnknown, Syntax.TUnknown -> true
-        Syntax.TNonNullUnknown, Syntax.TNonNullUnknown -> true
-        Syntax.TNever, Syntax.TNever -> true
-        Syntax.TVoid, Syntax.TVoid -> true
-        Syntax.TString, Syntax.TString -> true
-        Syntax.TNonPrimitive, Syntax.TNonPrimitive -> true
-        Syntax.TSymbol, Syntax.TSymbol -> true
-        Syntax.TNumber, Syntax.TNumber -> true
-        Syntax.TBigInt, Syntax.TBigInt -> true
-        Syntax.TBoolean, Syntax.TBoolean -> true
-        Syntax.TNull, Syntax.TNull -> true
-        Syntax.TUndefined, Syntax.TUndefined -> true
-        Syntax.TTupleOverflow, Syntax.TTupleOverflow -> true
+      if o1 == o2 && a1 == a2 && p1.declaredBy == p2.declaredBy && p1.readonly == p2.readonly
+         && p1.method == p2.method && p1.bivariant == p2.bivariant && p1.accessor == p2.accessor
+         && p1.abstract == p2.abstract && p1.isStatic == p2.isStatic && p1.writeAccess == p2.writeAccess
+      then go bud (d + 1) p1.write p2.write
+      else -1
+    _, _ -> -1
+  go bud depth x y
+    | sameTypeRef x y = bud
+    | bud <= 0 || depth >= 12 = -1
+    | otherwise =
+        let rem = bud - 1
+            nd = depth + 1
+        in case x, y of
+        Syntax.TInfer, Syntax.TInfer -> rem
+        Syntax.TAny, Syntax.TAny -> rem
+        Syntax.TUnknown, Syntax.TUnknown -> rem
+        Syntax.TNonNullUnknown, Syntax.TNonNullUnknown -> rem
+        Syntax.TNever, Syntax.TNever -> rem
+        Syntax.TVoid, Syntax.TVoid -> rem
+        Syntax.TString, Syntax.TString -> rem
+        Syntax.TNonPrimitive, Syntax.TNonPrimitive -> rem
+        Syntax.TSymbol, Syntax.TSymbol -> rem
+        Syntax.TNumber, Syntax.TNumber -> rem
+        Syntax.TBigInt, Syntax.TBigInt -> rem
+        Syntax.TBoolean, Syntax.TBoolean -> rem
+        Syntax.TNull, Syntax.TNull -> rem
+        Syntax.TUndefined, Syntax.TUndefined -> rem
+        Syntax.TTupleOverflow, Syntax.TTupleOverflow -> rem
         Syntax.TNamed a1 n1 xs, Syntax.TNamed a2 n2 ys ->
-          (a1 == -2) == (a2 == -2) && n1 == n2 && allZip (\p q -> go (depth + 1) p.ty q.ty) xs ys
+          let n = A.length xs
+          in if (a1 == -2) == (a2 == -2) && n == A.length ys && n1 == n2
+             then (if n == 0 then rem else eqArgs rem nd 0 n xs ys) else -1
         Syntax.TLiteral r1 t1, Syntax.TLiteral r2 t2 ->
-          r1 == r2 && go (depth + 1) t1 t2
-        Syntax.TArray t1, Syntax.TArray t2 -> go (depth + 1) t1 t2
-        Syntax.TReadonlyArray t1, Syntax.TReadonlyArray t2 -> go (depth + 1) t1 t2
+          if r1 == r2 then go rem nd t1 t2 else -1
+        Syntax.TArray t1, Syntax.TArray t2 -> go rem nd t1 t2
+        Syntax.TReadonlyArray t1, Syntax.TReadonlyArray t2 -> go rem nd t1 t2
         Syntax.TTuple i1 xs, Syntax.TTuple i2 ys ->
-          i1.readonly == i2.readonly && A.null i1.starts && A.null i2.starts && allZip (go (depth + 1)) xs ys
+          let n = A.length xs
+          in if i1.readonly == i2.readonly && n == A.length ys && A.null i1.starts && A.null i2.starts
+             then (if n == 0 then rem else eqTypes rem nd 0 n xs ys) else -1
         Syntax.TSlot _ l1 o1 r1 t1, Syntax.TSlot _ l2 o2 r2 t2 ->
-          l1 == l2 && o1 == o2 && r1 == r2 && go (depth + 1) t1 t2
-        Syntax.TUnion xs, Syntax.TUnion ys -> allZip (go (depth + 1)) xs ys
-        Syntax.TIntersection xs, Syntax.TIntersection ys -> allZip (go (depth + 1)) xs ys
-        Syntax.TKeyOf t1, Syntax.TKeyOf t2 -> go (depth + 1) t1 t2
-        Syntax.TIndexed _ o1 k1, Syntax.TIndexed _ o2 k2 -> go (depth + 1) o1 o2 && go (depth + 1) k1 k2
-        Syntax.TInference a1 n1 t1, Syntax.TInference a2 n2 t2 -> a1 == a2 && n1 == n2 && go (depth + 1) t1 t2
-        Syntax.TUnique a1 n1, Syntax.TUnique a2 n2 -> a1 == a2 && n1 == n2
+          if o1 == o2 && r1 == r2 && l1 == l2 then go rem nd t1 t2 else -1
+        Syntax.TUnion xs, Syntax.TUnion ys ->
+          let n = A.length xs
+          in if n == A.length ys then (if n == 0 then rem else eqTypes rem nd 0 n xs ys) else -1
+        Syntax.TIntersection xs, Syntax.TIntersection ys ->
+          let n = A.length xs
+          in if n == A.length ys then (if n == 0 then rem else eqTypes rem nd 0 n xs ys) else -1
+        Syntax.TKeyOf t1, Syntax.TKeyOf t2 -> go rem nd t1 t2
+        Syntax.TIndexed _ o1 k1, Syntax.TIndexed _ o2 k2 ->
+          let b1 = go rem nd o1 o2
+          in if b1 < 0 then -1 else go b1 nd k1 k2
+        Syntax.TInference a1 n1 t1, Syntax.TInference a2 n2 t2 ->
+          if a1 == a2 && n1 == n2 then go rem nd t1 t2 else -1
+        Syntax.TUnique a1 n1, Syntax.TUnique a2 n2 -> if a1 == a2 && n1 == n2 then rem else -1
         Syntax.TConditional b1 p1 c1 y1 n1, Syntax.TConditional b2 p2 c2 y2 n2 ->
-          b1 == b2 && go (depth + 1) p1 p2 && go (depth + 1) c1 c2 && go (depth + 1) y1 y2 && go (depth + 1) n1 n2
+          if b1 /= b2 then -1
+          else let b1' = go rem nd p1 p2
+                   b2' = if b1' < 0 then -1 else go b1' nd c1 c2
+                   b3' = if b2' < 0 then -1 else go b2' nd y1 y2
+               in if b3' < 0 then -1 else go b3' nd n1 n2
         Syntax.TMapped m1, Syntax.TMapped m2 ->
-          m1.name == m2.name && m1.optional == m2.optional && m1.readonly == m2.readonly
-            && go (depth + 1) m1.keys m2.keys && go (depth + 1) m1.rename m2.rename && go (depth + 1) m1.value m2.value
+          if m1.name /= m2.name || m1.optional /= m2.optional || m1.readonly /= m2.readonly then -1
+          else let b1' = go rem nd m1.keys m2.keys
+                   b2' = if b1' < 0 then -1 else go b1' nd m1.rename m2.rename
+               in if b2' < 0 then -1 else go b2' nd m1.value m2.value
         Syntax.TInstantiation t1 xs, Syntax.TInstantiation t2 ys ->
-          go (depth + 1) t1 t2 && allZip (\p q -> go (depth + 1) p.ty q.ty) xs ys
+          let n = A.length xs
+          in if n /= A.length ys then -1
+             else let b1' = go rem nd t1 t2
+                  in if b1' < 0 then -1 else eqArgs b1' nd 0 n xs ys
         Syntax.TObject f1, Syntax.TObject f2 ->
           let l1 = A.length f1
-          in l1 == A.length f2 && (l1 == 0 || (l1 <= 64 && allZip (\p q ->
-               p.optional == q.optional && p.numeric == q.numeric && p.name == q.name
-                 && eqFieldKind depth p.kind q.kind && go (depth + 1) p.ty q.ty) f1 f2))
+          in if l1 /= A.length f2 then -1
+             else if l1 == 0 then rem
+             else if l1 <= 64 then
+               if l1 > 1 then
+                 case A.index f1 (l1 - 1), A.index f2 (l1 - 1) of
+                   Just p, Just q | p.optional == q.optional && p.numeric == q.numeric && p.name == q.name ->
+                     let b1 = eqFieldKind rem depth p.kind q.kind
+                         b2 = if b1 < 0 then -1 else go b1 (depth + 1) p.ty q.ty
+                     in if b2 < 0 then -1 else eqFields b2 depth 0 (l1 - 1) f1 f2
+                   _, _ -> -1
+               else eqFields rem depth 0 l1 f1 f2
+             else -1
         Syntax.TFunction tp1 ps1 r1, Syntax.TFunction tp2 ps2 r2 ->
           let tl1 = A.length tp1
               pl1 = A.length ps1
-          in tl1 == A.length tp2 && tl1 <= 16 && pl1 == A.length ps2 && pl1 <= 16
-               && go (depth + 1) r1 r2
-               && (tl1 == 0 || allZip (\p q ->
-                    p.name == q.name && p.modifier == q.modifier
-                      && go (depth + 1) p.constraint q.constraint
-                      && go (depth + 1) p.defaultType q.defaultType) tp1 tp2)
-               && allZip (\p q ->
-                    p.optional == q.optional && p.rest == q.rest && p.name == q.name
-                      && isNothing p.pattern && isNothing q.pattern && go (depth + 1) p.ty q.ty) ps1 ps2
-        Syntax.TEnumMember a1 k1 _ _, Syntax.TEnumMember a2 k2 _ _ -> a1 == a2 && k1 == k2
-        Syntax.TQuery a1 n1 p1, Syntax.TQuery a2 n2 p2 -> a1 == a2 && n1 == n2 && allZip eq p1 p2
-        _, _ -> false
+          in if tl1 /= A.length tp2 || tl1 > 16 || pl1 /= A.length ps2 || pl1 > 16 then -1
+             else let b1' = go rem nd r1 r2
+                      b2' = if b1' < 0 || tl1 == 0 then b1' else eqTParams b1' nd 0 tl1 tp1 tp2
+                  in if b2' < 0 then -1 else eqParams b2' nd 0 pl1 ps1 ps2
+        Syntax.TEnumMember a1 k1 _ _, Syntax.TEnumMember a2 k2 _ _ -> if a1 == a2 && k1 == k2 then rem else -1
+        Syntax.TQuery a1 n1 p1, Syntax.TQuery a2 n2 p2 ->
+          let n = A.length p1
+          in if a1 == a2 && n == A.length p2 && n1 == n2 && (n == 0 || eqStrings 0 n p1 p2) then rem else -1
+        _, _ -> -1
+
+reuseResolutionWith :: forall d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Map.Map String d ->
+  Syntax.Type ->
+  (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
+  Syntax.Type
+reuseResolutionWith matchPresent defs input compute =
+  reuseResolutionImpl true defs input hashStepType eqStepType matchDefMissing matchPresent compute
 
 reuseResolution :: forall d.
   Map.Map String d ->
@@ -549,7 +746,18 @@ reuseResolution :: forall d.
   (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseResolution defs input compute =
-  reuseResolutionImpl defs input hashStepType eqStepType compute
+  reuseResolutionImpl false defs input hashStepType eqStepType matchDefMissing noDefPresent compute
+
+reuseMemberResolutionWith :: forall d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Int ->
+  Map.Map String d ->
+  String ->
+  Syntax.Type ->
+  (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
+  Syntax.Type
+reuseMemberResolutionWith matchPresent site defs name input compute =
+  reuseMemberResolutionImpl true site defs name input hashStepType eqStepType matchDefMissing matchPresent compute
 
 reuseMemberResolution :: forall d.
   Int ->
@@ -559,7 +767,19 @@ reuseMemberResolution :: forall d.
   (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolution site defs name input compute =
-  reuseMemberResolutionImpl site defs name input hashStepType eqStepType compute
+  reuseMemberResolutionImpl false site defs name input hashStepType eqStepType matchDefMissing noDefPresent compute
+
+reuseStepWith :: forall d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Int ->
+  Map.Map String d ->
+  Int ->
+  Array String ->
+  Syntax.Type ->
+  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
+  Syntax.Type
+reuseStepWith matchPresent site defs flags path input compute =
+  reuseStepImpl true site defs flags path input hashStepType eqStepType matchDefMissing matchPresent compute
 
 reuseStep :: forall d.
   Int ->
@@ -570,7 +790,18 @@ reuseStep :: forall d.
   (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseStep site defs flags path input compute =
-  reuseStepImpl site defs flags path input hashStepType eqStepType compute
+  reuseStepImpl false site defs flags path input hashStepType eqStepType matchDefMissing noDefPresent compute
+
+reuseExpansionWith :: forall d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Map.Map String d ->
+  String ->
+  ComparisonInput ->
+  (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String d -> ComparisonInput -> Syntax.Type) ->
+  Syntax.Type
+reuseExpansionWith matchPresent defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
+  reuseExpansionImpl true defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing matchPresent compute
 
 reuseExpansion :: forall d.
   Map.Map String d ->
@@ -580,7 +811,7 @@ reuseExpansion :: forall d.
   (Map.Map String d -> ComparisonInput -> Syntax.Type) ->
   Syntax.Type
 reuseExpansion defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
-  reuseExpansionImpl defs tag input matching depth path ty hashComparisonType sameTy compute
+  reuseExpansionImpl false defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing noDefPresent compute
 
 reuseComparison :: forall d.
   Int ->
@@ -593,6 +824,18 @@ reuseComparison :: forall d.
 reuseComparison site defs subject input@(ComparisonInput matching depth path ty) sameTy compare =
   reuseComparisonImpl site defs subject input matching depth path ty hashStepType eqStepType hashComparisonType sameTy compare
 
+reuseRelationWith :: forall r d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Map.Map String d ->
+  Int ->
+  Syntax.Type ->
+  Syntax.Type ->
+  r ->
+  (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  Boolean
+reuseRelationWith matchPresent defs flags src dst resolve compute =
+  reuseRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing matchPresent compute
+
 reuseRelation :: forall r d.
   Map.Map String d ->
   Int ->
@@ -602,18 +845,44 @@ reuseRelation :: forall r d.
   (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseRelation defs flags src dst resolve compute =
-  reuseRelationImpl defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType compute
+  reuseRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseSubRelation :: forall r d.
+reuseSubRelationWith :: forall r p d.
+  (Map.Map String d -> String -> d -> Boolean) ->
   Map.Map String d ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   r ->
-  (Unit -> Boolean) ->
+  p ->
+  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseSubRelation defs flags src dst _resolve compute =
-  reuseSubRelationImpl defs flags src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType compute
+reuseSubRelationWith matchPresent defs flags src dst resolve path compute =
+  reuseSubRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing matchPresent compute
+
+reuseSubRelation :: forall r p d.
+  Map.Map String d ->
+  Int ->
+  Syntax.Type ->
+  Syntax.Type ->
+  r ->
+  p ->
+  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  Boolean
+reuseSubRelation defs flags src dst resolve path compute =
+  reuseSubRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing noDefPresent compute
+
+reuseScopedRelationWith :: forall d.
+  (Map.Map String d -> String -> d -> Boolean) ->
+  Map.Map String d ->
+  Int ->
+  Array String ->
+  Syntax.Type ->
+  Syntax.Type ->
+  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  Boolean
+reuseScopedRelationWith matchPresent defs flags path src dst compute =
+  reuseScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing matchPresent compute
 
 reuseScopedRelation :: forall d.
   Map.Map String d ->
@@ -624,16 +893,33 @@ reuseScopedRelation :: forall d.
   (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseScopedRelation defs flags path src dst compute =
-  reuseScopedRelationImpl defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType compute
+  reuseScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseSubScopedRelation :: forall d.
+reuseSubScopedRelationWith :: forall p r s d.
+  (Map.Map String d -> String -> d -> Boolean) ->
   Map.Map String d ->
   Int ->
   Array String ->
   Syntax.Type ->
   Syntax.Type ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Unit -> Boolean) ->
+  p ->
+  r ->
+  s ->
+  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
-reuseSubScopedRelation defs flags path src dst _evalFn compute =
-  reuseSubScopedRelationImpl defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType compute
+reuseSubScopedRelationWith matchPresent defs flags path src dst proj resolve subPath compute =
+  reuseSubScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing matchPresent compute
+
+reuseSubScopedRelation :: forall p r s d.
+  Map.Map String d ->
+  Int ->
+  Array String ->
+  Syntax.Type ->
+  Syntax.Type ->
+  p ->
+  r ->
+  s ->
+  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  Boolean
+reuseSubScopedRelation defs flags path src dst proj resolve subPath compute =
+  reuseSubScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing noDefPresent compute

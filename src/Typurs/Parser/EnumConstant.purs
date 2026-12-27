@@ -15,8 +15,8 @@ import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
 import Typurs.Parser.Cursor (EnumValue(..)) as Values
 import Typurs.Parser.Cursor
-  ( Cursor(..), EnumValue(..), EnumEntry, Parsed, done, enter, eof, expect, failed, history, index, issue
-  , issueAt, kind, leave, next, nextChunk, peek, problem, stream, token, unsupported
+  ( Cursor(..), EnumValue(..), EnumEntry, Parsed, at, done, enter, eof, expect, failed, history, index, issue
+  , issueAt, kind, leave, next, nextChunk, peek, problem, stream, tag, token, unsupported
   )
 import Typurs.Scanner as S
 
@@ -174,17 +174,28 @@ arithmetic op x y = case op of
 -- between two greater-than signs prevents them forming a shift.
 operator :: Cursor -> String
 operator c =
-  let op = token c
-      s = stream c
-      i = index c
-      joined n text = S.end s (n - 1) == S.start s n && S.lexeme s n == text
-      right shift n = if joined n "=" then shift <> "=" else shift
-  in case op of
-    "<" | joined (i + 1) "<" -> "<<"
-    ">" | joined (i + 1) ">" ->
-      if joined (i + 2) ">" then right ">>>" (i + 3) else right ">>" (i + 2)
-    ">" -> right ">" (i + 1)
-    _ -> op
+  let t = tag c
+  in if t == 6 then
+       if at ")" c || at "," c || at ";" c || at "}" c || at "]" c || at ":" c then ""
+       else
+         let op = token c
+             s = stream c
+             i = index c
+             joined n text = S.end s (n - 1) == S.start s n && S.isToken s n text
+             right shift n = if joined n "=" then shift <> "=" else shift
+         in case op of
+           "<" | joined (i + 1) "<" -> "<<"
+           ">" | joined (i + 1) ">" ->
+             if joined (i + 2) ">" then right ">>>" (i + 3) else right ">>" (i + 2)
+           ">" -> right ">" (i + 1)
+           _ -> op
+     else if t == 1 || t == 10 then
+       if at "in" c then "in"
+       else if at "as" c then "as"
+       else if at "instanceof" c then "instanceof"
+       else if at "satisfies" c then "satisfies"
+       else ""
+     else ""
 
 afterOperator :: String -> Cursor -> Cursor
 afterOperator op c = case op of

@@ -9,9 +9,11 @@ import Data.String (Pattern(..), contains, split)
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import Data.Foldable (any, foldl)
+import Data.FoldableWithIndex (foldlWithIndex)
 import Data.Map as Map
+import Data.List (List(..))
 import Data.String.CodeUnits as CU
-import Data.Maybe (Maybe(..), fromMaybe, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Typurs.Check.Async as Async
 import Typurs.Literal (unquote)
 import Typurs.Check.Assertion as Assertion
@@ -19,14 +21,14 @@ import Typurs.Check.AccessorCycles as AccessorCycles
 import Typurs.Check.Bindings (ambientErrors)
 import Typurs.Check.Structural (conditionalTargets, mergeFieldsAll)
 import Typurs.Check.Collection as Collection
-import Typurs.Check.Calls (callSignatures, expandRest, invoke, literalInputs)
+import Typurs.Check.Calls (callSignatures, expandRest, invoke, literalInputs, thenableArg)
 import Typurs.Check.Conditions as Conditions
 import Typurs.Check.Library as Library
 import Typurs.Check.LoopInference as LoopInference
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Classes (CheckStep(..), mapStep, bindStep, runCheckStepSeq, checkClass, checkClassDeferred, checkClassStep, prepareBase, classExpression, construct)
 import Typurs.Check.Defaults as Defaults
-import Typurs.Check.Destructure (destructure, contextualParameter, assignment, shorthand, related)
+import Typurs.Check.Destructure (destructure, destructureWithSource, contextualParameter, assignment, shorthand, related)
 import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.LiteralOrigin as LiteralOrigin
 import Typurs.Check.Evolving as Evolving
@@ -41,14 +43,14 @@ import Typurs.Check.Optional as Optional
 import Typurs.Check.Overloads as Overloads
 import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Recursion as Recursion
-import Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, fieldsOf, reductionOverflow, mismatch, failedRelation)
+import Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, fieldsOf, fieldsOfMember, reductionOverflow, mismatch, failedRelation)
 import Typurs.Check.Scope as Scope
 import Typurs.Check.Scope (Context, Typed, accessErrors, beforeDeclaration, bind, carryVars, empty, fixedBinding, hoist, invalid, ok, put, readValue)
-import Typurs.Check.Validation (ambientReferenceErrors, deferredBound, varianceErrors, aliasCycles, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, returnErrors, typeErrors, hasNamedArityError, hasUnknownNamed)
+import Typurs.Check.Validation (ambientReferenceErrors, checkInstantiation, deferredBound, varianceErrors, aliasCycles, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, returnErrors, returnErrorsNoSuggest, typeErrors, typeErrorsNoSuggest, hasNamedArityError, hasUnknownNamed)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral, tupleLiteral)
 import Typurs.Check.Types
 import Typurs.Pattern (bindings)
-import Typurs.References (assignments, plainAssignments, lastWrites, namespaceSites, sameReference, laterConstants, forwardReferences, forwardOrder, referencedTop)
+import Typurs.References (assignments, plainAssignments, lastWrites, ifBranchLastWrites, namespaceSites, sameReference, laterConstants, forwardReferences, forwardOrder, referencedNames, referencedTop)
 import Typurs.Syntax as Syntax
 import Typurs.Syntax (LiteralOrigin(..), definite, isUpdate, syntheticTuple, Field, FieldKind(..), ReturnSpec, CaseClause, CatchClause, TypeParam, Diagnostic, Expr(..), Param, Property, Type(..), Stmt(..))
 
@@ -67,6 +69,8 @@ type Flow =
   , returns :: Array ReturnEvidence
   , yields :: Array Generators.Evidence
   , exits :: Boolean
+  , unreachable :: Boolean
+  , reportedUnreachable :: Boolean
   , breaks :: Breaks
   , continues :: Breaks
   , writes :: Boolean
@@ -88,12 +92,12 @@ type DeferredBodyResult =
 
 checker :: Boolean -> Set.Set String -> Scope.CheckFlags -> Array Stmt -> Array Diagnostic
 checker script queries flags statements =
-  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
+  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields, experimentalDecorators = flags.experimentalDecorators, allowUnreachableCode = flags.allowUnreachableCode, noUnusedLocals = flags.noUnusedLocals } }
   in ordered (block (rootReceiver script initial) statements).errors
 
 checkerDeferred :: Boolean -> Boolean -> Set.Set String -> Scope.CheckFlags -> Array Stmt -> { diagnostics :: Array Diagnostic, pending :: Array PendingBody, finalize :: Array (Array Diagnostic) -> Array Diagnostic }
 checkerDeferred allowDefer script queries flags statements =
-  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
+  let initial = empty { cold = empty.cold { queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields, experimentalDecorators = flags.experimentalDecorators, allowUnreachableCode = flags.allowUnreachableCode, noUnusedLocals = flags.noUnusedLocals } }
       res = blockDeferred allowDefer (rootReceiver script initial) statements
   in if A.null res.pending then { diagnostics: ordered res.flow.errors, pending: [], finalize: \_ -> ordered res.flow.errors }
      else { diagnostics: [], pending: res.pending, finalize: res.finalize }
@@ -310,11 +314,11 @@ bodyWithTypesStep provisional useFork allowDefer deferSink script prefix globals
           -- The signature-only path filters imported types as well as
           -- values. Reuse the prefix only if every type would be installed.
           seed = case pass, isolated of
-            Check, _ -> emptyPrefix shared
+            Check, _ -> prefix
             _, Just _ -> emptyPrefix shared
             _, Nothing -> prefix
           inputs = case pass of
-            Check -> imports
+            Check -> if seed.count == 0 then imports else seed.rest <> A.drop seed.count imports
             _ -> declarationInputs isolated queries namespaces statements
               (if seed.count == 0 then imports else seed.rest <> A.drop seed.count imports)
       in scopedBindingsStep provisional useFork allowDefer deferSink script seed.types globals interfaces signatures outer pass namespaces shared queries flags inputs statements
@@ -326,7 +330,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
   let level = case outer of
         Just _ -> -1
         Nothing -> 0
-      baseEnv = empty { level = level, defs = initialDefs, cold = empty.cold { globalCorrelations = globals.correlations, queries = queries, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields } }
+      baseEnv = empty { level = level, defs = initialDefs, cold = empty.cold { globalCorrelations = globals.correlations, queries = queries, suppressSuggestions = provisional, noUncheckedIndexedAccess = flags.noUncheckedIndexedAccess, useUnknownInCatchVariables = flags.useUnknownInCatchVariables, useDefineForClassFields = flags.useDefineForClassFields, experimentalDecorators = flags.experimentalDecorators, allowUnreachableCode = flags.allowUnreachableCode, noUnusedLocals = flags.noUnusedLocals } }
       seededEnv = case outer, globals.seed of
         Nothing, Just s ->
           let vals = if Set.isEmpty queries then s.values else s.queryValues
@@ -336,7 +340,16 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
                         else case Map.lookup q vals of
                           Just b -> Map.insert (queryKey q) (AliasBody [] b.ty b.at b.level false) d
                           Nothing -> d) baseEnv.defs queries
-          in baseEnv { values = vals, defs = defs' }
+          in baseEnv { defs = defs', cold = baseEnv.cold { ambientValues = vals } }
+        Just _, Just s ->
+          let vals = if Set.isEmpty queries then s.nsValues else s.nsQueryValues
+              defs' = if Set.isEmpty queries then baseEnv.defs
+                      else foldl (\d q ->
+                        if q == "default" then d
+                        else case Map.lookup q vals of
+                          Just b -> Map.insert (queryKey q) (AliasBody [] b.ty b.at b.level false) d
+                          Nothing -> d) baseEnv.defs queries
+          in baseEnv { defs = defs', cold = baseEnv.cold { ambientValues = vals } }
         _, _ -> baseEnv
       initial = foldl addImport seededEnv inputs
       lexical = case outer of
@@ -360,7 +373,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
       lazyHoist = allowDefer && checkPass && not script && Map.isEmpty namespaces && Map.isEmpty signatures && Map.isEmpty interfaces
       hoisted = Scope.hoistWithLazy skipInst lazyHoist (lexical { level = 0, defs = roots }) statements
       namespaceFields name env = case Map.lookup name namespaces of
-        Just { fields, active: true } -> case Map.lookup name env.values of
+        Just { fields, active: true } -> case Scope.findValue name env of
           Just old | Nothing <- outer, Map.member ("@namespace#" <> name) shared ->
             let ty = Values.merge old.ty (TObject fields)
             in put env name (old { ty = ty, declared = ty })
@@ -376,15 +389,16 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
       merged = if Map.isEmpty interfaces then scope.env else
         let local = scope.env
         in local { defs = Map.union interfaces local.defs }
-      updateSignature table (Tuple name ty) =
-        let replace local = case Map.lookup name initial.values of
+      updateSignature ctx (Tuple name ty) =
+        let replace local = case Scope.findValue name initial of
               Just prior | prior.level < 0 && A.elem local.storage ["let", "const", "ambient-let", "ambient"] ->
-                Just (prior { ty = ty, declared = ty })
-              _ -> Just (local { ty = ty, declared = ty })
-        in Map.update replace name table
+                prior { ty = ty, declared = ty }
+              _ -> local { ty = ty, declared = ty }
+        in case Scope.findValue name ctx of
+             Just local -> Scope.putValue ctx name (replace local)
+             Nothing -> ctx
       start = if Map.isEmpty signatures then merged else
-        merged { values = foldl updateSignature merged.values (Map.toUnfoldable signatures :: Array (Tuple String Type))
-               , dirtyValues = Nothing }
+        foldl updateSignature merged (Map.toUnfoldable signatures :: Array (Tuple String Type))
       step flow stmt =
         let next = statement flow stmt
             update name = next { env = namespaceFields name next.env }
@@ -402,7 +416,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
                  ("Class static side 'typeof " <> cls.name <> "' incorrectly extends base class static side 'typeof " <> describeType cls.parent <> "'.")) }
                else augmented
           Function _ name _ _ _ spec _ | not spec.overload -> update name
-          Var _ _ name _ _ | Map.member name signatures, Just prior <- Map.lookup name start.values
+          Var _ _ name _ _ | Map.member name signatures, Just prior <- Scope.findValue name start
             , prior.level < 0 -> next { env = put next.env name prior }
           _ -> next
       run = if Map.isEmpty namespaces && Map.isEmpty signatures then statement else step
@@ -438,7 +452,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
           , not (Map.member cls.name signatures || Map.member cls.name interfaces)
           , not (hasQueryKey cls.members)
           , parentReady acc.rebound cls
-          , Just valueClass <- Map.lookup cls.name acc.flow.env.values
+          , Just valueClass <- Scope.findValue cls.name acc.flow.env
           , valueClass.at == cls.at && valueClass.storage == "ambient-class"
           , Just (AliasBody _ _ site _ false) <- Map.lookup cls.name acc.flow.env.defs
           , site == cls.at ->
@@ -501,7 +515,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
         _ | not (Set.member name literals) -> FixedLiteral
         FreshLiteral -> FreshLiteral
         _ -> InferredLiteral
-      value name = map (\v -> {name, ty: publicType v, origin: exportedOrigin name v, isInterface: false, typeOnly: false, params: []}) (Map.lookup name result.env.values)
+      value name = map (\v -> {name, ty: publicType v, origin: exportedOrigin name v, isInterface: false, typeOnly: false, params: []}) (Scope.findValue name result.env)
       alias at name = case Map.lookup name (if Map.member name interfaces then scope.env.defs else result.env.defs) of
         Just (AliasBody params ty pos _ isInterface) | pos == at -> Just { name, ty, origin: FixedLiteral, isInterface, typeOnly: true, params }
         _ -> Nothing
@@ -509,9 +523,9 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
         Destructure _ pattern _ _ -> A.mapMaybe (value <<< _.name) (bindings pattern)
         -- Hoisting has already combined all ambient signatures in the
         -- first binding. Export it once, including through namespace imports.
-        Var at storage name _ _ | storage == "ambient-fn" || Scope.isEnum storage -> case Map.lookup name result.env.values of
+        Var at storage name _ _ | storage == "ambient-fn" || Scope.isEnum storage -> case Scope.findValue name result.env of
           Just fn | fn.at == at ->
-            let ty = case Map.lookup name scope.env.values of
+            let ty = case Scope.findValue name scope.env of
                   Just original | Map.member name signatures -> original.ty
                   _ -> fn.ty
             in [{ name, ty, origin: FixedLiteral, isInterface: false, typeOnly: false, params: [] }]
@@ -574,7 +588,7 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
         in { bindings: acc.bindings <> named <> space, members: table }
       facets acc _ = acc
       aliases = foldl collect { bindings: [], members: Map.empty } scope.aliases
-      spaces = if Map.member "default" result.env.values then foldl facets aliases statements else aliases
+      spaces = if Scope.hasValue "default" result.env then foldl facets aliases statements else aliases
       in { diagnostics: if A.null checkedRes.pending then ordered result.errors else []
          , pending: checkedRes.pending
          , finalize: checkedRes.finalize
@@ -617,15 +631,23 @@ trackWrites env statements =
           foldl (\acc b -> Set.insert b.name acc) names (bindings pattern)
         _ -> names
       entry = env.fn > 0 && env.level == env.cold.fnLevel
-      candidates = if entry then assignments statements else foldl collect Set.empty statements
-      add table (Tuple name pos) = case Map.lookup name env.values of
+      localLets = foldl collect Set.empty statements
+      candidates = if entry then
+          foldlWithIndex (\nm acc b ->
+            if b.level == env.level && (b.storage == "let" || b.storage == "parameter")
+            then Set.insert nm acc
+            else acc) localLets env.locals
+        else localLets
+      add acc (Tuple name pos) = case Scope.findValue name env of
         Just b | b.level == env.level && (b.storage == "let" || b.storage == "parameter") ->
-          Map.insert b.at pos table
-        _ -> table
+          { lw: Map.insert b.at pos acc.lw, names: Set.insert name acc.names }
+        _ -> acc
   in if Set.isEmpty candidates then env else
        let updates = Map.toUnfoldable (lastWrites candidates statements) :: Array (Tuple String Int)
        in if A.null updates then env
-          else env { cold = env.cold { lastWrites = foldl add env.cold.lastWrites updates } }
+          else
+            let next = foldl add { lw: env.cold.lastWrites, names: env.cold.lastWriteNames } updates
+            in env { cold = env.cold { lastWrites = next.lw, lastWriteNames = next.names } }
 
 block :: Context -> Array Stmt -> Flow
 block env statements =
@@ -684,7 +706,7 @@ checkListFast initializers ordinary start statements =
               typed = functionValue false future (Recursion.enter spec.self (Just {at, name})) Assignment at TInfer start ns ps result spec body
           in statementWithInitializer (Just typed) flow stmt
         Var at "const" _ TInfer _
-          | atFnLevel && allowCache, not flow.exits, Nothing <- flow.writtenField
+          | atFnLevel && allowCache, not flow.exits, not flow.unreachable, Nothing <- flow.writtenField
           , Just typed <- Map.lookup at initializers ->
               statementWithInitializer (Just typed) flow stmt
         _ -> ordinary flow stmt
@@ -707,7 +729,7 @@ checkListFast initializers ordinary start statements =
           Destructure _ _ _ value ->
             applyEmbedded (visit allowCache flow stmt) value
           Function at name _ _ _ spec _ | not spec.overload
-            , Just b <- Map.lookup name flow.env.values, b.at == at
+            , Just b <- Scope.findValue name flow.env, b.at == at
             , TObject fields <- b.ty, A.any isCall fields ->
               let current = visit allowCache flow stmt
               in current { env = Expando.restore statements name fields current.env }
@@ -722,7 +744,8 @@ checkListFast initializers ordinary start statements =
                       case A.find (\b -> b.at > d.at && (b.storage == "const" || b.storage == "let")
                             && assignable env.defs TUndefined b.declared
                             && A.any (\e -> e.code == 2448 && e.at == d.at && contains (Pattern ("'" <> b.name <> "'")) e.message) errs)
-                            (A.mapMaybe (\(Tuple k v) -> Just { name: k, at: v.at, storage: v.storage, declared: v.declared }) (Map.toUnfoldable env.values)) of
+                            (map (\(Tuple k v) -> { name: k, at: v.at, storage: v.storage, declared: v.declared })
+                              ((Map.toUnfoldable env.locals :: Array _) <> (Map.toUnfoldable env.values :: Array _))) of
                             Just _ -> false
                             Nothing -> true
                     Nothing -> true
@@ -731,11 +754,11 @@ checkListFast initializers ordinary start statements =
       checked = checked0 { errors = filterSpurious2454 checked0.env checked0.errors }
       candidate acc at name ty
         | not (inferred ty) = acc
-        | otherwise = case Map.lookup name checked.env.values of
+        | otherwise = case Scope.findValue name checked.env of
             Just b | b.at == at && not (inferred b.declared) && not (isAny b.declared) -> Set.insert name acc
             _ -> acc
       names = foldl (Scope.foldVars candidate) Set.empty statements
-      seed acc site = case Map.lookup site.name acc.env.values, Map.lookup site.name checked.env.values of
+      seed acc site = case Scope.findValue site.name acc.env, Scope.findValue site.name checked.env of
         Just prior, Just final | prior.storage == "var" && inferred prior.ty && prior.at == final.at && site.at < prior.at ->
           let declared = final.declared
           in { changed: true, env: put acc.env site.name (prior { ty = declared, declared = declared }) }
@@ -771,7 +794,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
       deferSinkSet =
         if not (deferSink && deferTop && noExpandos && not provisional) then Set.empty
         else
-          let uniqueBinding name at = case Map.lookup name start.env.values of
+          let uniqueBinding name at = case Scope.findValue name start.env of
                 Just b -> b.at == at && A.null b.repeated
                 Nothing -> true
               addCand s = case _ of
@@ -807,7 +830,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
               typed = functionValue false future (Recursion.enter spec.self (Just {at, name})) Assignment at TInfer start ns ps result spec body
           in statementWithInitializer (Just typed) flow stmt
         Var at "const" _ TInfer _
-          | atFnLevel && allowCache, not flow.exits, Nothing <- flow.writtenField
+          | atFnLevel && allowCache, not flow.exits, not flow.unreachable, Nothing <- flow.writtenField
           , Just typed <- Map.lookup at initializers ->
               statementWithInitializer (Just typed) flow stmt
         _ -> ordinary flow stmt
@@ -830,7 +853,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
           Destructure _ _ _ value ->
             applyEmbedded (visit allowCache flow stmt) value
           Function at name _ _ _ spec _ | not spec.overload
-            , Just b <- Map.lookup name flow.env.values, b.at == at
+            , Just b <- Scope.findValue name flow.env, b.at == at
             , TObject fields <- b.ty, A.any isCall fields ->
               let current = visit allowCache flow stmt
               in current { env = Expando.restore statements name fields current.env }
@@ -877,6 +900,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
               Conditional _ c t f -> goExpr (goExpr (goExpr a c) t) f
               Cast _ x _ -> goExpr a x
               Satisfies _ x _ -> goExpr a x
+              Instantiation _ x _ -> goExpr a x
               _ -> a
       typeWeight root = goT 0 root
         where
@@ -912,8 +936,8 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
       safeAnnotatedFn env ann = case ann of
         TFunction _ _ _ -> true
         TNamed pos _ _ -> case resolve env.defs ann of
-          TFunction _ _ _ -> not (A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) (Scope.checkNames env env.defs (\defs -> typeErrors defs ann)))
-          TObject _ -> not (A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) (Scope.checkNames env env.defs (\defs -> typeErrors defs ann)))
+          TFunction _ _ _ -> not (A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) (Scope.checkNames env env.defs (\defs -> typeErrorsNoSuggest defs ann)))
+          TObject _ -> not (A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) (Scope.checkNames env env.defs (\defs -> typeErrorsNoSuggest defs ann)))
           _ -> false
         _ -> false
       applyFinal mbDefs ctx = case mbDefs of
@@ -922,7 +946,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
       runDeferred acc stmt =
         let flow = acc.flow
             ordinaryRun _ = acc { flow = run true flow stmt, eager = true }
-        in if flow.exits || (case flow.writtenField of
+        in if flow.exits || flow.unreachable || (case flow.writtenField of
                 Just _ -> true
                 Nothing -> false) then ordinaryRun unit
            else case stmt of
@@ -937,12 +961,13 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
                        in [{ weight: max 2 (typeWeight ty + pWeight)
                            , run: \_ ->
                                let checked = declarationParameters e.defs name names
-                                   local = e { defs = parameters e.defs checked.params }
+                                   local = e { defs = parameters e.defs checked.params
+                                             , localDefs = foldl (\s p -> Set.insert p.name s) e.localDefs checked.params }
                                in checked.errors <> varianceErrors e.defs true name checked.params ty <> interfaceErrors local at name ty }]
                  in { flow, pending: A.snoc acc.pending group, eager: acc.eager }
              Alias at name names annotation@{ ty } false ->
                let env = flow.env
-                   lookup root = case Map.lookup root env.values of
+                   lookup root = case Scope.findValue root env of
                      Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- Map.lookup (queryKey root) env.defs
                        , b.at == site -> Just shape
                      Just b | not (inferred b.ty) -> Just b.ty
@@ -1050,7 +1075,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
                  in { flow, pending: A.snoc acc.pending group, eager: acc.eager }
              Function at name ns ps result spec body
                | not spec.overload
-               , Just published <- Map.lookup name flow.env.values
+               , Just published <- Scope.findValue name flow.env
                , published.storage == "function" && published.at /= at && A.elem at published.repeated ->
                  let nextFlow = if Set.member name nsNames then flow { env = namespaceFields name flow.env } else flow
                  in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
@@ -1075,10 +1100,15 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
                      info = spec.signature { dynamicThis = true }
                      outer = Scope.closureScope env (-1)
                      inNs = Set.member name nsNames
-                 in case Map.lookup name env.values of
+                 in case Scope.findValue name env of
                    Just b | not inNs && b.at == at, TObject fields <- b.ty, A.any isCall fields -> ordinaryRun unit
                    _ ->
-                     let ty = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
+                     let ty0 = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
+                         ty = if Set.isEmpty env.cold.queries then ty0
+                              else captureQueries (\n -> case Scope.findValue n env of
+                                Just b | not (inferred b.declared) -> Just b.declared
+                                Just b | not (inferred b.ty) -> Just b.ty
+                                _ -> Nothing) ty0
                          boundEnv = bind env at "function" name ty true
                          nextFlow = flow { env = if inNs then namespaceFields name boundEnv else boundEnv }
                      in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
@@ -1106,7 +1136,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
         Nothing -> CheckDone acc
         Just stmt ->
           let flow = acc.flow
-          in if useFork && not flow.exits && (case flow.writtenField of
+          in if useFork && not flow.exits && not flow.unreachable && (case flow.writtenField of
                   Just _ -> false
                   Nothing -> true) then
                case stmt of
@@ -1160,7 +1190,8 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
                             let nameAt = case A.find (\b -> b.at > d.at && (b.storage == "const" || b.storage == "let")
                                   && assignable env.defs TUndefined b.declared
                                   && A.any (\e -> e.code == 2448 && e.at == d.at && contains (Pattern ("'" <> b.name <> "'")) e.message) errs)
-                                  (A.mapMaybe (\(Tuple k v) -> Just { name: k, at: v.at, storage: v.storage, declared: v.declared }) (Map.toUnfoldable env.values)) of
+                                  (map (\(Tuple k v) -> { name: k, at: v.at, storage: v.storage, declared: v.declared })
+                                    ((Map.toUnfoldable env.locals :: Array _) <> (Map.toUnfoldable env.values :: Array _))) of
                                   Just _ -> false
                                   Nothing -> true
                             in nameAt
@@ -1170,11 +1201,11 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
             checked = checked0 { errors = filterSpurious2454 checked0.env checked0.errors }
             candidate acc at name ty
               | not (inferred ty) = acc
-              | otherwise = case Map.lookup name checked.env.values of
+              | otherwise = case Scope.findValue name checked.env of
                   Just b | b.at == at && not (inferred b.declared) && not (isAny b.declared) -> Set.insert name acc
                   _ -> acc
             names = foldl (Scope.foldVars candidate) Set.empty statements
-            seed acc site = case Map.lookup site.name acc.env.values, Map.lookup site.name checked.env.values of
+            seed acc site = case Scope.findValue site.name acc.env, Scope.findValue site.name checked.env of
               Just prior, Just final | prior.storage == "var" && inferred prior.ty && prior.at == final.at && site.at < prior.at ->
                 let declared = final.declared
                 in { changed: true, env: put acc.env site.name (prior { ty = declared, declared = declared }) }
@@ -1223,14 +1254,118 @@ seedQueries env statements = runCheckStepSeq (seedQueriesStep false env statemen
 
 seedQueriesStep :: Boolean -> Context -> Array Stmt -> CheckStep { env :: Context, initializers :: Map.Map Int Typed }
 seedQueriesStep useFork env statements =
+  let seeded = seedForwardClasses env statements
+  in seedQueriesCore useFork seeded statements
+
+-- Forward-referenced local classes with dynamic `extends` expressions
+-- (e.g. `class TestSession extends mock<ISession>()`) or unannotated
+-- value-returning methods/fields need their base and member types before
+-- earlier statements (like test `suite(...)` calls) inspect instances.
+seedForwardClasses :: Context -> Array Stmt -> Context
+seedForwardClasses env statements
+  | A.length statements < 2 = env
+  | otherwise =
+      let hasInferredMethod m = m.method && not m.abstract && m.accessor /= "set" && not (Shape.isConstructor m)
+            && case m.ty of
+                 TFunction _ _ ret -> inferred ret
+                 t -> inferred t
+          hasInferredField m = not m.method && not m.abstract && m.accessor == "" && inferred m.ty
+          needsSeed cls = isJust cls.baseExpression || A.any hasInferredMethod cls.members || A.any hasInferredField cls.members
+          allClasses = A.catMaybes (A.mapWithIndex (\idx s -> case s of
+            Class cls -> Just { idx, cls }
+            _ -> Nothing) statements)
+      in if not (A.any (needsSeed <<< _.cls) allClasses) then env
+         else
+           let allNames = Set.fromFoldable (map (_.name <<< _.cls) allClasses)
+               byName = Map.fromFoldable (map (\c -> Tuple c.cls.name c) allClasses)
+               addStmtTypeNames acc s = case s of
+                 Class c ->
+                   let a0 = collectNamesIn allNames c.parent acc
+                   in foldl (\a m ->
+                        let a1 = collectNamesIn allNames m.ty a
+                        in case m.value of
+                             Arrow _ _ ps ret _ _ ->
+                               foldl (\a2 p -> collectNamesIn allNames p.ty a2) (collectNamesIn allNames ret a1) ps
+                             _ -> a1) a0 c.members
+                 Function _ _ _ ps ret _ _ ->
+                   foldl (\a p -> collectNamesIn allNames p.ty a) (collectNamesIn allNames ret acc) ps
+                 Var _ _ _ ty _ -> collectNamesIn allNames ty acc
+                 _ -> acc
+               -- Single linear O(S) pass up to the last class: a class is
+               -- directly forward-used iff an earlier statement referenced its
+               -- value or type name. Statements after the last class cannot
+               -- forward-reference any local class.
+               lastClassIdx = foldl (\m c -> max m c.idx) 0 allClasses
+               directUsed = go 0 Set.empty allNames Set.empty
+                 where
+                 go i seen rem used
+                   | i > lastClassIdx || Set.isEmpty rem = used
+                   | otherwise = case A.index statements i of
+                       Nothing -> used
+                       Just stmt ->
+                         let used1 = case stmt of
+                               Class cls | Set.member cls.name seen -> Set.insert cls.name used
+                               _ -> used
+                             rem1 = case stmt of
+                               Class cls -> Set.delete cls.name rem
+                               _ -> rem
+                         in if Set.isEmpty rem1 then used1
+                            else
+                              let seen1 = Set.union (addStmtTypeNames seen stmt) (referencedNames rem1 Nil [stmt] Nil)
+                              in go (i + 1) seen1 rem1 used1
+               baseDeps cls =
+                 let fromParent = case cls.parent of
+                       TNamed _ nm _ | Set.member nm allNames -> Set.singleton nm
+                       _ -> Set.empty
+                     fromExpr = case cls.baseExpression of
+                       Just e -> referencedNames allNames Nil [Expression e] Nil
+                       Nothing -> Set.empty
+                 in Set.union fromParent fromExpr
+               close active frontier
+                 | Set.isEmpty frontier = active
+                 | otherwise =
+                     let next = foldl (\acc nm -> case Map.lookup nm byName of
+                           Just c -> Set.union acc (baseDeps c.cls)
+                           Nothing -> acc) Set.empty frontier
+                         fresh = Set.difference next active
+                     in close (Set.union active fresh) fresh
+               needed = close directUsed directUsed
+               requiresSeed visited nm
+                 | Set.member nm visited = false
+                 | otherwise = case Map.lookup nm byName of
+                     Nothing -> false
+                     Just c -> needsSeed c.cls || any (requiresSeed (Set.insert nm visited)) (baseDeps c.cls)
+               toSeed = Set.filter (requiresSeed Set.empty) needed
+               visit state nm
+                 | Set.member nm state.done || Set.member nm state.visiting || not (Set.member nm toSeed) = state
+                 | otherwise = case Map.lookup nm byName of
+                     Nothing -> state
+                     Just { cls } ->
+                       let st1 = foldl visit (state { visiting = Set.insert nm state.visiting }) (baseDeps cls)
+                           acc = st1.acc
+                           prov = (runCheckStepSeq (checkClassStep true check staticBlock acc cls)).env
+                           defs' = case Map.lookup cls.name prov.defs of
+                             Just entry -> Map.insert cls.name entry acc.defs
+                             Nothing -> acc.defs
+                           acc1 = acc { defs = defs' }
+                           acc2 = case Scope.findValue cls.name prov, Scope.findValue cls.name acc1 of
+                             Just pb, Just old -> Scope.putValue acc1 cls.name (pb { at = old.at, assigned = old.assigned })
+                             Just pb, Nothing -> Scope.putValue acc1 cls.name (pb { assigned = false })
+                             _, _ -> acc1
+                       in st1 { acc = acc2, done = Set.insert nm st1.done }
+           in if Set.isEmpty toSeed then env
+              else (foldl visit { acc: env, done: Set.empty, visiting: Set.empty } (map (_.name <<< _.cls) allClasses)).acc
+
+seedQueriesCore :: Boolean -> Context -> Array Stmt -> CheckStep { env :: Context, initializers :: Map.Map Int Typed }
+seedQueriesCore useFork env statements =
   if Set.isEmpty activeQueries && Set.isEmpty forward then CheckDone { env, initializers: Map.empty }
   else if Set.isEmpty activeQueries && Set.isEmpty captures then
     let seedOrder = forwardOrder forward statements
         prov = foldl inferFunctionOnly env seedOrder
-        retain values name = case Map.lookup name prov.values of
-          Just binding | binding.storage == "function" -> Map.insert name binding values
-          _ -> values
-    in CheckDone { env: env { values = foldl retain env.values forward, dirtyValues = Nothing }, initializers: Map.empty }
+        retain ctx name = case Scope.findValue name prov of
+          Just binding | binding.storage == "function" -> Scope.putValue ctx name binding
+          _ -> ctx
+    in CheckDone { env: foldl retain env forward, initializers: Map.empty }
   else case A.findLastIndex queried statements of
       Nothing -> CheckDone { env, initializers: Map.empty }
       Just i ->
@@ -1338,7 +1473,7 @@ seedQueriesStep useFork env statements =
               Function at name ns ps result spec _
                 | not spec.overload && not (inferred result) && not (tupleHint result)
                 , not spec.signature.generator && A.all simpleSeedParam ps ->
-                  case Map.lookup name scope.values of
+                  case Scope.findValue name scope of
                     Just b | b.at == at, TObject fields <- b.ty, A.any isCall fields -> Nothing
                     _ ->
                       let outer = Scope.closureScope scope (-1)
@@ -1355,7 +1490,7 @@ seedQueriesStep useFork env statements =
             neededVarNames = Set.union roots collectInfo.transRefs
             isOverloadImpl scope = case _ of
               Function at name _ _ _ spec _ | not spec.overload
-                , Just published <- Map.lookup name scope.values
+                , Just published <- Scope.findValue name scope
                 , published.storage == "function" && published.at /= at && A.elem at published.repeated -> true
               _ -> false
             runSeeded acc stmt
@@ -1364,14 +1499,22 @@ seedQueriesStep useFork env statements =
                   Just nextEnv -> acc { scope = nextEnv }
                   Nothing -> case cacheableVar stmt of
                     Just v | canCacheBlock ->
-                      let typed = checkVarInitializer acc.scope acc.scope v.at "const" v.name TInfer true v.value
+                      let typed = (checkVarInitializer acc.scope acc.scope v.at "const" v.name TInfer true v.value).checked
                           next = statementWithInitializer (Just typed) (startFlow acc.scope []) stmt
                       in { scope: next.env, initializers: Map.insert v.at typed acc.initializers }
                     _ ->
                       { scope: (statement (startFlow acc.scope []) stmt).env, initializers: acc.initializers }
+            isExitStmt = case _ of
+              Return _ _ -> true
+              Throw _ -> true
+              Block xs -> A.any isExitStmt xs
+              _ -> false
+            isEmptyStmt = case _ of
+              Block xs -> A.all isEmptyStmt xs
+              _ -> false
             collect acc stmt = case stmt of
               Var at _ name TInfer _ ->
-                if selectiveCollect && not (Set.member name neededVarNames) then acc
+                if (selectiveCollect || Set.isEmpty activeQueries) && not (Set.member name neededVarNames) then acc
                 else case fastSeedScope acc.scope stmt of
                   Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
                   Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
@@ -1380,7 +1523,15 @@ seedQueriesStep useFork env statements =
                 else case fastSeedScope acc.scope stmt of
                   Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
                   Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
-              Destructure _ _ _ _ -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: acc.ran }
+              Destructure _ pat _ _ ->
+                if Set.isEmpty activeQueries && not (A.any (\b -> Set.member b.name neededVarNames) (bindings pat)) then acc
+                else { scope: (statement (startFlow acc.scope []) stmt).env, ran: acc.ran }
+              If { at, expr } yes no | A.any isExitStmt yes && A.all isEmptyStmt no ->
+                let cond = guardValue acc.scope at expr [] false
+                in { scope: branchResult at cond acc.scope expr false, ran: acc.ran }
+              If { at, expr } yes no | A.all isEmptyStmt yes && A.any isExitStmt no ->
+                let cond = guardValue acc.scope at expr [] false
+                in { scope: branchResult at cond acc.scope expr true, ran: acc.ran }
               _ -> acc
             inferFunction scope stmt =
               if isOverloadImpl scope stmt then scope
@@ -1389,16 +1540,24 @@ seedQueriesStep useFork env statements =
                 Nothing -> (statement (startFlow scope []) stmt).env
             finishSeed done =
               let provisional = done.scope
-                  publish defs name = case Map.lookup (queryKey name) provisional.defs of
-                    Just binding -> Map.insert (queryKey name) binding defs
-                    _ -> defs
-                  retain values name = case Map.lookup name provisional.values of
-                    Just binding | binding.storage == "function" -> Map.insert name binding values
+                  publish acc name = case Map.lookup (queryKey name) provisional.defs of
+                    Just binding ->
+                      let qk = queryKey name
+                          ld = case binding of
+                            AliasBody _ _ _ lvl _ | lvl > 0 -> Set.insert qk acc.localDefs
+                            _ -> acc.localDefs
+                      in { defs: Map.insert qk binding acc.defs, localDefs: ld }
+                    _ -> acc
+                  retain acc name = case Scope.findValue name provisional of
+                    Just binding | binding.storage == "function" ->
+                      Scope.putValue acc name binding
                     Just binding | binding.storage == "const", Set.member name captures
-                      , Just prior <- Map.lookup name values, prior.at == binding.at ->
-                        Map.insert name (prior { declared = binding.ty, arrayState = binding.arrayState }) values
-                    _ -> values
-              in { env: env { defs = foldl publish env.defs env.cold.queries, values = foldl retain env.values roots, dirtyValues = Nothing }
+                      , Just prior <- Scope.findValue name acc, prior.at == binding.at ->
+                        Scope.putValue acc name (prior { declared = binding.ty, arrayState = binding.arrayState })
+                    _ -> acc
+                  pub = foldl publish { defs: env.defs, localDefs: env.localDefs } env.cold.queries
+                  retEnv = foldl retain (env { defs = pub.defs, localDefs = pub.localDefs }) roots
+              in { env: retEnv
                  , initializers: done.initializers }
             -- Group mutually independent cacheable queried `const` initializers
             -- into parallel dependency waves when `useFork` is enabled, applying
@@ -1430,7 +1589,7 @@ seedQueriesStep useFork env statements =
                         else
                           let scopeSnap = acc.scope
                               thunks = map (\v -> \_ ->
-                                let t = checkVarInitializer scopeSnap scopeSnap v.at "const" v.name TInfer true v.value
+                                let t = (checkVarInitializer scopeSnap scopeSnap v.at "const" v.name TInfer true v.value).checked
                                 in { at: v.at, ty: t.ty, errors: t.errors }) parVars
                               applyWave results =
                                 let byAt = A.foldl (\m r -> Map.insert r.at { ty: r.ty, errors: r.errors } m) Map.empty results
@@ -1447,7 +1606,7 @@ seedQueriesStep useFork env statements =
              let done =
                    if canSeedDirectly then foldl runSeeded { scope: env, initializers: Map.empty } sourceSeedOrder
                    else
-                     let collected = if Set.isEmpty activeQueries then { scope: env, ran: Set.empty }
+                     let collected = if Set.isEmpty activeQueries && Set.isEmpty captures then { scope: env, ran: Set.empty }
                                      else foldl collect { scope: env, ran: Set.empty } prefix
                          captured = collected.scope
                          allRan = A.all (\s -> case stmtAt s of
@@ -1455,7 +1614,9 @@ seedQueriesStep useFork env statements =
                            Nothing -> false) seedOrder
                          prov =
                            if Set.isEmpty forward && allRan && not analysis.hasQuery then captured
-                           else foldl inferFunction captured seedOrder
+                           else foldl (\sc s -> case stmtAt s of
+                             Just at | Set.member at collected.ran && not analysis.hasQuery -> sc
+                             _ -> inferFunction sc s) captured seedOrder
                      in { scope: prov, initializers: Map.empty }
              in CheckDone (finishSeed done)
   where
@@ -1528,6 +1689,9 @@ seedQueriesStep useFork env statements =
             in foldl (flip scanExpr) st1 args
           Cast _ inner ty -> scanExpr inner (st { q = st.q || hasQType ty, refs = refsInT ty st.refs })
           Satisfies _ inner ty -> scanExpr inner (st { q = st.q || hasQType ty, refs = refsInT ty st.refs })
+          Instantiation _ inner targs ->
+            let st1 = foldl (\s a -> s { q = s.q || hasQType a.ty, refs = refsInT a.ty s.refs }) st targs
+            in scanExpr inner st1
           Unary _ _ inner -> scanExpr inner st
           Binary _ _ _ l r -> scanExpr r (scanExpr l st)
           Conditional _ c t f -> scanExpr f (scanExpr t (scanExpr c st))
@@ -1643,11 +1807,11 @@ seedQueriesStep useFork env statements =
   activeQueries = if Set.isEmpty env.cold.queries then Set.empty else Set.intersection env.cold.queries queryableNames
   inferFunctionOnly scope stmt = case stmt of
     Function at name _ _ _ spec _ | not spec.overload
-      , Just published <- Map.lookup name scope.values
+      , Just published <- Scope.findValue name scope
       , published.storage == "function" && published.at /= at && A.elem at published.repeated -> scope
     _ -> (statement (startFlow scope []) stmt).env
   constLaterInfo = foldl (\acc s -> case s of
-    Var _ "const" name TInfer _ -> case Map.lookup name env.values of
+    Var _ "const" name TInfer _ -> case Scope.findValue name env of
       Just b | b.storage == "const" && b.level == env.level && inferred b.ty ->
         { map: Map.insert name b.at acc.map, maxAt: max acc.maxAt b.at }
       _ -> acc
@@ -1665,7 +1829,7 @@ seedQueriesStep useFork env statements =
     _ -> false
 
 startFlow :: Context -> Array Diagnostic -> Flow
-startFlow env errors = { env, writtenField: Nothing, errors, returns: [], yields: [], exits: false, breaks: Map.empty, continues: Map.empty, writes: false }
+startFlow env errors = { env, writtenField: Nothing, errors, returns: [], yields: [], exits: false, unreachable: false, reportedUnreachable: false, breaks: Map.empty, continues: Map.empty, writes: false }
 
 -- A successful direct write establishes presence for a following
 -- property read. This fact belongs to the statement list, never to the
@@ -1705,7 +1869,7 @@ fieldRead env fact expr =
       path (Member _ base _) = path base
       path (Index _ base (Literal _ _ _)) = path base
       path _ = false
-  in case Map.lookup fact.owner env.values of
+  in case Scope.findValue fact.owner env of
     Just binding | path expr && binding.storage == "const" && binding.fn == env.fn
       , TObject fields <- resolve env.defs binding.ty
       , Just field <- fieldNamed fact.name fields
@@ -1713,44 +1877,179 @@ fieldRead env fact expr =
       , NamedKey <- field.kind ->
           let present f = if sameField f field then f { optional = false } else f
               local = binding { ty = TObject (map present fields) }
-          in env { values = Map.insert fact.owner local env.values
-                 , dirtyValues = map (Set.insert fact.owner) env.dirtyValues }
+          in Scope.putValue env fact.owner local
     _ -> env
 
 statement :: Flow -> Stmt -> Flow
 statement flow stmt = statementWithInitializer Nothing flow stmt
 
-checkVarInitializer :: Context -> Context -> Int -> String -> String -> Type -> Boolean -> Expr -> Typed
-checkVarInitializer readEnv env at storage name target present value = case value of
+exprMentionsName :: String -> Expr -> Boolean
+exprMentionsName target = goExpr
+  where
+  goExpr = case _ of
+    Literal _ _ _ -> false
+    Identifier _ n -> n == target
+    Template _ tpl -> A.any goExpr tpl.values
+    TemplateObject _ -> false
+    ObjectLit _ ps -> A.any (\p -> goExpr p.value || maybe false goExpr p.keyExpr || goTy p.computed) ps
+    Spread _ e -> goExpr e
+    ArrayLit _ xs -> A.any goExpr xs
+    Optional e -> goExpr e
+    Chain _ _ e -> goExpr e
+    Member _ e _ -> goExpr e
+    Index _ a b -> goExpr a || goExpr b
+    ClassExpr _ _ -> true
+    New _ fn ts args -> goExpr fn || A.any (goTy <<< _.ty) ts || A.any goExpr args
+    Call _ fn ts args -> goExpr fn || A.any (goTy <<< _.ty) ts || A.any goExpr args
+    Unary _ _ e -> goExpr e
+    Binary _ _ _ a b -> goExpr a || goExpr b
+    Conditional _ c a b -> goExpr c || goExpr a || goExpr b
+    Arrow _ ns ps ret _ body ->
+      goTy ret
+        || A.any (\p -> goTy p.ty || maybe false goExpr p.pattern) ps
+        || A.any (\n -> goTy n.constraint || goTy n.defaultType) ns
+        || A.any goStmt body
+    Cast _ e t -> goExpr e || goTy t
+    Satisfies _ e t -> goExpr e || goTy t
+    Instantiation _ e ts -> goExpr e || A.any (goTy <<< _.ty) ts
+    Missing _ -> false
+  goStmt = case _ of
+    Var _ _ _ t e -> goTy t || goExpr e
+    Destructure _ pat t e -> goExpr pat || goTy t || goExpr e
+    Class _ -> true
+    Function _ _ ns ps ret _ body ->
+      goTy ret
+        || A.any (\p -> goTy p.ty || maybe false goExpr p.pattern) ps
+        || A.any (\n -> goTy n.constraint || goTy n.defaultType) ns
+        || A.any goStmt body
+    ImportAlias _ -> false
+    Alias _ _ ns t _ -> goTy t.ty || A.any (\n -> goTy n.constraint || goTy n.defaultType) ns
+    Return _ e -> goExpr e
+    Expression e -> goExpr e
+    Block xs -> A.any goStmt xs
+    If c t f -> goExpr c.expr || A.any goStmt t || A.any goStmt f
+    Loop ini c upd b -> A.any goStmt ini || goExpr c.expr || goExpr upd || A.any goStmt b
+    ForEach _ _ _ pat ini col b -> goExpr pat || A.any goStmt ini || goExpr col || A.any goStmt b
+    Switch e cs -> goExpr e || A.any (\c -> goExpr c.test || A.any goStmt c.body) cs
+    Try b mc f ->
+      A.any goStmt b
+        || maybe false (\c -> goTy c.ty || goExpr c.init || A.any goStmt c.body) mc
+        || A.any goStmt f
+    Throw e -> goExpr e
+    Labelled _ _ s -> goStmt s
+    Jump _ _ _ -> false
+  goTy = case _ of
+    TQuery _ nm _ -> nm == target
+    TArray t -> goTy t
+    TReadonlyArray t -> goTy t
+    TTuple _ ts -> A.any goTy ts
+    TSlot _ _ _ _ t -> goTy t
+    TNamed _ _ ts -> A.any (goTy <<< _.ty) ts
+    TInstantiation t ts -> goTy t || A.any (goTy <<< _.ty) ts
+    TKeyOf t -> goTy t
+    TIndexed _ a b -> goTy a || goTy b
+    TConditional _ a b c d -> goTy a || goTy b || goTy c || goTy d
+    TInference _ _ t -> goTy t
+    TMapped m -> goTy m.keys || goTy m.rename || goTy m.value
+    TUnion ts -> A.any goTy ts
+    TIntersection ts -> A.any goTy ts
+    TObject fs -> A.any (\f -> goTy f.ty) fs
+    TPredicate _ _ _ _ t -> goTy t
+    TFunction ns ps r ->
+      goTy r
+        || A.any (goTy <<< _.ty) ps
+        || A.any (\n -> goTy n.constraint || goTy n.defaultType) ns
+    TTemplate _ parts -> A.any (goTy <<< _.ty) parts
+    _ -> false
+
+checkVarInitializer :: Context -> Context -> Int -> String -> String -> Type -> Boolean -> Expr -> { checked :: Typed, rawTy :: Maybe Type }
+checkVarInitializer readEnv env at storage name target present value =
+  let plain r = { checked: r, rawTy: Nothing }
+  in case value of
   Arrow start ns ps result spec body | inferred target ->
     let closure = bind env at storage name (Scope.provisional spec ns ps result) false
-    in functionValue false closure (Recursion.enter spec.self (Just {at, name})) Assignment at target start ns ps result spec body
+    in plain (functionValue false closure (Recursion.enter spec.self (Just {at, name})) Assignment at target start ns ps result spec body)
   ClassExpr _ cls | inferred target ->
     let result = classExpression check staticBlock
           { target, evaluate: assertionValue, binding: Just { at, storage, name } }
           (readEnv { initializing = at }) cls
-    in result { errors = parameterErrors readEnv.defs cls.params <> result.errors }
-  Call _ _ _ _ | inferred target ->
-    let raw = expressionWith (Just {at, name}) (readEnv { initializing = at }) target value
-    in raw { ty = returnValue raw.ty }
+    in plain (result { errors = parameterErrors readEnv.defs cls.params <> result.errors })
+  New _ (ClassExpr _ cls) [] _ | inferred target ->
+    let prov = (runCheckStepSeq (checkClassStep true check staticBlock (readEnv { level = readEnv.level + 1, defs = Map.delete cls.name readEnv.defs }) cls)).env
+        preBound = case Map.lookup cls.name prov.defs of
+          Just (AliasBody [] instTy _ _ _) -> bind readEnv at storage name instTy false
+          _ -> readEnv
+    in plain (check (preBound { initializing = at }) Assignment at target value)
+  New _ callee [] _ | inferred target ->
+    let preBound = if not (exprMentionsName name value) then readEnv else
+          let calleeTy = resolve readEnv.defs (infer readEnv callee).ty
+              fixedInst = case calleeTy of
+                TObject fs | [f] <- A.filter isConstruct fs, TFunction [] _ ret <- f.ty
+                  , not (inferred ret) && not (isAny ret) -> Just (returnValue ret)
+                _ -> Nothing
+          in case fixedInst of
+               Just rt -> bind readEnv at storage name rt false
+               Nothing -> readEnv
+    in plain (check (preBound { initializing = at }) Assignment at target value)
+  Binary _ _ "=" lhs@(Member _ _ _) _ | inferred target
+    , exprMentionsName name value
+    , Just path <- Scope.accessPath readEnv lhs
+    , Just lhsTy <- Scope.pathType readEnv path
+    , not (inferred lhsTy) && not (isAny lhsTy) ->
+      let preBound = bind readEnv at storage name lhsTy false
+      in plain (check (preBound { initializing = at }) Assignment at target value)
+  Call _ callee [] _ | inferred target ->
+    let preWithObj = if not (exprMentionsName name value) then readEnv else
+          let preBound = case callee of
+                Member _ (Identifier _ "Object") "freeze" -> readEnv
+                _ ->
+                  let calleeTy = resolve readEnv.defs (infer readEnv callee).ty
+                      fixedRet = case calleeTy of
+                        TFunction [] _ ret | not (inferred ret) && not (isAny ret) -> Just (returnValue ret)
+                        TObject fs | [f] <- A.filter isCall fs, TFunction [] _ ret <- f.ty
+                          , not (inferred ret) && not (isAny ret) -> Just (returnValue ret)
+                        _ -> Nothing
+                  in case fixedRet of
+                       Just rt -> bind readEnv at storage name rt false
+                       Nothing -> readEnv
+          in case value of
+            Call _ (Member _ (Identifier _ "Object") "freeze") [] [ObjectLit _ ps]
+              | A.any (\p -> case p.value of
+                  Arrow _ _ _ _ _ _ -> true
+                  _ -> false) ps ->
+                let fields = A.mapMaybe (\p ->
+                      if p.name /= "" && p.accessor == "" && not (isSpread p.value) then
+                        case p.value of
+                          Arrow _ ns ps' ret _ _
+                            | not (inferred ret) && A.all (not <<< inferred <<< _.ty) ps' ->
+                              Just { at: p.at, numeric: p.numeric, kind: ReadonlyKey, name: p.name, optional: false, ty: TFunction ns ps' ret }
+                          Arrow _ _ _ _ _ _ -> Nothing
+                          _ ->
+                            let r = check (readEnv { initializing = at }) Assignment p.at TInfer p.value
+                            in if A.null r.errors then Just { at: p.at, numeric: p.numeric, kind: ReadonlyKey, name: p.name, optional: false, ty: r.ty } else Nothing
+                      else Nothing) ps
+                in if A.null fields then preBound else bind preBound at storage name (TObject fields) false
+            _ -> preBound
+        raw = expressionWith (Just {at, name}) (preWithObj { initializing = at }) target value
+    in { checked: raw { ty = returnValue raw.ty }, rawTy: Just raw.ty }
   -- The result of void is known before evaluating its
   -- operand. Its reads can still violate the temporal dead
   -- zone, but inference does not depend on their types.
   Unary _ "void" _ | inferred target ->
-    let current = bind readEnv at storage name TUndefined false
-    in check (current { initializing = at }) Assignment at target value
+    let current = if exprMentionsName name value then bind readEnv at storage name TUndefined false else readEnv
+    in plain (check (current { initializing = at }) Assignment at target value)
   -- A qualified default can alias a purely ambient type.
   -- Only an erased namespace lacks the root value entirely.
   Member _ _ _ | name == "default", Just path <- defaultName at value
     , Map.member path env.defs ->
       let read = check (readEnv { initializing = at }) Assignment at target value
-      in case read.errors of
+      in plain (case read.errors of
         [{code: 2708}] -> ok TInfer
         [{code: 2339}] -> read { ty = TInfer }
-        _ -> read
-  _ | present -> check (readEnv { initializing = at }) Assignment at target value
-    | storage == "const" -> invalid (diagnostic at 1155 "'const' declarations must be initialized.")
-    | otherwise -> ok TAny
+        _ -> read)
+  _ | present -> plain (check (readEnv { initializing = at }) Assignment at target value)
+    | storage == "const" -> plain (invalid (diagnostic at 1155 "'const' declarations must be initialized."))
+    | otherwise -> plain (ok TAny)
 
 -- A comma discards its left value, but its writes are visible both
 -- to the right operand and beyond the expression. Reuse statement
@@ -1791,15 +2090,67 @@ assignedReceiver = case _ of
     map (\r -> r { read = Binary at pos op r.read lit }) (assignedReceiver value)
   _ -> Nothing
 
+isReportableUnreachable :: Stmt -> Boolean
+isReportableUnreachable = case _ of
+  Function _ _ _ _ _ _ _ -> false
+  Alias _ _ _ _ _ -> false
+  ImportAlias _ -> false
+  Class cls | cls.ambient -> false
+  Var _ "var" _ _ (Missing _) -> false
+  Var _ storage _ _ _ | Scope.isEnum storage || storage == "ambient" || storage == "ambient-let" || storage == "ambient-fn" || storage == "ambient-var" -> false
+  Expression (Missing _) -> false
+  Expression (Unary _ op _) | op == "default" || op == "export=" || CU.take 17 op == "enum-initializer:" -> false
+  Block xs -> A.any isReportableUnreachable xs
+  _ -> true
+
+stmtStart :: Stmt -> Int
+stmtStart = case _ of
+  Return at _ -> at
+  Throw e -> max 0 (first e - 1)
+  Jump at _ _ -> at
+  Expression e -> first e
+  Var at _ _ _ _ -> max 0 (at - 1)
+  Destructure _ pat _ _ -> max 0 (first pat - 1)
+  Class cls -> max 0 (cls.at - 1)
+  If { at } _ _ -> max 0 (at - 1)
+  Loop init { at } _ _ -> case A.head init of
+    Just s -> stmtStart s
+    Nothing -> max 0 (at - 1)
+  ForEach _ at _ _ _ _ _ -> max 0 (at - 1)
+  Switch e _ -> max 0 (first e - 2)
+  Try attempt _ _ -> case A.head attempt of
+    Just s -> max 0 (stmtStart s - 2)
+    Nothing -> 0
+  Block stmts -> case A.head stmts of
+    Just s -> stmtStart s
+    Nothing -> 0
+  Labelled at _ _ -> at
+  _ -> 0
+
 statementWithInitializer :: Maybe Typed -> Flow -> Stmt -> Flow
-statementWithInitializer _ incoming (Expression (Binary at rightAt "," left right)) =
+statementWithInitializer initializer incoming0 stmt =
+  let incoming =
+        if not incoming0.env.cold.allowUnreachableCode
+           && incoming0.unreachable
+           && not incoming0.reportedUnreachable
+           && not incoming0.env.cold.inferOnly
+           && isReportableUnreachable stmt
+        then incoming0
+          { errors = A.snoc incoming0.errors (diagnostic (stmtStart stmt) 7027 "Unreachable code detected.")
+          , reportedUnreachable = true
+          }
+        else incoming0
+  in statementWithInitializerBody initializer incoming stmt
+
+statementWithInitializerBody :: Maybe Typed -> Flow -> Stmt -> Flow
+statementWithInitializerBody _ incoming (Expression (Binary at rightAt "," left right)) =
   statement (commaLeft incoming at rightAt left) (Expression right)
 -- The receiver and its comma prefix run before the right hand side.
-statementWithInitializer _ incoming (Expression (Binary start pos "=" (Member at obj@(Binary _ _ "," _ _) key) rhs)) =
+statementWithInitializerBody _ incoming (Expression (Binary start pos "=" (Member at obj@(Binary _ _ "," _ _) key) rhs)) =
   statement (commaPrefix incoming obj) (Expression (Binary start pos "=" (Member at (lastOperand obj) key) rhs))
-statementWithInitializer _ incoming (Expression (Binary start pos "=" (Index at obj@(Binary _ _ "," _ _) key) rhs)) =
+statementWithInitializerBody _ incoming (Expression (Binary start pos "=" (Index at obj@(Binary _ _ "," _ _) key) rhs)) =
   statement (commaPrefix incoming obj) (Expression (Binary start pos "=" (Index at (lastOperand obj) key) rhs))
-statementWithInitializer Nothing incoming stmt@(Var site _ _ ann value@(Binary _ _ "," _ _)) =
+statementWithInitializerBody Nothing incoming stmt@(Var site _ _ ann value@(Binary _ _ "," _ _)) =
   let env = incoming.env
       done = commaPrefix (incoming { env = env { initializing = site } }) value
       -- The assignment concerns the result of the entire expression.
@@ -1807,9 +2158,9 @@ statementWithInitializer Nothing incoming stmt@(Var site _ _ ann value@(Binary _
       checked = check done.env Assignment site ann (lastOperand value)
       next = done { env = done.env { initializing = env.initializing }, yields = incoming.yields }
   in statementWithInitializer (Just checked) next stmt
-statementWithInitializer _ incoming (If test@{ expr: Binary at rightAt "," left right } yes no) =
+statementWithInitializerBody _ incoming (If test@{ expr: Binary at rightAt "," left right } yes no) =
   statement (commaLeft incoming at rightAt left) (If (test { expr = right }) yes no)
-statementWithInitializer initializer incoming stmt =
+statementWithInitializerBody initializer incoming stmt =
   let before = case incoming.writtenField of
         Just _ -> incoming { writtenField = Nothing }
         Nothing -> incoming
@@ -1826,7 +2177,8 @@ statementWithInitializer initializer incoming stmt =
     ImportAlias _ -> flow
     Alias at name names { ty } true ->
       let checked = declarationParameters env.defs name names
-          local = env { defs = parameters env.defs checked.params }
+          local = env { defs = parameters env.defs checked.params
+                      , localDefs = foldl (\s p -> Set.insert p.name s) env.localDefs checked.params }
       in flow { errors = append (checked.errors <> varianceErrors env.defs true name checked.params ty <> interfaceErrors local at name ty) }
     Alias at name names annotation@{ ty } false ->
       let defs = parameters env.defs names
@@ -1845,7 +2197,7 @@ statementWithInitializer initializer incoming stmt =
                   body = TNamed pos owner (map recover args)
               in if A.any conditional args then Map.insert name (AliasBody names body at env.level false) defs else defs
             _ -> defs
-          lookup root = case Map.lookup root env.values of
+          lookup root = case Scope.findValue root env of
             Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- Map.lookup (queryKey root) env.defs
               , b.at == site -> Just shape
             Just b | not (inferred b.ty) -> Just b.ty
@@ -1861,12 +2213,43 @@ statementWithInitializer initializer incoming stmt =
       in flow { errors = append (checked.errors <> result.errors), env = result.env
               , writes = flow.writes || not (A.null cls.staticBlocks) }
     Var _ storage _ _ _ | Scope.isEnum storage -> flow
-    Expression (Unary at "enum-initializer" value) ->
-      let checked = infer env value
-          issues = if assignable env.defs checked.ty TNumber then []
+    Expression (Unary at op value) | CU.take 17 op == "enum-initializer:" ->
+      let rest = CU.drop 17 op
+          checked = infer env value
+          stringLit = case resolve env.defs checked.ty of
+            TLiteral raw TString -> Just raw
+            TEnumMember _ _ { literal: Just raw } TString -> Just raw
+            _ -> Nothing
+          refinedEnv = case stringLit, CU.indexOf (Pattern ":") rest of
+            Just raw, Just idx ->
+              let owner = CU.take idx rest
+                  memberKey = CU.drop (idx + 1) rest
+                  updateMember f = case f.ty of
+                    TEnumMember o k info _ | f.name == memberKey ->
+                      f { ty = TEnumMember o k (info { literal = Just raw }) TString }
+                    _ -> f
+                  updateUnion = case _ of
+                    TEnumMember o k info _ | k == memberKey ->
+                      TEnumMember o k (info { literal = Just raw }) TString
+                    other -> other
+                  env1 = case Scope.findValue owner env of
+                    Just b@{ ty: TObject fs } ->
+                      let nextTy = TObject (map updateMember fs)
+                      in Scope.putValue env owner (b { ty = nextTy, declared = nextTy })
+                    _ -> env
+                  env2 = case Map.lookup owner env1.defs of
+                    Just (AliasBody ps (TUnion members) pos lvl iface) ->
+                      env1 { defs = Map.insert owner (AliasBody ps (TUnion (map updateUnion members)) pos lvl iface) env1.defs }
+                    _ -> env1
+              in env2
+            _, _ -> env
+          isStrLit = case stringLit of
+            Just _ -> true
+            Nothing -> false
+          issues = if isStrLit || assignable env.defs checked.ty TNumber then []
                    else [diagnostic at 18033 ("Type '" <> describeType (widen checked.ty) <>
                      "' is not assignable to type 'number' as required for computed enum member values.")]
-      in flow { errors = append (checked.errors <> issues) }
+      in flow { env = refinedEnv, errors = append (checked.errors <> issues) }
     Var at storage name annotation (Missing _) | storage == "ambient" || storage == "ambient-let" || storage == "ambient-fn" ->
       let issues
             | storage == "ambient-fn" = ambientErrors at name annotation
@@ -1874,15 +2257,27 @@ statementWithInitializer initializer incoming stmt =
             | otherwise = []
       in flow { errors = append (issues <> annotationErrors annotation) }
     Destructure storage pattern annotation value ->
-      let result = destructure check inferInputs env storage pattern annotation value
-      in flow { env = result.env, errors = append result.errors }
+      let res = destructureWithSource check inferInputs env storage pattern annotation value
+          result = res.scope
+          finalVal = lastOperand value
+          cleared = invalidateReads result.env finalVal
+          published = publishWrite result.env cleared finalVal res.source
+          hasEmbeddedWrite = A.length cleared.reads /= A.length result.env.reads
+            || A.length published.reads /= A.length cleared.reads
+            || case finalVal of
+                 Binary _ _ op _ _ -> assignmentOperator op
+                 _ -> false
+      in flow { env = published, errors = append result.errors, writes = flow.writes || hasEmbeddedWrite }
     Var at storage name annotation value ->
       let present = case value of
             Missing _ -> false
             _ -> true
+          isBuiltinVal nm = case Scope.findValue nm env of
+            Nothing -> true
+            Just b -> b.level < 0 || b.storage == "ambient" || (b.at < 0 && b.storage == "import")
           symbol = storage == "const" && case value of
-            Call _ (Identifier _ "Symbol") _ _ -> not (Map.member "Symbol" env.values)
-            Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> not (Map.member "Symbol" env.values)
+            Call _ (Identifier _ "Symbol") _ _ -> isBuiltinVal "Symbol"
+            Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> isBuiltinVal "Symbol"
             _ -> false
           annotationIssues = annotationErrors annotation
           -- A reference with invalid arity has no valid instantiation.
@@ -1896,9 +2291,10 @@ statementWithInitializer initializer incoming stmt =
             _ -> annotation
           -- A closure may refer to its enclosing variable before its
           -- initializer's result is inferred. Keep ordinary TDZ checks.
-          checked = case initializer of
-            Just prechecked -> prechecked
+          initRes = case initializer of
+            Just prechecked -> { checked: prechecked, rawTy: Nothing }
             Nothing -> checkVarInitializer (readScope value) env at storage name target present value
+          checked = initRes.checked
           ty = if invalidReference then TAny
                else if not (inferred annotation) then annotation
                else if symbol then TUnique at ""
@@ -1907,26 +2303,62 @@ statementWithInitializer initializer incoming stmt =
                     _ -> false) then TSymbol
                else if storage == "const" || storage == "ambient" || Scope.fixedArgument env value then checked.ty
                else if isAny checked.ty && not (A.null checked.errors) then TInfer
-               else case checked.ty of
-                 TNull -> TAny
-                 TUndefined -> TAny
-                 TArray TNever -> TArray TAny
-                 -- Inferred mutable members are widened on object creation.
-                 -- A surviving singleton property carries a literal constraint.
-                 TLiteral _ _ | Just source <- Scope.literalOrigin env value
-                   , Syntax.widens source -> widen checked.ty
-                 TLiteral _ _ | Member _ _ _ <- value -> checked.ty
-                 TLiteral _ _ | Index _ _ _ <- value -> checked.ty
-                 _ -> widen checked.ty
+               else
+                 let isStaticFreshOf = case _ of
+                       Member _ owner prop -> case Scope.accessPath env owner >>= Scope.pathType env of
+                         Just ownerTy -> case fieldsOfMember env.defs prop ownerTy >>= readField prop of
+                           Just { kind: ClassProperty _ _ info } -> info.isStatic && info.readonly
+                           _ -> false
+                         Nothing -> false
+                       _ -> false
+                     isStaticFresh = isStaticFreshOf value
+                     allFresh e = case e of
+                       Literal _ _ _ -> true
+                       Unary _ op (Literal _ _ _) -> op == "-" || op == "+"
+                       Template _ _ -> true
+                       Identifier _ "undefined" -> true
+                       Conditional _ _ y n -> allFresh y && allFresh n
+                       Binary _ _ op l r | op == "||" || op == "??" -> allFresh l && allFresh r
+                       _ | isStaticFreshOf e -> true
+                       _ -> case Scope.literalOrigin env e of
+                         Just source -> Syntax.widens source
+                         Nothing -> case e of
+                           Member _ _ _ -> case Scope.accessPath env e >>= Scope.pathType env of
+                             Just (TEnumMember _ _ _ _) -> true
+                             _ -> false
+                           Index _ _ _ -> case Scope.accessPath env e >>= Scope.pathType env of
+                             Just (TEnumMember _ _ _ _) -> true
+                             _ -> false
+                           _ -> false
+                     isFreshExpr = case value of
+                       Conditional _ _ yes no -> allFresh yes && allFresh no
+                       Binary _ _ op a b | op == "||" || op == "??" -> allFresh a && allFresh b
+                       _ -> false
+                     widenFreshUnion = case _ of
+                       TUnion ts -> union (map widen ts)
+                       other -> widen other
+                 in case checked.ty of
+                   TNull -> TAny
+                   TUndefined -> TAny
+                   TArray TNever -> TArray TAny
+                   -- Inferred mutable members are widened on object creation.
+                   -- A surviving singleton property carries a literal constraint.
+                   TLiteral _ _ | isStaticFresh -> widen checked.ty
+                   TLiteral _ _ | Just source <- Scope.literalOrigin env value
+                     , Syntax.widens source -> widen checked.ty
+                   TLiteral _ _ | Member _ _ _ <- value -> checked.ty
+                   TLiteral _ _ | Index _ _ _ <- value -> checked.ty
+                   TUnion _ | isFreshExpr -> widenFreshUnion checked.ty
+                   _ -> widen checked.ty
           -- Repeated var declarations share their first declaration.
           -- Later declarations still undergo the ordinary type comparison.
           implicit
             | present || not (inferred annotation) = []
             | storage == "const" = [Implicit.variable at name "any"]
-            | storage == "ambient-var", Just b <- Map.lookup name env.values, b.at == at =
+            | storage == "ambient-var", Just b <- Scope.findValue name env, b.at == at =
                 [Implicit.variable at name "any"]
             | otherwise = []
-          circular = if inferred annotation then Recursion.callback (\n -> map _.ty (Map.lookup n env.values)) at name value else []
+          circular = if inferred annotation then Recursion.callback (\n -> map _.ty (Scope.findValue n env)) at name value else []
           ambient = if storage == "ambient" && inferred annotation then ambientReferenceErrors env.defs value checked.ty else []
           issues = annotationIssues <> checked.errors <> ambient <> implicit <> circular
           decl = if fixedBinding env storage annotation value then { env, errors: [] }
@@ -1955,17 +2387,23 @@ statementWithInitializer initializer incoming stmt =
             Nothing -> Evolving.update infer published final
           assigned = case final, updated of
             Binary _ _ "=" (Identifier pos key) _, Nothing
-              | Just b <- Map.lookup key env.values, not (beforeDeclaration env pos b), key /= name ->
+              | Just b <- Scope.findValue key env, not (beforeDeclaration env pos b), key /= name ->
                   Just (Scope.refined published key (b { assigned = true, ty = Scope.assignedType env.defs b.declared checked }))
             _, _ -> updated
           beforeWrite = fromMaybe published assigned
           cleared = invalidateReads beforeWrite final
           after = publishWrite beforeWrite cleared final checked
-          linked = if storage == "const" && inferred annotation && A.null checked.errors then
-                     case value of
-                       Member _ _ _ -> Scope.aliasTag after at value
-                       Index _ _ _ -> Scope.aliasTag after at value
-                       _ -> after
+          linked = if storage == "const" && (inferred annotation || sameType (resolve after.defs annotation) TBoolean) && A.null checked.errors then
+                     let withTag = case value of
+                           Member _ _ _ | inferred annotation -> Scope.aliasTag after at value
+                           Index _ _ _ | inferred annotation -> Scope.aliasTag after at value
+                           _ -> after
+                         aliasTy = case value of
+                           Call _ _ _ _ | sameType (resolve after.defs checked.ty) TBoolean -> case initRes.rawTy of
+                             Just rt -> rt
+                             Nothing -> (testValue env value).ty
+                           _ -> checked.ty
+                     in Scope.recordAlias withTag at value aliasTy
                    else after
       in flow { errors = append (issues <> decl.errors), env = linked
               , writes = flow.writes || changed assigned || A.length cleared.reads /= A.length published.reads
@@ -1978,7 +2416,7 @@ statementWithInitializer initializer incoming stmt =
     Function at name names ps result spec body ->
       let info = spec.signature { dynamicThis = true }
           outer = Scope.closureScope env (-1)
-      in case Map.lookup name env.values of
+      in case Scope.findValue name env of
         Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
           if env.cold.inferOnly then flow
           else
@@ -1990,7 +2428,12 @@ statementWithInitializer initializer incoming stmt =
                          then outer { cold = outer.cold { inferOnly = false } }
                          else outer
               fn = signature Nothing Assignment true outerSig (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
-          in flow { env = bind env at "function" name fn.ty true, errors = append fn.errors }
+              fnTy = if Set.isEmpty env.cold.queries then fn.ty
+                     else captureQueries (\n -> case Scope.findValue n env of
+                       Just b | not (inferred b.declared) -> Just b.declared
+                       Just b | not (inferred b.ty) -> Just b.ty
+                       _ -> Nothing) fn.ty
+          in flow { env = bind env at "function" name fnTy true, errors = append fn.errors }
     Return at value ->
       let checked = case value of
             Missing _ | Just g <- env.cold.generator, not g.explicit -> ok TVoid
@@ -2019,6 +2462,9 @@ statementWithInitializer initializer incoming stmt =
                       in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
                     other -> check scope Assignment (first other) env.cold.result other
               in checkCond (readScope value) value
+            ObjectLit _ _ | not (inferred env.cold.result) && not env.cold.explicitResult ->
+              let res = check (readScope value) Assignment (-1) env.cold.result value
+              in res { errors = map (\d -> if d.at < 0 then d { at = at } else d) res.errors }
             _ -> check (readScope value) Assignment at env.cold.result value
           recur = Recursion.returns (bindingAt env) env.cold.cycle value checked.ty
           keep = Scope.fixedArgument env value
@@ -2030,11 +2476,11 @@ statementWithInitializer initializer incoming stmt =
             Missing _ -> { ty: TUndefined, keep: false, bare: true, fresh: false }
             ObjectLit _ props -> { ty: recur.ty, keep, bare: false, fresh: not (A.any (isSpread <<< _.value) props) }
             _ -> { ty: recur.ty, keep, bare: false, fresh: false }
-      in flow { errors = append (checked.errors <> recur.errors), returns = A.snoc flow.returns evidence, exits = true }
+      in flow { errors = append (checked.errors <> recur.errors), returns = A.snoc flow.returns evidence, exits = true, unreachable = true }
     -- An export assignment can refer to an interface or type alias,
     -- which the export resolver erases. Only runtime bindings are read.
     Expression (Unary _ op (Identifier at name)) | op == "default" || op == "export=" ->
-      case Map.lookup name env.values of
+      case Scope.findValue name env of
         Just binding ->
           let issues = accessErrors env at name binding true
               -- An export assignment can precede a lexical declaration,
@@ -2052,58 +2498,82 @@ statementWithInitializer initializer incoming stmt =
                   recur = Recursion.returns (bindingAt env) env.cold.cycle value suspended.ty
               in suspended { errors = suspended.errors <> recur.errors }
             _ -> testValue (readScope value) value
+          rhsUpdated = case value of
+            Binary _ _ "=" (Identifier _ _) rhs -> conditionalWrites env rhs
+            Binary _ _ op (Identifier _ _) rhs | logicalAssignment op ->
+              map (joinContext env) (conditionalWrites env rhs)
+            _ -> conditionalWrites env value
+          baseEnv = fromMaybe env rhsUpdated
           fact = case value, checked.ty of
-            Call _ callee _ _, TPredicate _ _ _ true _ | A.null checked.errors ->
-              case assertionError env callee of
-                Just d -> { env, errors: [d], writes: false }
-                Nothing -> { env: applyPredicate env value true checked.ty, errors: [], writes: true }
-            _, _ -> { env, errors: [], writes: false }
-          updated = case conditionalWrites env value of
-            Just changedScope -> Just changedScope
-            Nothing -> Evolving.update infer env value
+            Call _ callee _ _, TPredicate _ _ _ true _
+              | not (A.any (\d -> d.at == first value && A.elem d.code [2349, 2554, 2555, 2769]) checked.errors) ->
+              case assertionError baseEnv callee of
+                Just d -> { env: baseEnv, errors: [d], writes: false }
+                Nothing -> { env: applyPredicate baseEnv value true checked.ty, errors: [], writes: true }
+            _, _ -> { env: baseEnv, errors: [], writes: false }
+          evolving = Evolving.update infer baseEnv value
           next = case value of
-            Binary _ _ op (Identifier at name) _ | op == "=" || logicalAssignment op -> case Map.lookup name env.values of
-              Just b | not (beforeDeclaration env at b) ->
-                let evolvingScalar = op == "=" && isAny b.declared && env.fn == b.fn && case Map.lookup name env.cold.implicit of
+            Binary _ _ op (Identifier at name) _ | op == "=" || logicalAssignment op -> case Scope.findValue name baseEnv of
+              Just b | not (beforeDeclaration baseEnv at b) ->
+                let evolvingScalar = op == "=" && isAny b.declared && baseEnv.fn == b.fn && case Map.lookup name baseEnv.cold.implicit of
                       Just src -> src.at == b.at
                       Nothing -> false
                     ty = if evolvingScalar && A.null checked.errors && not (isAny checked.ty)
                          then case checked.ty of
                            TArray TNever -> TArray TAny
                            t -> widen t
-                         else Scope.assignedType env.defs b.declared checked
-                in case updated of
+                         else Scope.assignedType baseEnv.defs b.declared checked
+                in case evolving of
                   Just current -> current
-                  Nothing -> Scope.refined env name (b { assigned = true, ty = ty })
-              _ -> env
-            _ -> fromMaybe fact.env updated
+                  Nothing -> Scope.refined baseEnv name (b { assigned = true, ty = ty })
+              _ -> baseEnv
+            _ -> fromMaybe fact.env evolving
           writes = case value of
             Binary _ _ op (Identifier _ _) _ -> op == "=" || logicalAssignment op
             _ -> false
           cleared = invalidateReads next value
           published = publishWrite next cleared value checked
           changedReads = A.length cleared.reads /= A.length next.reads || A.length cleared.reads /= A.length published.reads
+          isStaticFalsy = case _ of
+            Literal _ "false" TBoolean -> true
+            Literal _ _ TNull -> true
+            Literal _ _ TUndefined -> true
+            Literal _ "0" TNumber -> true
+            Literal _ "\"\"" TString -> true
+            Literal _ "''" TString -> true
+            Literal _ "0n" TBigInt -> true
+            _ -> false
           neverExits = case value of
-            Call _ _ _ _ | A.null checked.errors -> case resolve env.defs checked.ty of
-              TNever -> true
-              _ -> false
+            Call _ _ _ args -> case checked.ty of
+              TPredicate _ _ idx true target | A.null checked.errors && inferred target && A.null fact.errors ->
+                case A.index args idx of
+                  Just arg -> isStaticFalsy arg
+                  Nothing -> false
+              _ -> case resolve env.defs checked.ty of
+                TNever -> true
+                _ -> false
             _ -> false
       in flow { env = published, writtenField = fieldWrite value checked
               , exits = flow.exits || neverExits
               , errors = append (Optional.discarded value checked.errors <> fact.errors)
-              , writes = flow.writes || writes || fact.writes || changed updated || changedReads }
+              , writes = flow.writes || writes || fact.writes || changed rhsUpdated || changed evolving || changedReads }
     Switch subject clauses -> checkSwitch flow subject clauses
     Try attempt handler cleanup -> checkTry flow attempt handler cleanup
     Block body ->
       let result = block (env { level = env.level + 1 }) body
           outside = Expando.merge (carryVars env result.env true stmt) result.env
           narrowedChanged = Set.size result.env.narrowed /= Set.size env.narrowed
+            || A.length result.env.reads /= A.length env.reads
+            || A.any (\g -> not (A.any (\h -> h.path == g.path && sameType h.ty g.ty) env.reads)) result.env.reads
+            || A.any (\n -> case Scope.findValue n env, Scope.findValue n result.env of
+                 Just x, Just y -> not (sameType x.ty y.ty)
+                 _, _ -> true) (Set.toUnfoldable result.env.narrowed :: Array String)
       in flow { env = if result.writes || narrowedChanged then project outside result.env else outside
               , writes = flow.writes || result.writes
               , breaks = addBreaks flow result.breaks
               , continues = addContinues flow result.continues
-              , errors = append result.errors, yields = flow.yields <> result.yields, returns = flow.returns <> result.returns, exits = flow.exits || result.exits }
-    Throw value -> flow { errors = append (infer env value).errors, exits = true }
+              , errors = append result.errors, yields = flow.yields <> result.yields, returns = flow.returns <> result.returns, exits = flow.exits || result.exits, unreachable = flow.unreachable || result.unreachable }
+    Throw value -> flow { errors = append (infer env value).errors, exits = true, unreachable = true }
     Labelled at name nested ->
       let repeated = case Map.lookup name env.cold.labels of
             Just prior | prior.fn == env.fn -> [diagnostic at 1114 ("Duplicate label '" <> name <> "'.")]
@@ -2114,6 +2584,7 @@ statementWithInitializer initializer incoming stmt =
           paths = joinPaths (normal result) (Map.lookup name result.breaks)
       in flow { env = maybeProject env paths, errors = append result.errors, writes = flow.writes || result.writes
               , yields = flow.yields <> result.yields, returns = flow.returns <> result.returns, exits = flow.exits || noPath paths
+              , unreachable = flow.unreachable || (result.unreachable && isNothing (Map.lookup name result.breaks))
               , breaks = addBreaks flow (Map.delete name result.breaks)
               , continues = addContinues flow (Map.delete name result.continues) }
     Jump at stop label ->
@@ -2132,7 +2603,7 @@ statementWithInitializer initializer incoming stmt =
                     Just target -> target.fn == env.fn && (stop || target.iteration)
                     Nothing -> false
       in if not valid then flow { errors = A.snoc flow.errors issue }
-         else flow { exits = true
+         else flow { exits = true, unreachable = true
                    , breaks = if stop then addBreaks flow (Map.singleton label env) else flow.breaks
                    , continues = if stop then flow.continues else addContinues flow (Map.singleton label env) }
     Loop init { at, expr: testExpr } step body ->
@@ -2158,6 +2629,7 @@ statementWithInitializer initializer incoming stmt =
               Chain _ _ e -> go e
               Cast _ e _ -> go e
               Satisfies _ e _ -> go e
+              Instantiation _ e _ -> go e
               ArrayLit _ xs -> A.any go xs
               ObjectLit _ ps -> A.any (\p -> go p.value || case p.keyExpr of
                 Just k -> go k
@@ -2182,40 +2654,115 @@ statementWithInitializer initializer incoming stmt =
             Missing _ | not (hasContinue body), Just (Expression (Binary _ _ "=" (Identifier _ v) rhs)) <- lastStmt body ->
               Just { v, rhs }
             _ -> Nothing
-          entry = case backWrite of
+          entry0 = case backWrite of
             Just { v, rhs }
               | Set.member v head.env.narrowed, not (readsOrCalls v rhs)
-              , Just b <- Map.lookup v head.env.values, b.assigned, not (sameType b.ty b.declared) ->
+              , Just b <- Scope.findValue v head.env, b.assigned, not (sameType b.ty b.declared) ->
                 let rhsChecked = infer (Scope.restoreDeclared head.env v) rhs
                     stepTy = Scope.assignedType head.env.defs b.declared rhsChecked
                 in if A.null rhsChecked.errors && not (sameType stepTy b.declared)
                    then Scope.refined baseEntry v (b { ty = union [b.ty, stepTy] })
                    else baseEntry
             _ -> baseEntry
+          -- Verify loop-entry narrowing invariants via a bounded fixed point
+          -- (1-2 passes) for pre-loop narrowed variables written inside the
+          -- loop body/step (e.g. `while (...) { action = action.test(...); }`
+          -- or `do { el = el.parentElement; } while (el !== null)`).
+          entry =
+            let writtenInLoop = assignments (A.snoc body (Expression step))
+                cands = A.mapMaybe (\v ->
+                  if Set.member v writtenInLoop then
+                    case Scope.findValue v head.env, Scope.findValue v entry0 of
+                      Just bPre, Just bBase
+                        | bPre.assigned && bPre.at == bBase.at
+                          && not (sameType bPre.ty bPre.declared)
+                          && not (sameType bPre.ty bBase.ty)
+                          && assignable head.env.defs bPre.ty bBase.ty -> Just { name: v, pre: bPre }
+                      _, _ -> Nothing
+                  else Nothing) (Set.toUnfoldable head.env.narrowed :: Array String)
+                trialWith candEnv =
+                  let tTest = if isDoWhile then { ty: TBoolean, errors: [] }
+                              else Conditions.test candEnv at condition (testValue candEnv condition)
+                      tScope = if isDoWhile then candEnv else narrowResult tTest candEnv condition true
+                      tChecked = block tScope body
+                      tFlows = joinPaths (normal tChecked) (Map.lookup "" tChecked.continues)
+                      backEnv = case tFlows of
+                        Nothing -> Nothing
+                        Just afterBody ->
+                          if isDoWhile then
+                            let pref = commaPrefix (block afterBody []) testExpr
+                                cChk = Conditions.test pref.env at condition (testValue pref.env condition)
+                            in Just (narrowResult cChk pref.env condition true)
+                          else case step of
+                            Missing _ -> Just afterBody
+                            _ -> Just (statement (startFlow afterBody []) (Expression step)).env
+                  in { tTest, tChecked, backEnv }
+                allStable backEnv pairs = case backEnv of
+                  Nothing -> true
+                  Just bEnv -> A.all (\p -> case Scope.findValue p.name bEnv of
+                    Just bBack -> not (isAny bBack.ty) && assignable head.env.defs bBack.ty p.ty
+                    Nothing -> false) pairs
+            in if A.null cands then entry0
+               else
+                 let p1 = map (\c -> { name: c.name, binding: c.pre, ty: c.pre.ty }) cands
+                     cand1 = foldl (\e p -> Scope.refined e p.name p.binding) entry0 p1
+                     r1 = trialWith cand1
+                 in if A.null r1.tTest.errors && A.null r1.tChecked.errors && allStable r1.backEnv p1 then cand1
+                    else case r1.backEnv of
+                      Nothing -> entry0
+                      Just bEnv ->
+                        let nextCand c = case Scope.findValue c.name bEnv of
+                              Just bBack | not (isAny bBack.ty) ->
+                                let widened = union [c.pre.ty, bBack.ty]
+                                in if not (assignable head.env.defs c.pre.declared widened)
+                                      && assignable head.env.defs widened c.pre.declared
+                                   then Just { name: c.name, binding: c.pre { ty = widened }, ty: widened }
+                                   else Nothing
+                              _ -> Nothing
+                            p2 = A.mapMaybe nextCand cands
+                        in if A.null p2 then entry0
+                           else
+                             let cand2 = foldl (\e p -> Scope.refined e p.name p.binding) entry0 p2
+                                 r2 = trialWith cand2
+                             in if A.null r2.tTest.errors && A.null r2.tChecked.errors && allStable r2.backEnv p2 then cand2
+                                else entry0
           test = if isDoWhile then { ty: TBoolean, errors: [] }
                  else Conditions.test entry at condition (testValue entry condition)
-          scope = if isDoWhile then entry else narrowResult test entry condition true
+          condWritten = if isDoWhile then entry else fromMaybe entry (conditionalWrites entry condition)
+          scope = if isDoWhile then entry else narrowResult test condWritten condition true
           checked = loopBody head.env scope testExpr step body
           stepFlows = joinPaths (normal checked) (Map.lookup "" checked.continues)
           stepScope = case stepFlows of
             Nothing -> scope
             Just afterBody ->
-              let mergeVar name old = case Map.lookup name afterBody.values of
+              let mergeVar name old = case Scope.findValue name afterBody of
                     Just recent | recent.at == old.at && recent.assigned ->
                       Just (if inferred old.declared || (isAny old.declared && Map.member name scope.cold.implicit)
                             then (if old.assigned then Evolving.merge old recent else recent)
                             else recent)
                     _ -> Just old
-              in case scope.dirtyValues, afterBody.dirtyValues of
-                   Just ds1, Just ds2 ->
-                     let keys = Set.union ds1 ds2
-                         upd vals name = case Map.lookup name vals of
+              in if Scope.sameBaseValues scope afterBody then
+                   let upd locs name = case Scope.findValue name scope of
+                         Just old -> case mergeVar name old of
+                           Just v -> Map.insert name v locs
+                           Nothing -> Map.delete name locs
+                         Nothing -> locs
+                       locs1 = foldlWithIndex (\name locs _ -> upd locs name) scope.locals afterBody.locals
+                       locs2 = foldlWithIndex (\name locs _ ->
+                         if Map.member name afterBody.locals then locs else upd locs name) locs1 scope.locals
+                   in scope { locals = locs2 }
+                 else
+                   let baseM = Map.mapMaybeWithKey mergeVar scope.values
+                       addExtra name m _ =
+                         if Map.member name scope.values || Scope.isSpecialValue name then m
+                         else case Map.lookup name scope.cold.ambientValues of
                            Just old -> case mergeVar name old of
-                             Just v -> Map.insert name v vals
-                             Nothing -> Map.delete name vals
-                           Nothing -> vals
-                     in scope { values = foldl upd scope.values keys, dirtyValues = Just keys }
-                   _, _ -> scope { values = Map.mapMaybeWithKey mergeVar scope.values, dirtyValues = Nothing }
+                             Just v -> Map.insert name v m
+                             Nothing -> m
+                           Nothing -> m
+                       extraM = foldlWithIndex addExtra (foldlWithIndex addExtra baseM afterBody.values) afterBody.locals
+                       locs' = Map.mapMaybeWithKey mergeVar scope.locals
+                   in scope { values = extraM, locals = locs' }
           doTestFlow = if isDoWhile then
               let base = case stepFlows of
                     Just afterBody -> afterBody
@@ -2239,33 +2786,55 @@ statementWithInitializer initializer incoming stmt =
           outside = case exitPaths of
             Nothing -> rawOutside
             Just exited ->
-              let carry name old = case old.arrayState, Map.lookup name exited.values of
+              let carry name old = case old.arrayState, Scope.findValue name exited of
                     Scope.Ordinary, Just after | after.at == old.at ->
                       let assigned = old.assigned || after.assigned
                           narrowed = not (sameType after.ty old.ty) && assignable env.defs after.ty old.declared
                       in Just (old { assigned = assigned, ty = if narrowed || (not old.assigned && after.assigned) then after.ty else old.ty })
                     _, _ -> Just old
-              in case rawOutside.dirtyValues, exited.dirtyValues of
-                   Just ds1, Just ds2 ->
-                     let keys = Set.union ds1 ds2
-                         upd vals name = case Map.lookup name vals of
-                           Just old -> case carry name old of
-                             Just v -> Map.insert name v vals
-                             Nothing -> Map.delete name vals
-                           Nothing -> vals
-                     in rawOutside { values = foldl upd rawOutside.values keys
-                                   , dirtyValues = Just keys
-                                   , narrowed = Set.union rawOutside.narrowed exited.narrowed }
-                   _, _ ->
-                     rawOutside { values = Map.mapMaybeWithKey carry rawOutside.values
-                                , dirtyValues = Nothing
-                                , narrowed = Set.union rawOutside.narrowed exited.narrowed }
+                  baseOut = if Scope.sameBaseValues rawOutside exited then
+                      let upd locs name = case Scope.findValue name rawOutside of
+                            Just old -> case carry name old of
+                              Just v -> Map.insert name v locs
+                              Nothing -> Map.delete name locs
+                            Nothing -> locs
+                          locs1 = foldlWithIndex (\name locs _ -> upd locs name) rawOutside.locals exited.locals
+                          locs2 = foldlWithIndex (\name locs _ ->
+                            if Map.member name exited.locals then locs else upd locs name) locs1 rawOutside.locals
+                      in rawOutside { locals = locs2
+                                    , narrowed = Set.union rawOutside.narrowed exited.narrowed }
+                    else
+                      let baseM = Map.mapMaybeWithKey carry rawOutside.values
+                          addExtra name m _ =
+                            if Map.member name rawOutside.values || Scope.isSpecialValue name then m
+                            else case Map.lookup name rawOutside.cold.ambientValues of
+                              Just old -> case carry name old of
+                                Just v -> Map.insert name v m
+                                Nothing -> m
+                              Nothing -> m
+                          extraM = foldlWithIndex addExtra (foldlWithIndex addExtra baseM exited.values) exited.locals
+                          locs' = Map.mapMaybeWithKey carry rawOutside.locals
+                      in rawOutside { values = extraM
+                                    , locals = locs'
+                                    , narrowed = Set.union rawOutside.narrowed exited.narrowed }
+                  extraReads = A.filter (\g -> not (A.any (\h -> h.path == g.path) baseOut.reads)) exited.reads
+              in if A.null extraReads then baseOut
+                 else baseOut { reads = extraReads <> baseOut.reads }
           stepped = if checked.exits then Nothing else Evolving.update infer checked.env step
+          loopEvolved base =
+            let e1 = Evolving.loop base (fromMaybe checked.env stepped)
+                e2 = case Map.lookup "" checked.continues of
+                  Just c -> Evolving.loop e1 c
+                  Nothing -> e1
+            in case Map.lookup "" checked.breaks of
+              Just b -> Evolving.loop e2 b
+              Nothing -> e2
           writes = checked.writes || changed stepped || A.length entry.reads /= A.length head.env.reads
           cyclic = if checked.exits || not writes then [] else LoopInference.errors head.env body step
-      in flow { env = if writes then Scope.retainReads (Evolving.loop outside (fromMaybe checked.env stepped)) (sharedReads outside checked.env) else outside
+      in flow { env = if writes then Scope.retainReads (loopEvolved outside) (joinReads outside checked.env) else outside
               , writes = flow.writes || head.writes || writes
               , exits = flow.exits || (infinite && not (Map.member "" checked.breaks))
+              , unreachable = flow.unreachable || (infinite && not (Map.member "" checked.breaks))
               , breaks = addBreaks flow (Map.delete "" checked.breaks)
               , continues = addContinues flow (Map.delete "" checked.continues)
               , errors = append (head.errors <> test.errors <> update.errors <> checked.errors <> doTestFlow.errors <> cyclic)
@@ -2274,16 +2843,43 @@ statementWithInitializer initializer incoming stmt =
       let inner = env { level = env.level + 1, cold = env.cold { loop = env.fn } }
           decl = Iteration.head check (\ctx -> writable ctx "=") inner mode at storage target declarations collection
           iterated = invalidateReads decl.env collection
-          before = if storage == "" then forgetTarget iterated target else iterated
+          before0 = if storage == "" then forgetTarget iterated target else iterated
+          before = if not mode.ofValues then Scope.narrow before0 (Binary (-1) (-1) "!=" collection (Literal (-1) "null" TNull)) true else before0
           forInNames = if not mode.ofValues then map _.name (bindings target) else []
           inLoop = if A.null forInNames then before
                    else before { cold = before.cold { forInVars = foldl (flip Set.insert) before.cold.forInVars forInNames } }
           checked = block (loopEntry inLoop (map _.name (bindings target)) body) body
           outside = carryVars env checked.env false stmt
-          restored = if checked.writes then loopEntry outside (map _.name (bindings target)) body else outside
+          restored =
+            if not checked.writes then outside
+            else
+              let freshNames = map _.name (bindings target)
+                  written = foldl (flip Set.delete) (assignments body) freshNames
+                  postEnvs = A.cons checked.env (A.fromFoldable (Map.lookup "" checked.breaks) <> A.fromFoldable (Map.lookup "" checked.continues))
+                  mergeWritten acc v = case Scope.findValue v acc of
+                    Just bPre | Set.member v acc.narrowed ->
+                      let postTys = A.mapMaybe (\e -> case Scope.findValue v e of
+                            Just bp | bp.at == bPre.at -> Just bp.ty
+                            _ -> Nothing) postEnvs
+                      in if A.null postTys then Scope.restoreDeclared acc v
+                         else
+                           let joined = union (A.cons bPre.ty postTys)
+                           in if assignable acc.defs bPre.declared joined then Scope.restoreDeclared acc v
+                              else Scope.refined acc v (bPre { ty = joined })
+                    _ -> acc
+                  afterVars = if Set.isEmpty outside.narrowed then outside else foldl mergeWritten outside written
+              in afterVars
           retained = sharedReads restored checked.env
           writes = checked.writes || A.length retained /= A.length restored.reads
-      in flow { env = Scope.retainReads (if checked.writes then Evolving.loop restored checked.env else restored) retained
+          forEachEvolved base =
+            let e1 = Evolving.loop base checked.env
+                e2 = case Map.lookup "" checked.continues of
+                  Just c -> Evolving.loop e1 c
+                  Nothing -> e1
+            in case Map.lookup "" checked.breaks of
+              Just b -> Evolving.loop e2 b
+              Nothing -> e2
+      in flow { env = Scope.retainReads (if checked.writes then forEachEvolved restored else restored) retained
               , writes = flow.writes || writes
               , breaks = addBreaks flow (Map.delete "" checked.breaks)
               , continues = addContinues flow (Map.delete "" checked.continues)
@@ -2292,35 +2888,103 @@ statementWithInitializer initializer incoming stmt =
     If { at, expr: original } yes no ->
       -- Check the property against the actual assignment result. The
       -- subsequent guard applies to the receiver's declared binding.
-      let test = guardValue env at original yes true
+      let initGuard = case original of
+            Unary uAt "!" inner@(Call _ _ _ _) ->
+              let rawInner = testValue env inner
+                  val = Conditions.test env (uAt + 1) inner (rawInner { ty = returnValue rawInner.ty })
+                  knownVal = Conditions.known env original yes { ty: Ops.unary env.defs "!" val.ty, errors: val.errors }
+              in { test: Conditions.test env at original knownVal, negPred: Just { inner, raw: rawInner } }
+            _ -> { test: guardValue env at original yes true, negPred: Nothing }
+          test = initGuard.test
           assignmentTest = assignedReceiver original
           condition = case assignmentTest of
             Just result -> result.read
             Nothing -> original
+          narrowCond scope pos = case initGuard.negPred, assignmentTest of
+            Just np, Nothing -> narrowResult np.raw scope np.inner (not pos)
+            _, _ -> narrowResult test scope condition pos
           afterTest = case assignmentTest of
             Just { write: comma@(Binary _ _ "," _ _) } -> (commaPrefix (startFlow env []) comma).env
             Just result -> (statement (startFlow env []) (Expression result.write)).env
             Nothing -> invalidateReads env original
           nested = afterTest { level = env.level + 1 }
-          a = block (narrowResult test nested condition true) yes
-          left = Expando.merge (carryVars afterTest a.env (case condition of
+          hasElse = case no of
+            [] -> false
+            [Block []] -> false
+            _ -> true
+          branchInfo =
+            if not hasElse || Set.isEmpty afterTest.cold.lastWriteNames then Nothing
+            else
+              let tracked = foldl (\acc nm -> case Scope.findValue nm afterTest of
+                    Just b | Map.member b.at afterTest.cold.lastWrites ->
+                      { names: Set.insert nm acc.names, bindings: A.snoc acc.bindings (Tuple nm b.at) }
+                    _ -> acc) { names: Set.empty, bindings: [] } afterTest.cold.lastWriteNames
+              in if Set.isEmpty tracked.names then Nothing
+                 else
+                   let info = ifBranchLastWrites tracked.names (If { at, expr: original } yes no) yes no
+                   in if Map.isEmpty info.full then Nothing
+                      else Just { info, bindings: tracked.bindings }
+          adjustBranchWrites isYes sc = case branchInfo of
+            Nothing -> sc
+            Just bi ->
+              let ownW = if isYes then bi.info.yes else bi.info.no
+                  updated = foldl (\lwMap (Tuple nm bat) ->
+                    case Map.lookup bat lwMap, Map.lookup nm bi.info.full of
+                      Just lw, Just fullPos | lw == fullPos && lw < 2147483647 ->
+                        case Map.lookup nm ownW of
+                          Just op -> Map.insert bat op lwMap
+                          Nothing -> Map.insert bat (at - 1) lwMap
+                      _, _ -> lwMap) sc.cold.lastWrites bi.bindings
+              in sc { cold = sc.cold { lastWrites = updated } }
+          a = block (adjustBranchWrites true (narrowCond nested true)) yes
+          aEnvRestored = a.env { cold = a.env.cold { lastWrites = afterTest.cold.lastWrites } }
+          left = Expando.merge (carryVars afterTest aEnvRestored (case condition of
             Literal _ "true" TBoolean -> true
-            _ -> false) (Block yes)) a.env
-          b = block (narrowResult test (left { level = nested.level }) condition false) no
-          merged = Expando.merge (carryVars left b.env (case condition of
+            _ -> false) (Block yes)) aEnvRestored
+          bStart = narrowCond (left { level = nested.level }) false
+          b = block (adjustBranchWrites false bStart) no
+          bEnvRestored = b.env { cold = b.env.cold { lastWrites = left.cold.lastWrites } }
+          merged = Expando.merge (carryVars left bEnvRestored (case condition of
             Literal _ "false" TBoolean -> true
-            _ -> false) (Block no)) b.env
-          next = if a.exits /= b.exits then narrowResult test merged condition b.exits else merged
+            _ -> false) (Block no)) bEnvRestored
+          isLitFalse = case condition of
+            Literal _ "false" TBoolean -> true
+            _ -> false
+          next = if a.exits /= b.exits then
+                   if b.exits == false && A.null no && not isLitFalse && Set.isEmpty left.cold.expandoOwners
+                   then bStart { level = merged.level }
+                   else narrowCond merged b.exits
+                 else merged
           exits = case condition of
             Literal _ "true" TBoolean -> a.exits
             Literal _ "false" TBoolean -> b.exits
             _ -> a.exits && b.exits
+          unreachable = case condition of
+            Literal _ "true" TBoolean -> a.unreachable
+            Literal _ "false" TBoolean -> b.unreachable
+            _ -> not (A.null no) && a.unreachable && b.unreachable
           writes = a.writes || b.writes || A.length afterTest.reads /= A.length env.reads || case assignmentTest of
             Just _ -> true
             Nothing -> false
-          narrowedSurviving = a.exits /= b.exits &&
-            (let surviving = if a.exits then b.env else a.env
-             in Set.size surviving.narrowed /= Set.size nested.narrowed)
+          narrowedSurviving =
+            if a.exits /= b.exits then
+              let surviving = if a.exits then b.env else a.env
+              in Set.size surviving.narrowed /= Set.size nested.narrowed
+                 || A.length surviving.reads /= A.length nested.reads
+                 || A.any (\g -> not (A.any (\h -> h.path == g.path && sameType h.ty g.ty) nested.reads)) surviving.reads
+                 || A.any (\n -> case Scope.findValue n nested, Scope.findValue n surviving of
+                      Just x, Just y -> not (sameType x.ty y.ty)
+                      _, _ -> true) (Set.toUnfoldable surviving.narrowed :: Array String)
+            else if not a.exits && not b.exits then
+              let commonNarr = Set.intersection a.env.narrowed b.env.narrowed
+                  readsChanged = not (A.null a.env.reads) && not (A.null b.env.reads) &&
+                    A.any (\ga -> case A.find (\gb -> gb.path == ga.path) b.env.reads of
+                      Just gb -> not (A.any (\h -> h.path == ga.path && sameType h.ty (union [ga.ty, gb.ty])) nested.reads)
+                      Nothing -> false) a.env.reads
+              in readsChanged || (not (Set.isEmpty commonNarr) && A.any (\n -> case Scope.findValue n nested, Scope.findValue n a.env, Scope.findValue n b.env of
+                   Just x, Just y, Just z -> not (sameType x.ty (union [y.ty, z.ty]))
+                   _, _, _ -> false) (Set.toUnfoldable commonNarr :: Array String))
+            else false
           updated = if not writes && not narrowedSurviving then next else maybeProject next (case condition of
             Literal _ "true" TBoolean -> normal a
             Literal _ "false" TBoolean -> normal b
@@ -2330,6 +2994,8 @@ statementWithInitializer initializer incoming stmt =
          , yields: flow.yields <> a.yields <> b.yields
          , returns: flow.returns <> a.returns <> b.returns
          , exits: flow.exits || exits
+         , unreachable: flow.unreachable || unreachable
+         , reportedUnreachable: flow.reportedUnreachable
          , breaks: addBreaks flow (case condition of
              Literal _ "true" TBoolean -> a.breaks
              Literal _ "false" TBoolean -> b.breaks
@@ -2345,18 +3011,36 @@ statementWithInitializer initializer incoming stmt =
 -- Reuse statement assignment rules and avoid touching either branch
 -- when the expression only reads values.
 conditionalWrites :: Context -> Expr -> Maybe Context
-conditionalWrites env expr = case expr of
-  Conditional _ _ _ _ | changes expr -> Just (advance env expr)
-  Binary _ _ op _ _ | (logical op || op == ",") && changes expr -> Just (advance env expr)
-  _ -> Nothing
+conditionalWrites env expr =
+  if changes expr then Just (advance env expr) else Nothing
   where
   changes = case _ of
     Binary _ _ "=" (Identifier _ _) _ -> true
-    Binary _ _ op a b | logical op || op == "," -> changes a || changes b
+    Binary _ _ "=" lhs rhs -> changes lhs || changes rhs
+    Binary _ _ _ a b -> changes a || changes b
     Conditional _ cond yes no -> changes cond || changes yes || changes no
+    Call _ fn _ args -> changes fn || A.any changes args
+    New _ fn _ args -> changes fn || A.any changes args
+    Unary _ _ inner -> changes inner
+    ArrayLit _ xs -> A.any changes xs
+    ObjectLit _ ps -> A.any (\p -> changes p.value || maybe false changes p.keyExpr) ps
+    Member _ obj _ -> changes obj
+    Index _ obj key -> changes obj || changes key
+    Cast _ inner _ -> changes inner
+    Satisfies _ inner _ -> changes inner
+    Instantiation _ inner _ -> changes inner
+    Optional inner -> changes inner
+    Chain _ _ inner -> changes inner
+    Spread _ inner -> changes inner
     _ -> false
   advance ctx value = case value of
     Binary _ _ "=" (Identifier _ _) _ -> (statement (startFlow ctx []) (Expression value)).env
+    Binary _ _ "=" lhs rhs ->
+      let ctx1 = if changes lhs then advance ctx lhs else ctx
+      in if changes rhs then advance ctx1 rhs else ctx1
+    Binary _ _ op lhs rhs | logicalAssignment op ->
+      let ctx1 = if changes lhs then advance ctx lhs else ctx
+      in if changes rhs then joinContext ctx1 (advance ctx1 rhs) else ctx1
     Binary _ _ "," a b -> advance (advance ctx a) b
     Binary _ _ op a b | logical op ->
       let left = advance ctx a
@@ -2368,6 +3052,20 @@ conditionalWrites env expr = case expr of
         _ | op == "??" -> joinContext left (advance left b)
         Literal _ raw TBoolean -> if (raw == "true") == positive then advance left b else left
         _ -> joinContext (narrow left a (not positive)) (advance (narrow left a positive) b)
+    Binary _ _ _ a b -> advance (advance ctx a) b
+    Call _ fn _ args -> foldl advance (advance ctx fn) args
+    New _ fn _ args -> foldl advance (advance ctx fn) args
+    Unary _ _ inner -> advance ctx inner
+    ArrayLit _ xs -> foldl advance ctx xs
+    ObjectLit _ ps -> foldl (\c p -> advance (maybe c (advance c) p.keyExpr) p.value) ctx ps
+    Member _ obj _ -> advance ctx obj
+    Index _ obj key -> advance (advance ctx obj) key
+    Cast _ inner _ -> advance ctx inner
+    Satisfies _ inner _ -> advance ctx inner
+    Instantiation _ inner _ -> advance ctx inner
+    Optional inner -> advance ctx inner
+    Chain _ _ inner -> advance ctx inner
+    Spread _ inner -> advance ctx inner
     Conditional _ cond yes no ->
       let base = advance ctx cond
       in case cond of
@@ -2396,7 +3094,7 @@ loopBody initial scope condition step body =
              else Just acc
         Just _, Expression value | noWrites value -> found
         _, _ -> Nothing
-      candidates (Tuple key writes) = case Map.lookup key initial.values, Map.lookup key scope.values of
+      candidates (Tuple key writes) = case Scope.findValue key initial, Scope.findValue key scope of
         Just original, Just current
           | original.at == current.at && original.assigned && Set.member key initial.narrowed
           , TUnion _ <- current.declared, sameType current.ty current.declared
@@ -2410,10 +3108,20 @@ loopBody initial scope condition step body =
       , not (A.null narrowed) ->
         let refine env (Tuple key value) = Scope.refined env key value
             trial = block (foldl refine scope narrowed) body
-            stable (Tuple key value) = case Map.lookup key trial.env.values of
+            stable (Tuple key value) = case Scope.findValue key trial.env of
               Just next -> not (isAny next.ty) && assignable scope.defs next.ty value.ty
               Nothing -> false
         in if A.null trial.errors && A.all stable narrowed then trial else conservative
+    Missing _ | not (A.null conservative.errors) && not (A.null initial.reads) && noWrites condition ->
+      let seeded = foldl (\e g -> Scope.remember e g.path g.ty) scope initial.reads
+          trial = block seeded body
+          readStable env g = case Scope.pathType env g.path of
+            Just next -> not (isAny next) && assignable scope.defs next g.ty
+            Nothing -> false
+          allContStable = A.all (\env -> A.all (readStable env) initial.reads) (A.fromFoldable (Map.values trial.continues))
+      in if A.null trial.errors && allContStable && (trial.exits || A.all (readStable trial.env) initial.reads)
+         then trial
+         else conservative
     _ -> conservative
 
 -- A loop condition sees the initial value and loop-carried writes.
@@ -2421,9 +3129,127 @@ loopBody initial scope condition step body =
 -- A for-of/in target is assigned afresh on each iteration.
 loopEntry :: Context -> Array String -> Array Stmt -> Context
 loopEntry env fresh body =
-  let entry = if A.null env.reads then env else foldl scanWrites env body
+  let compoundOp op = A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]
+      isLiteralTy t = case resolve env.defs t of
+        TLiteral _ _ -> true
+        _ -> false
+      onlyCompoundPath targetPath targetTy stmts = A.all checkStmt stmts
+        where
+        touchesPrefix wp =
+          let go p = wp == p || case p of
+                Scope.Fixed parent _ -> go parent
+                Scope.Dynamic parent _ _ -> go parent
+                Scope.Discriminant parent _ -> go parent
+                _ -> false
+          in go targetPath
+        staysInTarget rhs =
+          let r = infer env rhs
+          in not (isAny r.ty) && not (inferred r.ty) && assignable env.defs r.ty targetTy
+        checkWrite lhs isCompound rhs = case Scope.accessPath env lhs of
+          Just wp | wp == targetPath -> isCompound || staysInTarget rhs
+          Just wp -> not (touchesPrefix wp)
+          Nothing -> true
+        checkExpr = case _ of
+          Binary _ _ op lhs rhs | op == "=" || compoundOp op || logicalAssignment op ->
+            checkWrite lhs (compoundOp op) rhs && checkExpr rhs
+          Binary _ _ _ a b -> checkExpr a && checkExpr b
+          Unary _ op lhs | isUpdate op -> checkWrite lhs true (Literal (-1) "0" TNumber)
+          Unary _ "delete" lhs -> checkWrite lhs false (Literal (-1) "undefined" TUndefined)
+          Unary _ _ e -> checkExpr e
+          Conditional _ c a b -> checkExpr c && checkExpr a && checkExpr b
+          Call _ f _ xs -> checkExpr f && A.all checkExpr xs
+          New _ f _ xs -> checkExpr f && A.all checkExpr xs
+          Member _ e _ -> checkExpr e
+          Index _ a b -> checkExpr a && checkExpr b
+          Optional e -> checkExpr e
+          Chain _ _ e -> checkExpr e
+          Cast _ e _ -> checkExpr e
+          Satisfies _ e _ -> checkExpr e
+          Instantiation _ e _ -> checkExpr e
+          ArrayLit _ xs -> A.all checkExpr xs
+          ObjectLit _ ps -> A.all (\p -> checkExpr p.value && fromMaybe true (map checkExpr p.keyExpr)) ps
+          Template _ ts -> A.all checkExpr ts.values
+          Spread _ e -> checkExpr e
+          _ -> true
+        checkStmt = case _ of
+          Expression e -> checkExpr e
+          Var _ _ _ _ e -> checkExpr e
+          Destructure _ _ _ e -> checkExpr e
+          Block xs -> A.all checkStmt xs
+          If cond a b -> checkExpr cond.expr && A.all checkStmt a && A.all checkStmt b
+          Loop init cond step xs -> A.all checkStmt init && checkExpr cond.expr && checkExpr step && A.all checkStmt xs
+          ForEach _ _ _ _ pre col xs -> A.all checkStmt pre && checkExpr col && A.all checkStmt xs
+          Switch e cs -> checkExpr e && A.all (\c -> checkExpr c.test && A.all checkStmt c.body) cs
+          Try a c f -> A.all checkStmt a && fromMaybe true (map (\cc -> checkExpr cc.init && A.all checkStmt cc.body) c) && A.all checkStmt f
+          Return _ e -> checkExpr e
+          Throw e -> checkExpr e
+          Labelled _ _ s -> checkStmt s
+          _ -> true
+      scanned = if A.null env.reads then env else foldl (scanWritesWith Set.empty) env body
+      preservedReads = A.filter (\g ->
+        not (A.any (\k -> k.path == g.path) scanned.reads)
+          && (case g.path of
+                Scope.Fixed _ _ -> not (isLiteralTy g.ty) && onlyCompoundPath g.path g.ty body
+                _ -> false)) env.reads
+      entry = if A.null preservedReads then scanned
+              else foldl (\ctx g -> Scope.remember ctx g.path g.ty) scanned preservedReads
+      onlyCompoundWrites v targetTy stmts = A.all checkStmt stmts
+        where
+        staysInTarget rhs =
+          let r = infer env rhs
+          in not (isAny r.ty) && not (inferred r.ty) && assignable env.defs r.ty targetTy
+        checkExpr = case _ of
+          Binary _ _ op (Identifier _ n) rhs | n == v && (op == "=" || compoundOp op || logicalAssignment op) ->
+            (compoundOp op || (op == "=" && staysInTarget rhs)) && checkExpr rhs
+          Binary _ _ "=" lhs rhs -> not (containsTarget lhs) && checkExpr rhs
+          Binary _ _ _ a b -> checkExpr a && checkExpr b
+          Unary _ op (Identifier _ n) | isUpdate op && n == v -> true
+          Unary _ _ e -> checkExpr e
+          Conditional _ c a b -> checkExpr c && checkExpr a && checkExpr b
+          Call _ f _ xs -> checkExpr f && A.all checkExpr xs
+          New _ f _ xs -> checkExpr f && A.all checkExpr xs
+          Member _ e _ -> checkExpr e
+          Index _ a b -> checkExpr a && checkExpr b
+          Optional e -> checkExpr e
+          Chain _ _ e -> checkExpr e
+          Cast _ e _ -> checkExpr e
+          Satisfies _ e _ -> checkExpr e
+          Instantiation _ e _ -> checkExpr e
+          ArrayLit _ xs -> A.all checkExpr xs
+          ObjectLit _ ps -> A.all (\p -> checkExpr p.value && fromMaybe true (map checkExpr p.keyExpr)) ps
+          Template _ ts -> A.all checkExpr ts.values
+          Spread _ e -> checkExpr e
+          _ -> true
+        containsTarget = case _ of
+          Identifier _ n -> n == v
+          ArrayLit _ xs -> A.any containsTarget xs
+          ObjectLit _ ps -> A.any (containsTarget <<< _.value) ps
+          Binary _ _ "=" l _ -> containsTarget l
+          Spread _ e -> containsTarget e
+          _ -> false
+        checkStmt = case _ of
+          Expression e -> checkExpr e
+          Var _ _ _ _ e -> checkExpr e
+          Destructure _ _ _ e -> checkExpr e
+          Block xs -> A.all checkStmt xs
+          If cond a b -> checkExpr cond.expr && A.all checkStmt a && A.all checkStmt b
+          Loop init cond step xs -> A.all checkStmt init && checkExpr cond.expr && checkExpr step && A.all checkStmt xs
+          ForEach _ _ storage target pre col xs ->
+            (storage /= "" || not (containsTarget target)) && A.all checkStmt pre && checkExpr col && A.all checkStmt xs
+          Switch e cs -> checkExpr e && A.all (\c -> checkExpr c.test && A.all checkStmt c.body) cs
+          Try a c f -> A.all checkStmt a && fromMaybe true (map (\cc -> checkExpr cc.init && A.all checkStmt cc.body) c) && A.all checkStmt f
+          Return _ e -> checkExpr e
+          Throw e -> checkExpr e
+          Labelled _ _ s -> checkStmt s
+          _ -> true
+      keepNarrowed v = case Scope.findValue v env of
+        Just b | b.assigned && not (sameType b.ty b.declared) && not (isLiteralTy b.ty) ->
+          onlyCompoundWrites v b.ty body
+        _ -> false
+      written = foldl (flip Set.delete) (assignments body) fresh
+      toRestore = Set.filter (not <<< keepNarrowed) written
   in if Set.isEmpty env.narrowed then entry else
-       foldl Scope.restoreDeclared entry (foldl (flip Set.delete) (assignments body) fresh)
+       foldl Scope.restoreDeclared entry toRestore
 
 changed :: Maybe Context -> Boolean
 changed Nothing = false
@@ -2467,26 +3293,105 @@ joinPaths left Nothing = left
 joinPaths (Just left) (Just right) = Just (joinContext left right)
 
 scanWrites :: Context -> Stmt -> Context
-scanWrites ctx stmt = case stmt of
-  Expression e -> invalidateReads ctx e
-  Return _ e -> invalidateReads ctx e
-  Throw e -> invalidateReads ctx e
-  Var _ _ _ _ e -> invalidateReads ctx e
-  Destructure _ _ _ e -> invalidateReads ctx e
-  Block items -> foldl scanWrites ctx items
-  If {expr} yes no -> foldl scanWrites (foldl scanWrites (invalidateReads ctx expr) yes) no
-  Try attempt handler cleanup ->
-    let after = foldl scanWrites ctx attempt
-    in foldl scanWrites (case handler of
-      Just clause -> foldl scanWrites after clause.body
-      _ -> after) cleanup
-  Switch subject cases -> foldl (\env c -> foldl scanWrites (invalidateReads env c.test) c.body) (invalidateReads ctx subject) cases
-  Loop init cond step body -> foldl scanWrites (invalidateReads (invalidateReads (foldl scanWrites ctx init) cond.expr) step) body
-  ForEach _ _ storage target _ collection body ->
-    let entry = invalidateReads ctx collection
-    in foldl scanWrites (if storage == "" then forgetTarget entry target else entry) body
-  Labelled _ _ nested -> scanWrites ctx nested
-  _ -> ctx
+scanWrites ctx stmt = scanWritesWith Set.empty ctx stmt
+
+scanWritesWith :: Set.Set String -> Context -> Stmt -> Context
+scanWritesWith shadowed ctx stmt =
+  let inv e = if Set.isEmpty shadowed then invalidateReads ctx e else invalidateReadsShadowed shadowed ctx e
+      collectBlock base xs = (foldl step { ctx: base, sh: shadowed } xs).ctx
+        where
+        step st s = case s of
+          Var _ _ nm _ e ->
+            let c1 = invalidateReadsShadowed st.sh st.ctx e
+            in { ctx: c1, sh: Set.insert nm st.sh }
+          Destructure _ pat _ e ->
+            let c1 = invalidateReadsShadowed st.sh st.ctx e
+                sh1 = foldl (\a b -> Set.insert b.name a) st.sh (bindings pat)
+            in { ctx: c1, sh: sh1 }
+          _ -> { ctx: scanWritesWith st.sh st.ctx s, sh: st.sh }
+  in case stmt of
+    Expression e -> inv e
+    Return _ e -> inv e
+    Throw e -> inv e
+    Var _ _ _ _ e -> inv e
+    Destructure _ _ _ e -> inv e
+    Block items -> collectBlock ctx items
+    If {expr} yes no ->
+      let c1 = inv expr
+      in collectBlock (collectBlock c1 yes) no
+    Try attempt handler cleanup ->
+      let after = collectBlock ctx attempt
+          afterCatch = case handler of
+            Just clause ->
+              let sh1 = if clause.name == "" then shadowed else Set.insert clause.name shadowed
+              in (foldl (\c s -> scanWritesWith sh1 c s) after clause.body)
+            _ -> after
+      in collectBlock afterCatch cleanup
+    Switch subject cases ->
+      foldl (\env c -> collectBlock (invalidateReadsShadowed shadowed env c.test) c.body) (inv subject) cases
+    Loop init cond step body ->
+      let shInit = foldl (\a s -> case s of
+            Var _ _ nm _ _ -> Set.insert nm a
+            Destructure _ pat _ _ -> foldl (\x b -> Set.insert b.name x) a (bindings pat)
+            _ -> a) shadowed init
+          c1 = collectBlock ctx init
+          c2 = invalidateReadsShadowed shInit (invalidateReadsShadowed shInit c1 cond.expr) step
+      in foldl (scanWritesWith shInit) c2 body
+    ForEach _ _ storage target _ collection body ->
+      let entry = inv collection
+          sh1 = if storage == "" then shadowed else foldl (\a b -> Set.insert b.name a) shadowed (bindings target)
+          entry1 = if storage == "" then forgetTargetShadowed shadowed entry target else entry
+      in foldl (scanWritesWith sh1) entry1 body
+    Labelled _ _ nested -> scanWritesWith shadowed ctx nested
+    _ -> ctx
+
+invalidateReadsShadowed :: Set.Set String -> Context -> Expr -> Context
+invalidateReadsShadowed shadowed env expr
+  | A.null env.reads = env
+  | Set.isEmpty shadowed = invalidateReads env expr
+  | otherwise =
+      let rootName = case _ of
+            Identifier _ n -> Just n
+            Member _ o _ -> rootName o
+            Index _ o _ -> rootName o
+            Cast _ o _ -> rootName o
+            Satisfies _ o _ -> rootName o
+            Instantiation _ o _ -> rootName o
+            _ -> Nothing
+          isShadowed e = case rootName e of
+            Just n -> Set.member n shadowed
+            Nothing -> false
+          visit ctx e = case e of
+            Binary _ _ op lhs rhs | assignmentOperator op ->
+              let after = visit (visit ctx lhs) rhs
+              in if isShadowed lhs then after else forgetTarget after lhs
+            Unary _ op lhs | isUpdate op || op == "delete" ->
+              let after = visit ctx lhs
+              in if isShadowed lhs then after else forgetTarget after lhs
+            Binary _ _ _ a b -> visit (visit ctx a) b
+            Conditional _ c a b -> visit (visit (visit ctx c) a) b
+            Call _ fn _ args -> foldl visit (visit ctx fn) args
+            New _ fn _ args -> foldl visit (visit ctx fn) args
+            Member _ obj _ -> visit ctx obj
+            Index _ obj key -> visit (visit ctx obj) key
+            ArrayLit _ items -> foldl visit ctx items
+            ObjectLit _ props -> foldl (\c p -> visit (foldl visit c p.keyExpr) p.value) ctx props
+            Template _ tpl -> foldl visit ctx tpl.values
+            Unary _ _ inner -> visit ctx inner
+            Cast _ inner _ -> visit ctx inner
+            Satisfies _ inner _ -> visit ctx inner
+            Instantiation _ inner _ -> visit ctx inner
+            Optional inner -> visit ctx inner
+            Chain _ _ inner -> visit ctx inner
+            Spread _ inner -> visit ctx inner
+            _ -> ctx
+      in visit env expr
+
+forgetTargetShadowed :: Set.Set String -> Context -> Expr -> Context
+forgetTargetShadowed shadowed env target
+  | A.null env.reads = env
+  | Identifier _ n <- target, Set.member n shadowed = env
+  | otherwise = forgetTarget env target
 
 forgetTarget :: Context -> Expr -> Context
 forgetTarget env _ | A.null env.reads = env
@@ -2511,7 +3416,7 @@ optionalMember _ _ _ = false
 -- assigned object literal does not replace the declaration's shape.
 publishWrite :: Context -> Context -> Expr -> Typed -> Context
 publishWrite original cleared expr checked
-  | not (A.null checked.errors) = cleared
+  | isAny checked.ty || inferred checked.ty = cleared
   | otherwise =
     let fixedUnion (Scope.Fixed _ _) declared = case resolve cleared.defs declared of
           TUnion _ -> true
@@ -2520,13 +3425,43 @@ publishWrite original cleared expr checked
         publish fresh lhs ty
           | Just path <- Scope.accessPath original lhs
           , Just declared <- Scope.pathType cleared path
+          , A.null checked.errors || assignable cleared.defs ty declared
           , A.any (\g -> g.path == path) original.reads || fresh && fixedUnion path declared =
               Scope.remember cleared path (Scope.assignedType cleared.defs declared (ok ty))
           | otherwise = cleared
     in case expr of
-      Binary _ _ op lhs@(Member _ _ _) _ | op == "=" || op == "??=" || op == "||=" -> publish true lhs checked.ty
-      Binary _ _ op lhs@(Index _ _ _) _ | op == "=" || op == "??=" || op == "||=" -> publish true lhs checked.ty
+      Binary _ _ "=" lhs@(Member _ _ _) rhs ->
+        let next = publish true lhs checked.ty
+        in publishWrite original next rhs checked
+      Binary _ _ "=" lhs@(Index _ _ _) rhs ->
+        let next = publish true lhs checked.ty
+        in publishWrite original next rhs checked
+      Binary _ _ op lhs@(Member _ _ _) _ | assignmentOperator op -> publish true lhs checked.ty
+      Binary _ _ op lhs@(Index _ _ _) _ | assignmentOperator op -> publish true lhs checked.ty
+      Call _ _ _ args ->
+        let nested ctx arg = case arg of
+              Binary _ _ "=" (Member _ _ _) rhs ->
+                let r = infer original rhs
+                in publishWrite original ctx arg r
+              Binary _ _ "=" (Index _ _ _) rhs ->
+                let r = infer original rhs
+                in publishWrite original ctx arg r
+              _ -> ctx
+        in foldl nested cleared args
+      New _ _ _ args ->
+        let nested ctx arg = case arg of
+              Binary _ _ "=" (Member _ _ _) rhs ->
+                let r = infer original rhs
+                in publishWrite original ctx arg r
+              Binary _ _ "=" (Index _ _ _) rhs ->
+                let r = infer original rhs
+                in publishWrite original ctx arg r
+              _ -> ctx
+        in foldl nested cleared args
       _ | A.null original.reads -> cleared
+      Binary _ _ "=" lhs rhs ->
+        let next = publish false lhs checked.ty
+        in publishWrite original next rhs checked
       Binary _ _ op lhs _ | assignmentOperator op -> publish false lhs checked.ty
       Unary _ "delete" lhs -> publish false lhs TUndefined
       _ -> cleared
@@ -2563,6 +3498,7 @@ invalidateReads env expr =
     Index _ obj key -> visit (visit env obj) key
     Cast _ value _ -> visit env value
     Satisfies _ value _ -> visit env value
+    Instantiation _ value _ -> visit env value
     ObjectLit _ ps -> foldl (\ctx p -> visit (foldl visit ctx p.keyExpr) p.value) env ps
     ArrayLit _ values -> many env values
     Template _ parts -> many env parts.values
@@ -2599,6 +3535,21 @@ sharedReads a b =
   if A.null a.reads || A.null b.reads then []
   else A.filter (\f -> A.any (\g -> f.path == g.path && sameType f.ty g.ty) b.reads) a.reads
 
+joinReads :: Context -> Context -> Array Scope.ReadGuard
+joinReads a b =
+  if A.null a.reads || A.null b.reads then []
+  else
+    let base = a { reads = [] }
+    in A.mapMaybe (\f -> case A.find (\g -> g.path == f.path) b.reads of
+         Just g
+           | sameType f.ty g.ty -> Just f
+           | otherwise ->
+               let joined = union [f.ty, g.ty]
+               in case Scope.pathType base f.path of
+                 Just full | assignable a.defs full joined -> Nothing
+                 _ -> Just (f { ty = joined })
+         Nothing -> Nothing) a.reads
+
 joinContext :: Context -> Context -> Context
 joinContext left right =
   let isGlobalFn = case _ of
@@ -2614,30 +3565,83 @@ joinContext left right =
       reduceEvolving ty = case ty of
         TUnion ts | A.any isGlobalFn ts -> union (A.filter (not <<< isPlainFn) ts)
         _ -> ty
+      absorbParamIntersection ty = case ty of
+        TUnion ts ->
+          let isParam (TNamed _ n []) = case Map.lookup n left.defs of
+                Just (Parameter _) -> true
+                _ -> false
+              isParam _ = false
+              subsumed x = case x of
+                TIntersection parts -> A.any (\p -> isParam p && A.any (sameType p) ts) parts
+                _ -> false
+              kept = A.filter (not <<< subsumed) ts
+          in if A.length kept == A.length ts then ty else union kept
+        _ -> ty
       merge a b =
         let merged = Evolving.merge a b
             evolvingScalar x = isAny x.declared && (inferred x.ty || isAny x.ty) && not x.assigned
             rawTy = case evolvingScalar a, evolvingScalar b of
               true, false -> union [TUndefined, b.ty]
               false, true -> union [a.ty, TUndefined]
-              _, _ -> merged.ty
+              _, _ -> absorbParamIntersection merged.ty
             ty = if isAny a.declared then reduceEvolving rawTy else rawTy
-        in merged { ty = ty, assigned = a.assigned && b.assigned }
-      Tuple common dirty' = case left.dirtyValues, right.dirtyValues of
-        Just dsL, Just dsR ->
-          let dirtyUnion = Set.union dsL dsR
-              keys = Set.union dirtyUnion (Set.union left.cold.evolvingOwners right.cold.evolvingOwners)
-              upd vals name = case Map.lookup name vals, Map.lookup name right.values of
-                Just a, Just b | a.at == b.at -> Map.insert name (merge a b) vals
-                Just _, _ -> Map.delete name vals
-                _, _ -> vals
-          in Tuple (foldl upd left.values keys) (Just dirtyUnion)
-        _, _ ->
-          let c = Map.mapMaybeWithKey (\name a -> case Map.lookup name right.values of
-                Just b | a.at == b.at -> Just (merge a b)
-                _ -> Nothing) left.values
-          in Tuple c Nothing
-  in Scope.retainReads (left { values = common, dirtyValues = dirty', narrowed = Set.union left.narrowed right.narrowed }) (sharedReads left right)
+            isAssigned = if isAny a.declared && not a.explicit && (a.assigned || b.assigned)
+                         then true else a.assigned && b.assigned
+        in merged { ty = ty, assigned = isAssigned }
+      joined = if Scope.sameBaseValues left right then
+          let hidden0 = Set.union left.hidden right.hidden
+              inBase name = Map.member name left.values || Map.member name left.cold.ambientValues
+              stepLeft name acc a = case Scope.findValue name right of
+                Just b | a.at == b.at -> acc { locs = Map.insert name (merge a b) acc.locs }
+                _ ->
+                  let hid = if inBase name then Set.insert name acc.hid else acc.hid
+                  in acc { locs = Map.delete name acc.locs, hid = hid }
+              stepRight name acc b
+                | Map.member name left.locals = acc
+                | otherwise = case Scope.findValue name left of
+                    Just a | a.at == b.at -> acc { locs = Map.insert name (merge a b) acc.locs }
+                    Just _ -> acc { hid = Set.insert name acc.hid }
+                    Nothing -> acc
+              stepEvolving acc name
+                | Map.member name left.locals || Map.member name right.locals = acc
+                | otherwise = case Scope.findValue name left, Scope.findValue name right of
+                    Just a, Just b | a.at == b.at -> acc { locs = Map.insert name (merge a b) acc.locs }
+                    _, _ -> acc
+              s1 = foldlWithIndex stepLeft { locs: left.locals, hid: hidden0 } left.locals
+              s2 = foldlWithIndex stepRight s1 right.locals
+              s3 = if Set.isEmpty left.cold.evolvingOwners && Set.isEmpty right.cold.evolvingOwners then s2
+                   else foldl stepEvolving s2 (Set.union left.cold.evolvingOwners right.cold.evolvingOwners)
+          in left { locals = s3.locs, hidden = s3.hid, narrowed = Set.union left.narrowed right.narrowed }
+        else
+          let hidden0 = Set.union left.hidden right.hidden
+              c0 = Map.mapMaybeWithKey (\name a ->
+                if not (Set.isEmpty left.hidden) && Set.member name left.hidden then Nothing
+                else case Scope.findValue name right of
+                  Just b | a.at == b.at -> Just (merge a b)
+                  _ -> Nothing) left.values
+              addRightVal name m b =
+                if Map.member name left.values || Map.member name left.locals || Scope.isSpecialValue name then m
+                else case Scope.findValue name left of
+                  Just a | a.at == b.at -> Map.insert name (merge a b) m
+                  _ -> m
+              c = foldlWithIndex addRightVal (foldlWithIndex addRightVal c0 right.values) right.locals
+              inBase name = Map.member name c || Map.member name left.cold.ambientValues
+              stepLeft name acc a = case Scope.findValue name right of
+                Just b | a.at == b.at -> acc { locs = Map.insert name (merge a b) acc.locs }
+                _ ->
+                  let hid = if inBase name then Set.insert name acc.hid else acc.hid
+                  in acc { locs = Map.delete name acc.locs, hid = hid }
+              stepRight name acc b
+                | Map.member name left.locals = acc
+                | otherwise = case Scope.findValue name left of
+                    Just a | a.at == b.at ->
+                      if Map.member name c then acc else acc { locs = Map.insert name (merge a b) acc.locs }
+                    Just _ -> acc { hid = if inBase name then Set.insert name acc.hid else acc.hid }
+                    Nothing -> acc
+              s1 = foldlWithIndex stepLeft { locs: left.locals, hid: hidden0 } left.locals
+              s2 = foldlWithIndex stepRight s1 right.locals
+          in left { values = c, locals = s2.locs, hidden = s2.hid, narrowed = Set.union left.narrowed right.narrowed }
+  in Scope.retainReads joined (joinReads left right)
 
 maybeProject :: Context -> Maybe Context -> Context
 maybeProject ctx Nothing = ctx
@@ -2646,25 +3650,33 @@ maybeProject ctx (Just inner) = project ctx inner
 -- Discard local bindings even when they shadow the variable being narrowed.
 project :: Context -> Context -> Context
 project outer inner =
-  let restore name original = case Map.lookup name inner.values of
+  let restore name original = case Scope.findValue name inner of
         Just local | local.at == original.at -> Just local
         _ -> Just original
-      Tuple vals' dirty' = case outer.dirtyValues, inner.dirtyValues of
-        Just dsO, Just dsI ->
-          let keys = Set.union dsO dsI
-              upd vals name = case Map.lookup name vals, Map.lookup name inner.values of
-                Just original, Just local | local.at == original.at -> Map.insert name local vals
-                _, _ -> vals
-          in Tuple (foldl upd outer.values keys) (Just keys)
-        _, _ -> Tuple (Map.mapMaybeWithKey restore outer.values) Nothing
+      projected = if Scope.sameBaseValues outer inner then
+          let upd name locs local = case Scope.findValue name outer of
+                Just original | local.at == original.at -> Map.insert name local locs
+                _ -> locs
+          in outer { locals = foldlWithIndex upd outer.locals inner.locals
+                   , narrowed = Set.union outer.narrowed inner.narrowed }
+        else
+          let baseM = Map.mapMaybeWithKey restore outer.values
+              addExtra name m local =
+                if Map.member name outer.values || Map.member name outer.locals || Scope.isSpecialValue name then m
+                else case Map.lookup name outer.cold.ambientValues of
+                  Just original | local.at == original.at -> Map.insert name local m
+                  _ -> m
+              extraM = foldlWithIndex addExtra (foldlWithIndex addExtra baseM inner.values) inner.locals
+              locs' = Map.mapMaybeWithKey restore outer.locals
+          in outer { values = extraM, locals = locs', narrowed = Set.union outer.narrowed inner.narrowed }
       common = sharedReads outer inner
-      base = Scope.retainReads (outer { values = vals', dirtyValues = dirty', narrowed = Set.union outer.narrowed inner.narrowed }) common
+      base = Scope.retainReads projected common
       -- A write common to every surviving branch can establish a new
       -- fact. Look it up again outside the block to exclude local roots.
       carry env fact
         | not (A.any (\g -> g.path == fact.path) common)
         , Just declared <- Scope.pathType env fact.path
-        , optionalMember env.defs fact.path declared = Scope.remember env fact.path fact.ty
+        , not (sameType fact.ty declared) && assignable env.defs fact.ty declared = Scope.remember env fact.path fact.ty
         | otherwise = env
   in if A.length common == A.length inner.reads then base else foldl carry base (A.reverse inner.reads)
 
@@ -2680,13 +3692,41 @@ checkTry flow attempt handler cleanup =
   let env = flow.env
       nested = env { level = env.level + 1 }
       tried = block nested attempt
-      afterTry = carryVars env tried.env false (Block attempt)
+      widenWritten base innerEnv stmts =
+        let written = assignments stmts
+            isImplicitEvolving ctx v b = isAny b.declared && case Map.lookup v ctx.cold.implicit of
+              Just info -> info.at == b.at
+              Nothing -> false
+            restoreOne ctx v = case Scope.findValue v ctx of
+              Just b | inferred b.declared -> case Scope.findValue v innerEnv of
+                Just after | after.at == b.at && not (sameType after.ty b.ty) ->
+                  put ctx v (b { ty = union [b.ty, after.ty] })
+                _ -> ctx
+              Just b | isImplicitEvolving ctx v b -> case Scope.findValue v innerEnv of
+                Just after | after.at == b.at && after.assigned ->
+                  let nextTy = if b.assigned then union [b.ty, after.ty] else union [after.ty, TUndefined]
+                  in put ctx v (b { assigned = true, ty = nextTy })
+                _ -> ctx
+              Just b | Set.member v ctx.narrowed && not (sameType b.ty b.declared) ->
+                case Scope.findValue v innerEnv of
+                  Just after | after.at == b.at && not (sameType after.ty b.declared) && assignable env.defs after.ty b.ty ->
+                    ctx
+                  Just after | after.at == b.at && assignable env.defs after.ty b.declared && not (sameType after.ty b.declared) ->
+                    let joined = union [b.ty, after.ty]
+                    in if assignable env.defs joined b.declared && not (sameType joined b.declared)
+                       then put ctx v (b { ty = joined })
+                       else put (ctx { narrowed = Set.delete v ctx.narrowed }) v (b { ty = b.declared })
+                  _ -> put (ctx { narrowed = Set.delete v ctx.narrowed }) v (b { ty = b.declared })
+              _ -> ctx
+            base1 = if Set.isEmpty written then base else foldl restoreOne base written
+        in if A.null base1.reads then base1 else foldl scanWrites base1 stmts
+      afterTry = widenWritten (carryVars env tried.env false (Block attempt)) tried.env attempt
       caught = case handler of
-        Nothing -> (startFlow afterTry []) { exits = true }
+        Nothing -> (startFlow afterTry []) { exits = true, unreachable = true }
         Just h -> catchBlock (afterTry { level = nested.level }) h
       outside = case handler of
         Nothing -> afterTry
-        Just h -> carryVars afterTry caught.env false (Block h.body)
+        Just h -> widenWritten (carryVars afterTry caught.env false (Block h.body)) caught.env h.body
       -- Finally runs even if evaluation of the very first term threw.
       final = block (outside { level = nested.level }) cleanup
       branches = joinPaths (normal tried) (normal caught)
@@ -2696,25 +3736,36 @@ checkTry flow attempt handler cleanup =
       combined = carryVars next final.env true (Block cleanup)
       -- A write in finally also reaches a pending break target.
       complete ctx = if not final.writes then ctx else
-        let update name original = case Map.lookup name final.env.values of
+        let update name original = case Scope.findValue name final.env of
               Just b | b.at == original.at && b.assigned -> Just b
               _ -> Just original
-        in case ctx.dirtyValues, final.env.dirtyValues of
-             Just ds1, Just ds2 ->
-               let keys = Set.union ds1 ds2
-                   upd vals name = case Map.lookup name vals, Map.lookup name final.env.values of
-                     Just original, Just b | b.at == original.at && b.assigned -> Map.insert name b vals
-                     _, _ -> vals
-               in ctx { values = foldl upd ctx.values keys, dirtyValues = Just keys }
-             _, _ -> ctx { values = Map.mapMaybeWithKey update ctx.values, dirtyValues = Nothing }
+        in if Scope.sameBaseValues ctx final.env then
+             let upd locs name = case Scope.findValue name ctx, Scope.findValue name final.env of
+                   Just original, Just b | b.at == original.at && b.assigned -> Map.insert name b locs
+                   _, _ -> locs
+                 locs1 = foldlWithIndex (\name locs _ -> upd locs name) ctx.locals final.env.locals
+                 locs2 = foldlWithIndex (\name locs _ ->
+                   if Map.member name final.env.locals then locs else upd locs name) locs1 ctx.locals
+             in ctx { locals = locs2 }
+           else
+             let baseM = Map.mapMaybeWithKey update ctx.values
+                 addExtra name m b =
+                   if Map.member name ctx.values || Map.member name ctx.locals || Scope.isSpecialValue name || not b.assigned then m
+                   else case Map.lookup name ctx.cold.ambientValues of
+                     Just original | b.at == original.at -> Map.insert name b m
+                     _ -> m
+                 extraM = foldlWithIndex addExtra (foldlWithIndex addExtra baseM final.env.values) final.env.locals
+                 locs' = Map.mapMaybeWithKey update ctx.locals
+             in ctx { values = extraM, locals = locs' }
       exits = final.exits || noPath branches
+      unreachable = final.unreachable || (tried.unreachable && caught.unreachable)
       jumps = if final.exits then final.breaks else joinBreaks final.breaks (map complete (joinBreaks tried.breaks caught.breaks))
       conts = if final.exits then final.continues else joinBreaks final.continues (map complete (joinBreaks tried.continues caught.continues))
   in { env: complete combined, writtenField: Nothing, writes: flow.writes || tried.writes || caught.writes || final.writes
      , errors: flow.errors <> tried.errors <> caught.errors <> final.errors
      , yields: flow.yields <> tried.yields <> caught.yields <> final.yields
      , returns: flow.returns <> tried.returns <> caught.returns <> final.returns
-     , exits: flow.exits || exits, breaks: addBreaks flow jumps, continues: addContinues flow conts }
+     , exits: flow.exits || exits, unreachable: flow.unreachable || unreachable, reportedUnreachable: flow.reportedUnreachable, breaks: addBreaks flow jumps, continues: addContinues flow conts }
 
 catchBlock :: Context -> CatchClause -> Flow
 catchBlock env h =
@@ -2807,13 +3858,28 @@ checkSwitch flow subject clauses =
         _ -> false
       exhaustive = hasDefault || namesCovered || (enabled && covered env.defs labels ty)
       impossible ctx = case witnesses of
-        Just { operand: Identifier at name } | Just b <- Map.lookup name ctx.values, not (beforeDeclaration ctx at b) ->
+        Just { operand: Identifier at name } | Just b <- Scope.findValue name ctx, not (beforeDeclaration ctx at b) ->
           Scope.refined ctx name (b { ty = TNever })
         _ -> ctx
+      caseUnitTy l = case resolve env.defs l.ty of
+        t@(TLiteral _ _) -> Just t
+        t@(TEnumMember _ _ _ _) -> Just t
+        TNull -> Just TNull
+        TUndefined -> Just TUndefined
+        t@(TUnique _ _) -> Just t
+        _ -> Nothing
+      allCaseUnits = A.mapMaybe (\l -> if fallback l then Nothing else caseUnitTy l) labels
+      isTrueSwitch = case subject of
+        Literal _ "true" TBoolean -> true
+        _ -> false
       skip ctx | not enabled = ctx
                | namesCovered = impossible ctx
-               | otherwise = foldl (\acc l -> if fallback l then acc else caseScope subject l false acc) ctx labels
-      start = { scope: scope.env, narrow: scope.env, seen: Set.empty, fall: Nothing, after: Map.empty, conts: Map.empty, writes: flow.writes, yields: flow.yields, returns: flow.returns
+               | otherwise =
+                 let seq = foldl (\acc l -> if fallback l then acc else caseScope subject l false acc) ctx labels
+                 in if A.length allCaseUnits >= 2 && not isTrueSwitch
+                    then Scope.excludeCases seq subject allCaseUnits
+                    else seq
+      start = { scope: scope.env, narrow: scope.env, seen: Set.empty, fall: Nothing, lastUnreachable: false, after: Map.empty, conts: Map.empty, writes: flow.writes, yields: flow.yields, returns: flow.returns
               , errors: flow.errors <> value.errors <> scope.errors }
       visit state label =
         let witness = if typeofSwitch && enabled then typeNameCase label else Nothing
@@ -2837,17 +3903,18 @@ checkSwitch flow subject clauses =
             -- Clauses share one lexical scope. Direct entry into the next
             -- clause sees a declaration's type without its initializer.
             remember ctx = case _ of
-              Var _ storage name _ _ | storage /= "var" -> case Map.lookup name checked.env.values of
+              Var _ storage name _ _ | storage /= "var" -> case Scope.findValue name checked.env of
                 Just b -> put ctx name (b { assigned = false })
                 Nothing -> ctx
               _ -> ctx
-        in { scope: foldl remember next label.body, narrow: foldl remember nextNarrow label.body, seen: foldl (flip Set.insert) state.seen witness, fall: normal checked
+        in { scope: foldl remember next label.body, narrow: foldl remember nextNarrow label.body, seen: foldl (flip Set.insert) state.seen witness, fall: normal checked, lastUnreachable: checked.unreachable
            , after: joinBreaks state.after checked.breaks, conts: joinBreaks state.conts checked.continues, writes: state.writes || checked.writes
            , yields: state.yields <> checked.yields
            , returns: state.returns <> checked.returns, errors: state.errors <> checked.errors }
       result = foldl visit start labels
       paths = joinPaths (Map.lookup "" result.after) result.fall
       end = if exhaustive then paths else joinPaths paths (Just (skip result.scope))
+      endUnreachable = exhaustive && isNothing (Map.lookup "" result.after) && result.lastUnreachable
       outside = carryVars env result.scope false (Switch subject clauses)
       -- With no explicit default, an exhaustive return still leaves
       -- the implicit unmatched arm as evidence for a following assertNever.
@@ -2857,7 +3924,7 @@ checkSwitch flow subject clauses =
   in flow { env = afterSwitch, writes = result.writes
           , breaks = addBreaks flow (Map.delete "" result.after)
           , continues = addContinues flow result.conts
-          , errors = result.errors, yields = result.yields, returns = result.returns, exits = flow.exits || noPath end }
+          , errors = result.errors, yields = result.yields, returns = result.returns, exits = flow.exits || noPath end, unreachable = flow.unreachable || endUnreachable }
 
 checkLabel :: Context -> Type -> CaseClause -> Label
 checkLabel env subject clause =
@@ -2886,6 +3953,13 @@ checkLabel env subject clause =
 covered :: Definitions -> Array Label -> Type -> Boolean
 covered defs labels = visit []
   where
+  isUnitChoice t = case resolve defs t of
+    TLiteral _ _ -> true
+    TEnumMember _ _ _ _ -> true
+    TNull -> true
+    TUndefined -> true
+    TUnique _ _ -> true
+    _ -> false
   visit path ty = case ty of
     TNamed _ name _ | A.elem name path -> false
     _ -> case apparent defs ty of
@@ -2894,13 +3968,15 @@ covered defs labels = visit []
               TNamed _ name _ -> A.cons name path
               _ -> path
         in not (A.null ts) && A.all (visit seen) ts
+      TIntersection parts -> A.any (visit path) parts
       TBoolean -> matches (TLiteral "true" TBoolean) && matches (TLiteral "false" TBoolean)
-      t -> case unitValue defs t of
-        Just _ -> matches t
-        Nothing -> false
-  matches ty = A.any (\l -> not (fallback l) && case unitValue defs l.ty of
-    Just _ -> assignable defs ty l.ty
-    _ -> false) labels
+      t -> if isUnitChoice t then matches t else false
+  matches ty = A.any (\l -> not (fallback l) && isUnitChoice l.ty && case resolve defs ty, resolve defs l.ty of
+    TEnumMember o1 k1 i1 _, TEnumMember o2 k2 i2 _ ->
+      o1 == o2 && (k1 == k2 || (isJust i1.literal && i1.literal == i2.literal))
+    TEnumMember _ _ _ _, _ -> false
+    _, TEnumMember _ _ _ _ -> false
+    _, _ -> assignable defs ty l.ty) labels
 
 unitValue :: Definitions -> Type -> Maybe Expr
 unitValue defs ty = case resolve defs ty of
@@ -2913,32 +3989,45 @@ unitValue defs ty = case resolve defs ty of
 caseScope :: Expr -> Label -> Boolean -> Context -> Context
 caseScope subject label positive env = case subject of
   Literal _ "true" TBoolean -> narrow env label.test positive
-  _ -> case unitValue env.defs label.ty of
-    Just lit -> narrow env (Binary 0 0 "===" subject lit) positive
-    Nothing | positive ->
-      let guardType name = narrow env (Binary 0 0 "===" (Unary 0 "typeof" subject)
-            (Literal 0 ("\"" <> name <> "\"") TString)) true
-      in case resolve env.defs label.ty of
-        TString -> guardType "string"
-        TNumber -> guardType "number"
-        TBigInt -> guardType "bigint"
-        TBoolean -> guardType "boolean"
-        _ -> env
-    Nothing -> env
+  _ -> case resolve env.defs label.ty of
+    TEnumMember _ _ _ _ -> narrow env (Binary 0 0 "===" subject label.test) positive
+    _ -> case unitValue env.defs label.ty of
+      Just lit -> narrow env (Binary 0 0 "===" subject lit) positive
+      Nothing | positive ->
+        let guardType name = narrow env (Binary 0 0 "===" (Unary 0 "typeof" subject)
+              (Literal 0 ("\"" <> name <> "\"") TString)) true
+        in case resolve env.defs label.ty of
+          TString -> guardType "string"
+          TNumber -> guardType "number"
+          TBigInt -> guardType "bigint"
+          TBoolean -> guardType "boolean"
+          _ -> env
+      Nothing -> env
 
 -- An async callback can satisfy only a promise-like arm of a union.
 -- Its body is contextually typed by the corresponding fulfillment type.
 promisedResult :: Definitions -> Type -> Type
 promisedResult defs target =
-  let fulfillment t = case resolve defs t of
-        TNamed _ name [p] | Async.recognized name -> Just p.ty
-        _ -> Nothing
-      candidates = case resolve defs target of
+  let fulfillment t = case thenableArg defs t of
+        Just inner -> Just inner
+        Nothing -> case resolve defs t of
+          TNamed _ name [p] | Async.recognized name -> Just p.ty
+          _ -> Nothing
+      hasVoid d t
+        | d >= 8 = false
+        | otherwise = case resolve defs t of
+            TVoid -> true
+            TUnion parts -> A.any (hasVoid (d + 1)) parts
+            _ -> false
+      candidates = case target of
         TUnion parts -> A.mapMaybe fulfillment parts
-        TNamed _ name [p] | Async.recognized name -> [p.ty]
-        _ -> []
+        _ | Just inner <- thenableArg defs target -> [inner]
+        _ -> case resolve defs target of
+          TUnion parts -> A.mapMaybe fulfillment parts
+          TNamed _ name [p] | Async.recognized name -> [p.ty]
+          _ -> []
   in case candidates of
-    [] -> TInfer
+    [] -> if hasVoid 0 target then TVoid else TInfer
     [only] -> only
     many -> union many
 
@@ -2971,8 +4060,13 @@ asyncReturn env at value =
                 _ -> env.cold.returnHint
           in adopt env hint value
         Conditional _ _ _ _ | not (inferred env.cold.result) -> adopt env env.cold.result value
+        Binary start rightAt op a b | logical op, not (inferred env.cold.result) ->
+          shortCircuit env env.cold.result Nothing start rightAt op a b
         Call pos callee@(Member _ (Identifier _ "Promise") "resolve") [] [obj@(ObjectLit _ _)]
-          | not (Map.member "Promise" env.values), not (inferred env.cold.result) ->
+          | (case Scope.findValue "Promise" env of
+               Nothing -> true
+               Just b -> b.level < 0)
+          , not (inferred env.cold.result) ->
             infer env (Call pos callee [{at: pos, ty: env.cold.result}] [obj])
         Call _ _ _ _ | not (inferred env.cold.result) ->
           let asyncTarget = union [env.cold.result, TNamed (-2) "PromiseLike" [{ at: -1, ty: env.cold.result }]]
@@ -2992,7 +4086,7 @@ asyncReturn env at value =
   in { ty, errors: checked.errors <> result.errors <> issues }
 
 bindingAt :: Context -> String -> Int
-bindingAt env name = case Map.lookup name env.values of
+bindingAt env name = case Scope.findValue name env of
   Just b -> b.at
   Nothing -> -1
 
@@ -3004,7 +4098,15 @@ inferReturn env target expr = case expr of
   Arrow start ns ps result spec body ->
     functionValue false env Nothing Assignment (-1) target start ns ps result spec body
   Call _ _ _ _ -> expression env target expr
-  Conditional _ _ _ _ -> check env Assignment (-1) target expr
+  New _ _ _ _ | not (openResult target) -> expression env target expr
+  Binary start rightAt op a b | logical op ->
+    shortCircuitWith true env target Nothing start rightAt op a b
+  Conditional start cond yes no ->
+    let test = guardValue env start cond [Expression yes] false
+        a = inferReturn (branchResult start test env cond true) target yes
+        b = inferReturn (branchResult start test env cond false) target no
+    in { ty: combineFreshUnion env.defs [ { fresh: isFreshLiteral yes, ty: a.ty }, { fresh: isFreshLiteral no, ty: b.ty } ]
+       , errors: test.errors <> a.errors <> b.errors }
   -- Preserve literal element contexts while inferring the actual
   -- tuple. The final callback comparison checks its complete shape.
   ArrayLit start items | tuple@(TTuple _ _) <- resolve env.defs target ->
@@ -3020,7 +4122,7 @@ inferReturn env target expr = case expr of
     let candidate = check env Satisfaction (-1) target value
         -- A fresh literal can be wider than its hint. Keep diagnostics
         -- inside contextual callbacks when only their bodies fail.
-        conflict d = d.at < 0 || A.elem d.code [2322, 2353, 2418, 2559, 2739, 2741, 4104]
+        conflict d = d.at < 0 || A.elem d.code [1360, 2322, 2353, 2418, 2559, 2739, 2741, 4104]
     in if not (A.any conflict candidate.errors) then candidate
        else if openResult target && A.all (\d -> d.at >= 0 && d.code /= 2353) candidate.errors then candidate { ty = target }
        else infer env value
@@ -3066,10 +4168,12 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         _ -> Nothing
         else Nothing
       env = case outerThis of
-        Just ot -> capture.env
-          { defs = Map.insert ot.key ot.def (Map.delete "this" capture.env.defs)
-          , values = map ot.remapBinding capture.env.values
-          , reads = map ot.remapRead capture.env.reads }
+        Just ot ->
+          capture.env
+            { defs = Map.insert ot.key ot.def (Map.delete "this" capture.env.defs)
+            , localDefs = Set.insert ot.key capture.env.localDefs
+            , locals = map ot.remapBinding capture.env.locals
+            , reads = map ot.remapRead capture.env.reads }
         Nothing -> if spec.dynamicThis then capture.env { defs = Map.delete "this" capture.env.defs } else capture.env
       targetDefs = env.defs
       enteredTarget = case outerThis of
@@ -3084,6 +4188,12 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
             f@(TFunction _ _ _) -> [f]
             TObject fs -> A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs
             TIntersection parts -> A.concatMap (collectCalls (d + 1)) parts
+            TUnion parts -> case A.filter (\p -> case resolve targetDefs p of
+              TNull -> false
+              TUndefined -> false
+              _ -> true) parts of
+              [one] -> collectCalls (d + 1) one
+              _ -> []
             _ -> []
       coversArity = case _ of
         TFunction _ ps _ ->
@@ -3127,7 +4237,8 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                         opt = A.length choices < A.length expanded || A.any _.optional choices
                         isRest = not (A.null choices) && A.all _.rest choices
                         name = fromMaybe "" (map _.name (A.head choices))
-                    in { at: -1, name, ty: union (map _.ty choices), optional: opt, rest: isRest, pattern: Nothing }
+                        paramTy p = if p.rest && not isRest then fromMaybe p.ty (Library.restType p) else p.ty
+                    in { at: -1, name, ty: union (map paramTy choices), optional: opt, rest: isRest, pattern: Nothing }
                   mergedParams = if maxLen == 0 then [] else map paramAt (A.range 0 (maxLen - 1))
                   rets = A.nubByEq sameType (A.mapMaybe (case _ of
                     TFunction _ _ r -> Just r
@@ -3152,12 +4263,12 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
             TObject fs -> combineOverloads (A.concatMap (\f -> if isCall f then collectCalls (d + 1) f.ty else []) fs)
             TIntersection parts -> combineOverloads (A.concatMap (collectCalls (d + 1)) parts)
             TUnion parts ->
-              let nonNullish = A.filter (\p -> case resolve targetDefs p of
-                    TUndefined -> false
-                    TNull -> false
-                    _ -> true) parts
-                  armSigs = A.mapMaybe (extractContext (d + 1)) nonNullish
-              in if A.length armSigs /= A.length nonNullish || A.null armSigs then Nothing
+              let armSigs = A.mapMaybe (extractContext (d + 1)) parts
+                  hasTop = A.any (\p -> case resolve targetDefs p of
+                    TAny -> true
+                    TUnknown -> true
+                    _ -> false) parts
+              in if hasTop || A.null armSigs then Nothing
                  else case armSigs of
                    [one] -> Just one
                    _ -> case A.head armSigs of
@@ -3179,13 +4290,28 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
               in if sameType app t' then Nothing else extractContext (d + 1) app
             _ -> Nothing
       function = fromMaybe rawTarget (extractContext 0 rawTarget)
-      directReturnBody = case body of
-        [Return _ (Call _ _ _ _)] -> true
-        [Return _ (New _ _ _ _)] -> true
-        [Return _ (ObjectLit _ _)] -> true
-        [Return _ (ArrayLit _ _)] -> true
-        [Return _ (Arrow _ _ _ _ _ _)] -> true
+      bodyReturnExprs stmts = A.concatMap go stmts
+        where
+        go = case _ of
+          Return _ e -> [e]
+          Block xs -> A.concatMap go xs
+          If _ t f -> A.concatMap go t <> A.concatMap go f
+          Try a h c -> A.concatMap go a <> maybe [] (A.concatMap go <<< _.body) h <> A.concatMap go c
+          Switch _ cs -> A.concatMap (A.concatMap go <<< _.body) cs
+          Loop _ _ _ b -> A.concatMap go b
+          ForEach _ _ _ _ _ _ b -> A.concatMap go b
+          Labelled _ _ s -> go s
+          _ -> []
+      isDirectReturnExpr = case _ of
+        Call _ _ _ _ -> true
+        New _ _ _ _ -> true
+        ObjectLit _ _ -> true
+        ArrayLit _ _ -> true
+        Arrow _ _ _ _ _ _ -> true
         _ -> false
+      directReturnBody =
+        let rs = bodyReturnExprs body
+        in not (A.null rs) && A.all isDirectReturnExpr rs
       adoptReturnGenerics = case function of
         TFunction ns _ _ | A.null typeParams && not (A.any (inferred <<< _.ty) raw) && inferred result && not (A.null ns) && directReturnBody ->
           let freshName i p = "#ctx" <> show at <> "." <> show i <> "#" <> p.name
@@ -3212,7 +4338,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       contextual = case A.head raw of
         Just p | p.name == "this" -> signatureParams
         _ -> runtimeParameters signatureParams
-      variadic = A.last contextual >>= Library.restType
+      variadic = A.last contextual >>= (\p -> if p.rest then Library.restType (p { ty = apparent defs p.ty }) else Nothing)
       canInfer = case variadic of
         Just _ -> true
         _ -> required (runtimeParameters raw) <= A.length (runtimeParameters signatureParams)
@@ -3348,7 +4474,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         _ -> env
       hint = case function of
         _ | Just g <- generator, not g.explicit -> g.types.returned
-        TFunction _ _ TVoid -> TInfer
+        TFunction _ _ TVoid | not spec.async -> TInfer
         TFunction _ _ TUnknown -> TInfer
         TFunction _ _ (TPredicate _ _ _ _ _) -> TInfer
         TFunction _ _ t | inferred result && not spec.generator ->
@@ -3360,16 +4486,17 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       innerDefs = case spec.self of
         Nothing -> defs
         Just _ -> parameters lexical.defs names
-      inner = lexical { level = env.level + 1, fn = env.fn + 1, defs = innerDefs
-                  , dirtyValues = Just Set.empty
+      innerLocalDefs = if A.null names then lexical.localDefs
+                       else foldl (\s p -> Set.insert p.name s) lexical.localDefs names
+      inner = lexical { level = env.level + 1, fn = env.fn + 1, defs = innerDefs, localDefs = innerLocalDefs
                   , cold = lexical.cold
                       { fnLevel = env.level + 1
                       , result = expected, async = spec.async, returnHint = hint
+                      , explicitResult = explicitResult
                       , cycle = if inferred result || not explicitResult then cycle else Nothing
                       , generator = map (\g -> { explicit: g.explicit, types: g.types }) generator } }
       receiver = if not spec.dynamicThis then inner else
-        let cleaned = inner { values = Map.delete "super" (Map.delete "this" inner.values)
-                            , dirtyValues = map (Set.insert "super" <<< Set.insert "this") inner.dirtyValues
+        let cleaned = inner { locals = Map.delete "super" (Map.delete "this" inner.locals)
                             , defs = if Set.member "this" inner.cold.queries then Map.delete (queryKey "this") inner.defs else inner.defs }
             fresh = bind cleaned origin "arguments" "arguments" (Library.reference "IArguments") true
         in case A.head signatureParams of
@@ -3382,7 +4509,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         | not spec.ownsNewTarget || receiver.cold.constructorFn == receiver.fn = receiver
         | otherwise =
             case cycle of
-              Just owner | Just b <- Map.lookup owner.target.name (if owner.outer >= 0 then env.values else lexical.values)
+              Just owner | Just b <- Scope.findValue owner.target.name (if owner.outer >= 0 then env else lexical)
                 , b.at == owner.target.at ->
                   -- Keep the symbol's signature as well as its query.
                   -- A parameter or a local may shadow the function name.
@@ -3393,7 +4520,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
               _ -> bind receiver origin "new.target" "new.target" (Scope.provisional spec names ps result) true
       bound = Defaults.parameters check arg withTarget raw ps
       locals = bound.scope
-      returnCheck = if explicitResult then Scope.checkNames locals.env locals.env.defs (\scope -> returnErrors scope ps result) else []
+      returnCheck = if explicitResult then Scope.checkNames locals.env locals.env.defs (\scope -> (if locals.env.cold.suppressSuggestions then returnErrorsNoSuggest else returnErrors) scope ps result) else []
       bodyEnv = if not explicitResult then locals.env
                 else case expected of
                   q@(TQuery _ _ _) ->
@@ -3422,14 +4549,28 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
             if not spec.generator && not (inferred hint) && hasUndefined (resolve defs hint) then TUndefined else TVoid
         | otherwise = inferredReturn (returnUnion checked.env.defs checked.exits checked.returns)
       actual
-        | not (inferred result || tupleHint result) = if invalidReturn then TAny else result
+        | explicitResult && not (inferred result || tupleHint result) = if invalidReturn then TAny else result
+        | not (inferred result || tupleHint result)
+        , not (not (inferred inferredResult) && not (isAny inferredResult) && not (sameType inferredResult TNever) && assignable defs inferredResult result) =
+            if invalidReturn then TAny else result
         | spec.generator = Generators.inferredType defs spec.async checked.yields inferredResult
         | spec.async = Async.promise inferredResult
         | [Return _ (Call _ _ _ args)] <- body, [{ ty: TPredicate _ _ i false targetType }] <- checked.returns
         , Just arg@(Identifier pos name) <- A.index args i =
             let params = runtimeParameters ps
                 after = Scope.narrowBy locals.env arg true (Just targetType)
-            in case A.findIndex (\p -> p.name == name && not p.rest) params, Map.lookup name after.values of
+            in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
+              Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
+                case b.ty of
+                  TNever -> TBoolean
+                  _ -> TPredicate pos name index false b.ty
+              _, _ -> TBoolean
+        | [Return _ (Unary _ "!" inner@(Call _ _ _ args))] <- body
+        , TPredicate _ _ i false targetType <- (testValue locals.env inner).ty
+        , Just arg@(Identifier pos name) <- A.index args i =
+            let params = runtimeParameters ps
+                after = Scope.narrowBy locals.env arg false (Just targetType)
+            in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
               Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
                 case b.ty of
                   TNever -> TBoolean
@@ -3502,6 +4643,29 @@ returnUnion defs exits values =
       alternatives value = case resolve defs value.ty of
         TUnion parts -> parts
         _ -> [value.ty]
+      reduceReturnUnion ty = case ty of
+        TUnion ts | A.length ts >= 2 && A.length ts <= 16 ->
+          let hasConcreteArray = A.any (\t -> case resolve defs t of
+                TArray el -> not (sameType el TNever)
+                _ -> false) ts
+              hasConcreteRoArray = A.any (\t -> case resolve defs t of
+                TReadonlyArray el -> not (sameType el TNever)
+                _ -> false) ts
+              hasTopAny = case _ of
+                TNamed _ _ args -> A.any (isAny <<< resolve defs <<< _.ty) args
+                TArray el -> isAny (resolve defs el)
+                TReadonlyArray el -> isAny (resolve defs el)
+                _ -> false
+              anyArms = A.filter hasTopAny ts
+              subsumed t = case t of
+                TArray TNever -> hasConcreteArray
+                TReadonlyArray TNever -> hasConcreteRoArray
+                _ | not (A.null anyArms) && not (hasTopAny t) ->
+                    A.any (\sup -> not (sameType t sup) && assignable defs t sup) anyArms
+                _ -> false
+              kept = A.filter (not <<< subsumed) ts
+          in if A.length kept == A.length ts || A.null kept then ty else union kept
+        _ -> ty
       combine _ =
         let split = A.partition _.fresh values
             declared = A.concatMap alternatives split.no
@@ -3509,67 +4673,112 @@ returnUnion defs exits values =
               TObject fields | not (A.any (covers fields) declared) -> Just fields
               _ -> Nothing
             fresh = A.mapMaybe shape split.yes
-        in union (map (choice <<< _.ty) split.no <> case fresh of
+        in reduceReturnUnion (union (map (choice <<< _.ty) split.no <> case fresh of
              [] -> []
              [fields] -> [TObject fields]
-             _ -> [Collection.objects fresh])
+             _ -> [Collection.objects fresh]))
       literal value = case value.ty of
         TObject _ -> true
         _ -> not value.fresh
       choices = if A.length values > 1 && A.any _.fresh values && A.all literal values then combine unit
-                else union (map (choice <<< _.ty) values)
+                else reduceReturnUnion (union (map (choice <<< _.ty) values))
       simplify ts =
-        let hasBoolean = A.any (case _ of
-              TBoolean -> true
-              _ -> false) ts
-            both = A.any (case _ of TLiteral "true" TBoolean -> true
-                                    _ -> false) ts &&
-                   A.any (case _ of TLiteral "false" TBoolean -> true
-                                    _ -> false) ts
-            hasNumber = A.any (case _ of TNumber -> true
-                                         _ -> false) ts
-            hasString = A.any (case _ of TString -> true
-                                         _ -> false) ts
-            retain = case _ of
-              TLiteral _ TBoolean -> not (hasBoolean || both)
-              TLiteral _ TNumber -> not hasNumber
-              TLiteral _ TString -> not hasString
-              _ -> true
-            remaining = A.filter retain ts
-        in if both && not hasBoolean then union (A.cons TBoolean remaining)
-           else case remaining of
-             [only] -> only
-             many -> TUnion many
-  in case choices of
-    TNever | not exits -> TVoid
-    TVoid -> TVoid
-    TUnion ts -> optional (not exits) (simplify ts)
-    t | not exits -> optional true t
-    t | A.any _.keep values -> t
-    t -> widen t
+        let n = A.length ts
+            scan i hb ht hf hn hs bl nl sl
+              | i >= n = { hb, ht, hf, hn, hs, bl, nl, sl }
+              | otherwise = case A.index ts i of
+                  Nothing -> { hb, ht, hf, hn, hs, bl, nl, sl }
+                  Just TBoolean -> scan (i + 1) true ht hf hn hs bl nl sl
+                  Just (TLiteral "true" TBoolean) -> scan (i + 1) hb true hf hn hs true nl sl
+                  Just (TLiteral "false" TBoolean) -> scan (i + 1) hb ht true hn hs true nl sl
+                  Just (TLiteral _ TBoolean) -> scan (i + 1) hb ht hf hn hs true nl sl
+                  Just TNumber -> scan (i + 1) hb ht hf true hs bl nl sl
+                  Just (TLiteral _ TNumber) -> scan (i + 1) hb ht hf hn hs bl true sl
+                  Just TString -> scan (i + 1) hb ht hf hn true bl nl sl
+                  Just (TLiteral _ TString) -> scan (i + 1) hb ht hf hn hs bl nl true
+                  Just _ -> scan (i + 1) hb ht hf hn hs bl nl sl
+            st = scan 0 false false false false false false false false
+            both = st.ht && st.hf
+            dropBool = st.hb || both
+            needsFilter = (dropBool && st.bl) || (st.hn && st.nl) || (st.hs && st.sl)
+        in if not needsFilter then TUnion ts
+           else
+             let retain = case _ of
+                   TLiteral _ TBoolean -> not dropBool
+                   TLiteral _ TNumber -> not st.hn
+                   TLiteral _ TString -> not st.hs
+                   _ -> true
+                 remaining = A.filter retain ts
+             in if both && not st.hb then union (A.cons TBoolean remaining)
+                else case remaining of
+                  [only] -> only
+                  many -> TUnion many
+      finishOne v = case choice v.ty of
+        TNever | not exits -> TVoid
+        TVoid -> TVoid
+        u@(TUnion _) -> case reduceReturnUnion (union [u]) of
+          TNever | not exits -> TVoid
+          TVoid -> TVoid
+          TUnion ts -> optional (not exits) (simplify ts)
+          t | not exits -> optional true t
+          t | v.keep -> t
+          t -> widen t
+        t | not exits -> optional true t
+        t | v.keep -> t
+        t -> widen t
+  in case values of
+    [v] -> finishOne v
+    _ -> case choices of
+      TNever | not exits -> TVoid
+      TVoid -> TVoid
+      TUnion ts -> optional (not exits) (simplify ts)
+      t | not exits -> optional true t
+      t | A.any _.keep values -> t
+      t -> widen t
 
--- Infer a guard only from a single return testing a parameter directly.
--- An explicit boolean annotation or additional control flow opts out.
+-- TS 5.5 inferred type predicates: infer `p is T` from a single boolean
+-- return expression when narrowing `p` on the true path yields a strictly
+-- narrower non-never type and the if-and-only-if soundness check holds
+-- (assuming `p: trueTy`, the false path is impossible and `falseTy <: expectedFalse`).
 inferredPredicate :: Context -> Array Param -> Array Stmt -> Type -> Type
-inferredPredicate env ps [Return _ test@(Binary _ _ op left right)] TBoolean
-  | A.elem op ["===", "==", "!==", "!="] =
-      let subject = case left, right of
-            Unary _ "typeof" x, Literal _ _ TString -> Just x
-            Literal _ _ TString, Unary _ "typeof" x -> Just x
-            x, Literal _ _ _ -> Just x
-            Literal _ _ _, x -> Just x
-            _, _ -> Nothing
-          args = A.filter (\p -> not p.rest) ps
-      in case subject of
-        Just (Identifier at name) | Just i <- A.findIndex (\p -> p.name == name) args, Just p <- A.index args i ->
-          let after = Scope.narrow env test true
-              input = optional p.optional p.ty
-          in case Map.lookup name after.values of
-            Just b | not (isAny input) && not (assignable env.defs input b.ty) -> case b.ty of
-              TNever -> TBoolean
-              narrowed -> TPredicate at name i false narrowed
-            _ -> TBoolean
-        _ -> TBoolean
+inferredPredicate env ps [Return _ test] TBoolean =
+  let mutated = assignments [Return (-1) test]
+      paramSet = Set.fromFoldable (A.mapMaybe (\p -> if p.rest || isJust p.pattern || p.name == "this" || p.name == "" then Nothing else Just p.name) ps)
+      used = if Set.isEmpty paramSet then Set.empty else referencedNames paramSet Nil [Return (-1) test] Nil
+      candidate i p
+        | p.rest || isJust p.pattern || p.name == "this" || p.name == ""
+          || not (Set.member p.name used) || Set.member p.name mutated = Nothing
+        | otherwise =
+            let input = optional p.optional p.ty
+                rawInput = resolve env.defs input
+            in if isAny input || inferred input || sameType rawInput TNever || sameType rawInput TBoolean then Nothing
+               else
+                 let afterTrue = narrow env test true
+                     afterFalse = narrow env test false
+                 in case Scope.findValue p.name afterTrue, Scope.findValue p.name afterFalse of
+                   Just bt, Just bf ->
+                     let trueTy = bt.ty
+                         falseTy = bf.ty
+                         rawTrue = resolve env.defs trueTy
+                     in if sameType rawTrue TNever || isAny trueTy
+                           || assignable env.defs input trueTy
+                           || not (assignable env.defs trueTy input) then Nothing
+                        else
+                          let expectedFalse = case Scope.findValue p.name (Scope.narrowBy env (Identifier p.at p.name) false (Just trueTy)) of
+                                Just b -> b.ty
+                                Nothing -> input
+                              refinedEnv = Scope.refined env p.name (bt { ty = trueTy })
+                              retestedNever = case Scope.findValue p.name (narrow refinedEnv test false) of
+                                Just b -> sameType (resolve env.defs b.ty) TNever
+                                Nothing -> false
+                          in if retestedNever && assignable env.defs falseTy expectedFalse
+                             then Just (TPredicate p.at p.name i false trueTy)
+                             else Nothing
+                   _, _ -> Nothing
+      matches = A.catMaybes (A.mapWithIndex candidate ps)
+  in case matches of
+       [one] -> one
+       _ -> TBoolean
 inferredPredicate _ _ _ other = other
 
 -- Keep the selected signature's instantiated predicate while testing a
@@ -3581,7 +4790,7 @@ testValue env value = infer env value
 assertionError :: Context -> Expr -> Maybe Diagnostic
 assertionError env callee =
   let root = case _ of
-        Identifier _ name -> case Map.lookup name env.values of
+        Identifier _ name -> case Scope.findValue name env of
           Just b | not b.explicit -> Just (diagnostic (first callee) 2775 "Assertions require every name in the call target to be declared with an explicit type annotation.")
           _ -> Nothing
         Member _ owner _ -> root owner
@@ -3591,9 +4800,11 @@ assertionError env callee =
 applyPredicate :: Context -> Expr -> Boolean -> Type -> Context
 applyPredicate env expr positive result = case expr, result of
   Call _ fn _ args, TPredicate _ name i _ target ->
-    let receiver = case fn of
-          Member _ owner _ -> Just owner
-          Index _ owner _ -> Just owner
+    let unwrapOpt (Optional o) = unwrapOpt o
+        unwrapOpt o = o
+        receiver = case fn of
+          Member _ owner _ -> Just (unwrapOpt owner)
+          Index _ owner _ -> Just (unwrapOpt owner)
           _ -> Nothing
         subject = if name == "this" then receiver else A.index args i
     in case subject of
@@ -3605,27 +4816,97 @@ applyPredicate env expr positive result = case expr, result of
   _, _ -> env
 
 narrow :: Context -> Expr -> Boolean -> Context
-narrow env expr positive = case expr of
+narrow env expr positive = narrowDepth 0 env expr positive
+
+narrowDepth :: Int -> Context -> Expr -> Boolean -> Context
+narrowDepth aliasDepth env expr positive = case expr of
   Call _ _ _ _ -> narrowResult (testValue env expr) env expr positive
+  Chain _ _ inner@(Call _ _ _ _) ->
+    if positive then
+      let base = Scope.narrow env expr true
+      in narrowResult (testValue base inner) base inner true
+    else env
   Binary _ _ "=" _ _ -> narrowResult (testValue env expr) env expr positive
-  Unary _ "!" condition -> narrow env condition (not positive)
-  Binary _ _ op a b | A.elem op ["===", "==", "!==", "!="] ->
+  Unary _ "!" condition -> narrowDepth aliasDepth env condition (not positive)
+  Binary at right op a b | A.elem op ["===", "==", "!==", "!="] ->
     let -- A comparison against a boolean literal can itself be the
         -- condition for a predicate call or another guard.
         tested test value =
           let branch = (positive == (op == "===" || op == "==")) == (value == "true")
           in case test of
-            Binary _ _ inner _ _ | A.elem inner ["instanceof", "in", "===", "==", "!==", "!="] -> narrow env test branch
+            Binary _ _ inner _ _ | A.elem inner ["instanceof", "in", "===", "==", "!==", "!="] -> narrowDepth aliasDepth env test branch
+            Identifier _ name | aliasDepth < 5, Just b' <- Scope.findValue name env
+              , b'.storage == "const", Just entry <- Map.lookup b'.at env.aliases ->
+                let base = Scope.narrow env expr positive
+                in case entry.predicate of
+                     Just pred@(TPredicate _ _ _ false _) -> applyPredicate base entry.expr branch pred
+                     _ -> narrowDepth (aliasDepth + 1) base entry.expr branch
             Call _ _ _ _ -> case (testValue env test).ty of
               pred@(TPredicate _ _ _ false _) -> applyPredicate env test branch pred
               _ -> Scope.narrow env expr positive
             _ -> Scope.narrow env expr positive
+        assignGuard lhs rhs = case lhs of
+          Identifier _ name | Just b' <- Scope.findValue name env ->
+            let rhsVal = testValue env rhs
+                ty = Scope.assignedType env.defs b'.declared rhsVal
+            in Scope.refined env name (b' { ty = ty, assigned = true })
+          _ -> env
+        equal = positive == (op == "===" || op == "==")
+        loose = op == "==" || op == "!="
+        needsEvalRhs = case _ of
+          Call _ _ _ _ -> true
+          Template _ _ -> true
+          _ -> false
+        narrowByOther base side other =
+          if not equal then base
+          else
+            let rhsTy = resolve base.defs (testValue base other).ty
+                isParam t = case t of
+                  TNamed _ n [] -> case Map.lookup n base.defs of
+                    Just (Parameter _) -> true
+                    _ -> false
+                  _ -> false
+                nonUndef = not (isAny rhsTy) && not (assignable base.defs TUndefined rhsTy)
+                  && (not loose || not (assignable base.defs TNull rhsTy))
+                targetTy = if loose && assignable base.defs rhsTy (TUnion [TNull, TUndefined])
+                           then union [rhsTy, TNull, TUndefined] else rhsTy
+            in if isAny rhsTy || inferred rhsTy || isParam rhsTy then base
+               else
+                 let b1 = if nonUndef then case side of
+                       Chain _ _ _ -> Scope.narrow base (Binary at right "!==" side (Literal at "undefined" TUndefined)) true
+                       _ -> base
+                       else base
+                     curTy = Scope.accessPath b1 side >>= Scope.pathType b1
+                     curIsAny = case curTy of
+                       Just ct -> isAny (resolve b1.defs ct)
+                       Nothing -> false
+                     next = if curIsAny then base else Scope.narrowBy b1 side true (Just targetTy)
+                     collapsed = case Scope.accessPath next side >>= Scope.pathType next of
+                       Just t -> sameType (resolve next.defs t) TNever
+                       Nothing -> false
+                     isNullishVal t = case resolve b1.defs t of
+                       TNull -> true
+                       TUndefined -> true
+                       TVoid -> true
+                       _ -> false
+                     allowCollapse = case curTy of
+                       Just ct -> isNullishVal ct && not (isNullishVal targetTy)
+                       Nothing -> false
+                 in if collapsed && not allowCollapse then base else next
     in case a, b of
       _, Literal _ value TBoolean -> tested a value
       Literal _ value TBoolean, _ -> tested b value
+      Unary uAt "typeof" (Binary _ _ "=" lhs rhs), Literal _ _ TString ->
+        Scope.narrow (assignGuard lhs rhs) (Binary at right op (Unary uAt "typeof" lhs) b) positive
+      Literal _ _ TString, Unary uAt "typeof" (Binary _ _ "=" lhs rhs) ->
+        Scope.narrow (assignGuard lhs rhs) (Binary at right op a (Unary uAt "typeof" lhs)) positive
+      Binary _ _ "=" lhs rhs, _ -> Scope.narrow (assignGuard lhs rhs) (Binary at right op lhs b) positive
+      _, Binary _ _ "=" lhs rhs -> Scope.narrow (assignGuard lhs rhs) (Binary at right op a lhs) positive
+      _, _ | needsEvalRhs b -> narrowByOther (Scope.narrow env expr positive) a b
+      _, _ | needsEvalRhs a -> narrowByOther (Scope.narrow env expr positive) b a
       _, _ -> Scope.narrow env expr positive
   Binary _ _ op a b | (op == "&&" && positive) || (op == "||" && not positive) ->
-    narrow (narrow env a positive) b positive
+    narrowDepth aliasDepth (narrowDepth aliasDepth env a positive) b positive
   Binary _ _ op _ _ | op == "&&" || op == "||" ->
     -- Flatten left-associative chains so `!(a1 && ... && an)` and `a1 || ... || an`
     -- run in O(n) rather than O(2^n): edge i assumes earlier operands took `not positive`.
@@ -3633,20 +4914,37 @@ narrow env expr positive = case expr of
           Binary _ _ op' x y | op' == op -> flatten (flatten acc x) y
           term -> A.snoc acc term
         terms = flatten [] expr
+        nTerms = A.length terms
         step state term =
-          let branch = narrow state.rest term positive
-              nextRest = narrow state.rest term (not positive)
-          in { edges: A.snoc state.edges branch, rest: nextRest }
-        edges = (foldl step { edges: [], rest: env } terms).edges
+          let isLast = state.i + 1 >= nTerms
+          in case term of
+            Call _ _ _ _ ->
+              let tv = testValue state.rest term
+              in { i: state.i + 1
+                 , edges: A.snoc state.edges (narrowResult tv state.rest term positive)
+                 , rest: if isLast then state.rest else narrowResult tv state.rest term (not positive) }
+            Unary _ "!" inner@(Call _ _ _ _) ->
+              let tv = testValue state.rest inner
+              in { i: state.i + 1
+                 , edges: A.snoc state.edges (narrowResult tv state.rest inner (not positive))
+                 , rest: if isLast then state.rest else narrowResult tv state.rest inner positive }
+            _ ->
+              let branch = narrowDepth aliasDepth state.rest term positive
+                  nextRest = if isLast then state.rest else narrowDepth aliasDepth state.rest term (not positive)
+              in { i: state.i + 1, edges: A.snoc state.edges branch, rest: nextRest }
+        edges = (foldl step { i: 0, edges: [], rest: env } terms).edges
         common = case A.uncons edges of
           Nothing -> Set.empty
           Just { head, tail } -> foldl (\acc e -> Set.intersection acc e.narrowed) head.narrowed tail
         merge current name =
-          let bindings = A.mapMaybe (\e -> Map.lookup name e.values) edges
+          let bindings = A.mapMaybe (\e -> Scope.findValue name e) edges
           in case A.uncons bindings of
             Just { head, tail } | A.length bindings == A.length edges && A.all (\b -> b.at == head.at) tail ->
               let combined = foldl (\acc b -> (Evolving.merge acc b) { assigned = acc.assigned && b.assigned }) head tail
-              in Scope.refined current name combined
+                  unchanged = case Scope.findValue name current of
+                    Just prev -> prev.at == combined.at && prev.assigned == combined.assigned && sameType prev.ty combined.ty
+                    Nothing -> false
+              in if unchanged then current else Scope.refined current name combined
             _ -> current
         mergedValues = foldl merge env common
         mergeReads current = case A.uncons edges of
@@ -3661,6 +4959,15 @@ narrow env expr positive = case expr of
                           else Scope.remember acc fact.path combined
             in foldl carry current (A.reverse head.reads)
     in mergeReads mergedValues
+  Identifier _ name ->
+    let base = Scope.narrow env expr positive
+    in if aliasDepth >= 5 || Map.isEmpty base.aliases then base
+       else case Scope.findValue name base of
+         Just b | b.storage == "const", Just entry <- Map.lookup b.at base.aliases ->
+           case entry.predicate of
+             Just pred@(TPredicate _ _ _ false _) -> applyPredicate base entry.expr positive pred
+             _ -> narrowDepth (aliasDepth + 1) base entry.expr positive
+         _ -> base
   _ -> Scope.narrow env expr positive
 
 -- Boolean literal tokens determine which edges can execute. A
@@ -3684,7 +4991,7 @@ narrowResult test env expr positive = case expr, test.ty of
   -- that result and a simple source reference carry the guard.
   Binary _ _ "=" lhs rhs, _ | A.null test.errors ->
     let current = case lhs of
-          Identifier _ name | Just b <- Map.lookup name env.values ->
+          Identifier _ name | Just b <- Scope.findValue name env ->
             let ty = Scope.assignedType env.defs b.declared test
             in Scope.refined env name (b { ty = ty, assigned = true })
           _ -> env
@@ -3737,7 +5044,9 @@ unionContext env target props rawTs =
               _ -> [ty]
         ts = A.concatMap (flattenUnion 0) rawTs
         candidate t = case fieldsOf defs t of
-          Nothing -> false
+          Nothing -> case resolve defs t of
+            TNonPrimitive -> true
+            _ -> false
           Just fs -> A.all (matches fs) props
         tagFromType ty = case resolve defs ty of
           t@(TLiteral _ _) -> Just t
@@ -3747,7 +5056,7 @@ unionContext env target props rawTs =
           TUndefined -> Just TUndefined
           TNull -> Just TNull
           _ -> Nothing
-        memberPath (Identifier _ name) = map _.ty (Map.lookup name env.values)
+        memberPath (Identifier _ name) = map _.ty (Scope.findValue name env)
         memberPath (Member _ owner key) = case memberPath owner of
           Just t -> case fieldsOf defs t >>= fieldNamed key of
             Just f -> Just (optional f.optional f.ty)
@@ -3759,7 +5068,7 @@ unionContext env target props rawTs =
         tag (Literal _ raw primitive) = Just (TLiteral raw primitive)
         tag (Template _ {literal: Just raw}) = Just (TLiteral raw TString)
         tag (Template _ _) = Just TString
-        tag (Identifier _ name) = Map.lookup name env.values >>= (tagFromType <<< _.ty)
+        tag (Identifier _ name) = Scope.findValue name env >>= (tagFromType <<< _.ty)
         tag expr@(Member _ _ _) = memberPath expr >>= tagFromType
         tag _ = Nothing
         -- A tag may represent several alternatives within one arm.
@@ -3772,8 +5081,12 @@ unionContext env target props rawTs =
           TUndefined -> true
           TNull -> true
           TLiteral _ _ -> true
+          TEnumMember _ _ _ _ -> true
           TUnion parts -> A.all (case _ of
             TLiteral _ _ -> true
+            TEnumMember _ _ _ _ -> true
+            TUndefined -> true
+            TNull -> true
             _ -> false) parts
           _ -> false
         matches fs prop = case tag prop.value, fieldNamed prop.name fs of
@@ -3789,8 +5102,11 @@ unionContext env target props rawTs =
         -- can still rule out an arm of an options union. A spread may
         -- provide those keys, so keep the full union in that case.
         complete t = case fieldsOf defs t of
-          Nothing -> false
-          Just fs -> A.all (\f -> not (isNamed f) || f.optional || A.any (\p -> p.name == f.name) props) fs
+          Nothing -> case resolve defs t of
+            TNonPrimitive -> true
+            _ -> false
+          Just fs -> not (not (A.null fs) && A.all (\f -> isCall f || isConstruct f) fs)
+            && A.all (\f -> not (isNamed f) || f.optional || A.any (\p -> p.name == f.name) props) fs
         -- A computed symbol is a required key too. Prefer the one
         -- branch covering the literal when another needs a missing key.
         missingSymbol t = case fieldsOf defs t of
@@ -3825,14 +5141,30 @@ unionContext env target props rawTs =
             Just value, Just field | nullish value -> assignable defs value (optional field.optional field.ty)
             _, _ -> true) props
           Nothing -> true
+        isEmptyObjectArm t = case resolve defs t of
+          TNonPrimitive -> true
+          TObject [] -> true
+          _ -> case fieldsOf defs t of
+            Just [] -> true
+            _ -> false
+        propDeclaredInUnion remaining p = A.any (\arm -> case fieldsOf defs arm of
+          Just fs -> isJust (ObjectKeys.expected defs p fs)
+          Nothing -> false) remaining
+        isAllOptionalSharedArm remaining t = case fieldsOf defs t of
+          Just fs | not (A.null fs) && A.all _.optional fs
+            , A.any (\p -> isJust (ObjectKeys.expected defs p fs)) props
+            , A.all (propDeclaredInUnion remaining) props -> true
+          _ -> false
         filtered = A.filter candidate ts
         refine = A.length filtered > 1 && A.any (\p -> fromMaybe false (map nullish (tag p.value))) props
     in case if refine then A.filter compatible filtered else filtered of
       [t] | tagged t || complete t || A.any (isSpread <<< _.value) props -> t
       choices | not (A.any (isSpread <<< _.value) props) -> case A.filter complete choices of
         [t] -> t
+        remaining | A.any isEmptyObjectArm remaining || A.any (isAllOptionalSharedArm remaining) remaining ->
+          if A.length remaining < A.length ts then TUnion remaining else target
         remaining -> case A.filter covers remaining of
-          [t] | indexTarget t || A.any missingSymbol remaining -> t
+          [t] -> t
           _ | not (A.null choices) && A.length choices < A.length ts && A.all tagged choices -> TUnion choices
           _ -> fallback unit
       _ -> target
@@ -3848,13 +5180,25 @@ arrayHint (TReadonlyArray t) = tupleHint t
 arrayHint _ = false
 
 arrayElementContext :: Context -> Type -> Maybe Type
-arrayElementContext env = case _ of
-  TReadonlyArray t -> Just t
-  TArray t -> Just t
-  TObject fs -> case indexField (resolve env.defs) TNumber fs of
-    Just {kind: IndexKey _ TNumber, ty} -> Just ty
-    _ -> Nothing
-  _ -> Nothing
+arrayElementContext env = go 0
+  where
+  go d ty
+    | d >= 16 = Nothing
+    | otherwise = case ty of
+        TReadonlyArray t -> Just t
+        TArray t -> Just t
+        TObject fs -> case indexField (resolve env.defs) TNumber fs of
+          Just {kind: IndexKey _ TNumber, ty: elemTy} -> Just elemTy
+          _ -> Nothing
+        TUnion parts -> case A.mapMaybe (go (d + 1) <<< resolve env.defs) parts of
+          [] -> Nothing
+          [one] -> Just one
+          many -> Just (union many)
+        TIntersection parts -> case A.mapMaybe (go (d + 1) <<< resolve env.defs) parts of
+          [] -> Nothing
+          [one] -> Just one
+          many -> Just (intersectTypes many)
+        _ -> Nothing
 
 -- An assertion supplies contextual types for parameters and literal
 -- positions, but the comparison is against the inferred expression as a
@@ -3870,8 +5214,13 @@ assertionValue env target expr = case expr of
   Cast pos value@(ObjectLit _ _) (TNamed _ "const" []) -> constArray env target pos value
   ArrayLit start items ->
     let resolved = resolve env.defs target
+        flattenU d ty
+          | d >= 8 = [ty]
+          | otherwise = case resolve env.defs ty of
+              TUnion inner -> A.concatMap (flattenU (d + 1)) inner
+              other -> [other]
         choices = case resolved of
-          TUnion arms -> map (resolve env.defs) arms
+          TUnion arms -> A.concatMap (flattenU 0) arms
           other -> [other]
     in contextualArray env resolved choices start items
   _ -> infer env expr
@@ -3917,24 +5266,60 @@ sequenceType _ = false
 
 contextualArray :: Context -> Type -> Array Type -> Int -> Array Expr -> Typed
 contextualArray env resolved choices start items =
-  let tuple = A.any (case _ of
+  let n = A.length items
+      fitsLength = case _ of
+        TTuple _ slots -> n >= tupleMinimum slots && (A.any restSlot slots || n <= A.length slots)
+        _ -> true
+      fitsElement (TTuple _ slots) =
+        A.all (\(Tuple i e) -> case A.index slots i, e of
+          Just slot, Literal _ raw prim | not (restSlot slot) ->
+            let lit = TLiteral raw prim
+                resolvedSlot = resolve env.defs (slotType slot)
+            in case resolvedSlot of
+                 TLiteral _ _ -> assignable env.defs lit resolvedSlot
+                 TUnion arms | A.all (\a -> case resolve env.defs a of
+                   TLiteral _ _ -> true
+                   TEnumMember _ _ _ _ -> true
+                   _ -> false) arms -> assignable env.defs lit resolvedSlot
+                 _ -> true
+          _, _ -> true) (A.mapWithIndex Tuple items)
+      fitsElement _ = true
+      activeChoices = case resolved of
+        TUnion _ | not (A.any isSpread items) ->
+          let filtered = A.filter (\c -> fitsLength c && fitsElement c) choices
+          in if A.null filtered then choices else filtered
+        _ -> choices
+      tuple = A.any (case _ of
         TTuple _ _ -> true
-        other -> tupleLikeObject other) choices ||
+        other -> tupleLikeObject other) activeChoices ||
         (case resolved of
-          TIntersection _ -> A.any sequenceType choices && A.any fixedLengthObject choices
+          TIntersection _ -> A.any sequenceType activeChoices && A.any fixedLengthObject activeChoices
           _ -> false)
-      hint i (TTuple _ slots) = tupleContext slots (A.length items) i
+      hint i (TTuple _ slots) = tupleContext slots n i
       hint i (TObject fs) | Just f <- fieldNamed (show i) fs, isPublic f = Just (optional f.optional f.ty)
       hint _ choice = arrayElementContext env choice
-      context i = case A.mapMaybe (hint i) choices of
+      context i = case A.mapMaybe (hint i) activeChoices of
         [] -> fromMaybe TInfer (Generators.iterableHint env.defs resolved)
         values | TIntersection _ <- resolved -> case A.filter (not <<< isAny) values of
           [] -> TAny
-          specific -> union specific
+          specific -> union (A.nubByEq (\a b -> sameType (resolve env.defs a) (resolve env.defs b)) specific)
         values -> union values
   in if A.any isSpread items then
        if tuple then tupleLiteral start env (infer env) (assertionItem env) false [] items
-       else infer env (ArrayLit start items)
+       else if inferred (context 0) then infer env (ArrayLit start items)
+       else
+         let elemCtx = context 0
+             changes = readChanges env first invalidateReads items
+             itemResult e =
+               let ctx = beforeWrite env changes (first e)
+               in case e of
+                    Spread pos operand ->
+                      let typed = expression ctx (TReadonlyArray elemCtx) operand
+                          iter = iterable ctx pos typed.ty
+                      in { ty: iter.ty, errors: typed.errors <> iter.errors }
+                    _ -> assertionItem ctx elemCtx e
+             parts = map itemResult items
+         in { ty: TArray (union (map _.ty parts)), errors: A.concatMap _.errors parts }
      else if not tuple && inferred (context 0) then infer env (ArrayLit start items)
      else
        let changes = readChanges env first invalidateReads items
@@ -3957,6 +5342,7 @@ assertionItem env expected value =
         _ -> false
   in case result.ty of
     TLiteral _ _ | narrow 0 expected || Scope.fixedArgument env value -> result
+    TEnumMember _ _ _ _ | narrow 0 expected || Scope.fixedArgument env value -> result
     _ -> result { ty = widen result.ty }
 
 -- A const literal may still receive a mutable array context (including
@@ -3993,9 +5379,15 @@ checkReceiver env use at target receiver inherited expr =
         ObjectLit _ _ -> true
         ArrayLit _ _ -> true
         Arrow _ _ _ _ _ _ -> true
+        New _ _ [] _ -> true
+        Call _ _ [] _ -> true
         Conditional _ _ yes no -> contextual yes || contextual no
+        Binary _ _ "&&" _ b -> contextual b
+        Binary _ _ op a b | op == "||" || op == "??" -> contextual a || contextual b
         _ -> false
   in case expr of
+    Binary start rightAt op a b | not (inferred target) && logical op && contextual expr ->
+      finish (shortCircuit env target Nothing start rightAt op a b)
     Conditional start condition yes no | not (inferred target) && contextual expr ->
       let test = guardValue env start condition [Expression yes] false
           branch t positive = check (branchResult start test env condition positive) use at t
@@ -4003,17 +5395,28 @@ checkReceiver env use at target receiver inherited expr =
           b = branch target false no
           conciseArrow (Arrow _ _ _ TInfer spec _) = spec.concise
           conciseArrow _ = false
-      in case resolve env.defs target of
-        TFunction [] ps ret | not (inferred ret), Assignment <- use
-          , conciseArrow yes && conciseArrow no
-          , not (A.null a.errors && A.null b.errors) ->
-            let inputOnly = TFunction [] ps TInfer
-                a2 = branch inputOnly true yes
-                b2 = branch inputOnly false no
-            in if A.null a2.errors && A.null b2.errors then
-                 finish { ty: union [a2.ty, b2.ty], errors: test.errors }
-               else { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
-        _ -> { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
+          aAny = isAny (resolve env.defs a.ty)
+          bAny = isAny (resolve env.defs b.ty)
+      in if aAny || bAny then
+           let a' = if aAny then a else infer (branchResult start test env condition true) yes
+               b' = if bAny then b else infer (branchResult start test env condition false) no
+           in { ty: TAny, errors: test.errors <> a'.errors <> b'.errors }
+         else case resolve env.defs target of
+           TFunction [] ps ret | not (inferred ret), Assignment <- use
+             , conciseArrow yes && conciseArrow no
+             , not (A.null a.errors && A.null b.errors) ->
+               let inputOnly = TFunction [] ps TInfer
+                   a2 = branch inputOnly true yes
+                   b2 = branch inputOnly false no
+               in if A.null a2.errors && A.null b2.errors then
+                    finish { ty: union [a2.ty, b2.ty], errors: test.errors }
+                  else { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
+           _ ->
+             let combinedTy = if inferred target
+                   then combineFreshUnion env.defs
+                     [ { fresh: isFreshLiteral yes, ty: a.ty }, { fresh: isFreshLiteral no, ty: b.ty } ]
+                   else union [a.ty, b.ty]
+             in { ty: combinedTy, errors: test.errors <> a.errors <> b.errors }
     ObjectLit _ raw ->
       let keys = ObjectKeys.prepare env infer raw
           -- A nested literal can inherit a ThisType marker. Never bind
@@ -4026,6 +5429,7 @@ checkReceiver env use at target receiver inherited expr =
           visit ctx q = invalidateReads (foldl invalidateReads ctx q.keyExpr) q.value
           changes = readChanges env _.at visit props
           assertion = inferred target && not (inferred receiver)
+          hintOnly = at < 0
           context = objectContext env receiver props
           hasArgThis = case context of
             TNamed _ _ args | not (A.null args) -> A.any (usesReceiver <<< _.ty) args
@@ -4075,9 +5479,33 @@ checkReceiver env use at target receiver inherited expr =
                     combined = A.concatMap available ts
                 in if A.null combined then [] else mergeFieldsAll combined
               _ -> []
-          contextualTargets = if A.null partialFields then targets else ObjectKeys.targets partialFields (A.length props)
+          spreadNonParamFields =
+            if not (A.any (isSpread <<< _.value) props) then []
+            else case resolve env.defs context of
+              TIntersection ts | A.any (\t -> case t of
+                TNamed _ n [] -> case Map.lookup n env.defs of
+                  Just (Parameter _) -> true
+                  _ -> false
+                _ -> false) ts ->
+                let isParamPart = case _ of
+                      TNamed _ n [] -> case Map.lookup n env.defs of
+                        Just (Parameter _) -> true
+                        _ -> false
+                      _ -> false
+                    nonParams = A.filter (not <<< isParamPart) ts
+                    available t = case fieldsOf env.defs t of
+                      Just fs -> fs
+                      Nothing -> []
+                    combined = A.concatMap available nonParams
+                in if A.null combined then [] else mergeFieldsAll combined
+              _ -> []
+          contextualTargets =
+            if not (A.null spreadNonParamFields) then ObjectKeys.targets spreadNonParamFields (A.length props)
+            else if A.null partialFields then targets
+            else ObjectKeys.targets partialFields (A.length props)
           literalMember p =
             let literal (TLiteral _ _) = true
+                literal (TEnumMember _ _ _ _) = true
                 literal (TUnion ts) = A.any literal ts
                 literal _ = false
                 has t = case fieldsOf env.defs t >>= ObjectKeys.expected env.defs p of
@@ -4097,7 +5525,9 @@ checkReceiver env use at target receiver inherited expr =
                   Arrow _ _ _ _ _ _, TIntersection parts ->
                     let fromPart t = map (\pf -> optional pf.optional pf.ty) (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)
                         all = A.mapMaybe fromPart parts
-                    in if A.length all > 1 then TIntersection all else baseTy
+                    in case A.uncons all of
+                         Just { head, tail } | not (A.null tail) -> foldl (\a b -> intersectTypes [a, b]) head tail
+                         _ -> baseTy
                   _, _ -> baseTy
               Nothing -> case context of
                 TNamed _ "Object" [] | TNamed (-2) "Object" [] <- resolve env.defs context ->
@@ -4107,21 +5537,110 @@ checkReceiver env use at target receiver inherited expr =
                 _ -> case p.value of
                   Literal _ _ TNull -> TInfer
                   Literal _ _ TUndefined -> TInfer
-                  Literal _ _ _ -> unionHint p true
-                  Arrow _ _ _ _ _ _ | not (isAny context) -> unionHint p false
+                  Literal _ _ base -> unionHintFor p (Just base) true
+                  Unary _ "-" (Literal _ _ TNumber) -> unionHintFor p (Just TNumber) true
+                  Identifier _ _ | not (isAny context) -> unionHintFor p Nothing true
+                  Member _ _ _ | not (isAny context) -> unionHintFor p Nothing true
+                  Arrow _ _ _ _ _ _ | not (isAny context) -> unionHintFor p Nothing false
+                  ArrayLit _ _ | not (isAny context) -> unionHintFor p Nothing false
+                  ObjectLit _ _ | not (isAny context) -> unionHintFor p Nothing false
+                  Conditional _ _ _ _ | not (isAny context) -> unionHintFor p Nothing false
+                  Binary _ _ op _ _ | (op == "&&" || op == "||" || op == "??") && not (isAny context) -> unionHintFor p Nothing false
+                  Call _ _ _ _ | not (isAny context) -> unionHintFor p Nothing false
+                  New _ _ _ _ | not (isAny context) -> unionHintFor p Nothing false
                   _ -> TInfer
-          unionHint p literal =
-            let hint f = optional (literal && f.optional) f.ty
+          finitePart = finitePartAt 0
+          finitePartAt d t
+            | d >= 16 = false
+            | otherwise = case resolve env.defs t of
+                TLiteral _ _ -> true
+                TEnumMember _ _ _ _ -> true
+                TNull -> true
+                TUndefined -> true
+                TUnion parts -> not (A.null parts) && A.all (finitePartAt (d + 1)) parts
+                TIntersection parts -> A.any (finitePartAt (d + 1)) parts
+                _ -> false
+          hasLiteralPart = hasLiteralPartAt 0
+          hasLiteralPartAt d t
+            | d >= 16 = false
+            | otherwise = case resolve env.defs t of
+                TLiteral _ _ -> true
+                TEnumMember _ _ _ _ -> true
+                TUnion parts -> A.any (hasLiteralPartAt (d + 1)) parts
+                TIntersection parts -> A.any (hasLiteralPartAt (d + 1)) parts
+                _ -> false
+          finiteHint t = finitePart t && hasLiteralPart t
+          hasLiteralOf base = go 0
+            where
+            go d _ | d >= 16 = false
+            go d t = case resolve env.defs t of
+              TLiteral _ b -> sameType b base
+              TEnumMember _ _ _ b -> sameType b base
+              TUnion parts -> A.any (go (d + 1)) parts
+              TIntersection parts -> A.any (go (d + 1)) parts
+              _ -> false
+          containsWideBase base = go 0
+            where
+            go d _ | d >= 16 = true
+            go d t = case resolve env.defs t of
+              TAny -> true
+              TUnknown -> true
+              TUnion parts -> A.any (go (d + 1)) parts
+              TIntersection parts -> not (A.null parts) && A.all (go (d + 1)) parts
+              other -> sameType other base
+          matchesLiteralPart lit = go 0
+            where
+            go d _ | d >= 16 = false
+            go d t = case resolve env.defs t of
+              TLiteral _ _ -> assignable env.defs lit t
+              TEnumMember _ _ _ _ -> assignable env.defs lit t
+              TUnion parts -> A.any (go (d + 1)) parts
+              TIntersection parts -> A.any (go (d + 1)) parts
+              _ -> false
+          unionArmLiteral p lit =
+            let flattenU d ty
+                  | d >= 8 = [ty]
+                  | otherwise = case resolve env.defs ty of
+                      TUnion inner -> A.concatMap (flattenU (d + 1)) inner
+                      _ -> [ty]
+                fromChoice t = case fieldsOf env.defs t >>= ObjectKeys.expected env.defs p of
+                  Just f -> matchesLiteralPart lit f.ty
+                  Nothing -> false
+                fromPart t = case resolve env.defs t of
+                  TUnion choices -> A.any fromChoice (A.concatMap (flattenU 0) choices)
+                  _ -> fromChoice t
+            in case resolve env.defs context of
+              TUnion choices -> A.any fromChoice (A.concatMap (flattenU 0) choices)
+              TIntersection parts -> A.any fromPart parts
+              _ -> false
+          unionHintFor p mbBase literal =
+            let hint f = optional f.optional f.ty
+                flattenU d ty
+                  | d >= 8 = [ty]
+                  | otherwise = case resolve env.defs ty of
+                      TUnion inner -> A.concatMap (flattenU (d + 1)) inner
+                      _ -> [ty]
+                isOpenArm t = case resolve env.defs t of
+                  TAny -> true
+                  TUnknown -> true
+                  TNonPrimitive -> true
+                  TObject [] -> true
+                  _ -> case fieldsOf env.defs t of
+                    Just [] -> true
+                    Just fs -> isNothing (ObjectKeys.expected env.defs p fs) && isJust (indexField (resolve env.defs) TString fs)
+                    Nothing -> false
                 fromChoice t = map hint (fieldsOf env.defs t >>= ObjectKeys.expected env.defs p)
-                finiteHint t = case resolve env.defs t of
-                  TLiteral _ _ -> true
-                  TEnumMember _ _ _ _ -> true
-                  TUnion parts -> not (A.null parts) && A.all finiteHint parts
-                  _ -> false
-                fromChoices choices = case A.mapMaybe fromChoice choices of
-                  [] -> Nothing
-                  [h] | literal && not (finiteHint h) -> Nothing
-                  hints -> Just (union hints)
+                literalOk u = case mbBase of
+                  Just base -> hasLiteralOf base u && not (containsWideBase base u)
+                  Nothing -> finiteHint u
+                fromChoices choices =
+                  let flat = A.concatMap (flattenU 0) choices
+                  in if not literal && A.any isOpenArm flat then Nothing
+                     else case A.mapMaybe fromChoice flat of
+                       [] -> Nothing
+                       hints ->
+                         let u = union hints
+                         in if literal && not (literalOk u) then Nothing else Just u
                 fromPart t = case resolve env.defs t of
                   TUnion choices -> fromChoices choices
                   TConditional binder probe _ yes no | not literal ->
@@ -4145,6 +5664,8 @@ checkReceiver env use at target receiver inherited expr =
                else member { errors = mismatch env.defs Assignment p.at member.field.ty expected }
           property p =
             let expected = expectedType p
+                fromUnionHint = not (inferred context) && not (inferred expected)
+                  && isNothing (ObjectKeys.contextual env.defs contextualTargets p)
                 -- Primitive union members also expose prototype methods.
                 -- Conflicting callback signatures lose contextual typing.
                 clashes t = case resolve env.defs t of
@@ -4174,10 +5695,20 @@ checkReceiver env use at target receiver inherited expr =
                     infer scope value
                   ObjectLit _ _ | Just _ <- marker, not (inferred expected) ->
                     if assertion then checkReceiver scope Assignment (-1) TInfer expected marker value
+                    else if hintOnly then
+                      let nestedRes = checkReceiver scope Satisfaction (-1) expected expected marker value
+                      in nestedRes { errors = map (\d -> if d.at < 0 then d { at = p.at } else d) nestedRes.errors }
                     else checkReceiver scope Assignment p.at expected expected marker value
                   _ | assertion -> assertionItem scope expected value
                   _ ->
-                    let res = check scope Assignment p.at expected value
+                    let propUse = case use of
+                          Satisfaction -> Satisfaction
+                          _ -> Assignment
+                        propAt = case value of
+                          ObjectLit _ _ | hintOnly -> -1
+                          _ -> p.at
+                        rawRes = check scope propUse propAt expected value
+                        res = if propAt < 0 then rawRes { errors = map (\d -> if d.at < 0 then d { at = p.at } else d) rawRes.errors } else rawRes
                     in case value of
                       Binary _ _ "=" _ rhs
                         | (case rhs of
@@ -4201,13 +5732,19 @@ checkReceiver env use at target receiver inherited expr =
                     MethodKey -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
                     ComputedMethod _ -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
                     ClassProperty _ _ info | info.method -> assignableMember env.defs checked.ty (f { ty = expected, optional = false })
-                    _ -> false
+                    _ -> projectedMethodTarget env.defs f.ty && assignableMember env.defs checked.ty (f { kind = MethodKey, ty = expected, optional = false })
                   Nothing -> false
                 checkedErrors =
                   if deferredToUnion then
                     A.filter (\d -> not (d.at == p.at && A.elem d.code [2322, 2739, 2740, 2741])) checked.errors
                   else if methodTargetOk then
-                    A.filter (\d -> not (d.at == p.at && d.code == 2322)) checked.errors
+                    let arrowPos = case p.value of
+                          Arrow start _ _ _ _ _ -> start
+                          _ -> -1
+                        retPos = case p.value of
+                          Arrow _ _ _ _ _ [Return ret _] -> ret
+                          _ -> -1
+                    in A.filter (\d -> not (d.code == 2322 && (d.at == p.at || d.at == first p.value || (arrowPos >= 0 && d.at == arrowPos) || (retPos >= 0 && d.at == retPos)))) checked.errors
                   else checked.errors
                 ty = case use of
                   _ | assertion -> checked.ty
@@ -4215,19 +5752,56 @@ checkReceiver env use at target receiver inherited expr =
                   -- A dynamic property contributes an index domain. Keep
                   -- the incompatible value for the whole-object relation.
                   _ | IndexKey _ _ <- kind, not (A.null checked.errors) -> checked.ty
-                  _ | TLiteral _ _ <- checked.ty, inferred expected, literalMember p -> checked.ty
-                  Satisfaction -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
+                  _ | TLiteral _ base <- checked.ty, inferred expected
+                    , literalMember p || unionArmLiteral p checked.ty || (case unionHintFor p (Just base) true of
+                        TInfer -> false
+                        _ -> true) -> checked.ty
+                  _ | TEnumMember _ _ _ base <- checked.ty, inferred expected
+                    , literalMember p || unionArmLiteral p checked.ty || (case unionHintFor p (Just base) true of
+                        TInfer -> false
+                        _ -> true) -> checked.ty
+                  Satisfaction ->
+                    if inferred expected || Scope.fixedArgument scope p.value then checked.ty
+                    else case checked.ty of
+                      TEnumMember _ _ _ _ | fromUnionHint -> checked.ty
+                      _ -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
                   _ | inferred expected -> if Scope.fixedArgument scope p.value then checked.ty else widen checked.ty
                   -- A contextual type guides a fresh object's inference.
                   -- Preserve its own members and discriminants when a
                   -- generic parameter captures this literal.
                   _ | ObjectLit _ _ <- p.value -> checked.ty
+                  _ | Conditional _ _ _ _ <- p.value -> checked.ty
                   _ | ArrayLit _ _ <- p.value, TTuple _ _ <- checked.ty -> checked.ty
+                  _ | ArrayLit _ _ <- p.value, A.null checkedErrors, TUnion _ <- resolve env.defs expected -> checked.ty
                   _ | Arrow _ _ _ _ _ _ <- p.value, TFunction _ _ TInfer <- expected -> checked.ty
+                  _ | Arrow _ _ _ _ _ _ <- p.value, A.null checkedErrors
+                    , (case resolve env.defs expected of
+                        TUnion _ -> true
+                        TIntersection _ -> true
+                        _ -> false) -> checked.ty
                   Argument | Arrow _ _ ps _ _ _ <- p.value, A.any (inferred <<< _.ty) ps -> checked.ty
                   _ | Arrow _ _ ps _ _ _ <- p.value, TUnion _ <- expected, A.any (inferred <<< _.ty) ps -> checked.ty
-                  _ | TLiteral _ _ <- checked.ty ->
-                    if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
+                  _ | TLiteral _ base <- checked.ty ->
+                    let uh = unionHintFor p (Just base) true
+                    in if (not (inferred uh) && (finiteHint uh || (hasLiteralOf base uh && not (containsWideBase base uh) && assignable env.defs checked.ty uh)))
+                          || unionArmLiteral p checked.ty then checked.ty
+                       else if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
+                  _ | TEnumMember _ _ _ base <- checked.ty ->
+                    let uh = unionHintFor p (Just base) true
+                    in if (not (inferred uh) && (finiteHint uh || (hasLiteralOf base uh && not (containsWideBase base uh) && assignable env.defs checked.ty uh)))
+                          || unionArmLiteral p checked.ty then checked.ty
+                       else case expected of
+                         TUnion _ -> checked.ty
+                         TEnumMember _ _ _ _ -> checked.ty
+                         _ -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
+                  _ | TNull <- checked.ty, A.null checkedErrors -> TNull
+                  _ | TUndefined <- checked.ty, A.null checkedErrors -> TUndefined
+                  _ | fromUnionHint && A.null checkedErrors -> checked.ty
+                  _ | not (isAny checked.ty) && (case checked.ty of
+                        TNull -> false
+                        TUndefined -> false
+                        _ -> true) && A.null checkedErrors
+                      && assignable env.defs checked.ty expected && assignable env.defs TUndefined expected -> checked.ty
                   _ -> expected
                 kind = ObjectKeys.kind p
                 name = case kind of
@@ -4253,7 +5827,15 @@ checkReceiver env use at target receiver inherited expr =
             _ -> infer ctx value
           sourceIn ctx value = infer ctx value
           source = sourceIn env
-          result = if spread then objectLiteral env source property props else
+          result = if spread then
+            let raw = objectLiteral env source property props
+            in case raw.ty of
+                 TUnion parts | A.all (\pt -> case pt of
+                   TObject _ -> true
+                   _ -> false) parts ->
+                   raw { ty = combineFreshUnion env.defs (map (\pt -> { fresh: true, ty: pt }) parts) }
+                 _ -> raw
+          else
             let parts = map property props
                 dupNames =
                   if not (A.any (\d -> d.code == 1117) members.errors) then Map.empty
@@ -4299,6 +5881,12 @@ checkReceiver env use at target receiver inherited expr =
               | otherwise -> false
           excess p = case ObjectKeys.kind p of
             IndexKey _ _ -> false
+            ComputedKey _ (TUnique _ _) | isJust (indexField (resolve env.defs) TString fields) -> false
+            _ | TIntersection parts <- context, A.any (isAny <<< resolve env.defs) parts -> false
+            _ | spread, TNamed _ tn [] <- resolve env.defs target
+              , Just (Parameter _) <- Map.lookup tn env.defs
+              , TIntersection rparts <- result.ty
+              , A.any (\rp -> sameType rp (TNamed (-1) tn [])) rparts -> false
             _ | A.null fields -> case resolve env.defs context of
               TUnion choices ->
                 let knownInChoices q = not (A.all (absent q) choices)
@@ -4315,8 +5903,21 @@ checkReceiver env use at target receiver inherited expr =
               _ -> false
             _ -> case ObjectKeys.contextual env.defs targets p of
               Just _ -> false
-              Nothing -> true
-          extra = if assertion || A.any incompatible errors then [] else
+              Nothing -> case resolve env.defs receiver of
+                TUnion origChoices ->
+                  let nonNullChoices = A.filter (\u -> case resolve env.defs u of
+                        TNull -> false
+                        TUndefined -> false
+                        _ -> true) origChoices
+                      hasEmptyObj = A.any (\u -> case resolve env.defs u of
+                        TNonPrimitive -> true
+                        TObject [] -> true
+                        _ -> case fieldsOf env.defs u of
+                          Just [] -> true
+                          _ -> false) nonNullChoices
+                  in not hasEmptyObj && not (A.null nonNullChoices) && A.all (absent p) nonNullChoices
+                _ -> true
+          extra = if assertion || hintOnly || A.any incompatible errors then [] else
             -- A dynamic key contributes an index domain. It cannot
             -- identify a specific excess property in the target.
             case A.find excess own of
@@ -4336,7 +5937,7 @@ checkReceiver env use at target receiver inherited expr =
         TIntersection _ | A.null actual.errors && not (A.null fields)
           , assignable env.defs actual.ty context -> actual
         _ | not (A.null actual.errors) && not (inferred target || tupleHint target || arrayHint target)
-          , not (A.any (\d -> A.elem d.code [2322, 2326, 2353, 2559, 2560, 2739, 2740, 2741, 2418, 2820, 1117, 1312, 18046]) actual.errors) ->
+          , not (A.any (\d -> A.elem d.code [1360, 2322, 2326, 2353, 2559, 2560, 2739, 2740, 2741, 2418, 2820, 1117, 1312, 18046]) actual.errors) ->
             actual { errors = actual.errors <> checkedMismatch actual.ty }
         _ -> finish actual
     Cast pos value@(ArrayLit _ _) (TNamed _ "const" []) ->
@@ -4363,7 +5964,13 @@ checkReceiver env use at target receiver inherited expr =
           TUndefined -> false
           TNamed _ name [_] | Async.recognized name -> false
           _ -> true) choices
-      , alternatives <- map (resolve env.defs) arms
+      , flattenChoice <- (let go d ty
+                                | d >= 8 = [ty]
+                                | otherwise = case resolve env.defs ty of
+                                    TUnion inner -> A.concatMap (go (d + 1)) inner
+                                    other -> [other]
+                          in go 0)
+      , alternatives <- A.concatMap flattenChoice arms
       , A.any (case _ of
           TTuple _ _ -> true
           _ -> false) alternatives ->
@@ -4371,20 +5978,47 @@ checkReceiver env use at target receiver inherited expr =
           [one] -> check env use at one expr
           _ ->
             let changes = readChanges env first invalidateReads values
+                n = A.length values
+                fitsLength = case _ of
+                  TTuple _ slots -> n >= tupleMinimum slots && (A.any restSlot slots || n <= A.length slots)
+                  _ -> true
+                fitsElement (TTuple _ slots) =
+                  A.all (\(Tuple i e) -> case A.index slots i, e of
+                    Just slot, Literal _ raw prim | not (restSlot slot) ->
+                      let lit = TLiteral raw prim
+                          resolvedSlot = resolve env.defs (slotType slot)
+                      in case resolvedSlot of
+                           TLiteral _ _ -> assignable env.defs lit resolvedSlot
+                           TUnion arms' | A.all (\a -> case resolve env.defs a of
+                             TLiteral _ _ -> true
+                             TEnumMember _ _ _ _ -> true
+                             _ -> false) arms' -> assignable env.defs lit resolvedSlot
+                           _ -> true
+                    _, _ -> true) (A.mapWithIndex Tuple values)
+                fitsElement _ = true
+                sized = if A.any isSpread values then alternatives
+                        else let f = A.filter (\c -> fitsLength c && fitsElement c) alternatives in if A.null f then alternatives else f
                 position i (TTuple _ slots)
                   | A.any isSpread values = tupleAt false slots i
-                  | otherwise = tupleContext slots (A.length values) i
+                  | otherwise = tupleContext slots n i
                 position _ other = arrayElementContext env other
-                hint i = case A.mapMaybe (position i) alternatives of
+                hint i = case A.mapMaybe (position i) sized of
                   [] -> TInfer
                   ts -> union ts
                 item i e = check (beforeWrite env changes (first e)) Assignment (first e) (hint i) e
+                hasTupleChoice = A.any (case _ of
+                  TTuple _ _ -> true
+                  _ -> false) sized
+                hasArrayChoice = A.any (isJust <<< arrayElementContext env) sized
             in if A.any isSpread values then
               let prefix = A.mapWithIndex (\i _ -> hint i) values
               in finish (tupleLiteral start env (infer env) (\t e -> check env Assignment (first e) t e) false prefix values)
             else
               let parts = A.mapWithIndex item values
-              in finish { ty: TTuple { readonly: false, at: start, starts: [] } (map _.ty parts), errors: A.concatMap _.errors parts }
+                  resTy = if not hasTupleChoice && hasArrayChoice
+                          then TArray (union (map _.ty parts))
+                          else TTuple { readonly: false, at: start, starts: [] } (map _.ty parts)
+              in finish { ty: resTy, errors: A.concatMap _.errors parts }
     ArrayLit start values | TTuple { readonly: ro } ts <- resolve env.defs target, A.any isSpread values ->
       finish (tupleLiteral start env (infer env) (\t e -> check env Assignment (first e) t e) ro ts values)
     ArrayLit start values | TTuple info ts <- resolve env.defs target ->
@@ -4416,13 +6050,19 @@ checkReceiver env use at target receiver inherited expr =
           -- Keep the inferred elements for competing arrays so [1, "x"]
           -- cannot satisfy number[] | string[] via contextual widening.
           resolvedTarget = resolve env.defs target
+          flattenU d ty
+            | d >= 8 = [ty]
+            | otherwise = case resolve env.defs ty of
+                TUnion inner -> A.concatMap (flattenU (d + 1)) inner
+                other -> [other]
           candidates = case resolvedTarget of
             TUnion choices ->
-              let parts = map (resolve env.defs) choices
+              let parts = A.concatMap (flattenU 0) choices
                   ambiguous = case _ of
                     TTuple _ _ -> true
                     TUnknown -> true
                     TObject [] -> true
+                    t@(TObject _) -> assignable env.defs (TArray TUnknown) t
                     t -> isAny t
               in if A.any ambiguous parts then [] else A.mapMaybe (arrayElementContext env) parts
             ty -> A.fromFoldable (arrayElementContext env ty)
@@ -4445,6 +6085,10 @@ checkReceiver env use at target receiver inherited expr =
             _ -> TInfer
           changes = readChanges env first invalidateReads values
           item e
+            | Spread pos operand <- e, not (inferred expected) =
+                let checked = inferReturn (beforeWrite env changes pos) (TReadonlyArray expected) operand
+                    elem = iterable env pos checked.ty
+                in { ty: elem.ty, errors: checked.errors <> elem.errors }
             | allSpread = infer (beforeWrite env changes (first e)) e
             | not (inferred hint) =
                 let actual = inferReturn (beforeWrite env changes (first e)) hint e
@@ -4454,7 +6098,10 @@ checkReceiver env use at target receiver inherited expr =
           results = map item values
           elementOf e r
             | Scope.fixedArgument env e = r.ty
-            | TLiteral _ _ <- r.ty, not (inferred hint), not (assignable env.defs (widen r.ty) hint) = r.ty
+            | TLiteral _ _ <- r.ty, (not (inferred hint) && not (assignable env.defs (widen r.ty) hint))
+                || (not (inferred expected) && not (assignable env.defs (widen r.ty) expected)) = r.ty
+            | TEnumMember _ _ _ _ <- r.ty, (not (inferred hint) && not (assignable env.defs (widen r.ty) hint))
+                || (not (inferred expected) && not (assignable env.defs (widen r.ty) expected)) = r.ty
             | otherwise = widen r.ty
           reduceCallableUnion rawTy = case rawTy of
             TUnion parts | A.length parts >= 2 ->
@@ -4475,7 +6122,11 @@ checkReceiver env use at target receiver inherited expr =
                  else rawTy
             _ -> rawTy
           element
-            | inferred expected || tupleHint expected || allSpread || not (inferred hint) = reduceCallableUnion (union (A.zipWith elementOf values results))
+            | inferred expected || tupleHint expected || allSpread || not (inferred hint) || (case use of
+                Satisfaction -> true
+                _ -> false) =
+                let rawItems = A.zipWith (\e r -> { fresh: isFreshLiteral e, ty: elementOf e r }) values results
+                in reduceCallableUnion (combineFreshUnion env.defs rawItems)
             | Argument <- use, TFunction _ _ _ <- resolve env.defs expected = union (map _.ty results)
             | A.length candidates > 1 = union (map _.ty results)
             | otherwise = expected
@@ -4493,13 +6144,26 @@ checkReceiver env use at target receiver inherited expr =
                 Literal _ raw TString | CU.take 1 raw == "`" -> diagnostic pos 2796 "It is likely that you are missing a comma to separate these two template expressions. They form a tagged template expression which cannot be invoked."
                 _ -> d
             _ -> d
+          bctDominated = not (inferred expected) && not allSpread && not hasAny && A.length values >= 2
+            && A.any (\r -> not (A.null r.errors) && A.all (\d -> A.elem d.code [2322, 2739, 2740, 2741]) r.errors) results
+            && A.all (\r -> A.all (\d -> A.elem d.code [2322, 2739, 2740, 2741]) r.errors) results
+            && A.any (\r -> A.null r.errors) results
+            && (let bctRes = map (\e -> assertionItem (beforeWrite env changes (first e)) expected e) values
+                    bct = combineFreshUnion env.defs (A.zipWith (\e r -> { fresh: isFreshLiteral e, ty: r.ty }) values bctRes)
+                in A.all (A.null <<< _.errors) bctRes && assignable env.defs bct expected)
           filterElem e r =
             let base = map (missingComma e) r.errors
-            in if not hasAny then base
-               else A.filter (\d -> not (d.at == first e && A.elem d.code [2322, 2739, 2740, 2741])) base
+            in if bctDominated then []
+               else if not hasAny then base
+               else if A.any (\d -> A.elem d.code [2322, 2353, 2739, 2740, 2741]) base then
+                 map (missingComma e) (infer (beforeWrite env changes (first e)) e).errors
+               else base
           errors = case A.findIndex dynamic values of
             Just i | not allSpread && not (inferred expected) ->
-              let suffix = union (map (widen <<< _.ty) (A.drop i results))
+              let suffix = union (A.zipWith (\e r -> if isSpread e || Scope.fixedArgument env e then r.ty else case r.ty of
+                    TLiteral _ _ | not (assignable env.defs (widen r.ty) expected) -> r.ty
+                    TEnumMember _ _ _ _ | not (assignable env.defs (widen r.ty) expected) -> r.ty
+                    _ -> widen r.ty) (A.drop i values) (A.drop i results))
                   issues j r = case A.index values j of
                     Just e | j >= i && A.null r.errors -> mismatch env.defs Assignment (first e) suffix expected
                     _ -> r.errors
@@ -4531,7 +6195,18 @@ functionValueWith :: Maybe Type -> Boolean -> Context -> Maybe Recursion.Cycle -
 functionValueWith assigned immediate env active use at target start names ps result spec body =
   let callback = case resolve env.defs target of
         TObject fs | A.any isCall fs -> overloadContext (map _.ty (A.filter isCall fs))
-        TUnion choices -> combine false (A.mapMaybe callable choices)
+        TUnion choices ->
+          if A.any (\c -> case resolve env.defs c of
+              TAny -> true
+              TUnknown -> true
+              _ -> false) choices then target
+          else
+            let sigs = A.mapMaybe callable choices
+                accepts (TFunction _ args _) = required (runtimeParameters ps) <= A.length (runtimeParameters args) || A.any _.rest args
+                accepts _ = false
+                applicable = A.filter accepts sigs
+                chosen = if A.null applicable then sigs else applicable
+            in combine false chosen
         TIntersection parts -> overloadContext (A.mapMaybe callable parts)
         t -> t
       -- A union provides context only for matching parameter lists.
@@ -4549,9 +6224,9 @@ functionValueWith assigned immediate env active use at target start names ps res
           let sameResult (TFunction [] _ t) = sameType ret t
               sameResult _ = false
               compatible p q = p.rest == q.rest && (p.name == "this") == (q.name == "this") &&
-                (overload || p.optional == q.optional && sameType p.ty q.ty)
-              fits (TFunction [] args _) = (overload || A.length params == A.length args) &&
-                A.all identity (A.zipWith compatible params args)
+                (overload || p.optional == q.optional && sameType (resolve env.defs p.ty) (resolve env.defs q.ty))
+              fits (TFunction [] args _) =
+                (overload || A.length params == A.length args) && A.all identity (A.zipWith compatible params args)
               fits _ = false
               merge a b = a { ty = union [a.ty, b.ty], optional = a.optional || b.optional }
               add args (TFunction _ qs _) = A.zipWith merge args qs <>
@@ -4571,16 +6246,20 @@ functionValueWith assigned immediate env active use at target start names ps res
                 | otherwise = TInfer
           in if A.all fits tail then TFunction [] (foldl add params tail) output else target
         _ -> target
-      callable t = case resolve env.defs t of
-        fn@(TFunction _ _ _) -> Just fn
-        TObject fs -> case A.filter isCall fs of
-          [] -> Nothing
-          [f] -> Just f.ty
-          _ -> Just t
-        TIntersection parts -> case A.mapMaybe callable parts of
-          [fn] -> Just fn
-          _ -> Nothing
-        _ -> Nothing
+      callable = callableAt 0
+      callableAt d t
+        | d >= 16 = Nothing
+        | otherwise = case resolve env.defs t of
+            fn@(TFunction _ _ _) -> Just fn
+            TObject fs -> case A.filter isCall fs of
+              [] -> Nothing
+              [f] -> Just f.ty
+              _ -> Just t
+            TIntersection parts -> case A.mapMaybe (callableAt (d + 1)) parts of
+              [] -> Nothing
+              [fn] -> Just fn
+              fns -> Just (overloadContext fns)
+            _ -> Nothing
       isUnionTarget = case resolve env.defs target of
         TUnion _ -> true
         _ -> false
@@ -4588,18 +6267,23 @@ functionValueWith assigned immediate env active use at target start names ps res
         TIntersection _, TIntersection _ -> true
         _, _ -> false
       context = case callback of
+        _ | Satisfaction <- use -> result
         _ | spec.async || spec.generator || not spec.concise || at < 0 -> result
         TFunction _ _ (TUnion ts) | A.any inferred ts -> result
         TFunction _ _ TVoid -> result
         TFunction _ _ TUnknown -> result
         TFunction _ _ TAny -> result
         TFunction _ _ (TPredicate _ _ _ _ _) -> result
+        TFunction _ _ _ | Argument <- use, [Return _ (ObjectLit _ _)] <- body -> result
         TFunction _ _ t | [Return _ (ObjectLit _ _)] <- body, openResult t -> result
         TFunction [] _ t | Assignment <- use, not isUnionTarget, not (intersectedReturn t)
           , inferred result && not (inferred t) && not (openResult t) && A.all (\p -> inferred p.ty) ps -> t
-        TFunction _ _ t | not isUnionTarget, not (intersectedReturn t), inferred result && A.any (\p -> inferred p.ty) ps -> t
+        TFunction _ _ t | not isUnionTarget, not (intersectedReturn t), inferred result && not (openResult t) && A.any (\p -> inferred p.ty) ps
+          , not (case use, resolve env.defs t of
+              Argument, TUnion _ -> true
+              _, _ -> false) -> t
         _ -> result
-      outer = if immediate
+      outer = if immediate && not spec.async && not spec.generator
               then env { cold = env.cold { sameFlowFns = Set.insert env.fn env.cold.sameFlowFns } }
               else let closed = Scope.closureScope env start
                    in closed { cold = closed.cold { sameFlowFns = Set.empty } }
@@ -4611,7 +6295,7 @@ functionValueWith assigned immediate env active use at target start names ps res
       -- A returned closure can outlive the local value namespace.
       -- Capture queries before an outer signature substitutes its own
       -- (possibly wider) parameter types.
-      lookup n = case Map.lookup n outer.values of
+      lookup n = case Scope.findValue n outer of
         Just b | b.fn > 0 && not (inferred b.ty) -> Just b.ty
         _ -> Nothing
       checked = if Set.isEmpty env.cold.queries || env.fn == 0 then raw else raw { ty = captureQueries lookup raw.ty }
@@ -4619,14 +6303,14 @@ functionValueWith assigned immediate env active use at target start names ps res
         Argument, Just id -> id.at
         _, _ -> at
       compareUsing kind pos =
-        let readonlyUnionRest ps' = case A.last ps' of
+        let unionTupleRest ps' = case A.last ps' of
               Just p | p.rest, TUnion arms <- resolve env.defs p.ty ->
-                A.any (\a -> case a of
-                  TTuple { readonly: true } _ -> true
+                A.any (\a -> case resolve env.defs a of
+                  TTuple _ _ -> true
                   _ -> false) arms
               _ -> false
             comparable = case checked.ty of
-              TFunction ns params ret | not (readonlyUnionRest params) -> TFunction ns (expandRest env.defs params) ret
+              TFunction ns params ret | not (unionTupleRest params) -> TFunction ns (expandRest env.defs params) ret
               t -> t
         in checked { errors = checked.errors <> mismatch env.defs kind pos comparable target }
       compareAt = compareUsing use
@@ -4637,7 +6321,7 @@ functionValueWith assigned immediate env active use at target start names ps res
         [Return ret _] -> compareUsing Assignment ret
         _ -> compareAt position
     TFunction _ params _ | required ps > A.length params -> compareAt position
-    _ | A.null checked.errors || not spec.concise && inferred result -> compareAt position
+    _ | A.null checked.errors || not spec.concise && inferred result || A.all (\d -> d.code == 7006) checked.errors -> compareAt position
     _ -> checked
 
 logical :: String -> Boolean
@@ -4656,16 +6340,29 @@ guardValue env at condition body statement =
 -- once, in the flow environment that can actually reach it.
 shortCircuit :: Context -> Type -> Maybe Guard -> Int -> Int -> String -> Expr -> Expr -> Typed
 shortCircuit env context guard at rightAt op a b =
-  let operand scope target body value = case value of
-        Binary start pos inner x y | logical inner -> shortCircuit scope target body start pos inner x y
-        _ ->
-          let typed = case value of
-                ObjectLit _ _ | not (inferred target) -> check scope Assignment (first value) target value
-                New _ _ _ _ | not (inferred target) -> expression scope target value
-                _ -> infer scope value
-          in case body of
-            Just g -> Conditions.known scope value g.body typed
-            _ -> typed
+  shortCircuitWith false env context guard at rightAt op a b
+
+shortCircuitWith :: Boolean -> Context -> Type -> Maybe Guard -> Int -> Int -> String -> Expr -> Expr -> Typed
+shortCircuitWith mayFallback env context guard at rightAt op a b =
+  let operand isLeft scope target body value =
+        let fallbackSide = mayFallback || (isLeft && (op == "||" || op == "??")) || (inferred context && op == "??")
+        in case value of
+          Binary start pos inner x y | logical inner -> shortCircuitWith fallbackSide scope target body start pos inner x y
+          _ ->
+            let typed = case value of
+                  ObjectLit _ _ | not (inferred target) ->
+                    if fallbackSide then inferReturn scope target value else check scope Assignment (first value) target value
+                  ArrayLit _ _ | not (inferred target) ->
+                    if fallbackSide then inferReturn scope target value else check scope Assignment (first value) target value
+                  New _ _ _ _ | not (inferred target) -> expression scope target value
+                  Call _ _ [] _ | not (inferred target) -> expression scope target value
+                  Chain _ _ (Call _ _ [] _) | not (inferred target) -> expression scope target value
+                  Conditional _ _ _ _ | not (inferred target) ->
+                    if fallbackSide then inferReturn scope target value else check scope Assignment (first value) target value
+                  _ -> infer scope value
+            in case body of
+              Just g -> Conditions.known scope value g.body typed
+              _ -> typed
       guarded = if op /= "&&" then guard else
         let outer = case guard of
               Just g | g.statement -> g.body
@@ -4674,14 +6371,34 @@ shortCircuit env context guard at rightAt op a b =
               Identifier _ _ -> outer
               _ -> A.cons (Expression b) outer
         in Just { body, statement: true }
-      initial = operand env (if op == "&&" then TInfer else context) guarded a
+      leftTarget = if op == "&&" then TInfer else context
+      leftPair = case a of
+        Call _ _ _ _ | op /= "??" && inferred leftTarget ->
+          let raw = testValue env a
+              typed = raw { ty = returnValue raw.ty }
+              initVal = case guarded of
+                Just g -> Conditions.known env a g.body typed
+                _ -> typed
+          in { initial: initVal, narrowLeft: \sc pos -> narrowResult raw sc a pos }
+        Unary uAt "!" inner@(Call _ _ _ _) | op /= "??" && inferred leftTarget ->
+          let raw = testValue env inner
+              val = Conditions.test env (uAt + 1) inner (raw { ty = returnValue raw.ty })
+              typed = { ty: Ops.unary env.defs "!" val.ty, errors: val.errors }
+              initVal = case guarded of
+                Just g -> Conditions.known env a g.body typed
+                _ -> typed
+          in { initial: initVal, narrowLeft: \sc pos -> narrowResult raw sc inner (not pos) }
+        _ ->
+          let initVal = operand true env leftTarget guarded a
+          in { initial: initVal, narrowLeft: \sc pos -> case a of
+                Literal _ _ TBoolean -> branchResult at initVal sc a pos
+                Binary _ _ "=" _ _ -> narrowResult initVal sc a pos
+                _ -> narrow sc a pos }
+      initial = leftPair.initial
       left = if op == "??" then Conditions.coalescing env rightAt a initial else Conditions.test env at a initial
       afterLeft = invalidateReads (fromMaybe env (conditionalWrites env a)) a
-      next = case a of
-        _ | op == "??" -> afterLeft
-        Literal _ _ TBoolean -> branchResult at initial afterLeft a (op == "&&")
-        Binary _ _ "=" _ _ -> narrowResult initial afterLeft a (op == "&&")
-        _ -> narrow afterLeft a (op == "&&")
+      next = if op == "??" then narrow afterLeft (Binary (-1) (-1) "==" a (Literal (-1) "null" TNull)) true
+             else leftPair.narrowLeft afterLeft (op == "&&")
       reach = Ops.reaches env.defs op left.ty
       -- A repeated identifier in an unreachable fallback has already
       -- been tested and is narrowed to never on this branch.
@@ -4694,26 +6411,54 @@ shortCircuit env context guard at rightAt op a b =
       inputHint ty = case resolve env.defs ty of
         TUnion members -> TUnion (map parametersOnly members)
         other -> parametersOnly other
+      tupleFallback = case op, b of
+        "??", ArrayLit _ _ | inferred context ->
+          let nonNullL = Ops.part env.defs "??" true left.ty
+          in case resolve env.defs nonNullL of
+               TTuple _ slots -> syntheticTuple false (map (const TInfer) slots)
+               _ -> TInfer
+        "??", ObjectLit _ _ | inferred context ->
+          let nonNullL = Ops.part env.defs "??" true left.ty
+          in case resolve env.defs nonNullL of
+               TObject fs | not (A.null fs) -> nonNullL
+               TUnion arms | A.any (\a -> case fieldsOf env.defs a of
+                 Just fs -> not (A.null fs)
+                 Nothing -> false) arms -> nonNullL
+               _ -> TInfer
+        "??", Conditional _ _ y n | inferred context
+          , isObjLit y || isObjLit n ->
+          let nonNullL = Ops.part env.defs "??" true left.ty
+          in case resolve env.defs nonNullL of
+               TObject fs | not (A.null fs) -> nonNullL
+               TUnion arms | A.any (\a -> case fieldsOf env.defs a of
+                 Just fs -> not (A.null fs)
+                 Nothing -> false) arms -> nonNullL
+               _ -> TInfer
+        _, _ -> TInfer
+        where
+        isObjLit (ObjectLit _ _) = true
+        isObjLit _ = false
       right = case b of
         Arrow start ns ps ret spec body | op /= "&&" ->
           let hint = if inferred context then inputHint left.ty
                      else if reach then context else TInfer
           in functionValue false next Nothing Assignment (-1) hint start ns ps ret spec body
-        _ -> operand next (if reach then context else TInfer) fallback b
+        Arrow start ns ps ret spec body | op == "&&" && not (inferred context) && reach ->
+          functionValue false next Nothing Assignment (-1) context start ns ps ret spec body
+        _ -> operand false next (if reach then (if not (inferred context) then context else tupleFallback) else TInfer) fallback b
       rawResult = Optional.binary env at rightAt op a left b right
-      emptySubsumed fs = not (A.null fs) && A.all (\f -> f.optional || case f.kind of
-        IndexKey _ _ -> true
-        _ -> false) fs
-      result = case op, b, resolve env.defs rawResult.ty of
-        _, ObjectLit _ [], TUnion parts | (op == "||" || op == "??") && inferred context ->
-          let nonEmpty = A.filter (\p -> case resolve env.defs p of
-                TObject [] -> false
-                _ -> true) parts
-              subsumes = not (A.null nonEmpty) && A.all (\p -> case resolve env.defs p of
-                TObject fs -> emptySubsumed fs
-                _ -> false) nonEmpty
-          in if subsumes && A.length nonEmpty < A.length parts then rawResult { ty = union nonEmpty } else rawResult
-        _, _, _ -> rawResult
+      result = case op of
+        _ | op == "||" || op == "??" ->
+          let leftPart = Ops.part env.defs op true left.ty
+              rightPart = if reach then right.ty else TNever
+              items = A.filter (\x -> not (sameType (resolve env.defs x.ty) TNever))
+                [ { fresh: isFreshLiteral a, ty: leftPart }
+                , { fresh: isFreshLiteral b, ty: rightPart } ]
+              combined = if A.length items == 2 && A.any _.fresh items
+                         then combineFreshUnion env.defs items
+                         else rawResult.ty
+          in rawResult { ty = reduceLogicalUnion env.defs combined }
+        _ -> rawResult
   -- In an OR chain the whole result can be a known callable, promise
   -- or enum member even when the first operand by itself is optional.
   in case a, guard of
@@ -4733,7 +6478,8 @@ writeBinding env op at name =
 writeName :: Context -> String -> Int -> String -> Typed
 writeName env op at name =
   let update = isUpdate op
-  in case Map.lookup name env.values of
+      compoundOp = A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]
+  in case Scope.findValue name env of
     Just binding ->
       let forbid code reason =
             { ty: TAny, errors: A.snoc (accessErrors env at name binding false)
@@ -4748,7 +6494,7 @@ writeName env op at name =
           in denied { errors = A.cons (umdAccess at name) denied.errors }
         "import" -> forbid 2632 "an import"
         "namespace" -> forbid 2631 "a namespace"
-        _ -> { ty: if update then binding.ty else binding.declared
+        _ -> { ty: if update || compoundOp then binding.ty else binding.declared
              , errors: accessErrors env at name binding (op /= "=") }
     Nothing | A.elem name ["eval", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent", "parseInt", "parseFloat", "isFinite", "isNaN"] ->
       invalid (diagnostic at 2630 ("Cannot assign to '" <> name <> "' because it is a function."))
@@ -4840,11 +6586,15 @@ writeTargetAt env op start lhs =
       Chain _ grouped body -> plain (Optional.write env op (Chain start grouped body) (infer env lhs))
       Member at obj name -> property env op (update && env.cold.noUncheckedIndexedAccess) at obj name
       Index pos obj key -> indexed env true (update && env.cold.noUncheckedIndexedAccess) pos obj key
-      Literal at _ TUndefined | not (Map.member "undefined" env.values) ->
+      Literal at _ TUndefined | not (Scope.hasValue "undefined" env) ->
         plain (invalid (diagnostic at 2539 "Cannot assign to 'undefined' because it is not a variable."))
       Unary _ "nonNull" child ->
         let access = writeTargetAt env op start child
-        in access { read = Ops.unary env.defs "nonNull" access.read }
+            strip2454 = case child of
+              Identifier pos _ -> A.filter (\d -> not (d.code == 2454 && d.at == pos))
+              _ -> identity
+            target = access.target { errors = strip2454 access.target.errors }
+        in access { read = nonNullType env child access.read, target = target }
       -- The outer assertion supplies the write type. Reading it also
       -- validates the operand and catches uninitialized variables.
       _ ->
@@ -4929,7 +6679,7 @@ expressionWith owner env context expr =
     Missing _ -> ok TUndefined
     TemplateObject _ -> ok (Library.reference "TemplateStringsArray")
     Template _ template -> Interpolation.evaluate env eval (Interpolation.contextual env.defs context) template
-    Literal at "undefined" TUndefined | Map.member "undefined" env.values -> readValue env at "undefined"
+    Literal at "undefined" TUndefined | Scope.hasValue "undefined" env -> readValue env at "undefined"
     Literal _ value ty -> case ty of
       TString -> ok (TLiteral value ty)
       TBoolean -> ok (TLiteral value ty)
@@ -4950,7 +6700,7 @@ expressionWith owner env context expr =
           fn = case callee, raw.ty of
             Literal _ _ TNull, _ -> literal "null"
             Literal _ _ TUndefined, _ -> literal "undefined"
-            Identifier _ "undefined", TUndefined | not (Map.member "undefined" env.values) -> literal "undefined"
+            Identifier _ "undefined", TUndefined | not (Scope.hasValue "undefined" env) -> literal "undefined"
             _, _ -> Optional.requiredValue env false callee raw
           changes = readChanges env first invalidateReads args
           arg target e = check (beforeWrite env changes (first e)) Argument (first e) target e
@@ -4989,7 +6739,7 @@ expressionWith owner env context expr =
               TInfer -> invalid (diagnostic pos 2335 "'super' can only be referenced in a derived class.")
               TNull -> invalid (diagnostic pos 17005 "A constructor cannot contain a 'super' call when its class extends 'null'.")
               signatureType -> ok signatureType
-            Identifier pos "await" | not env.cold.async && env.fn /= 0 && not (Map.member "await" env.values) ->
+            Identifier pos "await" | not env.cold.async && env.fn /= 0 && not (Scope.hasValue "await" env) ->
               invalid (diagnostic pos 2311 "Cannot find name 'await'. Did you mean to write this in an async function?")
             _ | Just (TemplateObject _) <- A.head args -> eval calleeValue
             _ -> Optional.receiver env true calleeValue (eval calleeValue)
@@ -5003,7 +6753,10 @@ expressionWith owner env context expr =
             Index pos obj key -> indexed env false env.cold.noUncheckedIndexedAccess pos obj key
             Unary _ "nonNull" child ->
               let access = targetOf child
-              in access { target = access.target { ty = Ops.unary env.defs "nonNull" access.target.ty } }
+                  strip2454 = case child of
+                    Identifier pos _ -> A.filter (\d -> not (d.code == 2454 && d.at == pos))
+                    _ -> identity
+              in access { target = access.target { ty = nonNullType env child access.target.ty, errors = strip2454 access.target.errors } }
             _ ->
               let method = ordinary part
               in { receiver: TVoid, read: method.ty, target: method }
@@ -5041,13 +6794,22 @@ expressionWith owner env context expr =
           value = if inferred awaitHint then eval operand else expression env awaitHint operand
           scope = if env.cold.async || env.fn == 0 then []
                   else [diagnostic at 1308 "'await' expressions are only allowed within async functions and at the top levels of modules."]
-      in with (scope <> value.errors) (Async.unwrap (resolve env.defs) union at 1320 value.ty)
+          unwrapped = Async.unwrap (resolve env.defs) union at 1320 value.ty
+          wrapParam arm = case resolve env.defs arm of
+            TNamed _ n [] | Just (Parameter _) <- Map.lookup n env.defs ->
+              TNamed (-1) "Awaited" [{ at: -1, ty: arm }]
+            _ -> arm
+          awaitedTy = case unwrapped.ty of
+            TUnion arms -> union (map wrapParam arms)
+            other -> wrapParam other
+          awaited = unwrapped { ty = awaitedTy }
+      in with (scope <> value.errors) awaited
     Unary at op operand | isUpdate op ->
       let prefix = op == "++" || op == "--"
           start = if prefix then at + 1 else at
           operation = if op == "post++" then "++" else if op == "post--" then "--" else op
           access = case operand of
-            Identifier _ "this" | not (Map.member "this" env.values) ->
+            Identifier _ "this" | not (Scope.hasValue "this" env) ->
               { read: TAny, receiver: TVoid, target: invalid (diagnostic start 2532 "Object is possibly 'undefined'.") }
             _ -> writeTarget env operation operand
           -- A forbidden write to a named property already supplies the
@@ -5071,12 +6833,20 @@ expressionWith owner env context expr =
                 [diagnostic start 2357 "The operand of an increment or decrement operator must be a variable or a property access."]
             | otherwise = []
       in { ty: Ops.unary env.defs op value.ty, errors: value.errors <> errors }
-    Unary _ "instantiation" operand -> infer env operand
+    Instantiation _ operand targs ->
+      let value = infer env operand
+          typeIssues = A.concatMap (typeErrors env.defs <<< _.ty) targs
+          specialized = checkInstantiation env.defs (resolve env.defs value.ty) targs
+          issues = if A.null value.errors then typeIssues <> specialized.errors else value.errors <> typeIssues
+      in { ty: specialized.ty, errors: issues }
     Unary at op operand ->
       let value
             -- The assertion removes nullish results after generic inference.
             -- It does not impose a non-null input on the call itself.
             | op == "nonNull", Call _ _ _ _ <- operand = expressionWith owner env context operand
+            | op == "nonNull", Identifier pos _ <- operand =
+                let raw = eval operand
+                in raw { errors = A.filter (\d -> not (d.code == 2454 && d.at == pos)) raw.errors }
             | op == "!" = Conditions.test env (at + 1) operand (eval operand)
             | op == "+" || op == "-" || op == "~" = Optional.numeric env (at + 1) operand (eval operand)
             | otherwise = eval operand
@@ -5091,6 +6861,7 @@ expressionWith owner env context expr =
             "+", Literal pos raw TNumber | pos == at + 1 -> TLiteral raw TNumber
             "-", Literal pos raw TNumber | pos == at + 1 -> TLiteral ("-" <> raw) TNumber
             "-", Literal pos raw TBigInt | pos == at + 1 -> TLiteral (if raw == "0n" then raw else "-" <> raw) TBigInt
+            "nonNull", _ -> nonNullType env operand value.ty
             _, _ -> Ops.unary env.defs op value.ty
       in { ty, errors: value.errors <> issues }
     Binary _ _ "=" lhs rhs | assignmentPattern lhs ->
@@ -5110,7 +6881,9 @@ expressionWith owner env context expr =
               -- if the right operand does not read that variable. Properties
               -- and ordinary assignments keep their declared write type.
               destination = case lhs, rhs of
-                Identifier _ name, _ | Just b <- Map.lookup name env.values, Scope.Growing _ _ <- b.arrayState -> TInfer
+                Identifier _ name, _ | Just b <- Scope.findValue name env, Scope.Growing _ _ <- b.arrayState -> TInfer
+                Identifier _ name, _ | Just b <- Scope.findValue name env
+                  , isAny b.declared && not b.explicit && Map.member name env.cold.implicit -> TInfer
                 Identifier _ _, Binary _ _ op _ _
                   | A.elem op ["+", "-", "*", "/", "%", "**", "<<", ">>", ">>>"] ->
                     case resolve env.defs left.ty of
@@ -5119,7 +6892,20 @@ expressionWith owner env context expr =
                       t@(TEnumMember _ _ _ _) -> widen t
                       _ -> left.ty
                 _, _ -> left.ty
-              result = assignmentValue env at destination access.receiver rhs
+              rawResult = assignmentValue env at destination access.receiver rhs
+              methodAssignOk = case lhs of
+                Member _ _ prop | not (A.null rawResult.errors) ->
+                  case fieldsOfMember env.defs prop access.receiver >>= readField prop of
+                    Just f -> case f.kind of
+                      MethodKey -> assignableMember env.defs rawResult.ty (f { ty = destination, optional = false })
+                      ComputedMethod _ -> assignableMember env.defs rawResult.ty (f { ty = destination, optional = false })
+                      ClassProperty _ _ info | info.method -> assignableMember env.defs rawResult.ty (f { ty = destination, optional = false })
+                      _ -> projectedMethodTarget env.defs f.ty && assignableMember env.defs rawResult.ty (f { kind = MethodKey, ty = destination, optional = false })
+                    Nothing -> false
+                _ -> false
+              result = if methodAssignOk
+                       then rawResult { errors = A.filter (\d -> not (d.code == 2322 && (d.at == at || d.at == first rhs))) rawResult.errors }
+                       else rawResult
               -- A relation overflow is attached to the expression as well
               -- as the target of an assignment. The CLI reports both starts.
               overflow = map (\d -> d { site = first rhs })
@@ -5130,13 +6916,19 @@ expressionWith owner env context expr =
           access = writeTarget env "=" a
           dest = access.target
           left = case a of
-            Identifier pos name | Just binding <- Map.lookup name env.values ->
+            Identifier pos name | Just binding <- Scope.findValue name env ->
               let errors = if op == "&&=" && A.null dest.errors then accessErrors env pos name binding true else dest.errors
               in { ty: binding.ty, errors }
             _ -> dest { ty = access.read }
           scope = if op == "??=" then env else narrow env a (op == "&&=")
           right = assignmentValue scope (first a) dest.ty access.receiver b
-      in Optional.binary env at rightAt operator a left b right
+          rawRes = Optional.binary env at rightAt operator a left b right
+      in if op == "??=" && isFreshLiteral b then
+           let leftPart = Ops.part env.defs "??" true left.ty
+               items = A.filter (\x -> not (sameType (resolve env.defs x.ty) TNever))
+                 [ { fresh: false, ty: leftPart }, { fresh: true, ty: right.ty } ]
+           in if A.length items == 2 then rawRes { ty = combineFreshUnion env.defs items } else rawRes
+         else rawRes
     Binary at rightAt op a b | A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>="] ->
       let access = writeTarget env op a
           right = eval b
@@ -5149,20 +6941,20 @@ expressionWith owner env context expr =
       with (Conditions.comparison env at op a b) (Optional.binary env at rightAt op a (eval a) b (eval b))
     Conditional at condition yes no ->
       let test = guardValue env at condition [Expression yes] false
-          a = infer (branchResult at test env condition true) yes
-          b = infer (branchResult at test env condition false) no
-          emptySubsumed fs = not (A.null fs) && A.all (\f -> f.optional || case f.kind of
-            IndexKey _ _ -> true
-            _ -> false) fs
-          ty = case yes, no, resolve env.defs a.ty, resolve env.defs b.ty of
-            ObjectLit _ [], _, TObject [], TObject fs | emptySubsumed fs -> b.ty
-            _, ObjectLit _ [], TObject fs, TObject [] | emptySubsumed fs -> a.ty
-            _, _, _, _ -> union [a.ty, b.ty]
+          a = expression (branchResult at test env condition true) context yes
+          b = expression (branchResult at test env condition false) context no
+          ty = if inferred context
+               then combineFreshUnion env.defs [ { fresh: isFreshLiteral yes, ty: a.ty }, { fresh: isFreshLiteral no, ty: b.ty } ]
+               else combineFreshUnion env.defs [ { fresh: isFreshLiteral yes, ty: a.ty }, { fresh: isFreshLiteral no, ty: b.ty } ]
       in { ty, errors: test.errors <> a.errors <> b.errors }
     Cast at value (TNamed _ "const" []) -> Assertion.constant env infer at value
-    Cast at value ty ->
-      let targetErrors = typeErrors env.defs ty
-          invalidRef = case ty of
+    Cast at value rawTy ->
+      let lookupLocal n = case Scope.findValue n env of
+            Just b | b.fn > 0 && not (inferred b.ty) -> Just b.ty
+            _ -> Nothing
+          ty = if env.fn == 0 || Set.isEmpty env.cold.queries then rawTy else captureQueries lookupLocal rawTy
+          targetErrors = typeErrors env.defs rawTy
+          invalidRef = case rawTy of
             TNamed pos _ _ -> A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) targetErrors
             _ -> false
           targetTy = if invalidRef then TAny else ty
@@ -5184,3 +6976,196 @@ expressionWith owner env context expr =
     ObjectLit _ _ -> eval expr
     ArrayLit _ _ -> eval expr
     Arrow _ _ _ _ _ _ -> eval expr
+
+-- TS7 getFlowTypeOfReference: when a non-null assertion (`!`) would collapse
+-- a non-never flow type (e.g. `undefined` from an initializer mutated in a
+-- callback) to `never`, fall back to the operand's declared type before
+-- stripping `null | undefined`.
+nonNullType :: Context -> Expr -> Type -> Type
+nonNullType env operand valTy =
+  let stripped = Ops.unary env.defs "nonNull" valTy
+  in case resolve env.defs stripped of
+    TNever | not (sameType (resolve env.defs valTy) TNever) ->
+      case operand of
+        Identifier _ name | Just b <- Scope.findValue name env ->
+          Ops.unary env.defs "nonNull" b.declared
+        Member _ _ _ ->
+          Ops.unary env.defs "nonNull" (infer (env { reads = [] }) operand).ty
+        Index _ _ _ ->
+          Ops.unary env.defs "nonNull" (infer (env { reads = [] }) operand).ty
+        _ -> stripped
+    _ -> stripped
+
+isFreshLiteral :: Expr -> Boolean
+isFreshLiteral = case _ of
+  ObjectLit _ props -> A.all (\p -> case p.value of
+    Spread _ inner -> isFreshSpread inner
+    _ -> true) props
+  ArrayLit _ _ -> true
+  Binary _ _ "=" _ rhs -> isFreshLiteral rhs
+  _ -> false
+  where
+  isFreshSpread = case _ of
+    e@(ObjectLit _ _) -> isFreshLiteral e
+    Conditional _ _ y n -> isFreshSpread y && isFreshSpread n
+    Binary _ _ "&&" _ r -> isFreshSpread r
+    Binary _ _ "||" l r -> isFreshSpread l && isFreshSpread r
+    Binary _ _ "??" l r -> isFreshSpread l && isFreshSpread r
+    Literal _ _ TNull -> true
+    Literal _ _ TUndefined -> true
+    Literal _ _ TBoolean -> true
+    Identifier _ "undefined" -> true
+    _ -> false
+
+reduceLogicalUnion :: Definitions -> Type -> Type
+reduceLogicalUnion defs ty = case ty of
+  TUnion [a, b] ->
+    let isEmptyOrLit t = case resolve defs t of
+          TObject [] -> true
+          TLiteral _ _ -> true
+          TEnumMember _ _ _ _ -> true
+          TNull -> true
+          TUndefined -> true
+          TNever -> true
+          TBoolean -> true
+          _ -> false
+        hasAnyType d t
+          | d >= 6 = false
+          | otherwise = case t of
+              TAny -> true
+              TNamed _ _ args -> A.any (hasAnyType (d + 1) <<< _.ty) args
+              TFunction _ ps r -> A.any (hasAnyType (d + 1) <<< _.ty) ps || hasAnyType (d + 1) r
+              TArray el -> hasAnyType (d + 1) el
+              TReadonlyArray el -> hasAnyType (d + 1) el
+              _ -> false
+        ab = not (isEmptyOrLit b) && assignable defs a b
+        ba = not (isEmptyOrLit a) && assignable defs b a
+    in if ab && ba then
+         if hasAnyType 0 b && not (hasAnyType 0 a) then b else a
+       else if ab then b
+       else if ba then a
+       else ty
+  _ -> ty
+
+projectedMethodTarget :: Definitions -> Type -> Boolean
+projectedMethodTarget defs = go 0
+  where
+  go d t
+    | d >= 8 = false
+    | otherwise = case t of
+        TUnion arms ->
+          let nonNull = A.filter (not <<< Scope.nullish defs) arms
+          in not (A.null nonNull) && A.all (go (d + 1)) nonNull
+        TIndexed _ owner key -> case resolve defs key of
+          TLiteral raw TString -> case fieldsOfMember defs (unquote raw) owner >>= readField (unquote raw) of
+            Just f -> case f.kind of
+              MethodKey -> true
+              ComputedMethod _ -> true
+              ClassProperty _ _ info -> info.method || info.bivariant
+              _ -> go (d + 1) f.ty
+            Nothing -> false
+          _ -> false
+        _ -> false
+
+-- Apply TS7 fresh-literal union subtype reduction and normalized object-literal
+-- union synthesis (adding synthetic optional `?: undefined` on fresh object arms
+-- for properties present on peer object arms).
+combineFreshUnion :: Definitions -> Array { fresh :: Boolean, ty :: Type } -> Type
+combineFreshUnion defs items
+  | A.length items <= 1 = union (map _.ty items)
+  | otherwise =
+      let hasAnyArray = A.any (\item -> case resolve defs item.ty of
+            TArray el -> isAny (resolve defs el)
+            _ -> false) items
+          hasReadonlyAnyArray = A.any (\item -> case resolve defs item.ty of
+            TReadonlyArray el -> isAny (resolve defs el)
+            _ -> false) items
+          subsumedByAnyArray item = case resolve defs item.ty of
+            TArray el -> not (isAny (resolve defs el)) && (hasAnyArray || hasReadonlyAnyArray)
+            TReadonlyArray el -> not (isAny (resolve defs el)) && hasReadonlyAnyArray
+            TTuple info _ -> if info.readonly then hasReadonlyAnyArray else (hasAnyArray || hasReadonlyAnyArray)
+            _ -> false
+          hasRealArray = A.any (\item -> case resolve defs item.ty of
+            TArray el | not (sameType (resolve defs el) TNever) -> true
+            TReadonlyArray el | not (sameType (resolve defs el) TNever) -> true
+            _ -> false) items
+          dropEmptyArray item = subsumedByAnyArray item || (item.fresh && hasRealArray && case resolve defs item.ty of
+            TArray el -> sameType (resolve defs el) TNever
+            _ -> false)
+          afterArr = A.filter (not <<< dropEmptyArray) items
+          reduced = if A.null afterArr then items else afterArr
+          covers fields target = case fieldsOf defs target of
+            Just available | A.length available >= A.length fields
+              , present <- fieldSet available (A.length fields)
+              , A.all (hasField present) fields -> assignable defs (TObject fields) target
+            _ -> false
+          split0 = A.partition _.fresh reduced
+          expandFresh v = case v.ty of
+            TUnion parts | A.all (\p -> case p of
+              TObject _ -> true
+              _ -> false) parts -> map (\p -> { fresh: true, ty: p }) parts
+            _ -> [v]
+          freshItems = A.concatMap expandFresh split0.yes
+          declaredAlts = A.concatMap (\v -> case resolve defs v.ty of
+            TUnion ps -> ps
+            _ -> [v.ty]) split0.no
+          survivingFresh = A.filter (\v -> case v.ty of
+            TObject fs -> not (A.any (covers fs) declaredAlts)
+            _ -> true) freshItems
+          remaining = split0.no <> survivingFresh
+          isPlainObj ty = case resolve defs ty of
+            TObject fs -> not (A.any (\f -> isCall f || isConstruct f) fs)
+            TIntersection _ -> case fieldsOf defs ty of
+              Just fs -> not (A.any (\f -> isCall f || isConstruct f) fs)
+              Nothing -> false
+            _ -> false
+          hasFreshObj = A.any (\v -> case v.ty of
+            TObject _ -> true
+            _ -> false) survivingFresh
+          sameShapeKeys a b = case a, b of
+            _, TAny -> true
+            TAny, _ -> true
+            TObject fs, TObject gs ->
+              let fn = A.filter (\f -> isNamed f && isPublic f) fs
+                  gn = A.filter (\f -> isNamed f && isPublic f) gs
+              in A.length fn == A.length gn && A.all (\f -> case fieldNamed f.name gn of
+                   Just g -> sameShapeKeys f.ty g.ty
+                   Nothing -> false) fn
+            TArray x, TArray y -> sameShapeKeys x y
+            TReadonlyArray x, TReadonlyArray y -> sameShapeKeys x y
+            TUnion as, _ -> A.all (\x -> sameShapeKeys x b) as
+            _, TUnion bs -> A.any (sameShapeKeys a) bs
+            TObject _, _ -> false
+            _, TObject _ -> false
+            _, _ -> true
+          bctCollapse ty = case ty of
+            TUnion arms | A.length arms >= 2 && A.length arms <= 16 ->
+              let dominates sup = A.all (\x -> sameType x sup || (sameShapeKeys x sup && assignable defs x sup)) arms
+              in case A.filter dominates arms of
+                   [one] -> one
+                   _ -> ty
+            _ -> ty
+      in if A.length remaining <= 1 then union (map _.ty remaining)
+         else if hasFreshObj && A.all (isPlainObj <<< _.ty) remaining then
+           if A.null split0.no then
+             let shapes = A.mapMaybe (\v -> case v.ty of
+                   TObject fs -> Just fs
+                   _ -> Nothing) survivingFresh
+             in if A.length shapes == A.length survivingFresh && A.length shapes > 1
+                then bctCollapse (Collection.objects shapes)
+                else bctCollapse (union (map _.ty remaining))
+           else
+             let allNamed = A.concatMap (\v -> case fieldsOf defs v.ty of
+                   Just fs -> A.filter (\f -> isNamed f && isPublic f && not (privateField f)) fs
+                   Nothing -> []) remaining
+                 peerKeys = A.nubByEq (\a b -> a.name == b.name) allNamed
+                 padFresh v = case v.ty of
+                   TObject fs ->
+                     let present = fieldSet fs (A.length peerKeys)
+                         missing = A.mapMaybe (\k ->
+                           if hasField present k then Nothing
+                           else Just { at: -1, name: k.name, numeric: k.numeric, kind: NamedKey, optional: true, ty: TUndefined }) peerKeys
+                     in if A.null missing then v.ty else TObject (fs <> missing)
+                   other -> other
+             in bctCollapse (union (map _.ty split0.no <> map padFresh survivingFresh))
+         else union (map _.ty remaining)

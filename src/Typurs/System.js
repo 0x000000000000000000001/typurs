@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const argv = () => process.argv.slice(2);
+export const exePath = () => fileURLToPath(import.meta.url);
 export const stdout = text => () => console.log(text);
 export const stderr = text => () => console.error(text);
 export const exitStatus = status => () => { process.exitCode = status; };

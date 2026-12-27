@@ -80,6 +80,9 @@ resolve :: Context -> Array String -> Boolean -> String -> Maybe String
 -- A query must not bypass the serialization error on an inferred mapped
 -- object whose property keys are symbols from the originating module.
 resolve context bound query name
+  | not query, CU.take 8 name == "#global#" =
+      let bare = CU.drop 8 name
+      in if Set.member bare context.shadowed || A.elem bare bound then Nothing else Just bare
   | query, Just (AliasBody _ (TMapped m) _ _ _) <- Map.lookup (queryKey name) context.shared
   , Types.includesSymbol context.shared (Types.resolve context.shared m.keys) = Nothing
   | otherwise =

@@ -1,4 +1,4 @@
-module Typurs.NameIndex (Index, fromPairs, fromKeys, groupPairs, lookup, member, isEmpty) where
+module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromKeys, groupPairs, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
 
 import Prelude
 import Control.Monad.ST as ST
@@ -14,8 +14,22 @@ import Data.Tuple (Tuple(..))
 foreign import data Offsets :: Type
 foreign import offsets :: Array String -> Offsets
 foreign import position :: Offsets -> String -> Int
+foreign import uniqueCount :: Offsets -> Int
 
 data Index a = Empty | Index Offsets (Array a)
+
+data Grouped a
+  = GroupedEmpty
+  | GroupedUnique Offsets (Array a)
+  | GroupedMany Offsets (Array (List a))
+
+data GroupHit a
+  = GroupNone
+  | GroupOne a
+  | GroupMany (List a)
+
+emptyGrouped :: forall a. Grouped a
+emptyGrouped = GroupedEmpty
 
 fromPairs :: forall a. Array (Tuple String a) -> Index a
 fromPairs pairs
@@ -27,34 +41,67 @@ fromKeys keys
   | A.null keys = Empty
   | otherwise = Index (offsets keys) (A.replicate (A.length keys) unit)
 
-groupPairs :: forall a. Array String -> Array a -> Index (List a)
+groupPairs :: forall a. Array String -> Array a -> Grouped a
 groupPairs keys vals
-  | A.null keys = Empty
+  | A.null keys = GroupedEmpty
   | otherwise =
       let table = offsets keys
           n = A.length keys
-          buckets = ST.run do
-            arr <- STA.unsafeThaw (A.replicate n Nil)
-            let go i
-                  | i < 0 = pure unit
-                  | otherwise = do
-                      case A.index keys i, A.index vals i of
-                        Just k, Just v -> do
-                          let slot = position table k
-                          when (slot >= 0) do
-                            prev <- STA.peek slot arr
-                            void (STA.poke slot (Cons v (fromMaybe Nil prev)) arr)
-                        _, _ -> pure unit
-                      go (i - 1)
-            go (n - 1)
-            STA.unsafeFreeze arr
-      in Index table buckets
+      in if uniqueCount table == n then GroupedUnique table vals
+         else
+           let buckets = ST.run do
+                 arr <- STA.unsafeThaw (A.replicate n Nil)
+                 let go i
+                       | i < 0 = pure unit
+                       | otherwise = do
+                           case A.index keys i, A.index vals i of
+                             Just k, Just v -> do
+                               let slot = position table k
+                               when (slot >= 0) do
+                                 prev <- STA.peek slot arr
+                                 void (STA.poke slot (Cons v (fromMaybe Nil prev)) arr)
+                             _, _ -> pure unit
+                           go (i - 1)
+                 go (n - 1)
+                 STA.unsafeFreeze arr
+           in GroupedMany table buckets
+
+hasDuplicate :: Array String -> Boolean
+hasDuplicate keys = not (A.null keys) && uniqueCount (offsets keys) < A.length keys
 
 lookup :: forall a. String -> Index a -> Maybe a
 lookup _ Empty = Nothing
 lookup name (Index table values) =
   let idx = position table name
   in if idx < 0 then Nothing else A.index values idx
+
+lookupGroup :: forall a. String -> Grouped a -> GroupHit a
+lookupGroup _ GroupedEmpty = GroupNone
+lookupGroup name (GroupedUnique table values) =
+  let idx = position table name
+  in if idx < 0 then GroupNone
+     else case A.index values idx of
+       Just v -> GroupOne v
+       Nothing -> GroupNone
+lookupGroup name (GroupedMany table buckets) =
+  let idx = position table name
+  in if idx < 0 then GroupNone
+     else case A.index buckets idx of
+       Just (Cons v Nil) -> GroupOne v
+       Just xs@(Cons _ _) -> GroupMany xs
+       _ -> GroupNone
+
+lookupFirst :: forall a. String -> Grouped a -> Maybe a
+lookupFirst _ GroupedEmpty = Nothing
+lookupFirst name (GroupedUnique table values) =
+  let idx = position table name
+  in if idx < 0 then Nothing else A.index values idx
+lookupFirst name (GroupedMany table buckets) =
+  let idx = position table name
+  in if idx < 0 then Nothing
+     else case A.index buckets idx of
+       Just (Cons v _) -> Just v
+       _ -> Nothing
 
 member :: forall a. String -> Index a -> Boolean
 member _ Empty = false

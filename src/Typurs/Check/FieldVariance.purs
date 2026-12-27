@@ -107,6 +107,7 @@ dependency defs cls evaluate
       Conditional _ test yes no -> nested test || nested yes || nested no
       Cast _ value _ -> not root && nested value
       Satisfies _ value _ -> nested value
+      Instantiation _ value _ -> nested value
       Unary _ "await" value -> visit infer root value
       Unary _ _ value -> nested value
       Chain _ _ value -> visit infer root value

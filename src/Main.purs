@@ -44,6 +44,7 @@ project opts path = do
     , rootDirs = if opts.clearRootDirs then [] else cfg.rootDirs
     , typePackages = if opts.typesSpecified then opts.typePackages else cfg.typePackages
     , typeRoots = if opts.rootsSpecified then opts.typeRoots else cfg.typeRoots
+    , libs = if opts.libsSpecified then opts.libs else cfg.libs
     , outDir = if opts.outDir == "" then cfg.outDir else opts.outDir
     , rootDir = if opts.rootDir == "" then cfg.rootDir else opts.rootDir
     , moduleKind = if opts.moduleKind == "" then cfg.moduleKind else opts.moduleKind
@@ -57,9 +58,12 @@ project opts path = do
     , experimentalDecorators = if opts.decoratorsSpecified then opts.experimentalDecorators else cfg.experimentalDecorators
     , allowUmdGlobalAccess = if opts.umdSpecified then opts.allowUmdGlobalAccess else cfg.allowUmdGlobalAccess
     , allowImportingTsExtensions = if opts.importingTsSpecified then opts.allowImportingTsExtensions else cfg.allowImportingTsExtensions
+    , resolveJsonModule = if opts.resolveJsonSpecified then opts.resolveJsonModule else cfg.resolveJsonModule
     , noUncheckedIndexedAccess = if opts.checkedIndexSpecified then opts.noUncheckedIndexedAccess else cfg.noUncheckedIndexedAccess
     , useUnknownInCatchVariables = if opts.unknownCatchSpecified then opts.useUnknownInCatchVariables else cfg.useUnknownInCatchVariables
     , useDefineForClassFields = if opts.defineFieldsSpecified then opts.useDefineForClassFields else cfg.useDefineForClassFields
+    , allowUnreachableCode = if opts.unreachableSpecified then opts.allowUnreachableCode else cfg.allowUnreachableCode
+    , noUnusedLocals = if opts.unusedLocalsSpecified then opts.noUnusedLocals else cfg.noUnusedLocals
     , sourceMap = if opts.sourceMapSpecified then opts.sourceMap else cfg.sourceMap
     , declaration = opts.declaration || cfg.declaration
     , emitDeclarationOnly = opts.emitDeclarationOnly || cfg.emitDeclarationOnly

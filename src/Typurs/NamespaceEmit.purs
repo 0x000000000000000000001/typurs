@@ -118,6 +118,7 @@ shadows name (Namespace n) = statements n.body || any child n.children
     Conditional _ cond yes no -> expression cond || expression yes || expression no
     Cast _ e _ -> expression e
     Satisfies _ e _ -> expression e
+    Instantiation _ e _ -> expression e
     _ -> false
 
 -- Preserve the scanner's original source ranges. A type-only namespace

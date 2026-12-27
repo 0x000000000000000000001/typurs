@@ -1,4 +1,4 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, sameSlot, reopened, reopenedDefinitions, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, siblingPublic, sameSlot, reopened, reopenedDefinitions, allReopenedDefinitions, patternSlot, bind) where
 
 import Prelude
 import Data.Array as A
@@ -17,14 +17,19 @@ import Typurs.Checker (Binding, Pass)
 import Typurs.Check.Scope (CheckFlags)
 import Typurs.Check.Bindings (mergedFieldErrors)
 import Typurs.Check.ClassShape as Shape
+import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Library as Library
+import Typurs.Check.Standard as Standard
 import Typurs.Check.Structural (mergeFieldsAll)
-import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, isClassKey, isNamed, sameField, sameType)
+import Typurs.Check.TypedArrays as TypedArrays
+import Typurs.Check.Web as Web
+import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, inferred, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
 import Typurs.Memo (reuseMapKeyObserved, sameTypeRef)
-import Typurs.Modules (Surface, Edge, emptySurface, exposeAmbient, withLocals)
+import Typurs.Modules (Surface, Edge, Origin, emptySurface, exposeAmbient, withLocals)
 import Typurs.Namespaces as Namespaces
 import Typurs.NamespaceMembers as Members
+import Typurs.NamespaceValues as Values
 import Typurs.Parser.Cursor (AttributeConstraint, Cursor(..), Dependency, Namespace(..), history, stream)
 import Typurs.Scanner as S
 import Typurs.Syntax (LiteralOrigin(..), Diagnostic, FieldKind(..), Stmt(..), Type(..))
@@ -46,12 +51,55 @@ materializeFragment defs parts name = case Map.lookup name parts of
   Just fragment ->
     let declarations = Map.values fragment
         longest acc item = if A.length item.params > A.length acc then item.params else acc
-        params = foldl longest [] declarations
-        builtin = if A.null params && Library.owner name then
+        builtinParams
+          | TypedArrays.generic name = [TypedArrays.parameter name]
+          | Standard.typeArity name > 0 = Standard.parameters name
+          | Iterators.generic name = Iterators.parameters name
+          | otherwise = []
+        rawParams = foldl longest [] declarations
+        mergeParam p bp =
+          p { defaultType = if inferred p.defaultType then bp.defaultType else p.defaultType
+            , constraint = if inferred p.constraint then bp.constraint else p.constraint }
+        params
+          | A.null rawParams = builtinParams
+          | A.null builtinParams = rawParams
+          | A.length rawParams <= A.length builtinParams =
+              A.zipWith mergeParam rawParams builtinParams <> A.drop (A.length rawParams) builtinParams
+          | otherwise = rawParams
+        hasStdLib = Map.member "@lib#nodom" defs || Map.member "@lib#dom" defs || Map.member "PropertyDescriptor" defs
+        skipWebStub = hasStdLib && A.elem name Web.names
+        skipIteratorStub = Map.member "@lib#es2015.iterable" defs && (Iterators.generic name || name == "SetIterator" || name == "MapIterator")
+        includeHelpers = not (Map.member "@lib#noes2025iter" defs)
+        includeDispose = not (Map.member "@lib#nodispose" defs)
+        builtin =
+          if A.null params && Library.owner name && not skipWebStub then
             case Library.definition name of
               object@(TObject _) -> [object]
               _ -> []
+          else if not (A.null builtinParams) && not skipIteratorStub then
+            let args = map (\p -> TNamed (-1) p.name []) (A.take (A.length builtinParams) params)
+                inst
+                  | TypedArrays.generic name = TypedArrays.instanceType name args
+                  | Standard.typeArity name > 0 = Standard.applicationWith includeHelpers includeDispose name args
+                  | otherwise = Iterators.applicationWith includeHelpers includeDispose name args
+            in case inst of
+                 object@(TObject _) -> [object]
+                 inter@(TIntersection _) -> [inter]
+                 _ -> []
           else []
+        builtinUniqueNames = case builtin of
+          [TObject bfs] -> A.foldl (\s f -> case f.ty of
+            TUnique (-2) _ -> Set.insert f.name s
+            _ -> s) Set.empty bfs
+          _ -> Set.empty
+        stripDupUnique ty = case ty of
+          TObject fs | not (Set.isEmpty builtinUniqueNames) ->
+            TObject (A.filter (\f -> case f.ty of
+              TUnique pos _ | pos >= 0 && Set.member f.name builtinUniqueNames -> false
+              _ -> true) fs)
+          TIntersection ps | not (Set.isEmpty builtinUniqueNames) ->
+            TIntersection (map stripDupUnique ps)
+          other -> other
         isTObject (TObject _) = true
         isTObject _ = false
         objectFields (TObject fs) = fs
@@ -66,10 +114,23 @@ materializeFragment defs parts name = case Map.lookup name parts of
           _ -> false
         canPreMerge objs = A.all isTObject objs
           && not (A.any (A.any (\f -> maybeFinite f.ty) <<< objectFields) (A.drop 1 objs))
-        combined = case builtin <> map _.ty (A.fromFoldable declarations) of
+        flattenI d = case _ of
+          TIntersection ps | d < 16 -> A.concatMap (flattenI (d + 1)) ps
+          TNamed _ n [] | d < 16 && CU.take 9 n == "#@global#"
+            , Just (AliasBody [] body _ _ true) <- Map.lookup n defs ->
+              flattenI (d + 1) body
+          other -> [other]
+        dedupArms xs = A.foldl (\acc x -> if A.any (sameType x) acc then acc else A.snoc acc x) [] xs
+        isSelfRef = case _ of
+          TNamed _ n as -> (n == name || n == "#global#" <> name) && A.length as == A.length params
+          _ -> false
+        rawArms = A.filter (not <<< isSelfRef) (dedupArms (A.concatMap (flattenI 0) (builtin <> map (stripDupUnique <<< _.ty) (A.fromFoldable declarations))))
+        combined = case rawArms of
           [one] -> one
           many | canPreMerge many -> TObject (mergeFieldsAll (A.concatMap objectFields many))
-          many -> TIntersection many
+          many ->
+            let splitArms = A.partition isTObject many
+            in TIntersection (splitArms.yes <> splitArms.no)
         key = if A.elem name ["Array", "ReadonlyArray"] then "@augment#" <> name else name
         definition = AliasBody params combined 0 (-1) true
         table = Map.insert ("#global#" <> name) definition defs
@@ -84,7 +145,12 @@ installDeferred id merge defs parts pending bindings = foldl add { defs, parts, 
       && A.length a.params == A.length b.params && sameType a.ty b.ty
   add state b
     | not (Set.member b.name merge) =
-        state { defs = Map.insert b.name (AliasBody b.params b.ty 0 (-1) b.isInterface) state.defs }
+        let def = AliasBody b.params b.ty 0 (-1) b.isInterface
+            defs1 = Map.insert b.name def state.defs
+            defs2 = if CU.take 1 b.name /= "#" && CU.take 1 b.name /= "@"
+                    then Map.insert ("#global#" <> b.name) def defs1
+                    else defs1
+        in state { defs = defs2 }
     | otherwise =
         case Map.lookup b.name state.parts of
           Nothing ->
@@ -230,8 +296,9 @@ reopened slot attrs registry = case Map.lookup slot registry of
   _ -> Nothing
 
 -- Every registered variant already installed its own definitions into shared.
--- Only class+interface merges across distinct variants synthesize updated
--- definitions that need to be written back into shared.
+-- Class+interface and interface+interface merges across distinct variants
+-- synthesize updated definitions that must be written back into shared so
+-- internal references inside each variant see the merged declarations.
 reopenedDefinitions :: String -> Array AttributeConstraint -> Registry -> Array Binding
 reopenedDefinitions slot attrs registry = case Map.lookup slot registry of
   Just variants | Map.size variants > 1 ->
@@ -239,33 +306,160 @@ reopenedDefinitions slot attrs registry = case Map.lookup slot registry of
     in if Map.size matching <= 1 then []
        else
          let ordered = A.sortWith _.order (A.fromFoldable matching)
-         in if not (hasClassInterfaceMerge ordered) then []
+         in if not (hasCrossVariantMerge ordered) then []
             else (collectVariantsWithUpdates matching).updatedDefs
   _ -> []
 
-hasClassInterfaceMerge :: Array Variant -> Boolean
-hasClassInterfaceMerge ordered =
+siblingPublic :: String -> String -> Registry -> Array Binding
+siblingPublic excludeId modName registry = case Map.lookup modName registry of
+  Nothing -> []
+  Just variants ->
+    let others = A.sortWith _.order (A.mapMaybe (\(Tuple k v) -> if k == excludeId then Nothing else Just v)
+          (Map.toUnfoldable variants :: Array (Tuple String Variant)))
+    in if A.null others then []
+       else
+         let enumOwner = case _ of
+               TEnumMember owner _ _ _ -> Just owner
+               TUnion ts -> case A.head ts of
+                 Just (TEnumMember owner _ _ _) -> Just owner
+                 _ -> Nothing
+               _ -> Nothing
+             step acc b =
+               let key = (if b.typeOnly then "T:" else "V:") <> b.name
+               in case Map.lookup key acc.byKey of
+                 Nothing -> { order: List.Cons key acc.order, byKey: Map.insert key b acc.byKey, enumCanons: acc.enumCanons }
+                 Just prev ->
+                   let merged
+                         | b.typeOnly && b.isInterface && prev.isInterface && map _.name b.params == map _.name prev.params =
+                             let nextTy = case prev.ty of
+                                   TIntersection ps -> TIntersection (A.snoc ps b.ty)
+                                   _ -> TIntersection [prev.ty, b.ty]
+                             in { binding: b { ty = nextTy }, canon: Nothing }
+                         | b.typeOnly && not b.isInterface && A.null b.params && A.null prev.params
+                           && isEnumBody prev.ty && isEnumBody b.ty
+                           , Just canon <- enumOwner prev.ty =
+                             { binding: b { ty = collectEnumMembers canon [prev.ty, b.ty] }, canon: Just canon }
+                         | not b.typeOnly = { binding: b { ty = Values.merge prev.ty b.ty }, canon: Nothing }
+                         | otherwise = { binding: b, canon: Nothing }
+                       canons' = case merged.canon of
+                         Just c -> Map.insert b.name c acc.enumCanons
+                         Nothing -> acc.enumCanons
+                   in acc { byKey = Map.insert key merged.binding acc.byKey, enumCanons = canons' }
+             built = foldl (\st v -> foldl step st v.surface.public) { order: List.Nil, byKey: Map.empty, enumCanons: Map.empty } others
+             finalize b = if b.typeOnly then b else case Map.lookup b.name built.enumCanons of
+               Just canon -> b { ty = reownEnumMembers canon b.ty }
+               Nothing -> b
+         in A.mapMaybe (\k -> map finalize (Map.lookup k built.byKey)) (A.fromFoldable (List.reverse built.order))
+
+allReopenedDefinitions :: Registry -> Array Binding
+allReopenedDefinitions registry =
+  foldlWithIndex (\_ acc variants ->
+    if Map.size variants <= 1 then acc
+    else
+      let byAttrs = foldlWithIndex (\k m v -> Map.alter (Just <<< case _ of
+            Nothing -> Map.singleton k v
+            Just g -> Map.insert k v g) v.attributes m) Map.empty variants
+      in foldl (\acc2 matching ->
+           if Map.size matching <= 1 then acc2
+           else
+             let ordered = A.sortWith _.order (A.fromFoldable matching)
+             in if not (hasCrossVariantMerge ordered) then acc2
+                else acc2 <> (collectVariantsWithUpdates matching).updatedDefs) acc byAttrs) [] registry
+
+hasCrossVariantMerge :: Array Variant -> Boolean
+hasCrossVariantMerge ordered =
   let addNames i acc v =
         let step st b =
               let st1 = if not b.typeOnly && isClassObject b.ty
                         then st { classes = Map.insertWith (\old _ -> old) b.name i st.classes }
                         else st
+                  st2 = if b.typeOnly && not b.isInterface && A.null b.params
+                        then st1 { nonIfaceTypes = Map.insert b.name (case Map.lookup b.name st1.nonIfaceTypes of
+                                     Nothing -> i
+                                     Just j -> if j == i then i else -1) st1.nonIfaceTypes }
+                        else st1
               in if b.typeOnly && b.isInterface
-                 then st1 { ifaces = Map.insert b.name (case Map.lookup b.name st1.ifaces of
+                 then st2 { ifaces = Map.insert b.name (case Map.lookup b.name st2.ifaces of
                               Nothing -> i
-                              Just j -> if j == i then i else -1) st1.ifaces }
-                 else st1
+                              Just j -> if j == i then i else -1) st2.ifaces }
+                 else st2
         in foldl step acc v.surface.public
       nameInfo = foldl (\acc (Tuple i v) -> addNames i acc v)
-        { classes: Map.empty, ifaces: Map.empty } (A.mapWithIndex Tuple ordered)
-  in not (Map.isEmpty nameInfo.classes) && not (Map.isEmpty nameInfo.ifaces)
-       && any (\(Tuple nm clsIdx) -> case Map.lookup nm nameInfo.ifaces of
-            Just ifaceIdx -> ifaceIdx == -1 || ifaceIdx /= clsIdx
-            Nothing -> false) (Map.toUnfoldable nameInfo.classes :: Array (Tuple String Int))
+        { classes: Map.empty, ifaces: Map.empty, nonIfaceTypes: Map.empty } (A.mapWithIndex Tuple ordered)
+      hasMultiIface = any (\idx -> idx == -1) nameInfo.ifaces
+      hasMultiNonIface = any (\idx -> idx == -1) nameInfo.nonIfaceTypes
+      hasClsIface = not (Map.isEmpty nameInfo.classes) && not (Map.isEmpty nameInfo.ifaces)
+        && any (\(Tuple nm clsIdx) -> case Map.lookup nm nameInfo.ifaces of
+             Just ifaceIdx -> ifaceIdx == -1 || ifaceIdx /= clsIdx
+             Nothing -> false) (Map.toUnfoldable nameInfo.classes :: Array (Tuple String Int))
+  in hasMultiIface || hasMultiNonIface || hasClsIface
+
+isEnumBody :: Type -> Boolean
+isEnumBody (TEnumMember _ _ _ _) = true
+isEnumBody (TUnion ts) = not (A.null ts) && A.all (\t -> case t of
+  TEnumMember _ _ _ _ -> true
+  _ -> false) ts
+isEnumBody _ = false
+
+reownEnumMembers :: String -> Type -> Type
+reownEnumMembers canon = case _ of
+  TEnumMember _ member info base -> TEnumMember canon member info base
+  TUnion ts -> TUnion (map (reownEnumMembers canon) ts)
+  TObject fs -> TObject (map (\f -> case f.ty of
+    TEnumMember _ member info base -> f { ty = TEnumMember canon member info base }
+    _ -> f) fs)
+  other -> other
+
+collectEnumMembers :: String -> Array Type -> Type
+collectEnumMembers canon bodies =
+  let one acc t = case t of
+        TEnumMember _ member info base ->
+          if A.any (\x -> case x of
+               TEnumMember _ m _ _ -> m == member
+               _ -> false) acc
+          then acc
+          else A.snoc acc (TEnumMember canon member info base)
+        TUnion ts -> foldl one acc ts
+        _ -> acc
+      members = foldl one [] bodies
+  in case members of
+       [single] -> single
+       many -> TUnion many
 
 isClassObject :: Type -> Boolean
 isClassObject (TObject fs) = A.any isClassKey fs
 isClassObject _ = false
+
+mergeBindingLists :: Array Binding -> Array Binding -> Array Binding
+mergeBindingLists left right =
+  let hasIfaces = A.any _.isInterface left && A.any _.isInterface right
+      priorVals = foldl (\m item -> if not item.typeOnly then Map.insert item.name item m else m) Map.empty left
+      hasSharedVals = not (Map.isEmpty priorVals) && A.any (\item -> not item.typeOnly && Map.member item.name priorVals) right
+  in if not hasIfaces && not hasSharedVals then left <> right
+     else
+       let priorIfaces = foldl (\m item -> if item.isInterface then Map.insert item.name item m else m) Map.empty left
+           addedIfaces = foldl (\s item -> if item.isInterface then Set.insert item.name s else s) Set.empty right
+           addedVals = foldl (\s item -> if not item.typeOnly then Set.insert item.name s else s) Set.empty right
+           mergeItem item
+             | item.isInterface, Just other <- Map.lookup item.name priorIfaces
+             , map _.name item.params == map _.name other.params =
+                 item { ty = TIntersection [other.ty, item.ty] }
+             | not item.typeOnly, Just other <- Map.lookup item.name priorVals =
+                 item { ty = Values.merge other.ty item.ty }
+             | otherwise = item
+           keepLeft item =
+             not (item.isInterface && Set.member item.name addedIfaces)
+               && not (not item.typeOnly && Set.member item.name addedVals)
+       in A.filter keepLeft left <> map mergeItem right
+
+mergeOrigin :: Origin -> Origin -> Origin
+mergeOrigin old val =
+  let ns = if old.namespace /= "" then old.namespace else val.namespace
+      members
+        | A.null val.members = old.members
+        | A.null old.members = val.members
+        | otherwise = mergeBindingLists old.members val.members
+  in old { namespace = ns, members = members }
 
 mergeVariant :: Surface -> Variant -> Surface
 mergeVariant a { surface: b } =
@@ -276,17 +470,7 @@ mergeVariant a { surface: b } =
       defBody defMap item = case defRef item of
         Just ref -> fromMaybe item.ty (Map.lookup ref defMap)
         Nothing -> item.ty
-      joined left right
-        | not (A.any _.isInterface left && A.any _.isInterface right) = left <> right
-        | otherwise =
-            let index table item = if item.isInterface then Map.insert item.name item table else table
-                prior = foldl index Map.empty left
-                both item = case Map.lookup item.name prior of
-                  Just other | item.isInterface && map _.name item.params == map _.name other.params ->
-                    item { ty = TIntersection [other.ty, item.ty] }
-                  _ -> item
-                additions = foldl index Map.empty right
-            in A.filter (\item -> not (item.isInterface && Map.member item.name additions)) left <> map both right
+      joined = mergeBindingLists
       defs0 = a.definitions <> b.definitions
       aIfaces = A.any _.isInterface a.public
       bIfaces = A.any _.isInterface b.public
@@ -320,7 +504,7 @@ mergeVariant a { surface: b } =
           Just ty -> d { ty = ty }
           Nothing -> d)) defs0
   in { shorthand: false, public: joined aPub bPub, definitions: defs
-     , origins: Map.union a.origins b.origins, locals: a.locals <> b.locals
+     , origins: Map.unionWith mergeOrigin a.origins b.origins, locals: a.locals <> b.locals
      , renamed: Map.union a.renamed b.renamed }
 
 -- Linear-time merge of multiple variants of an ambient module.
@@ -346,14 +530,21 @@ collectVariantsWithUpdates variants =
                   let st1 = if not b.typeOnly && isClassObject b.ty
                             then st { classes = Map.insertWith (\old _ -> old) b.name i st.classes }
                             else st
+                      st2 = if b.typeOnly && not b.isInterface && A.null b.params
+                            then st1 { nonIfaceTypes = Map.insert b.name (case Map.lookup b.name st1.nonIfaceTypes of
+                                         Nothing -> i
+                                         Just j -> if j == i then i else -1) st1.nonIfaceTypes }
+                            else st1
                   in if b.typeOnly && b.isInterface
-                     then st1 { ifaces = Map.insert b.name (case Map.lookup b.name st1.ifaces of
+                     then st2 { ifaces = Map.insert b.name (case Map.lookup b.name st2.ifaces of
                                   Nothing -> i
-                                  Just j -> if j == i then i else -1) st1.ifaces }
-                     else st1
+                                  Just j -> if j == i then i else -1) st2.ifaces }
+                     else st2
             in foldl step acc v.surface.public
           nameInfo = foldl (\acc (Tuple i v) -> addNames i acc v)
-            { classes: Map.empty, ifaces: Map.empty } (A.mapWithIndex Tuple ordered)
+            { classes: Map.empty, ifaces: Map.empty, nonIfaceTypes: Map.empty } (A.mapWithIndex Tuple ordered)
+          hasMultiIfaceCollision = any (\idx -> idx == -1) nameInfo.ifaces
+          hasMultiNonIfaceCollision = any (\idx -> idx == -1) nameInfo.nonIfaceTypes
           hasClassIfaceCollision =
             not (Map.isEmpty nameInfo.classes) && not (Map.isEmpty nameInfo.ifaces)
               && any (\(Tuple nm clsIdx) -> case Map.lookup nm nameInfo.ifaces of
@@ -361,20 +552,23 @@ collectVariantsWithUpdates variants =
                    Nothing -> false) (Map.toUnfoldable nameInfo.classes :: Array (Tuple String Int))
           insertAbsent :: forall v. String -> Map.Map String v -> v -> Map.Map String v
           insertAbsent k acc val = if Map.member k acc then acc else Map.insert k val acc
-          origins = foldl (\acc v -> foldlWithIndex insertAbsent acc v.surface.origins) first.surface.origins rest
+          insertOrigin k acc val = case Map.lookup k acc of
+            Nothing -> Map.insert k val acc
+            Just old -> Map.insert k (mergeOrigin old val) acc
+          origins = foldl (\acc v -> foldlWithIndex insertOrigin acc v.surface.origins) first.surface.origins rest
           renamed = foldl (\acc v -> foldlWithIndex insertAbsent acc v.surface.renamed) first.surface.renamed rest
           locals = A.concatMap (_.locals <<< _.surface) ordered
           allDefs0 = A.concatMap (_.definitions <<< _.surface) ordered
           classMerge =
-            if not hasClassIfaceCollision then
-              { defs: allDefs0, updatedDefs: [], droppedByVar: Map.empty }
+            if not hasClassIfaceCollision && not hasMultiIfaceCollision && not hasMultiNonIfaceCollision then
+              { defs: allDefs0, updatedDefs: [], droppedByVar: Map.empty, enumCanons: Map.empty }
             else
               let defRef item = case item.ty of
                     TNamed _ ref _ -> Just ref
                     _ -> Nothing
                   defMap0 = foldl (\m d -> if Map.member d.name m then m else Map.insert d.name d.ty m) Map.empty allDefs0
                   -- Collect class type bindings per variant (index -> Map name Binding).
-                  clsTypeMap = foldl (\m (Tuple i v) ->
+                  clsTypeMap = if not hasClassIfaceCollision then Map.empty else foldl (\m (Tuple i v) ->
                     let clsNames = Set.fromFoldable (A.mapMaybe (\b -> if not b.typeOnly && isClassObject b.ty then Just b.name else Nothing) v.surface.public)
                     in if Set.isEmpty clsNames then m
                        else foldl (\m2 b ->
@@ -406,40 +600,154 @@ collectVariantsWithUpdates variants =
                               in { defMap: dm2, updates: up2, dropped: dr' }
                             Nothing -> acc
                       _ -> acc) st v.surface.public
-                  res = foldl stepVar { defMap: defMap0, updates: Map.empty, dropped: Map.empty } (A.mapWithIndex Tuple ordered)
-                  defs' = if Map.isEmpty res.updates then allDefs0 else A.mapMaybe (\d ->
-                    if CU.take 6 d.name == "@base#" && Map.member (CU.drop 6 d.name) res.updates then Nothing
-                    else Just (case Map.lookup d.name res.updates of
+                  res0 = if not hasClassIfaceCollision
+                         then { defMap: defMap0, updates: Map.empty, dropped: Map.empty }
+                         else foldl stepVar { defMap: defMap0, updates: Map.empty, dropped: Map.empty } (A.mapWithIndex Tuple ordered)
+                  ifaceUpdates = if not hasMultiIfaceCollision then res0.updates else
+                    let groups = foldl (\m (Tuple _ v) ->
+                          foldl (\m2 item ->
+                            if item.typeOnly && item.isInterface && Map.lookup item.name nameInfo.ifaces == Just (-1)
+                               && not (Map.member item.name clsTypeMap)
+                            then case defRef item of
+                              Just r -> case Map.lookup r defMap0 of
+                                Just body -> Map.alter (Just <<< case _ of
+                                  Nothing -> { params: map _.name item.params, refs: [r], bodies: [body] }
+                                  Just g | g.params == map _.name item.params && not (A.elem r g.refs) ->
+                                    g { refs = A.snoc g.refs r, bodies = A.snoc g.bodies body }
+                                  Just g -> g) item.name m2
+                                Nothing -> m2
+                              Nothing -> m2
+                            else m2) m v.surface.public) Map.empty (A.mapWithIndex Tuple ordered)
+                    in foldl (\up g ->
+                         case A.uncons g.refs of
+                           Just { head: canon, tail: rest } | not (A.null rest) ->
+                             let flattenI = case _ of
+                                   TIntersection ps -> A.concatMap flattenI ps
+                                   other -> [other]
+                                 flatBodies = A.concatMap flattenI g.bodies
+                                 isObj = case _ of
+                                   TObject _ -> true
+                                   _ -> false
+                                 objFields = case _ of
+                                   TObject fs -> fs
+                                   _ -> []
+                                 maybeFinite = case _ of
+                                   TLiteral _ _ -> true
+                                   TBoolean -> true
+                                   TNull -> true
+                                   TUndefined -> true
+                                   TUnion _ -> true
+                                   TNever -> true
+                                   _ -> false
+                                 canPreMerge = A.all isObj flatBodies
+                                   && not (A.any (A.any (\f -> maybeFinite f.ty) <<< objFields) (A.drop 1 flatBodies))
+                                 combined = if canPreMerge
+                                            then TObject (mergeFieldsAll (A.concatMap objFields flatBodies))
+                                            else TIntersection flatBodies
+                                 aliasTarget = TNamed (-1) canon (map (\p -> { at: -1, ty: TNamed (-1) p [] }) g.params)
+                             in foldl (\u r -> Map.insert r aliasTarget u) (Map.insert canon combined up) rest
+                           _ -> up) res0.updates groups
+                  enumRef item = case item.ty of
+                    TNamed _ r _ -> Just r
+                    TEnumMember owner _ _ _ -> Just owner
+                    TUnion ts -> case A.head ts of
+                      Just (TEnumMember owner _ _ _) -> Just owner
+                      _ -> Nothing
+                    _ -> Nothing
+                  enumResult = if not hasMultiNonIfaceCollision then { updates: ifaceUpdates, canons: Map.empty, extraDefs: [] } else
+                    let groups = foldl (\m (Tuple _ v) ->
+                          foldl (\m2 item ->
+                            if item.typeOnly && not item.isInterface && A.null item.params
+                               && Map.lookup item.name nameInfo.nonIfaceTypes == Just (-1)
+                            then case enumRef item of
+                              Just r ->
+                                let body = fromMaybe item.ty (Map.lookup r defMap0)
+                                in if isEnumBody body then Map.alter (Just <<< case _ of
+                                     Nothing -> { refs: [r], bodies: [body] }
+                                     Just g | not (A.elem r g.refs) ->
+                                       g { refs = A.snoc g.refs r, bodies = A.snoc g.bodies body }
+                                     Just g -> g) item.name m2
+                                   else m2
+                              Nothing -> m2
+                            else m2) m v.surface.public) Map.empty (A.mapWithIndex Tuple ordered)
+                    in foldlWithIndex (\nm acc g ->
+                         case A.head g.refs of
+                           Just canon | A.length g.refs >= 2 ->
+                             let combined = collectEnumMembers canon g.bodies
+                                 up' = foldl (\u r -> Map.insert r combined u) acc.updates g.refs
+                                 missing = A.mapMaybe (\r ->
+                                   if Map.member r defMap0 then Nothing
+                                   else Just { name: r, ty: combined, params: [], origin: FixedLiteral, isInterface: false, typeOnly: true }) g.refs
+                             in { updates: up', canons: Map.insert nm { canon, combined } acc.canons, extraDefs: acc.extraDefs <> missing }
+                           _ -> acc) { updates: ifaceUpdates, canons: Map.empty, extraDefs: [] } groups
+                  allUpdates = enumResult.updates
+                  defs0 = if Map.isEmpty allUpdates then allDefs0 else A.mapMaybe (\d ->
+                    if CU.take 6 d.name == "@base#" && Map.member (CU.drop 6 d.name) res0.updates then Nothing
+                    else Just (case Map.lookup d.name allUpdates of
                       Just ty -> d { ty = ty }
                       Nothing -> d)) allDefs0
-                  updDefs = if Map.isEmpty res.updates then []
-                            else A.filter (\d -> Map.member d.name res.updates) defs'
-              in { defs: defs', updatedDefs: updDefs, droppedByVar: res.dropped }
+                  defs' = if A.null enumResult.extraDefs then defs0 else defs0 <> enumResult.extraDefs
+                  updDefs = if Map.isEmpty allUpdates then []
+                            else A.filter (\d -> Map.member d.name allUpdates) defs'
+              in { defs: defs', updatedDefs: updDefs, droppedByVar: res0.dropped, enumCanons: enumResult.canons }
           pubOf i v = case Map.lookup i classMerge.droppedByVar of
             Nothing -> v.surface.public
             Just dropSet -> A.filter (\x -> not (x.typeOnly && x.isInterface && Set.member x.name dropSet)) v.surface.public
-          lastIfaceVar = foldl (\m (Tuple i v) ->
-            foldl (\m2 b -> if b.isInterface then Map.insert b.name i m2 else m2) m (pubOf i v))
-            Map.empty (A.mapWithIndex Tuple ordered)
+          scanMeta = foldl (\st (Tuple i v) ->
+            foldl (\acc (Tuple j b) ->
+              let st1 = if b.isInterface
+                        then acc { lastIface = Map.insert b.name (Tuple i j) acc.lastIface }
+                        else acc
+                  st2 = if b.typeOnly && not b.isInterface && Map.member b.name classMerge.enumCanons
+                        then st1 { lastEnum = Map.insert b.name (Tuple i j) st1.lastEnum }
+                        else st1
+              in if not b.typeOnly
+                 then let multi' = if Map.member b.name st2.lastVal
+                                   then Set.insert b.name st2.multiVals
+                                   else st2.multiVals
+                      in st2 { lastVal = Map.insert b.name (Tuple i j) st2.lastVal, multiVals = multi' }
+                 else st2) st (A.mapWithIndex Tuple (pubOf i v)))
+            { lastIface: Map.empty, lastEnum: Map.empty, lastVal: Map.empty, multiVals: Set.empty } (A.mapWithIndex Tuple ordered)
           public =
-            if Map.isEmpty lastIfaceVar then A.concatMap (\(Tuple i v) -> pubOf i v) (A.mapWithIndex Tuple ordered)
+            if Map.isEmpty scanMeta.lastIface && Map.isEmpty scanMeta.lastEnum && Set.isEmpty scanMeta.multiVals
+            then A.concatMap (\(Tuple i v) -> pubOf i v) (A.mapWithIndex Tuple ordered)
             else
               let stepVar st (Tuple i v) =
-                    let stepItem acc b
-                          | not b.isInterface = acc { out = List.Cons b acc.out }
-                          | otherwise =
+                    let stepItem acc (Tuple j b)
+                          | b.isInterface =
                               let merged = case Map.lookup b.name st.prior of
                                     Just other | map _.name b.params == map _.name other.params ->
-                                      b { ty = TIntersection [other.ty, b.ty] }
+                                      b { ty = case other.ty of
+                                            TIntersection ps -> TIntersection (A.snoc ps b.ty)
+                                            _ -> TIntersection [other.ty, b.ty] }
                                     _ -> b
                                   nextPrior' = Map.insert b.name merged acc.nextPrior
-                                  out' = if Map.lookup b.name lastIfaceVar == Just i
+                                  out' = if Map.lookup b.name scanMeta.lastIface == Just (Tuple i j)
                                          then List.Cons merged acc.out
                                          else acc.out
-                              in { nextPrior: nextPrior', out: out' }
-                        res = foldl stepItem { nextPrior: st.prior, out: st.out } (pubOf i v)
-                    in { prior: res.nextPrior, out: res.out }
-                  final = foldl stepVar { prior: Map.empty, out: List.Nil } (A.mapWithIndex Tuple ordered)
+                              in acc { nextPrior = nextPrior', out = out' }
+                          | b.typeOnly && not b.isInterface
+                          , Just entry <- Map.lookup b.name classMerge.enumCanons =
+                              let out' = if Map.lookup b.name scanMeta.lastEnum == Just (Tuple i j)
+                                         then List.Cons (b { ty = entry.combined }) acc.out
+                                         else acc.out
+                              in acc { out = out' }
+                          | not b.typeOnly && Set.member b.name scanMeta.multiVals =
+                              let rawMerged = case Map.lookup b.name acc.priorVal of
+                                    Just other -> b { ty = Values.merge other.ty b.ty }
+                                    Nothing -> b
+                                  merged = case Map.lookup b.name classMerge.enumCanons of
+                                    Just entry -> rawMerged { ty = reownEnumMembers entry.canon rawMerged.ty }
+                                    Nothing -> rawMerged
+                                  priorVal' = Map.insert b.name merged acc.priorVal
+                                  out' = if Map.lookup b.name scanMeta.lastVal == Just (Tuple i j)
+                                         then List.Cons merged acc.out
+                                         else acc.out
+                              in acc { priorVal = priorVal', out = out' }
+                          | otherwise = acc { out = List.Cons b acc.out }
+                        res = foldl stepItem { nextPrior: st.prior, priorVal: st.priorVal, out: st.out } (A.mapWithIndex Tuple (pubOf i v))
+                    in { prior: res.nextPrior, priorVal: res.priorVal, out: res.out }
+                  final = foldl stepVar { prior: Map.empty, priorVal: Map.empty, out: List.Nil } (A.mapWithIndex Tuple ordered)
               in A.fromFoldable (List.reverse final.out)
           pubOut = if first.surface.shorthand
                    then A.filter (\b -> b.name == "default" || b.name == "=") public
@@ -788,8 +1096,8 @@ bind target pass checking strict file shared cursor (Namespace n) outer imports 
       names = if explicit then A.fromFoldable n.exports else map (Exposed.both <<< _.name) checked.bindings
       linked = case target of
         Just _ -> imports <> outer
-        Nothing -> imports
-      published = exposeAmbient target n.body outer accessible queries id names resolved.aliases (linked <> resolved.globals) checked.bindings edges (Map.union checked.members resolved.members)
+        Nothing -> imports <> A.filter (\b -> b.typeOnly && not (shadowed b)) outer
+      published = exposeAmbient shared target n.body outer accessible queries id names resolved.aliases (linked <> resolved.globals) checked.bindings edges (Map.union checked.members resolved.members)
       -- The old fields belong to another stream. Never interpret their
       -- token positions as locations in this augmentation.
       previous (TObject fields) = TObject (map (\f -> f { at = -1 }) fields)

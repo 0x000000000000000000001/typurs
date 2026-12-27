@@ -8,7 +8,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
 import Data.String.CodeUnits as CU
 import Typurs.Check.Relation (Use(..), mismatch)
-import Typurs.Check.Scope (Context, Typed, put)
+import Typurs.Check.Scope (findValue, putValue, Context, Typed, put)
 import Typurs.Check.Types (diagnostic, fieldNamed, isCall, isNamed, optional, resolve, sameType, union, widen)
 import Typurs.Literal (unquote)
 import Typurs.Parser.EnumConstant (decimal, parseNumber)
@@ -59,6 +59,7 @@ exprSites expr =
         ObjectLit _ ps -> A.concatMap (\p -> exprSites p.value <> fromMaybe [] (map exprSites p.keyExpr)) ps
         Cast _ e _ -> exprSites e
         Satisfies _ e _ -> exprSites e
+        Instantiation _ e _ -> exprSites e
         Spread _ e -> exprSites e
         Optional e -> exprSites e
         Chain _ _ e -> exprSites e
@@ -115,7 +116,7 @@ matchesKey rk f = case rk.kind, f.kind of
 -- A function is hoisted. A write before its declaration must survive
 -- the replacement of the provisional signature with the checked one.
 restore :: Array Stmt -> String -> Array Field -> Context -> Context
-restore statements owner fields env = case Map.lookup owner env.values of
+restore statements owner fields env = case findValue owner env of
   Just b | Just current <- callable b.ty ->
     let keep site = if site.owner == owner then A.find (\field -> field.at == site.at) fields else Nothing
         extra = A.mapMaybe keep (allAssignments statements)
@@ -130,23 +131,22 @@ merge :: Context -> Context -> Context
 merge outer inner
   | Set.isEmpty inner.cold.expandoOwners = outer
   | otherwise =
-      let carry vals name = case Map.lookup name vals, Map.lookup name inner.values of
+      let carry ctx name = case findValue name ctx, findValue name inner of
             Just old, Just recent | recent.at == old.at && recent.level <= outer.level
               , Just before <- callable old.declared
               , Just after <- callable recent.declared
               , A.length after > A.length before ->
                 let added = A.filter (\f -> not (A.any (\g -> g.at == f.at && g.name == f.name) before)) after
-                in if A.null added then vals else
+                in if A.null added then ctx else
                   let updated = TObject (before <> added)
                       ty' = case callable old.ty of
                         Just cur -> TObject (cur <> added)
                         Nothing -> updated
-                  in Map.insert name (old { ty = ty', declared = updated }) vals
-            _, _ -> vals
+                  in putValue ctx name (old { ty = ty', declared = updated })
+            _, _ -> ctx
           owners' = Set.union outer.cold.expandoOwners inner.cold.expandoOwners
-      in outer { values = foldl carry outer.values inner.cold.expandoOwners
-               , dirtyValues = map (\s -> Set.union s inner.cold.expandoOwners) outer.dirtyValues
-               , cold = outer.cold { expandoOwners = owners' } }
+          merged = foldl carry outer inner.cold.expandoOwners
+      in merged { cold = merged.cold { expandoOwners = owners' } }
 
 -- A checked function may already carry members of a merged namespace
 -- or multiple overload signatures. Preserve all call signatures.
@@ -202,7 +202,7 @@ annotated check env statements at name target value = do
 
 extend :: (Context -> Expr -> Typed) -> Array Stmt -> Context -> Site ->
   Maybe { env :: Context, errors :: Array Diagnostic, ty :: Type }
-extend infer statements env site = case Map.lookup site.owner env.values of
+extend infer statements env site = case findValue site.owner env of
   Just b | b.level <= env.level && b.fn == env.fn && eligible b -> do
     fields <- callable b.ty
     original <- callable b.declared

@@ -7,7 +7,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
 import Typurs.Check.Operators as Operators
-import Typurs.Check.Scope (Context, literalOrigin)
+import Typurs.Check.Scope (findValue, Context, literalOrigin)
 import Typurs.Check.Types (inferred)
 import Typurs.Syntax (Expr(..), LiteralOrigin(..), Stmt(..), Type(..), widens)
 
@@ -19,10 +19,17 @@ fresh env value ty = case ty of
   TLiteral _ TNumber -> source
   TLiteral _ TBigInt -> source
   TEnumMember _ _ _ _ -> source
+  TUnion ts | not (A.null ts) && A.all isFreshAtom ts -> source
   _ -> false
   where
+  isFreshAtom = case _ of
+    TLiteral _ _ -> true
+    TEnumMember _ _ _ _ -> true
+    TNull -> true
+    TUndefined -> true
+    _ -> false
   source = literalSource reference value
-  reference (Identifier _ name) = case Map.lookup name env.values of
+  reference (Identifier _ name) = case findValue name env of
     Just { origin: FreshLiteral } -> true
     _ -> false
   reference (Member _ _ _) | TEnumMember _ _ _ _ <- ty = true
@@ -40,6 +47,8 @@ literalSource known = case _ of
   Template _ _ -> true
   Unary _ "-" (Literal _ _ TNumber) -> true
   Unary _ "-" (Literal _ _ TBigInt) -> true
+  Conditional _ _ yes no -> literalSource known yes && literalSource known no
+  Binary _ _ op lhs rhs | op == "||" || op == "??" -> literalSource known lhs && literalSource known rhs
   expr -> known expr
 
 -- An initializer lets a mutable copy widen. Literal annotations and const
@@ -59,6 +68,7 @@ widening lookup imported sources = go
     -- an uncontextualized template cannot fold them as plain literals.
     Unary _ "nonNull" value -> go value
     Satisfies _ value _ -> go value
+    Instantiation _ value _ -> go value
     Conditional _ _ yes no -> go yes && go no
     Binary _ _ "=" _ value -> go value
     term@(Identifier _ name) -> Set.member name sources.names || imported term
@@ -85,9 +95,9 @@ widening lookup imported sources = go
 wideningNames :: Context -> Array Stmt -> Set.Set String
 wideningNames env statements = (foldl remember { names: Set.empty, fields: Set.empty } statements).names
   where
-  lookup name = map _.ty (Map.lookup name env.values)
+  lookup name = map _.ty (findValue name env)
   imported term = case term of
-    Identifier _ name | Just b <- Map.lookup name env.values, b.level == env.level && b.storage /= "import" -> false
+    Identifier _ name | Just b <- findValue name env, b.level == env.level && b.storage /= "import" -> false
     _ -> case literalOrigin env term of
       Just source -> widens source
       _ -> false
@@ -100,6 +110,13 @@ wideningNames env statements = (foldl remember { names: Set.empty, fields: Set.e
             Member _ _ _ -> true
             Index _ _ _ -> true
             _ -> widening lookup imported sources value) ->
+            sources { names = Set.insert name sources.names }
+          Just (TUnion ts) | not (A.null ts)
+            , A.all (\u -> case u of
+                TLiteral _ _ -> true
+                TEnumMember _ _ _ _ -> true
+                _ -> false) ts
+            , widening lookup imported sources value ->
             sources { names = Set.insert name sources.names }
           _ -> sources
     Class cls ->

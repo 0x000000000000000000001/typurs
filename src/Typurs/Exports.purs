@@ -107,7 +107,8 @@ resolve checking shared outer imports locals c@(Cursor s i d keep f h) = case h.
                   localRoot = case root of
                     Just name -> not (A.null (lookupBindings index name))
                     _ -> false
-                  children = A.mapMaybe child (if localRoot then imports <> locals else outer)
+                  localChildren = if localRoot then A.mapMaybe child (imports <> locals) else []
+                  children = if not (A.null localChildren) then localChildren else A.mapMaybe child outer
               in if A.null children then table else Map.insert spec.source children table
         resolveName clause spec =
           let source = if clause.from < 0 then spec.source else internalName spec

@@ -135,8 +135,8 @@ binary limit c = binaryWith true limit c
 binaryWith :: Boolean -> Int -> Cursor -> Parsed Expr
 binaryWith allowIn limit c
   | failed c = done (Missing (index c)) c
-  | token c == "yield" && ((history c).allowYield || not (lineBreak (next c)) &&
-      A.elem (kind (next c)) ["identifier", "number", "string", "template", "templateHead"]) =
+  | (tag c == 1 || tag c == 10) && at "yield" c && ((history c).allowYield || not (lineBreak (next c)) &&
+      (let nt = tag (next c) in nt == 1 || nt == 10 || nt == 2 || nt == 3 || nt == 4 || nt == 7)) =
       if limit > 1 then done (Missing (index c)) (problem 1109 "Expression expected." c)
       else leave (yieldExpression (enter (keywordAt c)))
   | otherwise = leave (operators allowIn (index c) limit (prefix (enter c)))
@@ -214,105 +214,126 @@ operators allowIn start limit lhs = case unit of
   power = precedence op
 
 prefix :: Cursor -> Parsed Expr
-prefix c = case unit of
-  _
-    | failed c -> done (Missing (index c)) c
-    | op == "new" -> postfix (index c) (construct argument atom taggedTemplate (keywordAt c))
-    | op == "await" && not (history c).allowAwait &&
-        (lineBreak (next c) || not (A.elem (kind (next c)) ["identifier", "number", "string", "template", "templateHead"])) ->
-        postfix (index c) (atom c)
-    -- Prefix updates require a left-hand side. Recover the unary
-    -- operand as an expression so the next statement is still checked.
-    | (op == "++" || op == "--") && (A.elem (peek c) ["delete", "void", "typeof", "++", "--", "~", "+", "-"]
-      || peek c == "await" && (history c).allowAwait) ->
-        binary 14 (syntaxError 1109 "Expression expected." (next c))
-    | op == "await" || op == "++" || op == "--" || op == "!" || op == "-" || op == "+" || op == "~" || op == "typeof" || op == "void" || op == "delete" ->
-        let operand = binary 14 (next (keywordAt c))
-        in done (Unary (index c) op operand.node) operand.rest
-    | op == "async" && not (lineBreak (next c)) && peek c /= "=>" ->
-        let head = next c
-        in case token head of
-          "function" -> postfix (index c) (functionExpression true (index c) (next head))
-          _ | kind head == "identifier" && peek head == "=>" ->
-            arrowBody true (index c) [] [singleParam head] TInfer 0 (next (Names.binding head))
-          _ | token head == "(" || token head == "<" ->
-            let arrow = signatureHead true head
-            in if not (failed arrow.rest) && token arrow.rest == "=>" then
-                 arrowBody true (index c) arrow.node.generics arrow.node.params arrow.node.result arrow.node.returnAt (next arrow.rest)
-               else postfix (index c) (atom c)
-          _ -> postfix (index c) (atom c)
-    | op == "(" || op == "<" ->
-        let arrow = signatureHead true c
-        in if not (failed arrow.rest) && token arrow.rest == "=>" then
-             arrowBody false (index c) arrow.node.generics arrow.node.params arrow.node.result arrow.node.returnAt (next arrow.rest)
-           else if op == "(" && (history arrow.rest).problem.code == 1110 && token arrow.rest == "=>" &&
-                   (history arrow.rest).problem.at < index arrow.rest then
-             done (Missing (index c)) arrow.rest
-           else if op == "(" && (history arrow.rest).problem.code == 1005 && token arrow.rest == "=>" &&
-                   A.any (\p -> case p.ty of
-                     TInfer -> false
-                     _ -> true) arrow.node.params then
-             let cleared = case arrow.rest of
-                   Cursor s i d keep _ h -> Cursor s i d keep false (h { problem = { at: 0, site: -1, code: 0, message: "" } })
-                 comma = syntaxError 1005 "',' expected." cleared
-                 afterArrow = next comma
-                 skipped = if token afterArrow == "{" then (functionBody false false (functionStatements arrow.node.params) (next afterArrow)).rest else afterArrow
-                 closed = if token skipped == ")" then next skipped else syntaxError 1005 "')' expected." skipped
-             in done (Missing (index c)) closed
-           -- An empty parameter list with a return annotation or
-           -- block commits to an arrow, even if its separator is absent.
-           else if op == "(" && peek c == ")" && not (failed arrow.rest) &&
-                   (arrow.node.returnAt /= 0 || token arrow.rest == "{") then
-             let missing = syntaxError 1005 "'=>' expected." arrow.rest
-             in if token missing == "{" then
-                  arrowBody false (index c) [] [] arrow.node.result arrow.node.returnAt missing
-                else done (Missing (index c)) missing
-           -- An empty group is only valid as a parameter list. After
-           -- ruling out an arrow, resume beyond both delimiters.
-           else if op == "(" && peek c == ")" then
-             postfix (index c) (done (Missing (index c)) (next (syntaxError 1109 "Expression expected." (next c))))
-           else if op == "<" then
-             let asserted = parseType (next c)
-                 value = if (history c).cfg.reservedAngles then
-                   issueAt (index c) 7059 (reservedMessage <> "Use an `as` expression instead.") (expect ">" asserted.rest)
-                   else expect ">" asserted.rest
-                 -- Erasure can turn an expression into a block or declaration.
-                 -- A newline after the assertion can also terminate a return.
-                 -- An assignment, argument or array element already expects
-                 -- an expression. In those positions a literal cannot be
-                 -- mistaken for a block, including after a line break.
-                 expressionContext = index c > 0 &&
-                   A.elem (S.lexeme (stream c) (index c - 1)) ["=", "(", "[", ",", "?"]
-                 group = not expressionContext && case token value of
-                   "{" -> true
-                   "function" -> true
-                   "class" -> true
-                   "async" | peek value == "function" -> true
-                   _ -> lineBreak value
-                 start = replaceSpan c value (if group then "(" else "")
-                 operand = binary 14 start
-                 after = if group then closeGroup operand.rest else operand.rest
-                 -- An incompatible conversion points at the assertion.
-                 -- A const assertion instead checks its operand.
-                 site = case asserted.node of
-                   TNamed _ "const" [] -> index asserted.rest + 1
-                   _ -> index c
-             in done (Cast site operand.node asserted.node) after
-           else
-             let inside = Iteration.sequenceExpr expression (next c)
-                 grouped = case inside.node of
-                   Chain _ _ value -> Chain (index c) true value
-                   other -> other
-                 closed = case inside.node of
-                   Arrow _ _ _ _ spec _ | not spec.dynamicThis && not (failed inside.rest) && token inside.rest /= ")" && precedence (operator inside.rest) > 0 ->
-                     syntaxError 1005 "')' expected." inside.rest
-                   _ -> expect ")" inside.rest
-             in postfix (index c) (done grouped (assertionGroup c inside.node closed))
-    | kind c == "identifier" && peek c == "=>" ->
-        arrowBody false (index c) [] [singleParam c] TInfer 0 (next (Names.binding c))
-    | otherwise -> postfix (index c) (atom c)
+prefix c
+  | failed c = done (Missing (index c)) c
+  | otherwise =
+      let t = tag c
+      in if t == 1 || t == 10 then
+           let op = token c
+           in case op of
+             "new" -> postfix (index c) (construct argument atom taggedTemplate (keywordAt c))
+             "await"
+               | not (history c).allowAwait &&
+                   (lineBreak (next c) || not (let nt = tag (next c) in nt == 1 || nt == 10 || nt == 2 || nt == 3 || nt == 4 || nt == 7)) ->
+                   postfix (index c) (atomIdent op c c)
+               | otherwise ->
+                   let operand = binary 14 (next (keywordAt c))
+                   in done (Unary (index c) op operand.node) operand.rest
+             "typeof" ->
+               let operand = binary 14 (next (keywordAt c))
+               in done (Unary (index c) op operand.node) operand.rest
+             "void" ->
+               let operand = binary 14 (next (keywordAt c))
+               in done (Unary (index c) op operand.node) operand.rest
+             "delete" ->
+               let operand = binary 14 (next (keywordAt c))
+               in done (Unary (index c) op operand.node) operand.rest
+             "async" | not (lineBreak (next c)) && not (peekAt "=>" c) ->
+               let head = next c
+                   ht = tag head
+               in if (ht == 1 || ht == 10) && at "function" head then
+                    postfix (index c) (functionExpression true (index c) (next head))
+                  else if (ht == 1 || ht == 10) && peekAt "=>" head then
+                    arrowBody true (index c) [] [singleParam head] TInfer 0 (next (Names.binding head))
+                  else if ht == 6 && (at "(" head || at "<" head) then
+                    let arrow = signatureHead true head
+                    in if not (failed arrow.rest) && sameSyntaxErrors head arrow.rest && at "=>" arrow.rest then
+                         arrowBody true (index c) arrow.node.generics arrow.node.params arrow.node.result arrow.node.returnAt (next arrow.rest)
+                       else postfix (index c) (atomIdent op c c)
+                  else postfix (index c) (atomIdent op c c)
+             _ | peekAt "=>" c ->
+               arrowBody false (index c) [] [singleParam c] TInfer 0 (next (Names.binding c))
+             _ -> postfix (index c) (atomIdent op c c)
+         else if t == 6 then
+           let op = token c
+           in case op of
+             "++" -> prefixUpdate op c
+             "--" -> prefixUpdate op c
+             "!" -> let operand = binary 14 (next (keywordAt c)) in done (Unary (index c) op operand.node) operand.rest
+             "-" -> let operand = binary 14 (next (keywordAt c)) in done (Unary (index c) op operand.node) operand.rest
+             "+" -> let operand = binary 14 (next (keywordAt c)) in done (Unary (index c) op operand.node) operand.rest
+             "~" -> let operand = binary 14 (next (keywordAt c)) in done (Unary (index c) op operand.node) operand.rest
+             "(" -> prefixParenOrAngle op c
+             "<" -> prefixParenOrAngle op c
+             _ -> postfix (index c) (atomPunct op c c)
+         else postfix (index c) (atom c)
   where
-  op = token c
+  prefixUpdate op cur =
+    let pk = peek cur
+    in if A.elem pk ["delete", "void", "typeof", "++", "--", "~", "+", "-"]
+          || pk == "await" && (history cur).allowAwait
+       then binary 14 (syntaxError 1109 "Expression expected." (next cur))
+       else let operand = binary 14 (next (keywordAt cur)) in done (Unary (index cur) op operand.node) operand.rest
+  prefixParenOrAngle op cur =
+    let arrow = signatureHead true cur
+    in if not (failed arrow.rest) && sameSyntaxErrors cur arrow.rest && at "=>" arrow.rest then
+         arrowBody false (index cur) arrow.node.generics arrow.node.params arrow.node.result arrow.node.returnAt (next arrow.rest)
+       else if op == "(" && (history arrow.rest).problem.code == 1110 && at "=>" arrow.rest &&
+               (history arrow.rest).problem.at < index arrow.rest then
+         done (Missing (index cur)) arrow.rest
+       else if op == "(" && (history arrow.rest).problem.code == 1005 && at "=>" arrow.rest &&
+               A.any (\p -> case p.ty of
+                 TInfer -> false
+                 _ -> true) arrow.node.params then
+         let cleared = case arrow.rest of
+               Cursor s i d keep _ h -> Cursor s i d keep false (h { problem = { at: 0, site: -1, code: 0, message: "" } })
+             comma = syntaxError 1005 "',' expected." cleared
+             afterArrow = next comma
+             skipped = if at "{" afterArrow then (functionBody false false (functionStatements arrow.node.params) (next afterArrow)).rest else afterArrow
+             closed = if at ")" skipped then next skipped else syntaxError 1005 "')' expected." skipped
+         in done (Missing (index cur)) closed
+       else if op == "(" && peekAt ")" cur && not (failed arrow.rest) &&
+               (arrow.node.returnAt /= 0 || at "{" arrow.rest) then
+         let missing = syntaxError 1005 "'=>' expected." arrow.rest
+         in if at "{" missing then
+              arrowBody false (index cur) [] [] arrow.node.result arrow.node.returnAt missing
+            else done (Missing (index cur)) missing
+       else if op == "(" && peekAt ")" cur then
+         postfix (index cur) (done (Missing (index cur)) (next (syntaxError 1109 "Expression expected." (next cur))))
+       else if op == "<" then
+         let asserted = parseType (next cur)
+             value = if (history cur).cfg.reservedAngles then
+               issueAt (index cur) 7059 (reservedMessage <> "Use an `as` expression instead.") (expect ">" asserted.rest)
+               else expect ">" asserted.rest
+             expressionContext = index cur > 0 &&
+               A.elem (S.lexeme (stream cur) (index cur - 1)) ["=", "(", "[", ",", "?"]
+             group = not expressionContext && case token value of
+               "{" -> true
+               "function" -> true
+               "class" -> true
+               "async" | peekAt "function" value -> true
+               _ -> lineBreak value
+             start = replaceSpan cur value (if group then "(" else "")
+             operand = binary 14 start
+             after = if group then closeGroup operand.rest else operand.rest
+             site = case asserted.node of
+               TNamed _ "const" [] -> index asserted.rest + 1
+               _ -> index cur
+         in done (Cast site operand.node asserted.node) after
+       else
+         let inside = Iteration.sequenceExpr expression (next cur)
+             grouped = case inside.node of
+               Chain _ _ value -> Chain (index cur) true value
+               other -> other
+             closed = case inside.node of
+               Arrow _ _ _ _ spec _ | not spec.dynamicThis && not (failed inside.rest) && not (at ")" inside.rest) && precedence (operator inside.rest) > 0 ->
+                 syntaxError 1005 "')' expected." inside.rest
+               _ -> expect ")" inside.rest
+         in postfix (index cur) (done grouped (assertionGroup cur inside.node closed))
+  sameSyntaxErrors before after = case (history before).cold.syntaxErrors, (history after).cold.syntaxErrors of
+    Nil, Nil -> true
+    Cons a _, Cons b _ -> a.at == b.at && a.code == b.code
+    _, _ -> false
 
 -- Erasing a type assertion often leaves a redundant grouping. Restrict
 -- removal to expression contexts where the operand is already atomic.
@@ -429,79 +450,110 @@ arrowBody async at generics ps result returnAt c
       in done (Arrow at generics ps result { at: returnAt, async, generator: false, declaration: false, dynamicThis: false, ownsNewTarget: false, concise: true, self: Nothing } [Return (index c) body.node]) body.rest
 
 atom :: Cursor -> Parsed Expr
-atom original = case unit of
-  _
-    | token c == "import" && peek c == "." ->
-        let key = next (next c)
-            after = name key
-            callee = if token after == "?." then next after else after
-            called = token callee == "(" || token callee == "<" && token (typeArguments callee).rest == "("
-            detail = "'" <> token key <> "' is not a valid meta-property for keyword 'import'. Did you mean 'meta'"
-            invalid = done (Identifier (index c) "#invalidImport")
-        in case after of
-          Cursor s j depth keep f h | token key == "meta" ->
-            done (Identifier (index c) "import.meta") (Cursor s j depth keep f (h { cold = h.cold { meta = Cons (index c) h.cold.meta } }))
-          _ | token key == "defer" && called -> done (Identifier (index c) "import.defer") after
-            | token key == "defer" -> invalid (issueAfter (index key) 1005 "'(' expected." after)
-            | called -> invalid (issueAt (index key) 18061 (detail <> " or 'defer'?") after)
-            | otherwise -> invalid (issueAt (index key) 17012 (detail <> "?") after)
-    | token c == "import" && peek c /= "(" && peek c /= "<" ->
-        done (Missing (index c)) (problem 1109 "Expression expected." c)
-    | token c == "@" ->
-        let list = decoratorList c
-        in if failed list.rest then done (Missing (index c)) list.rest
-           else if token list.rest /= "class" then done (Missing (index c)) (afterDecorator 1109 "Expression expected." list.rest)
-           else
-             let parsed = classExpression functionStatements expression prefix decoratorList list.rest
-             in case parsed.node of
-               ClassExpr _ cls -> done (ClassExpr (index c) (cls { decorators = list.node }))
-                 (rememberDecorator (index c) false parsed.rest)
-               _ -> parsed
-    | token c == "class" -> classExpression functionStatements expression prefix decoratorList c
-    | token c == "function" -> functionExpression false (index c) (next c)
-    | token c == "{" ->
-        let fields = objectProperties (next c)
-        in done (ObjectLit (index c) fields.node) fields.rest
-    | token c == "[" ->
-        let elems = arrayElements (next c)
-        in done (ArrayLit (index c) elems.node) elems.rest
-    -- A bare super is a grammar error even in an unchecked file. Leave
-    -- the following token for the enclosing expression or parameter list.
-    | token c == "super" ->
-        let after = next c
-            checked = case token after of
-              "(" -> after
-              "." -> after
-              "[" -> after
-              "<" | not (failed (typeArguments after).rest) ->
-                syntaxError 2754 "'super' may not use type arguments." after
-              _ -> syntaxError 1034 "'super' must be followed by an argument list or member access." after
-        in done (Identifier (index c) "super") checked
-    | token c == "true" || token c == "false" -> literal TBoolean
-    | token c == "null" -> literal TNull
-    | token c == "undefined" -> literal TUndefined
-    | kind c == "number" && CU.takeRight 1 (token c) == "n" ->
-        done (Literal (index c) (bigInt (token c)) TBigInt) (next c)
-    | kind c == "number" -> literal TNumber
-    | kind c == "string" -> literal TString
-    | kind c == "template" -> done (Literal (index c) (token c) TString) (nextChunk c)
-    | kind c == "templateHead" -> template false c
-    | kind c == "regex" -> literal (TNamed (index c) "RegExp" [])
-    | kind c == "identifier" && not (statementKeyword (token c)) ->
-        done (Identifier (index c) (token c)) (Names.reference c)
-    -- Leave a missing operand's separator to its enclosing production.
-    | index c0 /= index original && (eof c || token c == ";" || token c == ")" || token c == "]" || token c == "}" || token c == "," || token c == "case" || token c == "default" || statementKeyword (token c)) ->
-        done (Missing (index c)) c
-    | token c == ";" || token c == "case" || token c == "default" || statementKeyword (token c) ->
-        done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
-    | otherwise -> done (Missing (index c)) (problem 1109 "Expression expected." c)
-  where
-  skipBad cur = if kind cur == "invalid" then skipBad (next cur) else cur
-  c0 = skipBad original
-  c
-    | S.escapedIdentifier (stream c0) (index c0) && Names.keyword (token c0) = keywordAt c0
-    | otherwise = c0
-  literal ty = done (Literal (index c) (token c) ty) (next c)
+atom original =
+  let skipBad cur = if tag cur == 11 then skipBad (next cur) else cur
+      c0 = skipBad original
+  in case tag c0 of
+    1 -> atomIdent (token c0) original c0
+    10 -> atomIdent (token c0) original c0
+    2 ->
+      let tok = token c0
+      in if CU.takeRight 1 tok == "n" then done (Literal (index c0) (bigInt tok) TBigInt) (next c0)
+         else done (Literal (index c0) tok TNumber) (next c0)
+    3 -> done (Literal (index c0) (token c0) TString) (next c0)
+    4 -> done (Literal (index c0) (token c0) TString) (nextChunk c0)
+    7 -> template false c0
+    5 -> done (Literal (index c0) (token c0) (TNamed (index c0) "RegExp" [])) (next c0)
+    6 -> atomPunct (token c0) original c0
+    _ ->
+      if index c0 /= index original then done (Missing (index c0)) c0
+      else done (Missing (index c0)) (problem 1109 "Expression expected." c0)
+
+atomIdent :: String -> Cursor -> Cursor -> Parsed Expr
+atomIdent tok original c0 =
+  let c = if tag c0 == 10 && Names.keyword tok then keywordAt c0 else c0
+  in case tok of
+    "import"
+      | peekAt "." c ->
+          let key = next (next c)
+              keyTok = token key
+              after = name key
+              callee = if at "?." after then next after else after
+              called = at "(" callee || at "<" callee && at "(" (typeArguments callee).rest
+              detail = "'" <> keyTok <> "' is not a valid meta-property for keyword 'import'. Did you mean 'meta'"
+              invalid = done (Identifier (index c) "#invalidImport")
+          in case after of
+            Cursor s j depth keep f h | keyTok == "meta" ->
+              done (Identifier (index c) "import.meta") (Cursor s j depth keep f (h { cold = h.cold { meta = Cons (index c) h.cold.meta } }))
+            _ | keyTok == "defer" && called -> done (Identifier (index c) "import.defer") after
+              | keyTok == "defer" -> invalid (issueAfter (index key) 1005 "'(' expected." after)
+              | called -> invalid (issueAt (index key) 18061 (detail <> " or 'defer'?") after)
+              | otherwise -> invalid (issueAt (index key) 17012 (detail <> "?") after)
+      | not (peekAt "(" c) && not (peekAt "<" c) ->
+          done (Missing (index c)) (problem 1109 "Expression expected." c)
+      | otherwise -> done (Identifier (index c) tok) (Names.reference c)
+    "class" -> classExpression functionStatements expression prefix decoratorList c
+    "function" -> functionExpression false (index c) (next c)
+    "super" ->
+      let after = next c
+          checked = if tag after == 6 then case token after of
+            "(" -> after
+            "." -> after
+            "[" -> after
+            "<" | not (failed (typeArguments after).rest) ->
+              syntaxError 2754 "'super' may not use type arguments." after
+            _ -> syntaxError 1034 "'super' must be followed by an argument list or member access." after
+          else syntaxError 1034 "'super' must be followed by an argument list or member access." after
+      in done (Identifier (index c) "super") checked
+    "true" -> done (Literal (index c) tok TBoolean) (next c)
+    "false" -> done (Literal (index c) tok TBoolean) (next c)
+    "null" -> done (Literal (index c) tok TNull) (next c)
+    "undefined" -> done (Literal (index c) tok TUndefined) (next c)
+    "case" ->
+      if index c0 /= index original then done (Missing (index c)) c
+      else done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
+    "default" ->
+      if index c0 /= index original then done (Missing (index c)) c
+      else done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
+    _ | not (statementKeyword tok) -> done (Identifier (index c) tok) (Names.reference c)
+    _ ->
+      if index c0 /= index original then done (Missing (index c)) c
+      else done (Missing (index c)) (syntaxError 1109 "Expression expected." c)
+
+atomPunct :: String -> Cursor -> Cursor -> Parsed Expr
+atomPunct tok original c0 = case tok of
+  "@" ->
+    let list = decoratorList c0
+    in if failed list.rest then done (Missing (index c0)) list.rest
+       else if not (at "class" list.rest) then done (Missing (index c0)) (afterDecorator 1109 "Expression expected." list.rest)
+       else
+         let parsed = classExpression functionStatements expression prefix decoratorList list.rest
+         in case parsed.node of
+           ClassExpr _ cls -> done (ClassExpr (index c0) (cls { decorators = list.node }))
+             (rememberDecorator (index c0) false parsed.rest)
+           _ -> parsed
+  "{" ->
+    let fields = objectProperties (next c0)
+    in done (ObjectLit (index c0) fields.node) fields.rest
+  "[" ->
+    let elems = arrayElements (next c0)
+    in done (ArrayLit (index c0) elems.node) elems.rest
+  ";" ->
+    if index c0 /= index original then done (Missing (index c0)) c0
+    else done (Missing (index c0)) (syntaxError 1109 "Expression expected." c0)
+  ")" ->
+    if index c0 /= index original then done (Missing (index c0)) c0
+    else done (Missing (index c0)) (problem 1109 "Expression expected." c0)
+  "]" ->
+    if index c0 /= index original then done (Missing (index c0)) c0
+    else done (Missing (index c0)) (problem 1109 "Expression expected." c0)
+  "}" ->
+    if index c0 /= index original then done (Missing (index c0)) c0
+    else done (Missing (index c0)) (problem 1109 "Expression expected." c0)
+  "," ->
+    if index c0 /= index original then done (Missing (index c0)) c0
+    else done (Missing (index c0)) (problem 1109 "Expression expected." c0)
+  _ -> done (Missing (index c0)) (problem 1109 "Expression expected." c0)
 
 template :: Boolean -> Cursor -> Parsed Expr
 template tagged start = loop [] [] (if tagged then Nothing else Just (chunk start 2)) (advance start)
@@ -580,21 +632,26 @@ arrayElements = loop []
             else done more (expect "]" p.rest)
 
 element :: Cursor -> Parsed Expr
-element c | token c == "," = done (Missing (index c)) c
+element c | at "," c = done (Missing (index c)) c
 element c = argument c
 
 argument :: Cursor -> Parsed Expr
-argument c | token c == "..." =
-  let value = expression (next c)
-  in done (Spread (index c) value.node) value.rest
-argument c | token c == ";" = done (Missing (index c)) (problem 1005 "')' expected." c)
-argument c | token c == "," =
-  let missing = syntaxError 1135 "Argument expression expected." c
-      checked = if eof (next c) then syntaxErrorAt (index c + 1) 1005 "')' expected." missing else missing
-  in done (Missing (index c)) checked
-argument c | statementKeyword (token c) || token c == "}" || token c == "]" =
-  done (Missing (index c)) (problem 1135 "Argument expression expected." c)
-argument c = expression c
+argument c = case tag c of
+  6 -> case token c of
+    "..." ->
+      let value = expression (next c)
+      in done (Spread (index c) value.node) value.rest
+    ";" -> done (Missing (index c)) (problem 1005 "')' expected." c)
+    "," ->
+      let missing = syntaxError 1135 "Argument expression expected." c
+          checked = if eof (next c) then syntaxErrorAt (index c + 1) 1005 "')' expected." missing else missing
+      in done (Missing (index c)) checked
+    "}" -> done (Missing (index c)) (problem 1135 "Argument expression expected." c)
+    "]" -> done (Missing (index c)) (problem 1135 "Argument expression expected." c)
+    _ -> expression c
+  1 | statementKeyword (token c) -> done (Missing (index c)) (problem 1135 "Argument expression expected." c)
+  10 | statementKeyword (token c) -> done (Missing (index c)) (problem 1135 "Argument expression expected." c)
+  _ -> expression c
 
 -- Reserved words may still begin literals, unary operators and special
 -- expressions. Property names after a dot are not expression starts.
@@ -777,69 +834,89 @@ memberExpression decorator start = continue false
   finish node rest = { node, rest, typeArgs: [] }
   continue active p =
     let c = p.rest
-        guarded = token c == "?."
-        nextToken = if guarded then next c else c
-        owner = if guarded then Optional p.node else p.node
-        resume = continue (active || guarded)
-        result = finish (if active then Chain start false p.node else p.node) c
-        call ts cur =
-          let args = separated ")" argument (next cur)
-              -- Both forms evaluate to the same module namespace promise.
-              -- Retain the actual opening parenthesis for literal detection
-              -- even for a deferred, optional or generic import call.
-              deferred at = done (Call start (Identifier at "import") ts args.node)
-                (importCall at (index cur) true ts args.node args.rest)
-          in case owner of
-            Identifier at "import" -> resume (done (Call start owner ts args.node)
-              (importCall at (index cur) false ts args.node args.rest))
-            Identifier at "import.defer" -> resume (deferred at)
-            Optional (Identifier at "import.defer") -> continue active (deferred at)
-            _ -> resume (done (Call start owner ts args.node) args.rest)
-        tagged ts cur =
-          let checked = if active || guarded then issue 1358 "Tagged template expressions are not permitted in an optional chain." cur else cur
-              tag = if active then Chain start false p.node else p.node
-          in continue false (taggedTemplate start tag ts checked)
-    in case token nextToken of
-      _ | failed c -> finish p.node c
-      "[" | decorator && not guarded -> result
-      "[" ->
-        let key = elementKey expression nextToken
-        in resume (done (Index start owner key.node) (expect "]" key.rest))
-      "(" -> call [] nextToken
-      _ | isTag nextToken -> tagged [] nextToken
-      "<" ->
-        let ts = typeArguments nextToken
-        in if not (failed ts.rest) && token ts.rest == "(" then call ts.node (erase nextToken ts.rest)
-           else if not (failed ts.rest) && isTag ts.rest then tagged ts.node (erase nextToken ts.rest)
-           else if not (failed ts.rest) && token ts.rest == "." then
-             continue active (done p.node (syntaxErrorAt (index nextToken) 1477 "An instantiation expression cannot be followed by a property access." (erase nextToken ts.rest)))
-           else if guarded then finish p.node (expect "(" ts.rest)
-           -- A generator's '*' can follow a decorator instantiation on
-           -- the same line. A call still wins across a line break.
-           else if decorator && not (failed ts.rest) && (lineBreak ts.rest || token ts.rest == "*") then
-             { node: result.node, typeArgs: ts.node, rest: erase nextToken ts.rest }
-           else if not (failed ts.rest) && not guarded && (eof ts.rest || precedence (token ts.rest) == 1 || A.elem (token ts.rest)
-                     [";", ",", ")", "]", "}", ":", "?", "instanceof", "in", "==", "===", "!=", "!==", "&&", "||", "??", "as", "satisfies"]) then
-             let erased = erase nextToken ts.rest
-                 marked = case erased of
-                   Cursor s i d keep f h -> Cursor s i d keep f (h { cold = h.cold { instantiation = { start, end: index ts.rest } } })
-                 node = if precedence (token ts.rest) == 1 then Unary start "instantiation" p.node else p.node
-             in finish node marked
-           else result
-      _ | guarded || token c == "." ->
-        let key = next c
-            unfinished = eof key || (lineBreak key && (statementKeyword (token key) || A.elem (token key) ["namespace", "module", "interface", "type", "enum", "declare", "abstract", "async"]) &&
-              not (A.elem (peek key) [";", ",", ")", "]", "}", ".", "=", "?", ":", "<", ">", "+", "-", "*", "/", "&", "|", "^", "!", "~"]))
-        in if guarded && CU.take 1 (token key) == "#" then
-             finish p.node (problem 18030 "An optional chain cannot contain private identifiers." key)
-           else if unfinished then
-             finish p.node (syntaxErrorAfter (index c) 1003 "Identifier expected." key)
-           else resume (done (Member (index key) owner (token key)) (name key))
-      "!" | not (lineBreak c) ->
-        resume (done (Unary (index c) "nonNull" owner) (erase c (next c)))
-      op | (op == "++" || op == "--") && not (lineBreak c) ->
-        finish (Unary start ("post" <> op) result.node) (next c)
-      _ -> result
+    in if failed c then finish p.node c
+       else
+         let t = tag c
+             result = finish (if active then Chain start false p.node else p.node) c
+         in if t == 4 || t == 7 then
+              let checked = if active then issue 1358 "Tagged template expressions are not permitted in an optional chain." c else c
+                  tagNode = if active then Chain start false p.node else p.node
+              in continue false (taggedTemplate start tagNode [] checked)
+            else if t /= 6 then result
+            else
+              let tok0 = token c
+                  guarded = tok0 == "?."
+                  nextToken = if guarded then next c else c
+                  owner = if guarded then Optional p.node else p.node
+                  resume = continue (active || guarded)
+                  call ts cur =
+                    let args = separated ")" argument (next cur)
+                        deferred at = done (Call start (Identifier at "import") ts args.node)
+                          (importCall at (index cur) true ts args.node args.rest)
+                    in case owner of
+                      Identifier at "import" -> resume (done (Call start owner ts args.node)
+                        (importCall at (index cur) false ts args.node args.rest))
+                      Identifier at "import.defer" -> resume (deferred at)
+                      Optional (Identifier at "import.defer") -> continue active (deferred at)
+                      _ -> resume (done (Call start owner ts args.node) args.rest)
+                  tagged ts cur =
+                    let checked = if active || guarded then issue 1358 "Tagged template expressions are not permitted in an optional chain." cur else cur
+                        tagNode = if active then Chain start false p.node else p.node
+                    in continue false (taggedTemplate start tagNode ts checked)
+                  dotAccess _ =
+                    let key = next c
+                        keyTok = token key
+                        unfinished = eof key || (lineBreak key && (statementKeyword keyTok || A.elem keyTok ["namespace", "module", "interface", "type", "enum", "declare", "abstract", "async"]) &&
+                          not (A.elem (peek key) [";", ",", ")", "]", "}", ".", "=", "?", ":", "<", ">", "+", "-", "*", "/", "&", "|", "^", "!", "~"]))
+                    in if guarded && CU.take 1 keyTok == "#" then
+                         finish p.node (problem 18030 "An optional chain cannot contain private identifiers." key)
+                       else if unfinished then
+                         finish p.node (syntaxErrorAfter (index c) 1003 "Identifier expected." key)
+                       else resume (done (Member (index key) owner keyTok) (name key))
+                  angleAccess cur =
+                    let ts = typeArguments cur
+                    in if not (failed ts.rest) && at "(" ts.rest then call ts.node (erase cur ts.rest)
+                       else if not (failed ts.rest) && isTag ts.rest then tagged ts.node (erase cur ts.rest)
+                       else if not (failed ts.rest) && at "." ts.rest then
+                         continue active (done p.node (syntaxErrorAt (index cur) 1477 "An instantiation expression cannot be followed by a property access." (erase cur ts.rest)))
+                       else if guarded then finish p.node (expect "(" ts.rest)
+                       else if decorator && not (failed ts.rest) && (lineBreak ts.rest || at "*" ts.rest) then
+                         { node: result.node, typeArgs: ts.node, rest: erase cur ts.rest }
+                       else if not (failed ts.rest) && not guarded && (eof ts.rest || (let tr = token ts.rest in precedence tr == 1 || A.elem tr
+                                 [";", ",", ")", "]", "}", ":", "?", "instanceof", "in", "==", "===", "!=", "!==", "&&", "||", "??", "as", "satisfies"]
+                                 || (lineBreak ts.rest && (statementKeyword tr || A.elem tr ["export", "declare", "interface", "type", "enum", "namespace", "abstract"])))) then
+                         let erased = erase cur ts.rest
+                             marked = case erased of
+                               Cursor s i d keep f h -> Cursor s i d keep f (h { cold = h.cold { instantiation = { start, end: index ts.rest } } })
+                             node = Instantiation start p.node ts.node
+                         in finish node marked
+                       else result
+              in if guarded then
+                   let nt = tag nextToken
+                   in if nt == 4 || nt == 7 then tagged [] nextToken
+                      else if nt == 6 then case token nextToken of
+                        "[" ->
+                          let key = elementKey expression nextToken
+                          in resume (done (Index start owner key.node) (expect "]" key.rest))
+                        "(" -> call [] nextToken
+                        "<" -> angleAccess nextToken
+                        _ -> dotAccess unit
+                      else dotAccess unit
+                 else case tok0 of
+                   "." -> dotAccess unit
+                   "(" -> call [] c
+                   "[" | decorator -> result
+                   "[" ->
+                     let key = elementKey expression c
+                     in resume (done (Index start owner key.node) (expect "]" key.rest))
+                   "<" -> angleAccess c
+                   "!" | not (lineBreak c) ->
+                     resume (done (Unary (index c) "nonNull" owner) (erase c (next c)))
+                   "++" | not (lineBreak c) ->
+                     finish (Unary start "post++" result.node) (next c)
+                   "--" | not (lineBreak c) ->
+                     finish (Unary start "post--" result.node) (next c)
+                   _ -> result
 
 statements :: Boolean -> Boolean -> Cursor -> Parsed (Array Stmt)
 statements nested inFunction = statementList nested inFunction Nothing []

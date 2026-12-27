@@ -9,7 +9,7 @@ import Typurs.Check.Assertion as Assertion
 import Typurs.Check.Calls (invoke)
 import Typurs.Check.Operators as Ops
 import Typurs.Check.Relation (Use(..), assignable, mismatch)
-import Typurs.Check.Scope (Context, Typed, accessPath, guarded, invalid, narrow, ok, pathType)
+import Typurs.Check.Scope (findValue, Context, Typed, accessPath, guarded, invalid, narrow, ok, pathType)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Type(..))
 
@@ -19,18 +19,22 @@ type Step = { env :: Context, result :: Typed, receiver :: Type, skipped :: Bool
 -- Keep the skipped branch distinct from a property whose declared type
 -- includes undefined. Only the latter is observable inside the same chain.
 split :: Definitions -> Type -> { ty :: Type, nullable :: Boolean, undef :: Boolean }
-split defs ty = case Ops.readReceiver defs ty of
+split = splitWith false
+
+splitWith :: Boolean -> Definitions -> Type -> { ty :: Type, nullable :: Boolean, undef :: Boolean }
+splitWith stripVoid defs ty = case Ops.readReceiver defs ty of
   TNull -> { ty: TNever, nullable: true, undef: false }
   TUndefined -> { ty: TNever, nullable: false, undef: true }
+  TVoid | stripVoid -> { ty: TNever, nullable: false, undef: true }
   TUnion ts ->
-    let values = map (split defs) ts
+    let values = map (splitWith stripVoid defs) ts
     in { ty: union (map _.ty values), nullable: A.any _.nullable values, undef: A.any _.undef values }
   -- When a conditional can only add or remove a callable, both
   -- branches have the same non-null call target. Keep generic and
   -- inferred branches deferred until their binders are known.
   TConditional binder probe test yes no | not (hasInference test), simple yes && simple no ->
     let env = if binder == "" then Map.empty else Map.singleton binder probe
-        parts = map (split defs <<< substitute env) [yes, no]
+        parts = map (splitWith stripVoid defs <<< substitute env) [yes, no]
     in { ty: union (map _.ty parts), nullable: A.any _.nullable parts, undef: A.any _.undef parts }
   _ -> { ty, nullable: false, undef: false }
   where
@@ -38,6 +42,7 @@ split defs ty = case Ops.readReceiver defs ty of
     TNever -> true
     TNull -> true
     TUndefined -> true
+    TVoid | stripVoid -> true
     TFunction _ _ _ -> true
     TUnion xs -> A.all simple xs
     _ -> false
@@ -124,7 +129,7 @@ chainStep check env expected = visit expected
   visit outer = case _ of
     Optional owner ->
       let state = visit TInfer owner
-          parts = split env.defs state.result.ty
+          parts = splitWith true env.defs state.result.ty
           result = case apparent env.defs parts.ty of
             TUnknown -> state.result { ty = TObject [] }
             _ -> state.result { ty = parts.ty }
@@ -152,7 +157,14 @@ chainStep check env expected = visit expected
       in state { receiver = TVoid, result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
     Unary _ "nonNull" inner ->
       let state = visit outer inner
-      in state { result = state.result { ty = Ops.unary env.defs "nonNull" state.result.ty } }
+          stripped = Ops.unary env.defs "nonNull" state.result.ty
+          ty = case resolve env.defs stripped of
+            TNever | not (sameType (resolve env.defs state.result.ty) TNever) -> case inner of
+              Identifier _ name | Just b <- findValue name state.env ->
+                Ops.unary env.defs "nonNull" b.declared
+              _ -> Ops.unary env.defs "nonNull" (check (state.env { reads = [] }) Assignment (-1) TInfer inner).ty
+            _ -> stripped
+      in state { result = state.result { ty = ty } }
     root -> { env, receiver: TVoid, result: check env Assignment (-1) TInfer root, skipped: false }
 
 -- Delete checks the property on the branch that executes, not the

@@ -1,4 +1,4 @@
-module Typurs.Check.Validation (constraintSource, deferredBound, ambientReferenceErrors, varianceErrors, typeErrors, returnErrors, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors, hasNamedArityError, hasUnknownNamed) where
+module Typurs.Check.Validation (constraintSource, deferredBound, ambientReferenceErrors, varianceErrors, typeErrors, typeErrorsNoSuggest, returnErrors, returnErrorsNoSuggest, KeyContext(..), computedKeyErrors, objectMemberErrors, indexSignatureErrors, declarationParameters, mergedDeclarationParams, validateParameters, parameterErrors, argumentErrors, checkInstantiation, aliasCycles, indexedErrors, complexKeyErrors, hasNamedArityError, hasUnknownNamed) where
 
 import Prelude
 import Typurs.Check.Implicit as Implicit
@@ -84,15 +84,17 @@ constraintSource defs = go 0
     , Just direct <- project (apparent defs) (apparent defs (go (depth + 1) owner)) (apparent defs key)
     , Just refined <- recursive t direct = refined
   go depth t@(TNamed _ "NonNullable" [arg])
-    | depth < 64, not (Map.member "NonNullable" defs) =
-        let present part = case resolve defs part of
-              TNull -> false
-              TUndefined -> false
-              _ -> true
-        in case apparent defs (go (depth + 1) arg.ty) of
-          TUnion parts -> union (A.filter present parts)
-          obj@(TObject _) -> obj
-          _ -> t
+    | depth < 64, isBuiltinDef defs "NonNullable" =
+        let stripNull d u
+              | d >= 8 = u
+              | otherwise = case resolve defs u of
+                  TNull -> TNever
+                  TUndefined -> TNever
+                  TUnion parts -> union (map (stripNull (d + 1)) parts)
+                  other -> other
+        in case stripNull 0 (apparent defs (go (depth + 1) arg.ty)) of
+          TNever -> t
+          cleaned -> cleaned
   go depth t = case apparent defs t of
     TConditional binder probe test yes TNever
       | depth < 64, binder /= "", sameArgument (substitute (Map.singleton binder probe) yes) probe ->
@@ -508,7 +510,7 @@ originalKey _ _ _ = false
 conflictingMember :: Definitions -> String -> Array Type -> Boolean
 conflictingMember defs name alternatives =
   let direct t = case resolve defs t of
-        TObject fs -> A.fromFoldable (fieldNamed name fs)
+        obj@(TObject fs) -> A.fromFoldable (fieldNamedObj obj name fs)
         _ -> []
       declarations t = case resolve defs t of
         TIntersection parts -> A.concatMap direct parts
@@ -526,14 +528,14 @@ indexedErrors defs at base key =
         TLiteral raw _ ->
           let prop = unquote raw
               hasRestricted t = case apparent defs t of
-                TObject fs -> case fieldNamed prop fs of
+                obj@(TObject fs) -> case fieldNamedObj obj prop fs of
                   Just { kind: ClassProperty _ vis _ } | vis == "private" || vis == "protected" -> true
                   _ -> false
                 TUnion arms -> A.any hasRestricted arms
                 _ -> false
               impossibleInter (TIntersection parts) =
                 let privOwners p = case apparent defs p of
-                      TObject fs -> case fieldNamed prop fs of
+                      obj@(TObject fs) -> case fieldNamedObj obj prop fs of
                         Just { kind: ClassProperty owner "private" _ } -> [owner]
                         _ -> []
                       _ -> []
@@ -764,7 +766,20 @@ indexSignatureErrors defs at own inherited = A.concatMap inspect fields
     TNumber -> true
     TSymbol -> true
     TTemplate _ _ -> true
-    TUnion ts -> A.all valid ts
+    TUnion ts ->
+      let hasNum = A.any (\t -> case t of
+            TNumber -> true
+            _ -> false) ts
+          hasStr = A.any (\t -> case t of
+            TString -> true
+            _ -> false) ts
+          okArm = case _ of
+            TEnumMember _ _ _ TNumber | hasNum -> true
+            TLiteral _ TNumber | hasNum -> true
+            TEnumMember _ _ _ TString | hasStr -> true
+            TLiteral _ TString | hasStr -> true
+            t -> valid t
+      in A.all okArm ts
     _ -> false
   literal = case _ of
     TLiteral _ _ -> true
@@ -857,27 +872,36 @@ objectMemberErrors :: Definitions -> KeyContext -> Array Field -> Array Diagnost
 objectMemberErrors = validateMembers []
 
 validateMembers :: Evidence -> Definitions -> KeyContext -> Array Field -> Array Diagnostic
-validateMembers proof defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
+validateMembers = validateMembersWith true
+
+validateMembersWith :: Boolean -> Evidence -> Definitions -> KeyContext -> Array Field -> Array Diagnostic
+validateMembersWith suggestMissing proof defs context fs = namedFieldErrors defs fs <> A.concatMap check fs
   where
   check f =
     let keyErrors = case f.kind of
           AccessorKey a -> computedKeyErrors defs context f.at a.key <>
-            if a.getter && not (sameType a.write f.ty) then validateType proof defs a.write else []
+            if a.getter && not (sameType a.write f.ty) then validateTypeWith suggestMissing proof defs a.write else []
           ComputedMethod key -> computedKeyErrors defs context f.at key
           ComputedKey _ key -> computedKeyErrors defs context f.at key
           _ -> []
-    in keyErrors <> annotationCycle defs f <> validateType proof defs f.ty
+    in keyErrors <> annotationCycle defs f <> validateTypeWith suggestMissing proof defs f.ty
 
 -- A guard is a promise about one input, so it may only refine the
 -- declared parameter type. "this" instead denotes the call receiver.
 returnErrors :: Definitions -> Array Param -> Type -> Array Diagnostic
-returnErrors defs ps result = case result of
+returnErrors = returnErrorsWith true
+
+returnErrorsNoSuggest :: Definitions -> Array Param -> Type -> Array Diagnostic
+returnErrorsNoSuggest = returnErrorsWith false
+
+returnErrorsWith :: Boolean -> Definitions -> Array Param -> Type -> Array Diagnostic
+returnErrorsWith suggestMissing defs ps result = case result of
   TPredicate at name i _ target ->
     let nested p = case p.pattern of
           Just pattern -> A.any (\b -> b.name == name) (bindings pattern)
           Nothing -> false
         local = if name == "this" then Map.insert "this" (Parameter TUnknown) defs else defs
-        errors = typeErrors local target
+        errors = validateTypeWith suggestMissing [] local target
         subject = case A.index (runtimeParameters ps) i of
           _ | name == "this" -> []
           Just p | p.rest -> [diagnostic at 1229 "A type predicate cannot reference a rest parameter."]
@@ -889,7 +913,7 @@ returnErrors defs ps result = case result of
           Nothing | A.any nested ps -> [diagnostic at 1230 ("A type predicate cannot reference element '" <> name <> "' in a binding pattern.")]
           Nothing -> [diagnostic at 1225 ("Cannot find parameter '" <> name <> "'.")]
     in subject <> errors
-  _ -> typeErrors defs result
+  _ -> validateTypeWith suggestMissing [] defs result
 
 tupleError :: Int -> Diagnostic
 tupleError at = diagnostic at 2799 "Type produces a tuple type that is too large to represent."
@@ -933,13 +957,14 @@ trueBranch defs probe bound names = parameters narrowed (map withImplied names)
            else case impliedInferenceConstraint defs bound p.name of
              Just c -> p { constraint = c }
              Nothing -> p
+  boundNames = Conditional.replaceInferences (\at n _ -> TNamed at n []) bound
   narrowed = case probe of
-    TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, A.null names, not (sameType probe bound) ->
-      let tested = if inferred prior then bound else TIntersection [prior, bound]
+    TNamed _ n [] | Just (Parameter prior) <- Map.lookup n defs, not (sameType probe boundNames) ->
+      let tested = if inferred prior then boundNames else TIntersection [prior, boundNames]
       in insertParam n tested defs
     TIndexed at (TNamed _ n []) (TLiteral raw TString)
-      | Just (Parameter prior) <- Map.lookup n defs, A.null names ->
-          let refined = TObject [{ at, numeric: false, kind: NamedKey, name: unquote raw, ty: bound, optional: false }]
+      | Just (Parameter prior) <- Map.lookup n defs ->
+          let refined = TObject [{ at, numeric: false, kind: NamedKey, name: unquote raw, ty: boundNames, optional: false }]
               tested = if inferred prior then refined else TIntersection [prior, refined]
           in insertParam n tested defs
     _ -> defs
@@ -1107,7 +1132,7 @@ checkInstantiation :: Definitions -> Type -> Array TypeArg -> { ty :: Type, erro
 checkInstantiation defs value args =
   let result = specialize (resolve defs) value args
       checks = map (\ps -> argumentErrors defs ps args) result.candidates
-      unmatched = A.null checks && not (isAny value)
+      unmatched = A.null checks && not (isAny value || inferred value)
       issues = case A.head args, A.head checks of
         Just a, Nothing | unmatched -> [diagnostic a.at 2635 ("Type '" <> describeType value <> "' has no signatures for which the type argument list is applicable.")]
         _, Just es | not (A.any A.null checks) -> es
@@ -1180,7 +1205,14 @@ hasNamedArityError checkThis defs = case _ of
   TNamed _ name args ->
     let n = A.length args
         bad ps = n < minimumArity ps || n > A.length ps
-    in case lookupType defs name of
+        effectiveDef = case lookupType defs name of
+          Just d@(AliasBody _ (TNamed _ "@namespace" []) _ _ _) ->
+            case Map.lookup ("#global#" <> name) defs of
+              Just g -> Just g
+              Nothing | A.elem name Library.typeNames -> Nothing
+              Nothing -> Just d
+          other -> other
+    in case effectiveDef of
       Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> false
       Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) -> false
       Just (Parameter _) -> n /= 0
@@ -1189,9 +1221,9 @@ hasNamedArityError checkThis defs = case _ of
       Nothing
         | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" -> false
         | isJust (missingImportMember 0 name) -> false
-        | Map.member ("@namespace#" <> name) defs -> false
+        | Map.member ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> false
         | isJust (Library.namespace name) -> false
-        | name == "InstanceType" || name == "ConstructorParameters" || name == "ReturnType" || name == "Parameters" -> n /= 1
+        | name == "InstanceType" || name == "ConstructorParameters" || name == "ReturnType" || name == "Parameters" || name == "ThisParameterType" -> n /= 1
         | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] -> n /= 1
         | name == "Extract" || name == "Exclude" -> n /= 2
         | name == "Partial" || name == "Required" || name == "NonNullable" || name == "Readonly" || name == "NoInfer" || name == "ThisType" -> n /= 1
@@ -1202,7 +1234,10 @@ hasNamedArityError checkThis defs = case _ of
         | TypedArrays.generic name -> bad [TypedArrays.parameter name]
         | Iterators.generic name -> bad (Iterators.parameters name)
         | Library.owner name -> n /= 0
-        | CU.take 11 name == "globalThis." && Library.owner (CU.drop 11 name) -> n /= 0
+        | CU.take 11 name == "globalThis." -> case Map.lookup ("#global#" <> CU.drop 11 name) defs of
+            Just (AliasBody ps _ _ _ _) -> bad ps
+            Just _ -> n /= 0
+            Nothing -> if Library.owner (CU.drop 11 name) then n /= 0 else false
         | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> n /= 1
         | otherwise -> case qualified defs name of
             Just _ -> n /= 0
@@ -1218,7 +1253,7 @@ hasUnknownNamed defs = go []
       [ "Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"
       , "Partial", "Required", "NonNullable", "Readonly", "NoInfer", "ThisType"
       , "Pick", "Omit", "Record", "Extract", "Exclude"
-      , "InstanceType", "ConstructorParameters", "ReturnType", "Parameters"
+      , "InstanceType", "ConstructorParameters", "ReturnType", "Parameters", "ThisParameterType"
       , "Uppercase", "Lowercase", "Capitalize", "Uncapitalize"
       , "ReadableStreamReadResult" ]
       || Standard.typeArity name > 0
@@ -1226,7 +1261,7 @@ hasUnknownNamed defs = go []
       || TypedArrays.generic name
       || Iterators.generic name
       || Library.owner name
-      || (CU.take 11 name == "globalThis." && Library.owner (CU.drop 11 name))
+      || (CU.take 11 name == "globalThis." && (Map.member ("#global#" <> CU.drop 11 name) defs || Library.owner (CU.drop 11 name)))
       || isJust (Library.namespace name)
   knownName locals name =
     name == "this" || A.elem name locals || isJust (lookupType defs name)
@@ -1270,20 +1305,26 @@ hasUnknownNamed defs = go []
     _ -> false
 
 evalValidNamed :: Unit -> Definitions -> Int -> Type -> Type -> Boolean
-evalValidNamed _ defs _ ty _ = A.null (validateTypeCore [] defs ty)
+evalValidNamed _ defs _ ty _ = A.null (validateTypeCoreWith false [] defs ty)
 
 typeErrors :: Definitions -> Type -> Array Diagnostic
-typeErrors defs ty = validateType [] defs ty
+typeErrors defs ty = validateTypeWith true [] defs ty
+
+typeErrorsNoSuggest :: Definitions -> Type -> Array Diagnostic
+typeErrorsNoSuggest defs ty = validateTypeWith false [] defs ty
 
 validateType :: Evidence -> Definitions -> Type -> Array Diagnostic
-validateType proof defs ty = case proof, ty of
-  [], TNamed _ _ args | not (A.null args) && not (hasQueryType ty) ->
-    if reuseRelation defs 4096 ty ty unit evalValidNamed then []
-    else validateTypeCore [] defs ty
-  _, _ -> validateTypeCore proof defs ty
+validateType = validateTypeWith true
 
-validateTypeCore :: Evidence -> Definitions -> Type -> Array Diagnostic
-validateTypeCore proof defs ty = case ty of
+validateTypeWith :: Boolean -> Evidence -> Definitions -> Type -> Array Diagnostic
+validateTypeWith suggestMissing proof defs ty = case proof, ty of
+  [], TNamed _ _ args | not (A.null args) && not (hasQueryType ty) ->
+    if reuseRelation defs 8192 ty ty unit evalValidNamed then []
+    else validateTypeCoreWith suggestMissing [] defs ty
+  _, _ -> validateTypeCoreWith suggestMissing proof defs ty
+
+validateTypeCoreWith :: Boolean -> Evidence -> Definitions -> Type -> Array Diagnostic
+validateTypeCoreWith suggestMissing proof defs ty = case ty of
   TNamed at "this" [] | not (Map.member "this" defs) ->
     [diagnostic at 2526 "A 'this' type is available only in a non-static member of a class or interface."]
   TNamed at name args ->
@@ -1302,11 +1343,18 @@ validateTypeCore proof defs ty = case ty of
              else if A.length parts > 1 then [Qualified.missing defs at name]
              else if Map.member ("@aliasValue#" <> name) defs || Map.member (queryKey name) defs then
                [diagnostic at 2749 ("'" <> name <> "' refers to a value, but is being used as a type here. Did you mean 'typeof " <> name <> "'?")]
-             else [missingType defs at name]
+             else [if suggestMissing then missingType defs at name else unknownName at name]
         unresolved parts = case A.head parts >>= (flip Map.lookup defs) of
           Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> true
           _ -> false
-        errors = case lookupType defs name of
+        effectiveDef = case lookupType defs name of
+          Just d@(AliasBody _ (TNamed _ "@namespace" []) _ _ _) ->
+            case Map.lookup ("#global#" <> name) defs of
+              Just g -> Just g
+              Nothing | A.elem name Library.typeNames -> Nothing
+              Nothing -> Just d
+          other -> other
+        errors = case effectiveDef of
           Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> []
           Just (AliasBody _ (TNamed _ "@namespace" [_]) _ _ _) -> [Qualified.missing defs at name]
           Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) -> asNamespace unit
@@ -1324,7 +1372,7 @@ validateTypeCore proof defs ty = case ty of
             | CU.take 7 name == "import(" && CU.takeRight 1 name == ")" ->
                 [diagnostic at 1340 "Module does not refer to a type, but is used as a type here."]
             | Just error <- missingImportMember at name -> [error]
-            | Map.member ("@namespace#" <> name) defs -> asNamespace unit
+            | Map.member ("@namespace#" <> name) defs && not (A.elem name Library.typeNames) -> asNamespace unit
             | Just _ <- Library.namespace name -> asNamespace unit
             | name == "InstanceType" || name == "ConstructorParameters" -> case args of
                 [arg] -> case instanceResult (apparent defs) (constraintSource defs arg.ty) of
@@ -1343,6 +1391,7 @@ validateTypeCore proof defs ty = case ty of
             | A.elem name ["Uppercase", "Lowercase", "Capitalize", "Uncapitalize"] ->
                 arity [(typeParam (-1) "S") { constraint = TString }]
             | name == "Extract" || name == "Exclude" -> arity [typeParam (-1) "T", typeParam (-1) "U"]
+            | name == "ThisParameterType" -> arity [typeParam (-1) "T"]
             | name == "Partial" || name == "Required" || name == "NonNullable" || name == "Readonly" || name == "NoInfer" || name == "ThisType" -> arity [typeParam (-1) "T"]
             | name == "Pick" || name == "Omit" || name == "Record" ->
                 let keyBound = TUnion [TString, TNumber, TSymbol]
@@ -1358,7 +1407,11 @@ validateTypeCore proof defs ty = case ty of
             | TypedArrays.generic name -> arity [TypedArrays.parameter name]
             | Iterators.generic name -> arity (Iterators.parameters name)
             | Library.owner name -> arity []
-            | CU.take 11 name == "globalThis.", Library.owner (CU.drop 11 name) -> arity []
+            | CU.take 11 name == "globalThis." -> case Map.lookup ("#global#" <> CU.drop 11 name) defs of
+                Just (AliasBody ps _ _ _ _) -> arity ps
+                Just _ -> arity []
+                Nothing | Library.owner (CU.drop 11 name) -> arity []
+                Nothing -> missing unit
             | A.elem name ["Array", "ReadonlyArray", "Promise", "PromiseLike", "Awaited"] -> arity [typeParam (-1) "T"]
             | otherwise -> case qualified defs name of
                 Just _ -> arity []
@@ -1423,7 +1476,7 @@ validateTypeCore proof defs ty = case ty of
                    else distributed
           _ -> distributed
     in inspect probe <> inspect pattern <> inferConflicts
-       <> validateType yesProof inner yes <> validateType proof negDefs no
+       <> validateTypeWith suggestMissing yesProof inner yes <> validateTypeWith suggestMissing proof negDefs no
   TInference at _ _ -> [diagnostic at 1338 "'infer' declarations are only permitted in the 'extends' clause of a conditional type."]
   TMapped m ->
     let inner = insertParam m.name m.keys defs
@@ -1479,7 +1532,7 @@ validateTypeCore proof defs ty = case ty of
             let arrayIndex = TUnion [TNumber, TTemplate "`${" [{ headAt: -1, ty: TNumber, tail: "}`" }]]
             in Map.insert m.name (Parameter (TIntersection [m.keys, arrayIndex])) defs
           _ -> inner
-    in inspect m.keys <> errors <> validateType outer inner m.rename <> validateType evidence valueScope m.value
+    in inspect m.keys <> errors <> validateTypeWith suggestMissing outer inner m.rename <> validateTypeWith suggestMissing evidence valueScope m.value
   TKeyOf t -> inspect t
   TIndexed at base key ->
     let proven fact = case fact.bound of
@@ -1551,13 +1604,13 @@ validateTypeCore proof defs ty = case ty of
   TObject fs ->
     -- Nested object literals introduce a separate instance scope.
     let local = if Map.member "this" defs then Map.delete "this" defs else defs
-    in validateMembers proof local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
+    in validateMembersWith suggestMissing proof local TypeLiteralKey fs <> indexSignatureErrors local 0 fs []
   TFunction names ps result ->
     let withNames = parameters defs names
         add scope p = Map.insert (queryKey p.name) (AliasBody [] (optional p.optional p.ty) p.at 0 false) scope
         runFn local =
-          let nested = if A.null proof then typeErrors local
-                       else validateType (unbind (map _.name names) proof) local
+          let nested = if A.null proof then validateTypeWith suggestMissing [] local
+                       else validateTypeWith suggestMissing (unbind (map _.name names) proof) local
               argument p =
                 let rest = if not p.rest then [] else
                       let invalid = diagnostic p.at 2370 "A rest parameter must be of an array type."
@@ -1578,7 +1631,7 @@ validateTypeCore proof defs ty = case ty of
                         _ -> []
                 in rest <> nested p.ty
               output = case result of
-                TPredicate _ _ _ _ _ -> returnErrors local ps result
+                TPredicate _ _ _ _ _ -> returnErrorsWith suggestMissing local ps result
                 _ -> nested result
           in parameterErrors defs names <> A.concatMap argument ps <> output
     in if A.null ps then runFn withNames
@@ -1590,4 +1643,4 @@ validateTypeCore proof defs ty = case ty of
             else errs
   _ -> []
   where
-  inspect = validateType proof defs
+  inspect = validateTypeWith suggestMissing proof defs

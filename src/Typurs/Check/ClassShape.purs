@@ -232,10 +232,12 @@ instanceTypeWithInherited defs cls parent inherited =
         ComputedMethod _ -> true
         ClassProperty _ _ info -> info.method
         _ -> false
-      inherit f = case f.ty of
-        TFunction names ps (TNamed site _ _) | site == receiverSite, instanceMethod f ->
-          f { ty = TFunction names ps (referenceAt receiverSite cls) }
-        _ -> f
+      rebindReturn = case _ of
+        TFunction names ps (TNamed site _ _) | site == receiverSite ->
+          TFunction names ps (referenceAt receiverSite cls)
+        TIntersection parts -> TIntersection (map rebindReturn parts)
+        other -> other
+      inherit f = if instanceMethod f then f { ty = rebindReturn f.ty } else f
       res = membersWithOwn cls false (map inherit inherited)
       named f = case f.kind of
         ComputedKey _ (TQuery _ _ _) -> true
@@ -326,12 +328,17 @@ baseConstructor defs cls value = case constructorType defs value, cls.parent of
        else resolved
   resolved, _ -> resolved
 
+flattenConstruct :: Type -> Array Type
+flattenConstruct = case _ of
+  TIntersection parts -> A.concatMap flattenConstruct parts
+  other -> [other]
+
 constructSignature :: Type -> Maybe Type
-constructSignature (TObject fs) = map _.ty (A.find isConstruct fs)
+constructSignature (TObject fs) = A.head (constructSignatures (TObject fs))
 constructSignature _ = Nothing
 
 constructSignatures :: Type -> Array Type
-constructSignatures (TObject fs) = map _.ty (A.filter isConstruct fs)
+constructSignatures (TObject fs) = A.concatMap (flattenConstruct <<< _.ty) (A.filter isConstruct fs)
 constructSignatures _ = []
 
 -- A derived class without a constructor inherits every construct
@@ -376,7 +383,7 @@ classValue cls parentValue =
   let namedStatic f = case f.kind of
         CallKey -> false
         IndexKey _ _ -> false
-        _ -> true
+        _ -> not (f.at == -2 && isNamed f && f.name == "prototype")
       inherited = case parentValue of
         TAny -> dynamicFields
         TObject fs -> A.filter namedStatic fs
@@ -402,4 +409,9 @@ classValue cls parentValue =
         | otherwise = ClassKey
       instanceTy = reference cls
       construct ps = {at: cls.at, numeric: false, kind, name: "", optional: false, ty: TFunction cls.params ps instanceTy}
-  in TObject (map construct signatures <> members cls true inherited)
+      statics = members cls true inherited
+      hasProto = A.any (\f -> isNamed f && f.name == "prototype") statics
+      protoField =
+        if cls.name == "" || hasProto || not (A.null cls.params) then []
+        else [{ at: -2, numeric: false, kind: NamedKey, name: "prototype", optional: false, ty: instanceTy }]
+  in TObject (map construct signatures <> protoField <> statics)

@@ -13,7 +13,7 @@ import Typurs.Scanner as S
 import Typurs.Parser.Enum (decimal, parseNumber)
 import Typurs.Parser.Names as Names
 import Typurs.Parser.Cursor
-import Typurs.Syntax (Expr(..), FieldKind(..), TypeParam, TypeArg, Type(..), Param)
+import Typurs.Syntax (Decorator, Expr(..), FieldKind(..), TypeParam, TypeArg, Type(..), Param)
 
 primitive :: Int -> String -> Array TypeArg -> Type
 primitive pos word args = case word of
@@ -1232,17 +1232,18 @@ parameters cursor =
 parametersWith :: (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array Param)
 parametersWith expression = parameterList expression plain
   where
+  noDecs c = done [] c
   plain c
     | parameterModifier c =
-        let p = classParameter false expression c
+        let p = classParameter false noDecs expression c
         in done (p.node.param { at = index c }) (if p.node.start < 0 then p.rest else issueAt (index c) 2369 "A parameter property is only allowed in a constructor implementation." p.rest)
     | otherwise = parameter false expression c
 
 type ClassParameter =
-  { param :: Param, start :: Int, access :: String, readonly :: Boolean, override :: Boolean }
+  { decorators :: Array Decorator, param :: Param, start :: Int, access :: String, readonly :: Boolean, override :: Boolean }
 
-classParameters :: (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array ClassParameter)
-classParameters expression = parameterList expression (classParameter true expression)
+classParameters :: (Cursor -> Parsed (Array Decorator)) -> (Cursor -> Parsed Expr) -> Cursor -> Parsed (Array ClassParameter)
+classParameters decoratorList expression = parameterList expression (classParameter true decoratorList expression)
 
 isParamMod :: String -> Boolean
 isParamMod = case _ of
@@ -1269,10 +1270,13 @@ parameterModifier p =
        && isIdent p
        && isParamMod (token p)
 
-classParameter :: Boolean -> (Cursor -> Parsed Expr) -> Cursor -> Parsed ClassParameter
-classParameter inClass expression start = scan "" false false start
+classParameter :: Boolean -> (Cursor -> Parsed (Array Decorator)) -> (Cursor -> Parsed Expr) -> Cursor -> Parsed ClassParameter
+classParameter inClass decoratorList expression start =
+  let decs = if inClass && at "@" start then decoratorList start else done [] start
+      modStart = decs.rest
+  in scan decs.node modStart "" false false modStart
   where
-  scan access ro override p
+  scan decorators modStart access ro override p
     | parameterModifier p =
         let word = token p
             visibility = word == "public" || word == "protected" || word == "private"
@@ -1286,10 +1290,10 @@ classParameter inClass expression start = scan "" false false start
               | word /= "readonly" && ro = issue 1029 ("'" <> word <> "' modifier must precede 'readonly' modifier.") p
               | visibility && override = issue 1029 ("'" <> word <> "' modifier must precede 'override' modifier.") p
               | otherwise = p
-        in scan (if visibility then word else access) (ro || word == "readonly") (override || word == "override") (next checked)
+        in scan decorators modStart (if visibility then word else access) (ro || word == "readonly") (override || word == "override") (next checked)
     | otherwise =
         let parsed = parameter inClass expression (erase start p)
-            first = if access == "" && not (ro || override) then -1 else index start
+            first = if access == "" && not (ro || override) then -1 else index modStart
             checked
               | first < 0 = parsed.rest
               | at "..." p = issueAt first 1317 "A parameter property cannot be declared using a rest parameter." parsed.rest
@@ -1297,7 +1301,7 @@ classParameter inClass expression start = scan "" false false start
               | at "constructor" p = issueAt (index p) 2398 "'constructor' cannot be used as a parameter property name." parsed.rest
               | otherwise = parsed.rest
             paramNode = if first >= 0 && at "..." p then parsed.node { at = first } else parsed.node
-        in done { param: paramNode, start: first, access: if access == "" then "public" else access, readonly: ro, override } checked
+        in done { decorators, param: paramNode, start: first, access: if access == "" then "public" else access, readonly: ro, override } checked
 
 -- A receiver may be preceded by invalid modifiers or decorators.
 -- Only commit the lookahead for a receiver. Ordinary constructor

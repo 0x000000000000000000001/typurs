@@ -93,8 +93,9 @@ resolvePathReference parent name =
           if hit then pure (Just head) else search tail
   in search (map (base <> _) ["", ".ts", ".d.ts", ".mts", ".cts"])
 
--- Explicit type reference directives prefer the containing file's @types
--- ancestors. A configured type root is relative to its declaring config.
+-- Type reference directives search default typeRoots from the project config
+-- directory first (matching tsc), then fall back to the containing file's
+-- ancestors. A configured typeRoot is relative to its declaring config.
 resolveTypes :: Lookup.Cache -> Options -> String -> String -> Effect (Maybe String)
 resolveTypes cache opts parent name = roots 0
   where
@@ -103,9 +104,10 @@ resolveTypes cache opts parent name = roots 0
   typed path = case path of
     Just file | isJavaScript file -> Nothing
     _ -> path
-  resolve path = do
+  resolveFrom base path = do
     mode <- fileMode cache opts.moduleKind parent
-    map typed (resolveFile cache opts mode parent path)
+    map typed (resolveFile cache opts mode base path)
+  resolve path = resolveFrom parent path
   roots i = case A.index opts.typeRoots i of
     Just root -> do
       base <- Lookup.canonical cache root
@@ -114,8 +116,15 @@ resolveTypes cache opts parent name = roots 0
         Just _ -> pure hit
         Nothing -> roots (i + 1)
     Nothing | A.null opts.typeRoots -> do
-      hit <- resolve ("@types/" <> key)
-      case hit of
-        Just _ -> pure hit
-        Nothing -> resolve name
+      primary <-
+        if opts.configFile /= "" && opts.configFile /= parent
+        then resolveFrom opts.configFile ("@types/" <> key)
+        else pure Nothing
+      case primary of
+        Just _ -> pure primary
+        Nothing -> do
+          hit <- resolve ("@types/" <> key)
+          case hit of
+            Just _ -> pure hit
+            Nothing -> resolve name
     Nothing -> pure Nothing

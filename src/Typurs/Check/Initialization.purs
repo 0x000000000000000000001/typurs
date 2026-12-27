@@ -4,13 +4,13 @@ import Prelude
 import Data.Array as A
 import Data.Foldable (foldl)
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Set as Set
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.FieldWrites (Writes)
-import Typurs.Check.Scope (Context, foldVars, isEnum)
+import Typurs.Check.Scope (findValue, Context, foldVars, isEnum)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, first, inferred, queryKey, resolve, unquote)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (LiteralOrigin(..), ClassDecl, ClassMember, Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
@@ -19,6 +19,7 @@ type Analysis =
   { pending :: Set.Set Int
   , errors :: Array Diagnostic
   , dependencies :: Map.Map Int (Array Int)
+  , softDependencies :: Map.Map Int (Array Int)
   }
 
 data Key = Property String | SymbolKey Int String
@@ -105,15 +106,81 @@ analyze env defs cls constructor body writes =
         | missing m.value, Just entry <- Map.lookup m.at writes =
             let add known source = Set.union known (expression (Just (site m)) start source.value).reads
                 reads = foldl add (foldl add Set.empty (Map.values entry.sources)) (Map.values entry.elements)
-            in if Set.isEmpty reads then acc else acc { dependencies = Map.insert m.at (Set.toUnfoldable reads) acc.dependencies }
+                addSoft known source = Set.union known (deferredReads (site m) source.value)
+                soft = Set.difference (foldl addSoft (foldl addSoft Set.empty (Map.values entry.sources)) (Map.values entry.elements)) reads
+                deps = if Set.isEmpty reads then acc.dependencies
+                       else Map.insert m.at (Set.toUnfoldable reads) acc.dependencies
+                softDeps = if Set.isEmpty soft then acc.softDependencies
+                           else Map.insert m.at (Set.toUnfoldable soft) acc.softDependencies
+            in acc { dependencies = deps, softDependencies = softDeps }
         | m.method || missing m.value = acc
         | otherwise =
             let result = expression (Just (site m)) start m.value
+                soft = Set.difference (deferredReads (site m) m.value) result.reads
                 deps = if Set.isEmpty result.reads then acc.dependencies
                        else Map.insert m.at (Set.toUnfoldable result.reads) acc.dependencies
-            in acc { errors = acc.errors <> result.errors, dependencies = deps }
-  in foldl field { pending: remaining, errors: defaults <> requiredCall <> end.errors <> A.concatMap static cls.staticBlocks, dependencies: Map.empty } cls.members
+                softDeps = if Set.isEmpty soft then acc.softDependencies
+                           else Map.insert m.at (Set.toUnfoldable soft) acc.softDependencies
+            in acc { errors = acc.errors <> result.errors, dependencies = deps, softDependencies = softDeps }
+  in foldl field { pending: remaining, errors: defaults <> requiredCall <> end.errors <> A.concatMap static cls.staticBlocks, dependencies: Map.empty, softDependencies: Map.empty } cls.members
   where
+  -- Unannotated sibling fields referenced inside arrow/function callbacks in a
+  -- field initializer do not trigger eager TS2729, but their inferred types
+  -- must still be resolved before checking the callback body.
+  deferredReads current = exprReads false
+    where
+    addMember obj name acc =
+      let recv = receiver obj
+          isStaticRecv = recv == cls.name
+      in if (recv == "this" && not current.isStatic) || (isStaticRecv && current.isStatic) then
+           case A.find (\m -> m.isStatic == isStaticRecv && inferred m.indexKey && fieldKey m == Just (Property name)) cls.members of
+             Just target | not target.method && target.at /= current.at && inferred target.ty -> Set.insert target.at acc
+             _ -> acc
+         else acc
+    exprReads insideFn e = case e of
+      Arrow _ _ ps _ _ stmts ->
+        let fromParams = foldl (\acc p -> case p.pattern of
+              Nothing -> acc
+              Just pat -> Set.union acc (exprReads true pat)) Set.empty ps
+        in foldl (\acc s -> Set.union acc (stmtReads s)) fromParams stmts
+      Member _ obj name ->
+        let base = exprReads insideFn obj
+        in if insideFn then addMember obj name base else base
+      Index _ obj key -> Set.union (exprReads insideFn obj) (exprReads insideFn key)
+      Binary _ _ _ a b -> Set.union (exprReads insideFn a) (exprReads insideFn b)
+      Conditional _ c a b -> Set.union (exprReads insideFn c) (Set.union (exprReads insideFn a) (exprReads insideFn b))
+      Call _ fn _ args -> foldl (\acc a -> Set.union acc (exprReads insideFn a)) (exprReads insideFn fn) args
+      New _ fn _ args -> foldl (\acc a -> Set.union acc (exprReads insideFn a)) (exprReads insideFn fn) args
+      ObjectLit _ props -> foldl (\acc p -> Set.union acc (Set.union (maybe Set.empty (exprReads insideFn) p.keyExpr) (exprReads insideFn p.value))) Set.empty props
+      ArrayLit _ items -> foldl (\acc x -> Set.union acc (exprReads insideFn x)) Set.empty items
+      Template _ tpl -> foldl (\acc x -> Set.union acc (exprReads insideFn x)) Set.empty tpl.values
+      Unary _ _ x -> exprReads insideFn x
+      Cast _ x _ -> exprReads insideFn x
+      Satisfies _ x _ -> exprReads insideFn x
+      Instantiation _ x _ -> exprReads insideFn x
+      Optional x -> exprReads insideFn x
+      Chain _ _ x -> exprReads insideFn x
+      Spread _ x -> exprReads insideFn x
+      _ -> Set.empty
+    stmtReads = case _ of
+      Expression e -> exprReads true e
+      Var _ _ _ _ e -> exprReads true e
+      Destructure _ _ _ e -> exprReads true e
+      Return _ e -> exprReads true e
+      Throw e -> exprReads true e
+      Block xs -> foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty xs
+      If c t f -> Set.union (exprReads true c.expr) (Set.union (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty t) (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty f))
+      Loop ini c upd b -> Set.union (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty ini)
+        (Set.union (exprReads true c.expr) (Set.union (exprReads true upd) (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty b)))
+      ForEach _ _ _ _ ini col b -> Set.union (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty ini)
+        (Set.union (exprReads true col) (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty b))
+      Switch d cs -> foldl (\acc cl -> Set.union acc (Set.union (exprReads true cl.test) (foldl (\a s -> Set.union a (stmtReads s)) Set.empty cl.body))) (exprReads true d) cs
+      Try b mc f -> Set.union (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty b)
+        (Set.union (maybe Set.empty (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty <<< _.body) mc)
+          (foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty f))
+      Function _ _ _ _ _ _ b -> foldl (\acc s -> Set.union acc (stmtReads s)) Set.empty b
+      Labelled _ _ s -> stmtReads s
+      _ -> Set.empty
   inheritedAbstract = case cls.parent of
     TInfer -> Set.empty
     TNamed _ "null" _ -> Set.empty
@@ -161,7 +228,7 @@ analyze env defs cls constructor body writes =
       Just _ | A.null path || not write -> Nothing
       -- A qualified write resolves its prefix in the namespace space,
       -- independently of a same-named local value.
-      _ -> case Map.lookup name env.values of
+      _ -> case findValue name env of
         Just b | write && A.null path, WidenedKey ty <- b.origin -> keyOf ty
         Just b | A.null path ->
           if not write || b.storage == "const" || b.storage == "ambient" || b.storage == "import"
@@ -308,6 +375,7 @@ analyze env defs cls constructor body writes =
       Unary _ _ x -> visit state x
       Cast _ x _ -> visit state x
       Satisfies _ x _ -> visit state x
+      Instantiation _ x _ -> visit state x
       Optional x -> visit state x
       Chain _ _ x -> visit state x
       Spread _ x -> visit state x
@@ -369,8 +437,19 @@ analyze env defs cls constructor body writes =
         let base = visit state collection
         in merge base (nestedBlock (base { errors = [], locals = hidePattern base.locals target }) nested)
       Switch test clauses ->
-        let branch acc clause = merge acc (nestedBlock (visit (state { errors = [] }) clause.test) clause.body)
-        in foldl branch (visit state test) clauses
+        let base = visit state test
+            isDefault c = case c.test of
+              Missing _ -> true
+              _ -> false
+            hasDefault = A.any isDefault clauses
+            branch acc clause = merge acc (nestedBlock (visit (state { errors = [] }) clause.test) clause.body)
+            nonEmpty = A.filter (\c -> not (A.null c.body)) clauses
+        in case A.uncons nonEmpty of
+             Just { head, tail } | hasDefault ->
+               let firstBranch = nestedBlock (visit (base { errors = [] }) head.test) head.body
+                   res = foldl branch firstBranch tail
+               in res { errors = base.errors <> res.errors }
+             _ -> foldl branch base clauses
       Try attempt handler cleanup ->
         let tried = nestedBlock state attempt
             caught = case handler of
@@ -387,21 +466,24 @@ type Result r = { item :: ClassMember, errors :: Array Diagnostic | r }
 -- the ordinary class environment for fields with no dependencies.
 inferFields :: forall r. ClassDecl -> Analysis -> (Maybe ClassDecl -> ClassMember -> Result r) -> Array (Result r)
 inferFields cls analysis evaluate
-  | Map.isEmpty analysis.dependencies = map (evaluate Nothing) cls.members
+  | Map.isEmpty analysis.dependencies && Map.isEmpty analysis.softDependencies = map (evaluate Nothing) cls.members
   | otherwise =
       let byIndex = foldl (\m item -> Map.insert item.at item m) Map.empty cls.members
-          visit stack state at
+          visit eagerStack allStack state at
             | Map.member at state.results = state
-            | A.elem at stack =
-                let cycle = A.cons at (A.takeWhile (_ /= at) stack)
+            | A.elem at eagerStack =
+                let cycle = A.cons at (A.takeWhile (_ /= at) eagerStack)
                 in state { circular = Set.union state.circular (Set.fromFoldable cycle) }
+            | A.elem at allStack = state
             | Just m <- Map.lookup at byIndex =
-                let deps = fromMaybe [] (Map.lookup at analysis.dependencies)
-                    next = foldl (visit (A.cons at stack)) state deps
+                let hardDeps = fromMaybe [] (Map.lookup at analysis.dependencies)
+                    softDeps = fromMaybe [] (Map.lookup at analysis.softDependencies)
+                    next1 = foldl (visit (A.cons at eagerStack) (A.cons at allStack)) state hardDeps
+                    next = foldl (visit [] (A.cons at allStack)) next1 softDeps
                     known item = case Map.lookup item.at next.results of
                       Just prior -> prior.item
                       Nothing -> item
-                    refreshed = if A.null deps then Nothing else Just (cls { members = map known cls.members })
+                    refreshed = if A.null hardDeps && A.null softDeps then Nothing else Just (cls { members = map known cls.members })
                     result = evaluate refreshed m
                     cycle = diagnostic at 7022 ("'" <> m.name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")
                     entry = if Set.member at next.circular then
@@ -409,5 +491,5 @@ inferFields cls analysis evaluate
                       else result
                 in next { results = Map.insert at entry next.results }
             | otherwise = state
-          final = foldl (visit []) { results: Map.empty, circular: Set.empty } (map _.at cls.members)
+          final = foldl (visit [] []) { results: Map.empty, circular: Set.empty } (map _.at cls.members)
       in A.mapMaybe (\m -> Map.lookup m.at final.results) cls.members

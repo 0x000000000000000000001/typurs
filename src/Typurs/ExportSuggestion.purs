@@ -107,6 +107,21 @@ maskRejected wMask candMask limit
   | wMask < 0 || candMask < 0 = false
   | otherwise = (popcount (wMask .&. complement candMask) + popcount (candMask .&. complement wMask)) * 10 > limit
 
+considerChecked :: String -> Array Letter -> Int -> Int -> { score :: Int, name :: Maybe String } -> String -> { score :: Int, name :: Maybe String }
+considerChecked name word n delta best candidate =
+  let candWord = letters candidate
+      m = A.length candWord
+      lenDiff = if n >= m then n - m else m - n
+  in if lenDiff * 10 > best.score then best
+     else
+       let size = utf8Length candidate
+       in if size > n + delta || n > size + delta ||
+             (size < 3 && toLower candidate /= toLower name) then best
+          else
+            let score = distance best.score word candWord
+            in if score < best.score || (score == best.score && best.name == Nothing)
+               then { score, name: Just candidate } else best
+
 considerCandidate :: String -> Array Letter -> Int -> Int -> Int -> { score :: Int, name :: Maybe String } -> String -> { score :: Int, name :: Maybe String }
 considerCandidate name word wMask n delta best candidate
   | candidate == "" || candidate == name = best
@@ -114,19 +129,7 @@ considerCandidate name word wMask n delta best candidate
       let cuLen = CU.length candidate
       in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
          else if wMask >= 0 && maskRejected wMask (asciiMask candidate) best.score then best
-         else
-           let candWord = letters candidate
-               m = A.length candWord
-               lenDiff = if n >= m then n - m else m - n
-           in if lenDiff * 10 > best.score then best
-              else
-                let size = utf8Length candidate
-                in if size > n + delta || n > size + delta ||
-                      (size < 3 && toLower candidate /= toLower name) then best
-                   else
-                     let score = distance best.score word candWord
-                     in if score < best.score || (score == best.score && best.name == Nothing)
-                        then { score, name: Just candidate } else best
+         else considerChecked name word n delta best candidate
 
 -- Direct map fold for local scopes: checks cheap code-unit length bounds
 -- and ASCII character-mask lower bounds before allocating code-point arrays.
@@ -143,9 +146,12 @@ localMap visible name candidates
             | otherwise =
                 let cuLen = CU.length key
                 in if cuLen > n + delta || (n > cuLen && (n - cuLen) * 10 > best.score) then best
-                   else if CU.take 1 key == "#" || CU.take 1 key == "@" || not (visible key val) then best
-                   else if wMask >= 0 && maskRejected wMask (asciiMask key) best.score then best
-                   else considerCandidate name word wMask n delta best key
+                   else case CU.charAt 0 key of
+                     Just '#' -> best
+                     Just '@' -> best
+                     _ | not (visible key val) -> best
+                     _ -> if wMask >= 0 && maskRejected wMask (asciiMask key) best.score then best
+                          else considerChecked name word n delta best key
       in (foldlWithIndex step { score: n * 4 / 10 * 10 + 9, name: Nothing } candidates).name
 
 suggest :: String -> Array String -> Maybe String

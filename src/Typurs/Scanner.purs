@@ -695,9 +695,12 @@ controlHeader b endToken = seek (endToken - 1) 0
 
 -- A slash starts a regex in expression-prefix contexts.
 beginsRegex :: Builder -> Boolean
-beginsRegex b =
+beginsRegex b = beginsRegexAt b (builderCount b - 1)
+
+beginsRegexAt :: Builder -> Int -> Boolean
+beginsRegexAt b idx =
   let skipInvalid k = if k >= 0 && builderTag b k == 11 then skipInvalid (k - 1) else k
-      prev = skipInvalid (builderCount b - 1)
+      prev = skipInvalid idx
       text = if prev < 0 then "" else builderLexeme b prev
   in if prev < 0 then true else case builderTag b prev of
     0 -> true
@@ -707,6 +710,7 @@ beginsRegex b =
          text == "typeof" || text == "delete" || text == "in" || text == "of" ||
          text == "yield" || text == "await" || text == "instanceof" || text == "default"
     6 | text == ")" -> controlHeader b prev
+    6 | text == "!" -> beginsRegexAt b (prev - 1)
     6 -> text /= "]" && text /= "}" && text /= "++" && text /= "--" && text /= "."
     _ -> false
 

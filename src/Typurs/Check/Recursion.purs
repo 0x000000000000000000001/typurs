@@ -86,6 +86,9 @@ dependency lookup cycle = go
     Satisfies _ x ty -> case go x of
       Just found -> Just found
       Nothing -> typeDep ty
+    Instantiation _ x args -> case go x of
+      Just found -> Just found
+      Nothing -> A.findMap (typeDep <<< _.ty) args
     Chain _ _ x -> go x
     Optional x -> go x
     Spread _ x -> go x

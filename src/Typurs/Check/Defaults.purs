@@ -10,7 +10,7 @@ import Typurs.Check.Scope as Scope
 import Typurs.Check.Spread (isSpread, withoutUndefined)
 import Typurs.Check.Types (describeType, diagnostic, first, inferred, optional, resolve, union, widen)
 import Typurs.Pattern (bindings)
-import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Param, Type(..), syntheticTuple)
+import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), LiteralOrigin(..), Param, Type(..), syntheticTuple)
 
 defaulted :: Param -> Boolean
 defaulted p = case p.pattern of
@@ -51,6 +51,7 @@ initializerErrors ps p = visit
     Index _ obj key -> visit obj <> visit key
     Cast _ x _ -> visit x
     Satisfies _ x _ -> visit x
+    Instantiation _ x _ -> visit x
     Optional x -> visit x
     Chain _ _ x -> visit x
     Call _ fn _ args -> visit fn <> A.concatMap visit args
@@ -190,7 +191,27 @@ parameters check bind env raw ps =
                 _ -> false
               checked = if expand then check localScope Assignment p.at TInfer rhs else initial
               hidden d = A.any (\e -> e.at == d.at && (e.code == 2372 || e.code == 2373)) issues
-              input = if expand || inferred p.ty then widen checked.ty else (contextual p (A.length state.params)).ty
+              allFreshExpr = case _ of
+                Literal _ _ _ -> true
+                Unary _ op (Literal _ _ _) -> op == "-" || op == "+"
+                Template _ _ -> true
+                Identifier _ "undefined" -> true
+                Conditional _ _ y n -> allFreshExpr y && allFreshExpr n
+                Binary _ _ op l r | op == "||" || op == "??" -> allFreshExpr l && allFreshExpr r
+                term@(Identifier _ _) -> case Scope.literalOrigin localScope term of
+                  Just FreshLiteral -> true
+                  _ -> false
+                term@(Member _ _ _) -> case Scope.literalOrigin localScope term of
+                  Just FreshLiteral -> true
+                  _ -> false
+                term@(Index _ _ _) -> case Scope.literalOrigin localScope term of
+                  Just FreshLiteral -> true
+                  _ -> false
+                _ -> false
+              widenFreshTy ty = case ty of
+                TUnion ts | allFreshExpr rhs -> union (map widen ts)
+                _ -> widen ty
+              input = if expand || inferred p.ty then widenFreshTy checked.ty else (contextual p (A.length state.params)).ty
               local = if assignable env.defs TUndefined checked.ty then input else case resolve env.defs input of
                 TUnion ts -> withoutUndefined (TUnion ts)
                 _ -> input

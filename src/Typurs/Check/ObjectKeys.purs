@@ -5,7 +5,7 @@ import Data.Array as A
 import Data.List (List(..))
 import Data.Maybe (Maybe(..))
 import Data.Map as Map
-import Typurs.Check.Scope (Context, Typed, readValue)
+import Typurs.Check.Scope (hasValue, Context, Typed, readValue)
 import Typurs.Check.Relation (assignable)
 import Typurs.Check.Types
 import Typurs.Check.Validation (KeyContext(..), computedKeyErrors)
@@ -50,7 +50,7 @@ prepare env infer props = if A.any dynamic props
     -- A variable with the same literal type remains a computed key.
     _, TLiteral _ _ -> { prop: p { computed = TInfer }, errors: [] }
     _, query@(TQuery at root _) ->
-      let read = if root == "this" || Map.member root env.values then (readValue (keyScope p) at root).errors else []
+      let read = if root == "this" || hasValue root env then (readValue (keyScope p) at root).errors else []
           errors = computedKeyErrors defs Method p.at query
       in { prop: normalize p (resolve defs query), errors: if A.null read then errors else read }
     _, _ -> { prop: p, errors: [] }
@@ -81,12 +81,23 @@ kind p = case p.computed of
 
 expected :: Definitions -> Property -> Array Field -> Maybe Field
 expected defs p fs = case kind p of
-  ComputedKey _ key@(TEnumMember _ _ { literal: Just _ } _) -> case indexField (resolve defs) key fs of
+  ComputedKey _ key@(TEnumMember _ _ { literal: Just _ } _) -> case readField p.name fs of
     Just f -> Just f
-    Nothing -> propertyField defs p.name fs
+    Nothing -> case indexField (resolve defs) key fs of
+      Just f -> Just f
+      Nothing -> propertyField defs p.name fs
+  ComputedKey _ key@(TLiteral _ _) -> case readField p.name fs of
+    Just f -> Just f
+    Nothing -> case indexField (resolve defs) key fs of
+      Just f -> Just f
+      Nothing -> propertyField defs p.name fs
   ComputedKey _ key -> indexField (resolve defs) key fs
   IndexKey _ key -> indexField (resolve defs) key fs
-  _ -> propertyField defs p.name fs
+  _ -> lookupNamed defs p.name fs
+  where
+  lookupNamed d nm fields = case readField nm fields of
+    Just f -> Just f
+    Nothing -> propertyField d nm fields
 
 -- Keep symbols, index signatures and constructors in their original
 -- order. Only ordinary named fields can be indexed by their spelling.
@@ -99,9 +110,29 @@ targets fields probes
 
 contextual :: Definitions -> Targets -> Property -> Maybe Field
 contextual defs (Direct fields) p = expected defs p fields
-contextual defs (Indexed names other) p = case kind p of
-  NamedKey | Just (Cons f _) <- Names.lookup p.name names -> Just f
-  _ -> expected defs p other
+contextual defs (Indexed names other) p =
+  let combine = case _ of
+        Names.GroupNone -> Nothing
+        Names.GroupOne f -> Just f
+        Names.GroupMany (Cons f Nil) -> Just f
+        Names.GroupMany (Cons f rest) ->
+          let all = A.fromFoldable (Cons f rest)
+              isMeth m = case m.kind of
+                MethodKey -> true
+                ClassProperty _ _ info -> info.method
+                _ -> false
+          in if A.all isMeth all then Just (f { ty = intersectTypes (map _.ty all) }) else Just f
+        Names.GroupMany Nil -> Nothing
+  in case kind p of
+    NamedKey | Just f <- combine (Names.lookupGroup p.name names) -> Just f
+    MethodKey | Just f <- combine (Names.lookupGroup p.name names) -> Just f
+    ComputedKey _ (TEnumMember _ _ { literal: Just _ } _) -> case combine (Names.lookupGroup p.name names) of
+      Just f -> Just f
+      Nothing -> expected defs p other
+    ComputedKey _ (TLiteral _ _) -> case combine (Names.lookupGroup p.name names) of
+      Just f -> Just f
+      Nothing -> expected defs p other
+    _ -> expected defs p other
 
 label :: Property -> String
 label p = case p.computed of

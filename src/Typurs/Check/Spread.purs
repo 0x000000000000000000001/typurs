@@ -7,10 +7,13 @@ import Typurs.Check.Mapped as Mapped
 import Data.Array as A
 import Data.Map as Map
 import Data.Foldable (foldl)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Traversable (traverse)
+import Typurs.Check.Library as Library
 import Typurs.Check.Operators (reaches)
 import Typurs.Check.Relation (Use(..), fieldsOf, mismatch)
-import Typurs.Check.Scope (Context, Typed)
+import Typurs.Check.Scope (findValue, Context, Typed)
+import Typurs.Check.Structural (conditionalUpper)
 import Typurs.Check.Types
 import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Property, Type(..))
 
@@ -49,9 +52,16 @@ withArguments defs evaluate source apply =
               in { arg: if restSlot t then Spread pos index else index, slot: Just t }
         in case apparent defs actual.ty of
           TTuple _ ts -> { parts: A.mapWithIndex element ts, errors: actual.errors }
-          _ ->
+          app ->
             let item = iterableType defs (first value) actual.ty
-            in { parts: [dynamic arg item.ty], errors: actual.errors <> item.errors }
+                symbolicRest = case actual.ty, app of
+                  TNamed _ n [], TArray _ | Just (Parameter _) <- Map.lookup n defs -> true
+                  TNamed _ n [], TReadonlyArray _ | Just (Parameter _) <- Map.lookup n defs -> true
+                  _, _ -> false
+                part = if symbolicRest && A.null item.errors
+                       then { arg, slot: Just (TSlot { at: first arg, start: first arg } "" false true actual.ty) }
+                       else dynamic arg item.ty
+            in { parts: [part], errors: actual.errors <> item.errors }
       expand arg = { parts: [{ arg, slot: Nothing }], errors: [] }
       variable p = isSpread p.arg
       materialize p = case p.slot of
@@ -165,7 +175,7 @@ copiedFields :: Context -> Expr -> Type -> Maybe (Array Field)
 copiedFields env source ty =
   let defs = env.defs
       explicit parameter = case source of
-        Identifier _ local | Just binding <- Map.lookup local env.values ->
+        Identifier _ local | Just binding <- findValue local env ->
           not (sameType binding.declared parameter)
         _ -> true
   in case ty of
@@ -192,42 +202,67 @@ objectFields defs ty = case apparent defs ty of
   TAny -> Just []
   TNonPrimitive -> Just []
   TFunction _ _ _ -> Just []
+  TNamed _ "Object" [] -> Just []
+  TNamed (-2) "Function" [] -> Just []
+  TNamed (-2) name [] | isJust (Library.wrapper name) -> Just []
+  c@(TConditional _ _ _ _ _) ->
+    let upper = conditionalUpper resolve defs 0 c
+    in if sameType upper c then Nothing else objectFields defs upper
   TReadonlyArray t -> objectFields defs (TArray t)
   TTuple _ ts -> Just (A.mapWithIndex (\i t -> { at: 0, name: show i, numeric: true, kind: NamedKey, optional: optionalSlot t, ty: slotType t }) (A.takeWhile (not <<< restSlot) ts))
   TArray t -> Just [{ at: 0, name: "", kind: IndexKey false TNumber, numeric: false, optional: false, ty: t }]
   TUnion ts ->
     let contributes t = reaches defs "&&" (apparent defs t)
-        branch t = if contributes t then objectFields defs t else Just []
+        isParam t = case resolve defs t of
+          TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+          _ -> false
+        isPhantom f = f.at == -1 && f.optional && sameType (resolve defs f.ty) TUndefined
+        branch t
+          | not (contributes t) = Just []
+          | isParam t || deferredSpread defs t = case objectFields defs t of
+              Just fs -> Just fs
+              Nothing -> Just []
+          | otherwise = objectFields defs t
         arms = A.mapMaybe branch ts
         combine f =
           let entries = A.mapMaybe (A.find (sameField f)) arms
-          in f { ty = union (map _.ty entries)
+              real = A.filter (not <<< isPhantom) entries
+              chosen = if A.null real then entries else real
+          in f { ty = union (map _.ty chosen)
                , optional = A.length entries < A.length arms || A.any _.optional entries }
     in if A.length arms == A.length ts && A.any contributes ts then Just (map combine (A.nubByEq sameField (A.concat arms)))
        else Nothing
   t@(TIntersection parts) -> case fieldsOf defs t of
     Just fs -> Just (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t))) fs)
     Nothing ->
-      let groups = A.mapMaybe (objectFields defs) parts
-      in if A.length groups == A.length parts && not (A.null groups)
+      let isOpenParam p = case resolve defs p of
+            TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+            _ -> false
+          nonParamParts = A.filter (not <<< isOpenParam) parts
+          groups = A.mapMaybe (objectFields defs) nonParamParts
+      in if A.length groups == A.length nonParamParts && not (A.null groups)
          then Just (foldl mergeIntersectFields [] groups)
          else Nothing
   t -> map (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t)))) (fieldsOf defs t)
   where
   mergeIntersectFields acc fs = foldl (\prev f -> case A.findIndex (sameField f) prev of
     Just i -> fromMaybe prev (A.modifyAt i (\existing ->
-      existing { ty = intersectTypes [existing.ty, f.ty]
-               , optional = existing.optional && f.optional }) prev)
+      let opt = existing.optional && f.optional
+          a = if not opt && existing.optional then withoutUndefined existing.ty else existing.ty
+          b = if not opt && f.optional then withoutUndefined f.ty else f.ty
+      in existing { ty = intersectTypes [a, b], optional = opt }) prev)
     Nothing -> A.snoc prev f) acc fs
-  isClassType depth
-    | depth > 16 = const false
-    | otherwise = case _ of
-        TNamed _ name _ -> case Map.lookup (queryKey name) defs of
+  isClassType depth ty
+    | depth > 16 = false
+    | otherwise = case ty of
+        TNamed _ name args -> case Map.lookup (queryKey name) defs of
           Just (AliasBody _ (TObject fs) _ _ _) | A.any isClassKey fs -> true
           _ -> case Map.lookup name defs of
             Just (Parameter bound) -> isClassType (depth + 1) bound
             Just (AliasBody [] rhs _ _ false) -> isClassType (depth + 1) rhs
-            Nothing -> true
+            Nothing | A.elem name ["Pick", "Omit", "Partial", "Required", "Readonly"], Just firstArg <- A.head args ->
+              isClassType (depth + 1) firstArg.ty
+            Nothing -> false
             _ -> false
         TIntersection parts -> A.any (isClassType (depth + 1)) parts
         TObject fs -> A.any (case _ of
@@ -251,7 +286,7 @@ parameter _ _ = false
 deferredSpread :: Definitions -> Type -> Boolean
 deferredSpread defs ty = case resolve defs ty of
   TIndexed _ owner key
-    | parameter defs owner, not (concreteKey (resolve defs key)) -> true
+    | (parameter defs owner || parameter defs key), not (concreteKey (resolve defs key)) -> true
   _ -> case apparent defs ty of
     TIntersection parts | A.any (parameter defs) parts ->
       let bounds = A.partition top (map (apparent defs) parts)
@@ -319,8 +354,19 @@ objectLiteral env infer property props =
               AccessorKey a | not a.getter ->
                 f { kind = if inferred a.key then NamedKey else ComputedKey false a.key, ty = TUndefined }
               _ -> if isReadonly f then copyReadonly false f else f
+            combineSpreadOverloads fs =
+              let combineTys a b = case a, b of
+                    TIntersection xs, TIntersection ys -> TIntersection (xs <> ys)
+                    TIntersection xs, _ -> TIntersection (A.snoc xs b)
+                    _, TIntersection ys -> TIntersection (A.cons a ys)
+                    _, _ -> TIntersection [a, b]
+                  combineOne acc f = case A.findIndex (sameField f) acc of
+                    Just i | Just prev <- A.index acc i, isOverloadableMethod prev.kind && isOverloadableMethod f.kind ->
+                      fromMaybe acc (A.modifyAt i (\old -> old { ty = combineTys old.ty f.ty }) acc)
+                    _ -> A.snoc acc f
+              in foldl combineOne [] fs
             append before fs =
-              let group = A.partition indexed (map writable fs)
+              let group = A.partition indexed (map writable (combineSpreadOverloads fs))
                   indices = case before.indices of
                     Nothing -> group.yes
                     Just existing -> mergeIndices existing group.yes
@@ -331,15 +377,16 @@ objectLiteral env infer property props =
                 existing { ty = intersectTypes [existing.ty, f.ty]
                          , optional = existing.optional && f.optional }) prev)
               Nothing -> A.snoc prev f) acc fs
+            isEmptyOrPhantom fs = A.all (\f -> f.optional && sameType (resolve defs f.ty) TUndefined) fs
             alternatives = case apparent defs operandType of
               TUnion ts ->
                 let arms = A.mapMaybe (objectFields defs) ts
-                in if A.length arms == A.length ts && A.all (not <<< A.null) arms then arms else [fields]
+                in if A.length arms == A.length ts && A.all (not <<< isEmptyOrPhantom) arms then arms else [fields]
               TIntersection parts ->
                 let combinePart acc p = case resolve defs p of
                       TUnion ts ->
                         let arms = A.mapMaybe (objectFields defs) ts
-                        in if A.length arms == A.length ts && A.all (not <<< A.null) arms
+                        in if A.length arms == A.length ts && A.all (not <<< isEmptyOrPhantom) arms
                               && A.length acc * A.length arms <= 64
                            then A.concatMap (\base -> map (\arm -> mergeIntersectFields base arm) arms) acc
                            else case objectFields defs p of
@@ -360,19 +407,58 @@ objectLiteral env infer property props =
       step state p = case p.value of
         Spread at operand ->
           let value = infer operand
-              -- Spreading a type parameter retains the caller's additional
-              -- properties, even if its constraint lists none of them.
-              generic = case value.ty of
-                TNamed _ "Omit" [owner, _] | not (Map.member "Omit" defs) -> parameter defs owner.ty
-                _ -> parameter defs value.ty
-              bases = if generic then A.snoc state.bases value.ty else state.bases
+              -- Spreading a type parameter (including narrowed T & Arm or
+              -- (T & Arm1) | (T & Arm2)) retains the caller's additional
+              -- properties without eagerly expanding T's constraint.
+              sharedUnionParam = case value.ty of
+                TUnion arms | A.length arms >= 2 ->
+                  let armParts = case _ of
+                        TIntersection ps -> Just ps
+                        _ -> Nothing
+                  in case traverse armParts arms of
+                    Just partLists | Just firstParts <- A.head partLists ->
+                      A.find (\p -> parameter defs p && A.all (A.any (sameType p)) partLists) firstParts
+                    _ -> Nothing
+                _ -> Nothing
+              paramFactor = case value.ty of
+                TNamed _ "Omit" [owner, _] | isBuiltinDef defs "Omit" && parameter defs owner.ty -> Just value.ty
+                TIntersection parts -> A.find (parameter defs) parts
+                _ | parameter defs value.ty -> Just value.ty
+                _ -> sharedUnionParam
+              bases = case paramFactor of
+                Just b -> A.snoc state.bases b
+                Nothing -> state.bases
               next = state { errors = state.errors <> value.errors, bases = bases }
           in if isAny (resolve defs value.ty) then next { dynamic = true }
-             else case copiedFields env operand value.ty of
-               Just fields -> mergeSpread next value.ty fields
-               Nothing | deferredSpread defs value.ty ->
+             else case paramFactor of
+               Just b | sameType b value.ty && parameter defs value.ty ->
+                 if isJust (copiedFields env operand value.ty) || deferredSpread defs value.ty
+                 then next
+                 else next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
+               Just b | TUnion arms <- value.ty ->
+                 let stripParam = case _ of
+                       TIntersection ps ->
+                         case A.filter (not <<< sameType b) ps of
+                           [] -> TObject []
+                           [one] -> one
+                           many -> TIntersection many
+                       other -> other
+                     stripped = union (map stripParam arms)
+                 in case copiedFields env operand stripped of
+                   Just fields -> mergeSpread next stripped fields
+                   Nothing -> next
+               Just _ | TIntersection parts <- value.ty ->
+                 let nonParams = A.filter (not <<< parameter defs) parts
+                     groups = A.mapMaybe (copiedFields env operand) nonParams
+                 in if A.null groups then next
+                    else foldl (\st fs -> mergeSpread st (TObject fs) fs) next groups
+               _ | TIndexed _ _ key <- resolve defs value.ty, parameter defs key, deferredSpread defs value.ty ->
                  mergeSpread (next { bases = A.snoc state.bases value.ty }) value.ty []
-               Nothing -> next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
+               _ -> case copiedFields env operand value.ty of
+                 Just fields -> mergeSpread next value.ty fields
+                 Nothing | deferredSpread defs value.ty ->
+                   mergeSpread (next { bases = A.snoc state.bases value.ty }) value.ty []
+                 Nothing -> next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
         _ ->
           let part = property p
               updated = add false (state { errors = state.errors <> part.errors, explicit = A.snoc state.explicit p.at }) part.field
@@ -385,5 +471,6 @@ objectLiteral env infer property props =
       shape = if A.null result.cases then object result.fields else union (map object result.cases)
       ty | result.dynamic = TAny
          | A.null result.bases = shape
+         | TObject [] <- shape, [only] <- result.bases = only
          | otherwise = TIntersection (A.snoc result.bases shape)
   in { ty, errors: result.errors }

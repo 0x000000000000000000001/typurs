@@ -41,12 +41,19 @@ constructor =
       field kind name ty = { at: -1, kind, name, ty, numeric: false, optional: false }
       method = field MethodKey
       array output = TFunction generic [param "values" (TArray (input t))] (promise output)
+      iterable output = TFunction generic [param "values" (TNamed (-2) "Iterable" [{ at: -1, ty: input t }])] (promise output)
+      settledResult ty = TNamed (-2) "PromiseSettledResult" [{ at: -1, ty }]
       tupleParam = (typeParam (-1) "T") { constraint = TUnion [TReadonlyArray TUnknown, TTuple { at: -1, readonly: false, starts: [] } []] }
       tupleMapped = TMapped
         { at: -1, name: "P", keys: TKeyOf t, rename: TInfer, renameAt: -1
         , value: applied "Awaited" (TIndexed (-1) t (TNamed (-1) "P" []))
         , readonly: "-readonly", optional: "" }
+      tupleSettledMapped = TMapped
+        { at: -1, name: "P", keys: TKeyOf t, rename: TInfer, renameAt: -1
+        , value: settledResult (applied "Awaited" (TIndexed (-1) t (TNamed (-1) "P" [])))
+        , readonly: "-readonly", optional: "" }
       tupleAll = TFunction [tupleParam] [param "values" t] (promise tupleMapped)
+      tupleAllSettled = TFunction [tupleParam] [param "values" t] (promise tupleSettledMapped)
   in TObject
     [ field ConstructKey "" signature
     , method "resolve" (TIntersection
@@ -54,9 +61,10 @@ constructor =
         , TFunction generic [param "resolvedValue" (input t)] (promise awaited) ])
     , method "withResolvers" (TFunction generic [] (TNamed (-2) "PromiseWithResolvers" [{ at: -1, ty: t }]))
     , method "reject" (TFunction [(typeParam (-1) "T") { defaultType = TNever }] [opt "reason" TAny] (promise t))
-    , method "all" (TIntersection [tupleAll, array (TArray awaited)])
-    , method "race" (array awaited)
-    , method "any" (array awaited)
+    , method "all" (TIntersection [tupleAll, array (TArray awaited), iterable (TArray awaited)])
+    , method "allSettled" (TIntersection [tupleAllSettled, array (TArray (settledResult awaited)), iterable (TArray (settledResult awaited))])
+    , method "race" (TIntersection [array awaited, iterable awaited])
+    , method "any" (TIntersection [array awaited, iterable awaited])
     ]
 
 member :: (Type -> String) -> String -> Type -> String -> Maybe Type

@@ -1,9 +1,9 @@
-module Typurs.Check.Intl (global, owner, definition) where
+module Typurs.Check.Intl (global, names, owner, definition) where
 
 import Prelude
 import Data.Array as A
 import Data.String.CodeUnits as CU
-import Typurs.Check.Standard (field, method, ref, fn)
+import Typurs.Check.Standard (field, iterator, method, ref, fn)
 import Typurs.Syntax (Type(..), FieldKind(..))
 
 -- Keep the qualified public names intact in inferred declarations. Only
@@ -15,11 +15,18 @@ choice :: Array String -> Type
 choice xs = TUnion (map (\x -> TLiteral (show x) TString) xs)
 
 locales :: Type
-locales = TUnion [TString, TArray TString]
+locales = named "LocalesArgument"
 
-owner :: String -> Boolean
-owner name = CU.take 5 name == "Intl." && A.elem (CU.drop 5 name)
-  [ "DateTimeFormat", "DateTimeFormatConstructor", "DateTimeFormatOptions", "DateTimeFormatPart"
+names :: Array String
+names =
+  [ "UnicodeBCP47LocaleIdentifier", "LocalesArgument"
+  , "Collator", "CollatorConstructor", "CollatorOptions", "ResolvedCollatorOptions"
+  , "Locale", "LocaleConstructor", "LocaleOptions", "LocaleCollationCaseFirst", "LocaleHourCycleKey"
+  , "Segmenter", "SegmenterConstructor", "SegmenterOptions", "ResolvedSegmenterOptions", "Segments", "SegmentData"
+  , "ListFormat", "ListFormatConstructor", "ListFormatOptions", "ResolvedListFormatOptions"
+  , "PluralRules", "PluralRulesConstructor", "PluralRulesOptions", "ResolvedPluralRulesOptions"
+  , "DisplayNames", "DisplayNamesConstructor", "DisplayNamesOptions", "ResolvedDisplayNamesOptions"
+  , "DateTimeFormat", "DateTimeFormatConstructor", "DateTimeFormatOptions", "DateTimeFormatPart"
   , "DateTimeRangeFormatPart", "DateTimeFormatPartTypes", "ResolvedDateTimeFormatOptions"
   , "NumberFormat", "NumberFormatConstructor", "NumberFormatOptions", "NumberFormatPart"
   , "NumberRangeFormatPart", "NumberFormatPartTypes", "ResolvedNumberFormatOptions"
@@ -28,12 +35,22 @@ owner name = CU.take 5 name == "Intl." && A.elem (CU.drop 5 name)
   , "RelativeTimeFormatStyle", "RelativeTimeFormatLocaleMatcher", "RelativeTimeFormatPart"
   , "ResolvedRelativeTimeFormatOptions" ]
 
+owner :: String -> Boolean
+owner name = CU.take 5 name == "Intl." && A.elem (CU.drop 5 name) names
+
 global :: Type
 global = TObject
-  [ field NamedKey "DateTimeFormat" (named "DateTimeFormatConstructor")
+  [ field NamedKey "Collator" (named "CollatorConstructor")
+  , field NamedKey "Locale" (named "LocaleConstructor")
+  , field NamedKey "Segmenter" (named "SegmenterConstructor")
+  , field NamedKey "ListFormat" (named "ListFormatConstructor")
+  , field NamedKey "PluralRules" (named "PluralRulesConstructor")
+  , field NamedKey "DisplayNames" (named "DisplayNamesConstructor")
+  , field NamedKey "DateTimeFormat" (named "DateTimeFormatConstructor")
   , field NamedKey "NumberFormat" (named "NumberFormatConstructor")
   , field NamedKey "RelativeTimeFormat" (named "RelativeTimeFormatConstructor")
-  , method "getCanonicalLocales" [] [locales] (TArray TString) ]
+  , method "getCanonicalLocales" [] [locales] (TArray TString)
+  , method "supportedValuesOf" [choice ["calendar","collation","currency","numberingSystem","timeZone","unit"]] [] (TArray TString) ]
 
 options :: Boolean -> Boolean -> Type
 options isDate resolved =
@@ -103,6 +120,156 @@ formatter kind =
 
 definition :: String -> Type
 definition = case _ of
+  "Intl.UnicodeBCP47LocaleIdentifier" -> TString
+  "Intl.LocalesArgument" -> TUnion
+    [ TString, named "Locale"
+    , TReadonlyArray (TUnion [TString, named "Locale"])
+    , TUndefined ]
+  "Intl.CollatorOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "usage" (TUnion [choice ["sort","search"], TUndefined])
+         , opt "localeMatcher" (TUnion [choice ["lookup","best fit"], TUndefined])
+         , opt "numeric" (TUnion [TBoolean, TUndefined])
+         , opt "caseFirst" (TUnion [choice ["upper","lower","false"], TUndefined])
+         , opt "sensitivity" (TUnion [choice ["base","accent","case","variant"], TUndefined])
+         , opt "collation" (TUnion [TString, TUndefined])
+         , opt "ignorePunctuation" (TUnion [TBoolean, TUndefined]) ]
+  "Intl.ResolvedCollatorOptions" -> TObject
+    [ field NamedKey "locale" TString, field NamedKey "usage" TString
+    , field NamedKey "sensitivity" TString, field NamedKey "ignorePunctuation" TBoolean
+    , field NamedKey "collation" TString, field NamedKey "caseFirst" TString
+    , field NamedKey "numeric" TBoolean ]
+  "Intl.Collator" -> TObject
+    [ method "compare" [TString, TString] [] TNumber
+    , method "resolvedOptions" [] [] (named "ResolvedCollatorOptions") ]
+  "Intl.CollatorConstructor" ->
+    let opts = named "CollatorOptions"
+        inst = named "Collator"
+        sig = fn [] [locales, opts] inst
+    in TObject
+         [ field ClassKey "" sig, field CallKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
+  "Intl.LocaleCollationCaseFirst" -> choice ["upper","lower","false"]
+  "Intl.LocaleHourCycleKey" -> choice ["h12","h23","h11","h24"]
+  "Intl.LocaleOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "baseName" TString, opt "calendar" TString
+         , opt "caseFirst" (named "LocaleCollationCaseFirst")
+         , opt "collation" TString, opt "hourCycle" (named "LocaleHourCycleKey")
+         , opt "language" TString, opt "numberingSystem" TString
+         , opt "numeric" TBoolean, opt "region" TString, opt "script" TString ]
+  "Intl.Locale" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ field NamedKey "baseName" TString, opt "calendar" TString
+         , opt "caseFirst" (named "LocaleCollationCaseFirst")
+         , opt "collation" TString, opt "hourCycle" (named "LocaleHourCycleKey")
+         , field NamedKey "language" TString, opt "numberingSystem" TString
+         , field NamedKey "numeric" TBoolean, opt "region" TString, opt "script" TString
+         , method "maximize" [] [] (named "Locale")
+         , method "minimize" [] [] (named "Locale")
+         , method "toString" [] [] TString ]
+  "Intl.LocaleConstructor" ->
+    let inst = named "Locale"
+        sig = fn [TUnion [TString, inst]] [named "LocaleOptions"] inst
+    in TObject [field ClassKey "" sig, field ReadonlyKey "prototype" inst]
+  "Intl.SegmenterOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "localeMatcher" (choice ["best fit","lookup"])
+         , opt "granularity" (choice ["grapheme","word","sentence"]) ]
+  "Intl.ResolvedSegmenterOptions" -> TObject
+    [ field NamedKey "locale" TString
+    , field NamedKey "granularity" (choice ["grapheme","word","sentence"]) ]
+  "Intl.SegmentData" -> TObject
+    [ field NamedKey "segment" TString
+    , field NamedKey "index" TNumber
+    , field NamedKey "input" TString
+    , (field NamedKey "isWordLike" TBoolean) { optional = true } ]
+  "Intl.Segments" -> TObject
+    [ method "containing" [] [TNumber] (TUnion [named "SegmentData", TUndefined])
+    , iterator "IterableIterator" (named "SegmentData") ]
+  "Intl.Segmenter" -> TObject
+    [ method "segment" [TString] [] (named "Segments")
+    , method "resolvedOptions" [] [] (named "ResolvedSegmenterOptions") ]
+  "Intl.SegmenterConstructor" ->
+    let opts = named "SegmenterOptions"
+        inst = named "Segmenter"
+        sig = fn [] [locales, opts] inst
+    in TObject
+         [ field ClassKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
+  "Intl.ListFormatOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "localeMatcher" (choice ["lookup","best fit"])
+         , opt "type" (choice ["conjunction","disjunction","unit"])
+         , opt "style" (choice ["long","short","narrow"]) ]
+  "Intl.ResolvedListFormatOptions" -> TObject
+    [ field NamedKey "locale" TString
+    , field NamedKey "type" (choice ["conjunction","disjunction","unit"])
+    , field NamedKey "style" (choice ["long","short","narrow"]) ]
+  "Intl.ListFormat" -> TObject
+    [ method "format" [ref "Iterable" [TString]] [] TString
+    , method "formatToParts" [ref "Iterable" [TString]] [] (TArray (TObject [field NamedKey "type" (choice ["element","literal"]), field NamedKey "value" TString]))
+    , method "resolvedOptions" [] [] (named "ResolvedListFormatOptions") ]
+  "Intl.ListFormatConstructor" ->
+    let opts = named "ListFormatOptions"
+        inst = named "ListFormat"
+        sig = fn [] [locales, opts] inst
+    in TObject
+         [ field ClassKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
+  "Intl.PluralRulesOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "localeMatcher" (choice ["lookup","best fit"])
+         , opt "type" (choice ["cardinal","ordinal"])
+         , opt "minimumIntegerDigits" TNumber, opt "minimumFractionDigits" TNumber
+         , opt "maximumFractionDigits" TNumber, opt "minimumSignificantDigits" TNumber
+         , opt "maximumSignificantDigits" TNumber ]
+  "Intl.ResolvedPluralRulesOptions" -> TObject
+    [ field NamedKey "locale" TString, field NamedKey "pluralCategories" (TArray (choice ["zero","one","two","few","many","other"]))
+    , field NamedKey "type" (choice ["cardinal","ordinal"]), field NamedKey "minimumIntegerDigits" TNumber ]
+  "Intl.PluralRules" -> TObject
+    [ method "resolvedOptions" [] [] (named "ResolvedPluralRulesOptions")
+    , method "select" [TNumber] [] (choice ["zero","one","two","few","many","other"]) ]
+  "Intl.PluralRulesConstructor" ->
+    let opts = named "PluralRulesOptions"
+        inst = named "PluralRules"
+        sig = fn [] [locales, opts] inst
+    in TObject
+         [ field ClassKey "" sig, field CallKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
+  "Intl.DisplayNamesOptions" ->
+    let opt key ty = (field NamedKey key ty) { optional = true }
+    in TObject
+         [ opt "localeMatcher" (choice ["lookup","best fit"])
+         , opt "style" (choice ["narrow","short","long"])
+         , field NamedKey "type" (choice ["language","region","script","currency","calendar","dateTimeField"])
+         , opt "languageDisplay" (choice ["dialect","standard"])
+         , opt "fallback" (choice ["code","none"]) ]
+  "Intl.ResolvedDisplayNamesOptions" -> TObject
+    [ field NamedKey "locale" TString, field NamedKey "style" (choice ["narrow","short","long"])
+    , field NamedKey "type" (choice ["language","region","script","currency","calendar","dateTimeField"])
+    , field NamedKey "fallback" (choice ["code","none"]) ]
+  "Intl.DisplayNames" -> TObject
+    [ method "of" [TString] [] (TUnion [TString, TUndefined])
+    , method "resolvedOptions" [] [] (named "ResolvedDisplayNamesOptions") ]
+  "Intl.DisplayNamesConstructor" ->
+    let opts = named "DisplayNamesOptions"
+        inst = named "DisplayNames"
+        sig = fn [locales, opts] [] inst
+    in TObject
+         [ field ClassKey "" sig
+         , field ReadonlyKey "prototype" inst
+         , method "supportedLocalesOf" [locales] [opts] (TArray TString) ]
   "Intl.DateTimeFormat" -> formatter "DateTime"
   "Intl.NumberFormat" -> formatter "Number"
   "Intl.DateTimeFormatConstructor" -> formatConstructor "DateTime"

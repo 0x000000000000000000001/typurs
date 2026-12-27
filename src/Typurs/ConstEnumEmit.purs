@@ -99,10 +99,12 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
       values = if h.hasConstEnums then foldl published (Map.union (scope body) linked) h.namespaces else linked
       unchanged = { body, cursor, issues: [] }
   in if not h.hasConstEnums && Map.isEmpty values then unchanged else
+    let rootsArr = map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String)
+    in if not keep && not h.hasConstEnums && not (S.hasEscaped s) && not (S.containsAny s rootsArr) then unchanged else
     let nested (Namespace n) | n.ambient = Block []
         nested (Namespace n) = Block (n.body <> map nested (A.fromFoldable n.children))
         statements = body <> map nested (A.fromFoldable h.namespaces)
-        roots = Set.fromFoldable (map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String))
+        roots = Set.fromFoldable rootsArr
         sites = enumSites scope values roots statements
         member pos
           | A.elem (S.lexeme s pos) [".", "?."] && S.kind s (pos + 1) == "identifier" =
@@ -119,18 +121,20 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
               second <- member (first.last + 1)
               pure { members, last: second.last, key: second.key }
           raw <- Map.lookup target.key target.members >>= identity
-          let lo = S.start s site.at
-              hi = S.end s target.last
-              before = S.lexeme s (site.at - 1)
-              after = S.lexeme s (target.last + 1)
-              label = replaceAll (Pattern "*/") (Replacement "* /") (S.slice s lo hi)
-              text = if CU.take 1 raw == "\"" then synthesized (unquote raw) else raw
-              constant = text <> " /* " <> label <> " */"
-              negative = CU.take 1 raw == "-"
-              parens = negative && A.elem after ["**", ".", "?.", "["]
-              -- Keep subtraction separate from a negative replacement.
-              prefix = if negative && before == "-" && S.end s (site.at - 1) == lo then " " else ""
-          pure { lo, hi, text: if parens then "(" <> constant <> ")" else prefix <> constant }
+          if not keep then pure { lo: 0, hi: 0, text: "" }
+          else do
+            let lo = S.start s site.at
+                hi = S.end s target.last
+                before = S.lexeme s (site.at - 1)
+                after = S.lexeme s (target.last + 1)
+                label = replaceAll (Pattern "*/") (Replacement "* /") (S.slice s lo hi)
+                text = if CU.take 1 raw == "\"" then synthesized (unquote raw) else raw
+                constant = text <> " /* " <> label <> " */"
+                negative = CU.take 1 raw == "-"
+                parens = negative && A.elem after ["**", ".", "?.", "["]
+                -- Keep subtraction separate from a negative replacement.
+                prefix = if negative && before == "-" && S.end s (site.at - 1) == lo then " " else ""
+            pure { lo, hi, text: if parens then "(" <> constant <> ")" else prefix <> constant }
         -- Object.prototype members are not members of a const enum.
         -- A nonliteral element access cannot be evaluated statically.
         failedAccess site =
@@ -145,10 +149,21 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
               Nothing | S.lexeme s (site.at + 1) == "[" ->
                 error (site.at + 2) 2476 "A const enum member can only be accessed using a string literal."
               Nothing -> error site.at 2475 "'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query."
-        replace state site
+        defaults = Set.fromFoldable (List.concatMap (\clause -> if clause.from == -2 || clause.from == -3
+          then List.fromFoldable (map _.at clause.names) else Nil) h.clauses)
+    in if not keep then
+         let collectIssue acc site
+               | Set.member site.at defaults = acc
+               | otherwise = case access site of
+                   Just _ -> acc
+                   Nothing -> failedAccess site <> acc
+             issues = A.fromFoldable (foldl collectIssue Nil sites)
+         in unchanged { issues = issues }
+       else
+    let replace state site
           | Set.member site.at defaults = state
           | otherwise = case access site of
-              Just edit -> if keep then state { edits = Cons edit state.edits } else state
+              Just edit -> state { edits = Cons edit state.edits }
               Nothing -> state { live = Set.insert site.name state.live, issues = failedAccess site <> state.issues }
         -- A local export clause can also keep a namespace import alive.
         name clause spec = if clause.from < 0 then spec.source else internalName spec
@@ -156,8 +171,6 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
           let names = A.filter (\n -> not (Map.member (name clause n) values)) clause.names
           in clause { names = names }
         clauses = map reduce h.clauses
-        defaults = Set.fromFoldable (List.concatMap (\clause -> if clause.from == -2 || clause.from == -3
-          then List.fromFoldable (map _.at clause.names) else Nil) h.clauses)
         changed clause = A.length (reduce clause).names /= A.length clause.names
         removed = List.filter changed h.clauses
         render clause =
@@ -175,5 +188,5 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
         changes = if List.null replacements then h.edits else replacements <> List.filter existing h.edits
         edits = List.sortBy (\a b -> compare b.lo a.lo) (result.edits <> changes)
         issues = A.fromFoldable result.issues
-    in if not keep || List.null result.edits && List.null replacements then unchanged { issues = issues } else
+    in if List.null result.edits && List.null replacements then unchanged { issues = issues } else
          { body, issues, cursor: Cursor s i d keep f (h { edits = edits, imports = map mark h.imports, clauses = clauses }) }

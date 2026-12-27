@@ -34,6 +34,7 @@ help = joinWith "\n"
   , "  --moduleResolution MODE   bundler, node16 or nodenext"
   , "  --types            Comma-separated list of type packages to include"
   , "  --typeRoots        Comma-separated directories of type packages"
+  , "  --lib              Comma-separated list of standard library files"
   , "  --skipLibCheck     Skip type errors inside declaration files"
   , "  --version, -v      Show the version"
   ]
@@ -41,17 +42,19 @@ help = joinWith "\n"
 type Options =
   { files :: Array String, outDir :: String, rootDir :: String, project :: String
   , target :: String, experimentalDecorators :: Boolean
-  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean
+  , noEmit :: Boolean, noEmitOnError :: Boolean, noCheck :: Boolean, noUncheckedIndexedAccess :: Boolean, allowUmdGlobalAccess :: Boolean, allowImportingTsExtensions :: Boolean, resolveJsonModule :: Boolean
   , useUnknownInCatchVariables :: Boolean, useDefineForClassFields :: Boolean
+  , allowUnreachableCode :: Boolean, noUnusedLocals :: Boolean
   , declaration :: Boolean, emitDeclarationOnly :: Boolean
-  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, importingTsSpecified :: Boolean, decoratorsSpecified :: Boolean
+  , sourceMap :: Boolean, sourceMapSpecified :: Boolean, checkedIndexSpecified :: Boolean, umdSpecified :: Boolean, importingTsSpecified :: Boolean, resolveJsonSpecified :: Boolean, decoratorsSpecified :: Boolean
   , unknownCatchSpecified :: Boolean, defineFieldsSpecified :: Boolean
+  , unreachableSpecified :: Boolean, unusedLocalsSpecified :: Boolean
   , moduleKind :: String, moduleResolution :: String, moduleDetection :: String
   , skipLibCheck :: Boolean, skipLibSpecified :: Boolean
   , rootDirs :: Array String, clearRootDirs :: Boolean
   , mappings :: Array Paths.Rule, clearPaths :: Boolean, clearBaseUrl :: Boolean
-  , typePackages :: Array String, typeRoots :: Array String, configFile :: String
-  , typesSpecified :: Boolean, rootsSpecified :: Boolean
+  , typePackages :: Array String, typeRoots :: Array String, libs :: Array String, configFile :: String
+  , typesSpecified :: Boolean, rootsSpecified :: Boolean, libsSpecified :: Boolean
   , action :: String, error :: String, ignoreConfig :: Boolean
   }
 
@@ -59,12 +62,12 @@ options :: Array String -> Options
 options args = loop 0
   { files: [], outDir: "", rootDir: "", project: ""
   , target: "", experimentalDecorators: false
-  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, declaration: false, emitDeclarationOnly: false
+  , noEmit: false, noEmitOnError: false, noCheck: false, noUncheckedIndexedAccess: false, allowUmdGlobalAccess: false, allowImportingTsExtensions: false, resolveJsonModule: false, useUnknownInCatchVariables: true, useDefineForClassFields: true, allowUnreachableCode: true, noUnusedLocals: false, declaration: false, emitDeclarationOnly: false
   , moduleKind: "", moduleResolution: "", moduleDetection: "", skipLibCheck: false, skipLibSpecified: false
   , rootDirs: [], clearRootDirs: false
   , mappings: [], clearPaths: false, clearBaseUrl: false
-  , typePackages: [], typeRoots: [], configFile: "", typesSpecified: false, rootsSpecified: false
-  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, importingTsSpecified: false, decoratorsSpecified: false, unknownCatchSpecified: false, defineFieldsSpecified: false, action: "", error: "", ignoreConfig: false }
+  , typePackages: [], typeRoots: [], libs: [], configFile: "", typesSpecified: false, rootsSpecified: false, libsSpecified: false
+  , sourceMap: false, sourceMapSpecified: false, checkedIndexSpecified: false, umdSpecified: false, importingTsSpecified: false, resolveJsonSpecified: false, decoratorsSpecified: false, unknownCatchSpecified: false, defineFieldsSpecified: false, unreachableSpecified: false, unusedLocalsSpecified: false, action: "", error: "", ignoreConfig: false }
   where
   loop i opts
     | i >= A.length args =
@@ -95,6 +98,9 @@ options args = loop 0
           "--allowimportingtsextensions" ->
             let enabled = opts { allowImportingTsExtensions = value /= "false", importingTsSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
+          "--resolvejsonmodule" ->
+            let enabled = opts { resolveJsonModule = value /= "false", resolveJsonSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
           "--incremental" -> if value == "false" then consume opts else invalid
           "--nouncheckedindexedaccess" ->
             let enabled = opts { noUncheckedIndexedAccess = value /= "false", checkedIndexSpecified = true }
@@ -104,6 +110,12 @@ options args = loop 0
             in if value == "true" || value == "false" then consume enabled else again enabled
           "--usedefineforclassfields" ->
             let enabled = opts { useDefineForClassFields = value /= "false", defineFieldsSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          "--allowunreachablecode" ->
+            let enabled = opts { allowUnreachableCode = value /= "false", unreachableSpecified = true }
+            in if value == "true" || value == "false" then consume enabled else again enabled
+          "--nounusedlocals" ->
+            let enabled = opts { noUnusedLocals = value /= "false", unusedLocalsSpecified = true }
             in if value == "true" || value == "false" then consume enabled else again enabled
           "--sourcemap" ->
             let enabled = opts { sourceMap = value /= "false", sourceMapSpecified = true }
@@ -120,6 +132,7 @@ options args = loop 0
           "--baseurl" -> opts { error = "TS5102: Option 'baseUrl' has been removed. Please remove it from your configuration." }
           "--types" -> consume (opts { typePackages = list, typesSpecified = true })
           "--typeroots" -> consume (opts { typeRoots = list, rootsSpecified = true })
+          "--lib" -> consume (opts { libs = list, libsSpecified = true })
           "--rootdir" -> consume (opts { rootDir = value })
           "--outdir" -> consume (opts { outDir = value })
           "-p" -> consume (opts { project = value })

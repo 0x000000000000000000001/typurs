@@ -85,4 +85,5 @@ compact (TTemplate head slots) =
           _ -> state { slots = A.snoc state.slots slot }
       result = foldl step { head, slots: [] } slots
   in TTemplate result.head result.slots
+compact (TUnion ts) = union (map compact ts)
 compact t = t

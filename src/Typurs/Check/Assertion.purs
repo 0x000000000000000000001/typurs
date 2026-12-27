@@ -13,8 +13,8 @@ import Typurs.Check.PropertySuggestion as Suggest
 import Typurs.Check.ObjectMembers as ObjectMembers
 import Typurs.Check.Interpolation as Interpolation
 import Typurs.Check.Qualified as Qualified
-import Typurs.Check.Relation (fieldsOf)
-import Typurs.Check.Scope (Context, Typed, ok)
+import Typurs.Check.Relation (fieldsOf, fieldsOfMember)
+import Typurs.Check.Scope (findValue, Context, Typed, narrowBy, ok)
 import Typurs.Check.Spread (iterable, isSpread, objectLiteral)
 import Typurs.Check.Types
 import Typurs.Syntax (Expr(..), FieldKind(..), Type(..))
@@ -58,14 +58,14 @@ constantWith env contextualTarget evaluate at expr =
   propTarget target name
     | inferred target = TInfer
     | otherwise =
-        let lookup arm = case fieldsOf env.defs arm of
-              Just fs -> map _.ty (fieldNamed name fs)
+        let lookup arm = case fieldsOfMember env.defs name arm of
+              Just fs -> map _.ty (propertyField env.defs name fs)
               Nothing -> Nothing
         in case A.mapMaybe lookup (nonNullishArms target) of
           [] -> TInfer
           ts -> union ts
   arrayTarget target =
-    let checkArm arm = case resolve env.defs arm of
+    let checkArm arm = case apparent env.defs arm of
           TArray elem -> Just { mutable: true, elem: const elem }
           TReadonlyArray elem -> Just { mutable: false, elem: const elem }
           TTuple { readonly: ro } slots ->
@@ -81,44 +81,46 @@ constantWith env contextualTarget evaluate at expr =
            ts -> union ts
        }
   visit :: Type -> Expr -> Typed
-  visit target = case _ of
-    Template _ template -> Interpolation.evaluate env infer true template
+  visit = visitIn env
+  visitIn :: Context -> Type -> Expr -> Typed
+  visitIn scope target = case _ of
+    Template _ template -> Interpolation.evaluate scope (evaluate scope) true template
     ObjectLit _ raw ->
-      let keys = ObjectKeys.prepare env evaluate raw
-          members = ObjectMembers.prepare env evaluate TInfer keys.props
+      let keys = ObjectKeys.prepare scope evaluate raw
+          members = ObjectMembers.prepare scope evaluate TInfer keys.props
           props = members.props
           property p | p.accessor /= "" = ObjectMembers.accessor members.scope evaluate members.pairs p
           property p =
             let value = case p.value of
                   Arrow _ _ _ _ spec _ | spec.dynamicThis -> evaluate members.scope (ObjectMembers.localValue p.value)
-                  _ -> visit (propTarget target p.name) p.value
+                  _ -> visitIn members.scope (propTarget target p.name) p.value
                 kind = ObjectKeys.kind p
                 name = case kind of
                   IndexKey _ _ -> ""
                   _ -> p.name
             in { field: { at: p.at, numeric: p.numeric, kind, name, optional: false, ty: value.ty }
                , errors: value.errors }
-          result = objectLiteral env (visit TInfer) property props
+          result = objectLiteral scope (visitIn scope TInfer) property props
           readonly f = case f.kind of
             AccessorKey _ -> f
             _ -> copyReadonly true f
           ty = case result.ty of
             TObject fs -> TObject (map readonly fs)
             _ -> result.ty
-          cycles = AccessorCycles.object env env.initializing TInfer members.pairs props
+          cycles = AccessorCycles.object scope scope.initializing TInfer members.pairs props
       in { ty, errors: keys.errors <> members.errors <> cycles <> result.errors }
     ArrayLit start xs ->
       let arrCtx = arrayTarget target
           part i = case _ of
             Spread _ value ->
-              let result = visit TInfer value
-              in case apparent env.defs result.ty of
+              let result = visitIn scope TInfer value
+              in case apparent scope.defs result.ty of
                 TTuple _ elements -> { types: map slotType elements, fixed: not (A.any restSlot elements), errors: result.errors }
                 _ ->
-                  let element = iterable env (first value) result.ty
+                  let element = iterable scope (first value) result.ty
                   in { types: [element.ty], fixed: false, errors: result.errors <> element.errors }
             x ->
-              let result = visit (arrCtx.elem i) x
+              let result = visitIn scope (arrCtx.elem i) x
               in { types: [result.ty], fixed: true, errors: result.errors }
           parts = A.mapWithIndex part xs
           size n chunk
@@ -136,7 +138,12 @@ constantWith env contextualTarget evaluate at expr =
     Unary _ "-" (Literal _ raw TBigInt) -> ok (TLiteral (if raw == "0n" then raw else "-" <> raw) TBigInt)
     Unary _ "-" (Literal _ raw TNumber) -> ok (TLiteral ("-" <> raw) TNumber)
     Unary _ "+" (Literal _ raw TNumber) -> ok (TLiteral raw TNumber)
-    value -> infer value
+    Conditional _ cond yes no ->
+      let c = evaluate scope cond
+          y = visitIn (narrowBy scope cond true Nothing) target yes
+          n = visitIn (narrowBy scope cond false Nothing) target no
+      in { ty: union [y.ty, n.ty], errors: c.errors <> y.errors <> n.errors }
+    value -> evaluate scope value
 
 -- A type parameter may be instantiated with narrower properties than
 -- its constraint. A string or symbol index signature alone permits reads,
@@ -144,15 +151,15 @@ constantWith env contextualTarget evaluate at expr =
 genericIndex :: Definitions -> Type -> Type -> Boolean
 genericIndex defs owner key = case resolve defs owner of
   TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> needsIndex (apparent defs key)
-  TObject fs | TLiteral raw _ <- key, isJust (readField (unquote raw) fs) -> false
+  obj@(TObject fs) | TLiteral raw _ <- key, isJust (readFieldObj obj (unquote raw) fs) -> false
   base -> case Mapped.knownMember (resolve defs) (apparent defs) base key of
     Just member -> member.indexed
     _ -> false
   where
   needsIndex (TUnion keys) = A.any (needsIndex <<< apparent defs) keys
   needsIndex k =
-    let named fs = case k of
-          TLiteral raw _ -> isJust (fieldNamed (unquote raw) fs)
+    let named obj fs = case k of
+          TLiteral raw _ -> isJust (fieldNamedObj obj (unquote raw) fs)
           _ -> false
         numeric f = case f.kind of
           IndexKey _ ty -> case resolve defs ty of
@@ -160,7 +167,7 @@ genericIndex defs owner key = case resolve defs owner of
             _ -> false
           _ -> false
         explicit = case _ of
-          TObject fs -> named fs || A.any numeric fs
+          obj@(TObject fs) -> named obj fs || A.any numeric fs
           TArray _ -> indexAccepts TNumber k
           TReadonlyArray _ -> indexAccepts TNumber k
           TTuple _ _ -> indexAccepts TNumber k
@@ -189,11 +196,11 @@ checkProperty :: Boolean -> CheckProperty
 checkProperty assigning env member obj start at owner key result =
   let defs = env.defs
       namespaceImport = assigning && case obj of
-        Identifier _ name | Just binding <- Map.lookup name env.values, binding.storage == "import" || binding.storage == "outer" ->
+        Identifier _ name | Just binding <- findValue name env, binding.storage == "import" || binding.storage == "outer" ->
           Qualified.namespaceImport defs name
         _ -> false
       initializing field = case obj, field.kind of
-        Identifier _ "this", ClassProperty cls _ _ -> env.cold.constructorFn == env.fn && env.cold.className == cls
+        Identifier _ "this", ClassProperty _ _ info -> env.cold.constructorFn == env.fn && env.cold.className == info.declaredBy
         Identifier _ "this", ComputedKey _ _ -> env.cold.constructorFn == env.fn && env.cold.className /= ""
         _, _ -> false
       denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
@@ -220,8 +227,8 @@ checkProperty assigning env member obj start at owner key result =
             lookup = case _ of
               TArray _ -> array false
               TReadonlyArray _ -> array true
-              TObject fs -> case name of
-                Just n | Just field <- fieldNamed n fs -> Just (isReadonly field)
+              obj@(TObject fs) -> case name of
+                Just n | Just field <- fieldNamedObj obj n fs -> Just (isReadonly field)
                 _ -> map isReadonly (indexField (resolve defs) k fs)
               _ -> Nothing
             restrictions = A.mapMaybe lookup members
@@ -247,7 +254,11 @@ checkProperty assigning env member obj start at owner key result =
             TTuple info ts, _ | Just i <- tuplePosition k, isJust (A.index ts i) -> named (show i) info.readonly
             t, _ | isReadonlyArray t && indexAccepts TNumber k -> indexed true
             TString, _ | indexAccepts TNumber k -> indexed true
-            _, _ -> case fieldsOf defs ty of
+            _, _ ->
+              let mbFs = case k of
+                    TLiteral raw _ -> fieldsOfMember defs (unquote raw) ty
+                    _ -> fieldsOf defs ty
+              in case mbFs of
               Just fs -> case k of
                 TLiteral raw _ | Just f <- fieldNamed (unquote raw) fs ->
                   named f.name (namespaceImport || isReadonly f && not (initializing f))
@@ -272,7 +283,11 @@ checkProperty assigning env member obj start at owner key result =
   in case owner, key of
     _, _ | not (A.null issues) ->
       { ty: if A.any (\d -> d.code == 2540) issues then TAny else result.ty, errors: result.errors <> issues }
-    _, _ | Just fs <- fieldsOf defs owner, Just ty <- writeType fs (resolve defs key) -> result { ty = ty }
+    _, _ | Just ty <- (let rk = resolve defs key
+                           mbFs = case rk of
+                             TLiteral raw _ -> fieldsOfMember defs (unquote raw) owner
+                             _ -> fieldsOf defs owner
+                       in mbFs >>= \fs -> writeType fs rk) -> result { ty = ty }
     _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
       Just name, _ | Just issue <- Suggest.member env owner at name -> { ty: TAny, errors: [issue] }
       Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }

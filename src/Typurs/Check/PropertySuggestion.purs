@@ -7,7 +7,7 @@ import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (fieldsOf)
-import Typurs.Check.Scope (Context, classInstance, classReference, derivedClass)
+import Typurs.Check.Scope (findValue, Context, classInstance, classReference, derivedClass)
 import Typurs.Check.Types
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Syntax (Diagnostic, Expr(..), Field, FieldKind(..), Type(..))
@@ -25,7 +25,7 @@ staticOwner env root name = find [] root
     | A.length path >= 64 || A.elem key path = Nothing
     | key == "this", Just (Parameter self) <- Map.lookup key env.defs =
         find (A.cons key path) self
-    | Just b <- Map.lookup key env.values
+    | Just b <- findValue key env
     , Just fields <- fieldsOf env.defs b.ty
     , A.any isClassKey fields
     , Just f <- fieldNamed name fields
@@ -46,8 +46,17 @@ protectedContext env owner static =
             _ -> false) fs
           Nothing -> false
   in case A.find matches env.cold.enclosingClasses of
-    Nothing | not static, Just b <- Map.lookup "this" env.values,
-      Just { name, at } <- classInstance env b.ty, matches { name, at } -> Just { name, at }
+    Nothing | not static, Just b <- findValue "this" env ->
+      let found = case classInstance env b.ty of
+            Just c -> Just c
+            Nothing -> classInstance env (apparent env.defs b.ty)
+      in case found of
+        Just { name, at } | matches { name, at } -> Just { name, at }
+        _ -> case fieldsOf env.defs (apparent env.defs b.ty) of
+          Just fs | A.any (\f -> case f.kind of
+            ClassProperty _ _ info -> info.declaredBy == owner
+            _ -> false) fs -> Just { name: owner, at: -1 }
+          _ -> Nothing
     result -> result
 
 -- The keys of a union are the names available in every arm. Intersections
@@ -61,7 +70,7 @@ properties env dot = collect 0
     | not dot = true
     | otherwise = case f.kind of
         ClassProperty owner "private-id" _ -> A.any (\m -> m.owner == owner && m.name == f.name) env.cold.privateNames
-        ClassProperty owner "private" _ -> env.cold.className == owner
+        ClassProperty owner "private" _ -> env.cold.className == owner || A.any (\e -> e.name == owner) env.cold.enclosingClasses
         ClassProperty _ "protected" info -> case protectedContext env info.declaredBy info.isStatic of
           Just _ -> true
           Nothing -> false

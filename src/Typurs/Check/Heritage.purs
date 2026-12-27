@@ -12,7 +12,7 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Typurs.Check.ClassShape (constructSignature, baseConstructor, constructSignatures, mixinSignature, constructor, receiverSite)
 import Typurs.Check.Library as Library
 import Typurs.Check.Relation (assignable, assignableMember, fieldsOf)
-import Typurs.Check.Scope (Context, lookupParent, parentReference)
+import Typurs.Check.Scope (hasValue, Context, lookupParent, parentReference)
 import Typurs.Check.Validation (KeyContext(..), typeErrors, objectMemberErrors, indexSignatureErrors)
 import Typurs.Check.Types
 import Typurs.Syntax (ClassDecl, Diagnostic, Stmt(..), Type(..), FieldKind(..))
@@ -23,22 +23,28 @@ primitive name = A.elem name ["any", "unknown", "never", "string", "number", "bo
 -- Interfaces and implements clauses need a known set of members. A type
 -- parameter, even one in scope, cannot supply that set at declaration time.
 known :: Definitions -> Type -> Boolean
-known defs ty = case resolve defs ty of
-  TObject _ -> true
-  TArray _ -> true
-  TReadonlyArray _ -> true
-  TTuple _ _ -> true
-  TFunction _ _ _ -> true
-  TNamed (-2) name [] | Just _ <- Library.wrapper name -> true
-  TNamed (-2) "Function" [] -> true
-  r@(TNamed _ name [_]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) -> true
-  TIntersection ts -> A.all (known defs) ts
-  TAny -> true
-  _ -> false
+known defs = go 0
+  where
+  go d ty
+    | d >= 16 = false
+    | otherwise = case resolve defs ty of
+        TObject _ -> true
+        TArray _ -> true
+        TReadonlyArray _ -> true
+        TTuple _ _ -> true
+        TFunction _ _ _ -> true
+        TNamed (-2) name [] | Just _ <- Library.wrapper name -> true
+        TNamed (-2) "Function" [] -> true
+        r@(TNamed _ name [_]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) -> true
+        TIntersection ts -> A.all (go (d + 1)) ts
+        TAny -> true
+        _ -> false
 
 valueOnly :: Context -> String -> Boolean
 valueOnly env name = not (Map.member name env.defs) &&
-  (Map.member name env.values || name == "undefined")
+  not (A.elem name Library.typeNames) &&
+  not (Map.member ("#global#" <> name) env.defs) &&
+  (hasValue name env || name == "undefined")
 
 asType :: Int -> String -> Diagnostic
 asType at name = diagnostic at 2749 ("'" <> name <> "' refers to a value, but is being used as a type here. Did you mean 'typeof " <> name <> "'?")
@@ -48,7 +54,7 @@ implementsErrors env ty = case ty of
   TNamed at name _
     | primitive name -> [ diagnostic at 2864 ("A class cannot implement a primitive type like '" <> name <> "'. It can only implement other named object types.") ]
     | A.elem name ["null", "true", "false"] -> [ diagnostic at 2500 "A class can only implement an identifier/qualified-name with optional type arguments." ]
-    | Map.member ("@namespace#" <> name) env.defs && not (Map.member name env.defs) -> typeErrors env.defs ty
+    | Map.member ("@namespace#" <> name) env.defs && not (Map.member name env.defs) && not (A.elem name Library.typeNames) && not (Map.member ("#global#" <> name) env.defs) -> typeErrors env.defs ty
     | valueOnly env name -> [ asType at name ]
     | not (known env.defs ty) -> [ diagnostic at 2422 "A class can only implement an object type or intersection of object types with statically known members." ]
   _ -> typeErrors env.defs ty
@@ -73,7 +79,7 @@ interfaceErrors env at name body
     base@(TNamed pos key _)
       | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
       | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
-      | Map.member ("@namespace#" <> key) defs && not (Map.member key defs) -> typeErrors defs base
+      | Map.member ("@namespace#" <> key) defs && not (Map.member key defs) && not (A.elem key Library.typeNames) && not (Map.member ("#global#" <> key) defs) -> typeErrors defs base
       | valueOnly env key -> [ asType pos key ]
       | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
     base -> typeErrors env.defs base
@@ -124,7 +130,7 @@ interfaceErrors env at name body
             left == right && x.declaredBy == y.declaredBy
           _, _ -> isPublic a && isPublic b
         identical a b = sameVisibility a b && a.optional == b.optional &&
-          isReadonly a == isReadonly b && sameDeclarationType defs a.ty b.ty
+          isReadonly a == isReadonly b && sameDeclarationType defs (optional a.optional a.ty) (optional b.optional b.ty)
         simpleNameKey f = case f.kind of
           NamedKey -> Just f.name
           ReadonlyKey -> Just f.name

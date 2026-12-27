@@ -35,12 +35,12 @@ const cases = {
     }
   }`,
 };
-function median(source, metric) {
+function median(source, metric, extraEnv = {}) {
   writeFileSync(join(cwd, 'input.ts'), source);
   const samples = [];
   for (let run = 0; run < 3; ++run) {
     const result = spawnSync(cli, ['--noEmit', 'input.ts'], {
-      env: {...process.env, MIMALLOC_SHOW_STATS: '1', TYPURS_JOBS: '1'}, cwd, encoding: 'utf8', timeout: 30000,
+      env: {...process.env, MIMALLOC_SHOW_STATS: '1', TYPURS_JOBS: '1', ...extraEnv}, cwd, encoding: 'utf8', timeout: 30000,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -50,11 +50,13 @@ function median(source, metric) {
   return samples.sort((a, b) => a - b)[1];
 }
 function remaining(render, count) {
+  // Disable process-lifetime phase-arena slab pinning so mimalloc page counts
+  // at exit reflect true Perceus reference-count drops.
   return median(Array.from({ length: count }, (_, i) => render(i)).join('\n'), stats => {
     const line = stats.match(/^\s*pages\s*:\s*([0-9.]+\s*[KM]?\s+){2}([0-9.]+)\s*([KM]?)\s*$/m);
     assert.ok(line, 'Expected mimalloc page statistics with peak, total and current counts');
     return Number(line[2]) * ({ '': 1, K: 1024, M: 1048576 })[line[3]];
-  });
+  }, { PURUST_PHASE_ARENA: '0' });
 }
 
 // Copying the prefix at every field can release all pages on exit

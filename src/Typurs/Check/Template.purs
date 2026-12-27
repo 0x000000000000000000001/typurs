@@ -6,11 +6,11 @@ import Data.Foldable (foldl)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), isJust)
 import Data.Number as Number
-import Data.String (Pattern(..), toLower, toUpper, trim)
+import Data.String (Pattern(..), Replacement(..), replaceAll, toLower, toUpper, trim)
 import Data.String.CodePoints as CP
 import Data.String.CodeUnits as CU
 import Typurs.Literal (unquote)
-import Typurs.Parser.EnumConstant (decimal) as Numeric
+import Typurs.Parser.EnumConstant (EnumValue(..), decimal, literal) as Numeric
 import Typurs.Scanner (digit, hexValue)
 import Typurs.Syntax (TemplatePart, Type(..))
 
@@ -60,16 +60,97 @@ reduce expand head parts =
         _ -> Nothing
       slots = map (\p -> p { ty = expand p.ty }) parts
       start = chunk 2 head
-  in case foldl step (Just [start]) slots of
-    -- Every product is already a string literal. Deduplicate strings
-    -- before constructing nodes, avoiding a quadratic rendered-type scan.
-    Just results -> case map (\s -> TLiteral (show s) TString) (A.nub results) of
-      [] -> TNever
-      [one] -> one
-      ts -> TUnion ts
-    Nothing -> case slots of
-      [{ ty: TString, tail: "}`" }] | start == "" -> TString
-      _ -> TTemplate head slots
+      escaped text =
+        replaceAll (Pattern "${") (Replacement "\\${")
+          (replaceAll (Pattern "`") (Replacement "\\`") (CU.drop 1 (CU.dropRight 1 (Numeric.literal (Numeric.Text text)))))
+      -- Normalize a single symbolic template (flattening nested TTemplate,
+      -- literal slots, and adjacent `${string}${string}`).
+      normalizeSingle h ps =
+        let append st trim suffix =
+              let join raw = CU.dropRight trim raw <> suffix
+              in case A.unsnoc st.slots of
+                Nothing -> st { head = join st.head }
+                Just { init, last } -> st { slots = A.snoc init (last { tail = join last.tail }) }
+            stepOne st slot =
+              let merge text = append st 2 (escaped text <> CU.drop 1 slot.tail)
+              in case slot.ty of
+                TLiteral raw TBigInt -> merge (CU.dropRight 1 raw)
+                TLiteral raw _ -> merge (unquote raw)
+                TEnumMember _ _ { literal: Just raw } _ -> merge (unquote raw)
+                TNull -> merge "null"
+                TUndefined -> merge "undefined"
+                TTemplate subHead subParts ->
+                  let front = append st 2 (CU.drop 1 subHead)
+                  in append (front { slots = front.slots <> subParts }) 1 (CU.drop 1 slot.tail)
+                TString -> case A.unsnoc st.slots of
+                  Just { init, last } | TString <- last.ty, last.tail == "}${" ->
+                    st { slots = A.snoc init (last { tail = slot.tail }) }
+                  _ -> st { slots = A.snoc st.slots slot }
+                _ -> st { slots = A.snoc st.slots slot }
+            res = foldl stepOne { head: h, slots: [] } ps
+            resStart = chunk 2 res.head
+        in case res.slots of
+          [] -> TLiteral (show (chunk 1 res.head)) TString
+          [{ ty: TString, tail: "}`" }] | resStart == "" -> TString
+          _ -> TTemplate res.head res.slots
+      hasNever = A.any (\p -> case p.ty of
+        TNever -> true
+        TUnion [] -> true
+        _ -> false) slots
+      armsOf t = case t of
+        TUnion ts ->
+          let hasStr = A.any (\a -> case a of
+                TString -> true
+                _ -> false) ts
+              hasNum = A.any (\a -> case a of
+                TNumber -> true
+                _ -> false) ts
+              hasBig = A.any (\a -> case a of
+                TBigInt -> true
+                _ -> false) ts
+              hasBool = A.any (\a -> case a of
+                TBoolean -> true
+                _ -> false) ts
+              keep a = case a of
+                TLiteral _ TString | hasStr -> false
+                TTemplate _ _ | hasStr -> false
+                TEnumMember _ _ { literal: Just _ } TString | hasStr -> false
+                TLiteral _ TNumber | hasNum -> false
+                TEnumMember _ _ { literal: Just _ } TNumber | hasNum -> false
+                TLiteral _ TBigInt | hasBig -> false
+                TLiteral _ TBoolean | hasBool -> false
+                _ -> true
+          in A.concatMap (\a -> case a of
+               TBoolean -> [TLiteral "false" TBoolean, TLiteral "true" TBoolean]
+               other -> [other]) (A.filter keep ts)
+        TBoolean -> [TLiteral "false" TBoolean, TLiteral "true" TBoolean]
+        _ -> [t]
+      hasUnionOrNested = A.any (\p -> case p.ty of
+        TUnion _ -> true
+        TTemplate _ _ -> true
+        TBoolean -> true
+        _ -> false) slots
+      distributeSlots =
+        let addArm Nothing _ = Nothing
+            addArm (Just acc) slot =
+              let arms = armsOf slot.ty
+              in if A.length acc * A.length arms > 4096 then Nothing
+                 else Just (A.concatMap (\prev -> map (\a -> A.snoc prev (slot { ty = a })) arms) acc)
+        in foldl addArm (Just [[]]) slots
+  in if hasNever then TNever
+     else case foldl step (Just [start]) slots of
+       -- Every product is already a string literal. Deduplicate strings
+       -- before constructing nodes, avoiding a quadratic rendered-type scan.
+       Just results -> case map (\s -> TLiteral (show s) TString) (A.nub results) of
+         [] -> TNever
+         [one] -> one
+         ts -> TUnion ts
+       Nothing | hasUnionOrNested, Just combos <- distributeSlots ->
+         case map (normalizeSingle head) combos of
+           [] -> TNever
+           [one] -> one
+           ts -> TUnion ts
+       Nothing -> normalizeSingle head slots
 
 -- Only align placeholders when every intervening literal agrees.
 sameShape :: String -> Array TemplatePart -> String -> Array TemplatePart -> Boolean
@@ -77,12 +158,108 @@ sameShape h ps k qs = h == k && A.length ps == A.length qs &&
   A.all identity (A.zipWith (\p q -> p.tail == q.tail) ps qs)
 
 -- Every substitution produces text. A string slot therefore accepts
--- narrower placeholders, including numbers and generic parameters.
+-- narrower placeholders, including numbers, literals, and multi-slot spans.
 included :: (Type -> Type -> Boolean) -> String -> Array TemplatePart -> String -> Array TemplatePart -> Boolean
 included check h ps k qs =
   let acceptsSlot _ { ty: TString } = true
       acceptsSlot p q = check p.ty q.ty
-  in sameShape h ps k qs && A.all identity (A.zipWith acceptsSlot ps qs)
+  in if sameShape h ps k qs && A.all identity (A.zipWith acceptsSlot ps qs) then true
+     else spanIncluded check h ps k qs
+
+spanIncluded :: (Type -> Type -> Boolean) -> String -> Array TemplatePart -> String -> Array TemplatePart -> Boolean
+spanIncluded check h ps k qs =
+  let decompose head parts =
+        let n = A.length parts
+            tailText i p = chunk (if i + 1 == n then 1 else 2) p.tail
+        in { texts: A.cons (chunk 2 head) (A.mapWithIndex tailText parts), types: map _.ty parts }
+      src = decompose h ps
+      dst = decompose k qs
+      sn = A.length src.types
+      tm = A.length dst.types
+      t0 = case A.head dst.texts of
+        Just x -> x
+        Nothing -> ""
+      tEnd = case A.last dst.texts of
+        Just x -> x
+        Nothing -> ""
+      s0 = case A.head src.texts of
+        Just x -> x
+        Nothing -> ""
+      sEnd = case A.last src.texts of
+        Just x -> x
+        Nothing -> ""
+      l0 = CU.length t0
+      lEnd = CU.length tEnd
+      prefixOk = CU.take l0 s0 == t0
+      suffixOk = CU.takeRight lEnd sEnd == tEnd
+      trimmedTexts =
+        if sn == 0 then [CU.dropRight lEnd (CU.drop l0 s0)]
+        else case A.updateAt 0 (CU.drop l0 s0) src.texts >>= A.updateAt sn (CU.dropRight lEnd sEnd) of
+          Just xs -> xs
+          Nothing -> src.texts
+      isStringTy = case _ of
+        TString -> true
+        _ -> false
+      textAt i = case A.index trimmedTexts i of
+        Just s -> s
+        Nothing -> ""
+      typeAt i = case A.index src.types i of
+        Just t -> t
+        Nothing -> TNever
+      tTextAt i = case A.index dst.texts i of
+        Just s -> s
+        Nothing -> ""
+      tTypeAt i = case A.index dst.types i of
+        Just t -> t
+        Nothing -> TNever
+      -- Find all occurrences of non-empty needle in haystack starting at `from`.
+      findAll needle haystack from = goFind from []
+        where
+        nLen = CU.length needle
+        hLen = CU.length haystack
+        goFind pos acc
+          | pos + nLen > hLen = acc
+          | otherwise = case CU.indexOf' (Pattern needle) pos haystack of
+              Just idx -> goFind (idx + 1) (A.snoc acc idx)
+              Nothing -> acc
+      matchFrom ti si sOff
+        | ti == tm - 1 =
+            let tt = tTypeAt ti
+            in if isStringTy tt then true
+               else (si == sn - 1 && sOff == CU.length (textAt si) && textAt sn == "" && check (typeAt si) tt)
+                 || (si == sn && check (TLiteral (show (CU.drop sOff (textAt sn))) TString) tt)
+        | otherwise =
+            let tt = tTypeAt ti
+                delim = tTextAt (ti + 1)
+                dLen = CU.length delim
+            in if isStringTy tt then
+                 if dLen == 0 then
+                   -- Empty delimiter: advance either within current chunk or after a later slot.
+                   matchFrom (ti + 1) si sOff
+                     || (si < sn && matchFrom (ti + 1) (si + 1) 0)
+                 else
+                   -- The target's literal delimiter must be guaranteed by a literal source chunk.
+                   let searchChunk idx
+                         | idx > sn = false
+                         | otherwise =
+                             let startOff = if idx == si then sOff else 0
+                                 hits = findAll delim (textAt idx) startOff
+                             in A.any (\pos -> matchFrom (ti + 1) idx (pos + dLen)) hits || searchChunk (idx + 1)
+                   in searchChunk si
+               else
+                 -- Non-string target placeholder aligns with a single source slot
+                 -- or a literal text span within the current chunk before `delim`.
+                 let slotMatch =
+                       si < sn && sOff == CU.length (textAt si) && check (typeAt si) tt
+                         && CU.take dLen (textAt (si + 1)) == delim
+                         && matchFrom (ti + 1) (si + 1) dLen
+                     litMatch = dLen > 0 &&
+                       A.any (\pos ->
+                         let spanText = CU.slice sOff pos (textAt si)
+                         in check (TLiteral (show spanText) TString) tt && matchFrom (ti + 1) si (pos + dLen)
+                       ) (findAll delim (textAt si) sOff)
+                 in slotMatch || litMatch
+  in tm > 0 && prefixOk && suffixOk && (sn > 0 || CU.length s0 >= l0 + lEnd) && matchFrom 0 0 0
 
 splitLiteral :: String -> Array TemplatePart -> String -> Maybe (Array String)
 splitLiteral head parts text = splitMapped "" head parts text

@@ -108,7 +108,9 @@ infer evaluate writes m = case Map.lookup m.at writes of
             TUnion choices -> union (map widen choices)
             ty -> widen ty
           expr@(Unary _ _ _) -> widen (evaluate source.env expr)
-          expr -> evaluate source.env expr
+          expr ->
+            let evaluated = evaluate source.env expr
+            in if m.readonly then evaluated else widen evaluated
         sources = A.fromFoldable (Map.values entry.sources)
         elements source = case value source of
           TArray t -> t

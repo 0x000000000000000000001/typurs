@@ -1,11 +1,13 @@
-module Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, couldBeCalled, reductionOverflow, mismatch, failedRelation, constraintError, fieldsOf, fieldsOfMember, intersect) where
+module Typurs.Check.Relation (Use(..), assertionMismatch, assignable, assignableMember, subtype, subtypeMismatch, couldBeCalled, reductionOverflow, mismatch, failedRelation, constraintError, fieldsOf, fieldsOfMember, readMemberField, namedMemberField, intersect) where
 
 import Prelude
 import Data.Array as A
+import Data.List (List(..))
 import Data.Map as Map
 import Data.Set as Set
 import Data.Traversable (traverse)
 import Data.Maybe (Maybe(..), isJust, isNothing)
+import Data.String.CodeUnits as CU
 import Data.String.Common (joinWith)
 import Typurs.Check.Async as Async
 import Typurs.Check.Complexity as Complexity
@@ -14,59 +16,157 @@ import Typurs.Check.Mapped as Mapped
 import Typurs.ExportSuggestion as Suggestion
 import Typurs.Check.Structural as Structural
 import Typurs.Check.Types
-import Typurs.Syntax (Diagnostic, Field, Type(..))
+import Typurs.NameIndex as Names
+import Typurs.Syntax (Diagnostic, Field, FieldKind(..), Type(..))
 
 data Use = Assignment | Argument | Satisfaction
 
 fieldsOf :: Definitions -> Type -> Maybe (Array Field)
-fieldsOf defs ty = fieldsWith resolve defs Nothing ty (apparent defs ty)
+fieldsOf defs ty = case ty of
+  TNamed _ _ _ -> unpack (reuseDefMemberResolution 3 defs "" ty (\d _ t -> pack (fieldsWith resolve d Nothing t (apparent d t))))
+  TIntersection _ -> unpack (reuseDefMemberResolution 3 defs "" ty (\d _ t -> pack (fieldsWith resolve d Nothing t (apparent d t))))
+  _ -> fieldsWith resolve defs Nothing ty (apparent defs ty)
+  where
+  pack (Just fs) = TObject fs
+  pack Nothing = TNever
+  unpack (TObject fs) = Just fs
+  unpack _ = Nothing
 
 fieldsOfMember :: Definitions -> String -> Type -> Maybe (Array Field)
-fieldsOfMember defs name ty =
-  let res d t = resolveOwnMember d name t
-  in fieldsWith res defs (Just name) ty (apparentOwnMember defs name ty)
+fieldsOfMember defs name ty = case ty of
+  TNamed _ _ _ -> unpack (reuseDefMemberResolution 4 defs name ty (\d n t -> pack (fieldsWith (\d' t' -> resolveOwnMember d' n t') d (Just n) t (apparentOwnMember d n t))))
+  TIntersection _ -> unpack (reuseDefMemberResolution 4 defs name ty (\d n t -> pack (fieldsWith (\d' t' -> resolveOwnMember d' n t') d (Just n) t (apparentOwnMember d n t))))
+  _ -> fieldsWith (\d' t' -> resolveOwnMember d' name t') defs (Just name) ty (apparentOwnMember defs name ty)
+  where
+  pack (Just fs) = TObject fs
+  pack Nothing = TNever
+  unpack (TObject fs) = Just fs
+  unpack _ = Nothing
+
+readMemberField :: Definitions -> String -> Type -> Maybe Field
+readMemberField defs name ty = case ty of
+  obj@(TObject fs) | not (hasComputedObj obj fs) -> readFieldObj obj name fs
+  TNamed _ _ _ -> case directMemberTarget defs name ty of
+    Just obj@(TObject fs) | not (hasComputedObj obj fs) -> readFieldObj obj name fs
+    _ -> fieldsOfMember defs name ty >>= readField name
+  _ -> fieldsOfMember defs name ty >>= readField name
+
+namedMemberField :: Definitions -> String -> Type -> Maybe Field
+namedMemberField defs name ty = case ty of
+  obj@(TObject fs) | not (hasComputedObj obj fs) -> fieldNamedObj obj name fs
+  TNamed _ _ _ -> case directMemberTarget defs name ty of
+    Just obj@(TObject fs) | not (hasComputedObj obj fs) -> fieldNamedObj obj name fs
+    _ -> fieldsOfMember defs name ty >>= fieldNamed name
+  _ -> fieldsOfMember defs name ty >>= fieldNamed name
 
 fieldsWith :: (Definitions -> Type -> Type) -> Definitions -> Maybe String -> Type -> Type -> Maybe (Array Field)
-fieldsWith res defs wanted = fields []
+fieldsWith res defs wanted origInit resolvedInit = map _.fields (fields [] Set.empty origInit resolvedInit)
   where
   -- The parser records each extends list together with the declared
   -- fields. An interface gives priority to its own declarations, then
   -- to the first base providing each name. Preserve this distinction
   -- across namespaces and imports, and at every level of inheritance.
-  fields _ _ (TObject fs) = Just fs
-  fields _ _ r@(TNamed _ name [arg]) | Async.recognized name && (Library.isLibrary r || not (Map.member name defs)) =
-    Just (Async.fields name arg.ty)
-  fields path original (TIntersection members)
-    | TNamed _ name _ <- original
-    , Just (AliasBody _ _ _ level true) <- Map.lookup name defs =
-        if A.elem name path || A.length path >= 64 then Nothing
+  isComputedField f = case f.kind of
+    ComputedKey _ _ -> true
+    ComputedMethod _ -> true
+    _ -> false
+  isIndexField f = case f.kind of
+    IndexKey _ _ -> true
+    _ -> false
+  relevantFields fs = case wanted of
+    Nothing -> fs
+    Just propName ->
+      if A.length fs < 6 then fs
+      else A.filter (\f -> f.name == propName || isIndexField f || isComputedField f) fs
+  fields _ visited _ obj@(TObject fs) =
+    case wanted of
+      Nothing ->
+        Just { fields: if hasComputedObj obj fs then map (resolveField (res defs)) fs else fs, visited }
+      Just propName ->
+        if A.length fs >= 12 && not (hasComputedObj obj fs) then
+          let pack = fieldIndexPack obj
+          in if not pack.hasPrivate then
+               let idxFs = if A.null pack.specials then [] else A.filter isIndexField pack.specials
+               in case Names.lookupGroup propName pack.byName of
+                    Names.GroupNone -> Just { fields: idxFs, visited }
+                    Names.GroupOne f -> Just { fields: if A.null idxFs then [f] else A.cons f idxFs, visited }
+                    Names.GroupMany xs -> Just { fields: if A.null idxFs then A.fromFoldable xs else A.fromFoldable xs <> idxFs, visited }
+             else
+               let picked = relevantFields fs
+               in Just { fields: if A.any isComputedField picked then map (resolveField (res defs)) picked else picked, visited }
         else
-          let groups = A.partition own (A.concatMap flatten members)
-              inherited t = fields (A.cons name path) t (res defs t)
-          in do
-            parents <- traverse inherited groups.no
-            pure (A.foldl add (declared level groups.yes) parents)
+          let picked = relevantFields fs
+          in Just { fields: if A.any isComputedField picked then map (resolveField (res defs)) picked else picked, visited }
+  fields _ visited r@(TNamed _ name [arg]) _ | Async.recognized name && (Library.isLibrary r || isBuiltinDef defs name) =
+    Just { fields: Async.fields name arg.ty, visited }
+  fields path visited original (TIntersection members)
+    | TNamed _ name args <- original
+    , Just (AliasBody ps rawBody _ level true) <- lookupType defs name =
+        if A.elem name path || A.length path >= 64 then Nothing
+        else if A.null args && Set.member name visited then Just { fields: [], visited }
+        else
+          let rawParts = case rawBody of
+                TIntersection rs ->
+                  let sub = if A.null ps then Map.empty else instantiate ps (map _.ty args)
+                  in if Map.isEmpty sub then rs else map (substitute sub) rs
+                _ -> members
+              bareName = if CU.take 8 name == "#global#" then CU.drop 8 name else name
+              groups = A.partition own (A.concatMap (flatten bareName 0) rawParts)
+              visited0 = if A.null args then Set.insert name visited else visited
+              stepParent acc t = case acc of
+                Nothing -> Nothing
+                Just st -> case t of
+                  TNamed _ pn [] | Set.member pn st.visited -> Just st
+                  _ ->
+                    let parentResolved = case t of
+                          TNamed _ pn pargs | Just (AliasBody pps pbody _ _ _) <- lookupType defs pn
+                            , A.length pargs >= minimumArity pps && A.length pargs <= A.length pps
+                            , (case pbody of
+                                TObject _ -> true
+                                TIntersection _ -> true
+                                _ -> false) ->
+                              let psub = if A.null pps then Map.empty else instantiate pps (map _.ty pargs)
+                              in if Map.isEmpty psub then pbody else substitute psub pbody
+                          _ -> res defs t
+                    in case fields (A.cons name path) st.visited t parentResolved of
+                      Nothing -> Nothing
+                      Just child -> Just { fields: add st.fields child.fields, visited: child.visited }
+          in A.foldl stepParent (Just { fields: declared level groups.yes, visited: visited0 }) groups.no
     -- Explicit intersections combine all property constraints.
     | otherwise = case Structural.intersectFor res defs wanted members of
-        TObject fs -> Just fs
+        TObject fs -> Just { fields: fs, visited }
         _ -> Nothing
-  fields _ _ _ = Nothing
-  flatten (TIntersection parts) = A.concatMap flatten parts
-  flatten t = [t]
+  fields _ _ _ _ = Nothing
+  flatten bareName d (TIntersection parts) | d < 16 = A.concatMap (flatten bareName (d + 1)) parts
+  flatten bareName d (TNamed _ n args) | d < 16 && (CU.take 9 n == "#@global#" || n == "#global#" <> bareName)
+    , Just (AliasBody ps body _ _ true) <- lookupType defs n
+    , A.length ps == A.length args =
+      let sub = if A.null ps then Map.empty else instantiate ps (map _.ty args)
+      in flatten bareName (d + 1) (if Map.isEmpty sub then body else substitute sub body)
+  flatten _ _ t = [t]
   own (TObject _) = true
   own _ = false
   -- Ambient.install combines external declarations, including built-in
   -- objects and their augmentations. Intersect these fragments before
   -- applying inheritance so the declared properties keep both constraints.
-  declared level objects
-    | level < 0 && A.length objects > 1 = direct (Structural.intersectFor res defs wanted objects)
+  declared _ objects
+    | A.length objects > 1 = direct (Structural.intersectFor res defs wanted objects)
     | otherwise = A.concatMap direct objects
-  direct (TObject fs) = fs
+  direct obj@(TObject fs) =
+    case wanted of
+      Nothing -> if hasComputedObj obj fs then map (resolveField (res defs)) fs else fs
+      Just _ ->
+        let picked = relevantFields fs
+        in if A.any isComputedField picked then map (resolveField (res defs)) picked else picked
   direct _ = []
-  add fieldsSoFar fs =
-    let declared = fieldSet fieldsSoFar (A.length fs)
-        visible f = not (isNamed f) || not (hasField declared f)
-    in fieldsSoFar <> A.filter visible fs
+  add fieldsSoFar fs
+    | A.null fs = fieldsSoFar
+    | A.null fieldsSoFar = fs
+    | otherwise =
+        let declared = fieldSet fieldsSoFar (A.length fs)
+            visible f = isCall f || isConstruct f || not (hasField declared f)
+            extra = A.filter visible fs
+        in if A.null extra then fieldsSoFar else fieldsSoFar <> extra
 
 intersect :: Definitions -> Array Type -> Type
 intersect = Structural.intersectWith resolve
@@ -90,19 +190,27 @@ assertionMismatch defs at actual target =
       base _ t@(TEnumMember _ _ _ _) = widen t
       base original _ = original
       isTargetParam = case resolve defs target of
-        TNamed _ name [] | Just (Parameter _) <- Map.lookup name defs -> true
+        TNamed _ name [] | Just (Parameter _) <- lookupDef name defs -> true
         _ -> false
-      widenUnionParam t = case resolve defs t of
-        TNamed _ name [] | not isTargetParam, Just (Parameter bound) <- Map.lookup name defs
-          , TUnion _ <- resolve defs bound -> resolve defs bound
-        TIntersection parts ->
-          let parts' = map widenUnionParam parts
-          in if A.all identity (A.zipWith sameType parts parts') then t else intersect defs parts'
-        _ -> t
+      widenUnionParam d t
+        | d >= 8 = t
+        | otherwise = case resolve defs t of
+            TNamed _ name [] | not isTargetParam, Just (Parameter bound) <- lookupDef name defs
+              , TUnion _ <- resolve defs bound -> resolve defs bound
+            c@(TConditional _ _ bound _ _) | not (hasInference bound) ->
+              let upper = Structural.conditionalUpper resolve defs 0 c
+              in if sameType upper c then t else upper
+            TUnion arms ->
+              let arms' = map (widenUnionParam (d + 1)) arms
+              in if A.all identity (A.zipWith sameType arms arms') then t else union arms'
+            TIntersection parts ->
+              let parts' = map (widenUnionParam (d + 1)) parts
+              in if A.all identity (A.zipWith sameType parts parts') then t else intersect defs parts'
+            _ -> t
       source = case resolve defs actual of
         TUnion choices -> union (map (\t -> base t (resolve defs t)) choices)
         other -> base actual other
-      comparableSource = widenUnionParam source
+      comparableSource = widenUnionParam 0 source
   in if Structural.comparableWith resolve defs comparableSource target then []
      else if mutableArray (resolve defs target) && isReadonlyArray (resolve defs source) then
        [readonlyMismatch at (describeType source) (describeType target)]
@@ -115,6 +223,14 @@ assignable = Structural.assignableWith resolve
 
 assignableMember :: Definitions -> Type -> Field -> Boolean
 assignableMember = Structural.assignableMemberWith resolve
+
+subtype :: Definitions -> Type -> Type -> Boolean
+subtype = Structural.subtypeWith resolve
+
+subtypeMismatch :: Definitions -> Use -> Int -> Type -> Type -> Array Diagnostic
+subtypeMismatch defs use at source target =
+  if subtype defs source target then []
+  else [failedRelation defs use at source target]
 
 -- Estimate the work of reducing an inferred union at the same point as
 -- TypeScript's removeSubtypes. Count attempted comparisons, including
@@ -174,7 +290,7 @@ constraintError :: Definitions -> Int -> Type -> Type -> Diagnostic
 constraintError defs at actual bound =
   let symbolic t = case resolve defs t of
         TTuple _ _ -> true
-        TNamed _ key [] | Just (Parameter _) <- Map.lookup key defs -> true
+        TNamed _ key [] | Just (Parameter _) <- lookupDef key defs -> true
         _ -> false
       generic _ = diagnostic at 2344 ("Type '" <> describeType actual <> "' does not satisfy the constraint '" <> describeType bound <> "'.")
   in if symbolic actual || symbolic bound then generic unit else
@@ -204,22 +320,22 @@ failedRelation defs use at source target =
             TUnion _ -> describeType sourceType
             _ -> describeType (widen sourceType)
           expected = case targetType of
-            TNamed _ "NoInfer" [a] | Library.isLibrary target || not (Map.member "NoInfer" defs) -> describeType a.ty
+            TNamed _ "NoInfer" [a] | Library.isLibrary target || isBuiltinDef defs "NoInfer" -> describeType a.ty
             _ -> describeType targetType
           explicitIntersection = case resolve defs target of
             TIntersection _ -> case target of
-              TNamed _ name _ | Just (AliasBody _ _ _ _ true) <- Map.lookup name defs -> false
-              TNamed _ name _ | (Library.isLibrary target || not (Map.member name defs)) && Library.owner name -> false
+              TNamed _ name _ | Just (AliasBody _ _ _ _ true) <- lookupDef name defs -> false
+              TNamed _ name _ | (Library.isLibrary target || not (memberDef name defs)) && Library.owner name -> false
               _ -> true
             _ -> false
           isTypeParam t = case t of
             TNamed site _ _ | site == (-4) -> true -- ClassShape.receiverSite
-            TNamed _ name [] -> case Map.lookup name defs of
+            TNamed _ name [] -> case lookupDef name defs of
               Just (Parameter _) -> true
               _ -> false
             _ -> false
           emptyDerived t mfs = case t of
-            TNamed _ name _ -> case Map.lookup name defs of
+            TNamed _ name _ -> case lookupDef name defs of
               Just (AliasBody _ (TIntersection parts) _ _ true) ->
                 A.any (case _ of
                   TObject [] -> true
@@ -285,15 +401,21 @@ failedRelation defs use at source target =
                     _ -> false
                   _ -> false
             in isJust (Mapped.sequenceBound defs (resolve defs) ty) || case ty of
-              TNamed _ name args | Just (AliasBody ps (TMapped raw) _ _ _) <- Map.lookup name defs
+              TNamed _ name args | Just (AliasBody ps (TMapped raw) _ _ _) <- lookupDef name defs
                 , TMapped m <- substitute (instantiate ps (map _.ty args)) (TMapped raw) -> sequenceMapped m
               TMapped m -> sequenceMapped m
               _ -> false
           mutable = mutableArray (resolve defs target)
           weak = case targetFields of
             Just fs -> case apparent defs source of
-              TIntersection parts | A.all _.optional fs -> Structural.disjointWeak (intersect defs parts) fs
-              shape -> Structural.disjointWeak shape fs
+              TIntersection parts | A.all _.optional fs ->
+                let globalMatch = A.any (isGlobalThisQuery defs) parts
+                      && A.any (\f -> isNamed f && memberDef ("@globalVal#" <> f.name) defs) fs
+                in not globalMatch && Structural.disjointWeak (intersect defs parts) fs
+              shape ->
+                let globalMatch = A.all _.optional fs && isGlobalThisQuery defs source
+                      && A.any (\f -> isNamed f && memberDef ("@globalVal#" <> f.name) defs) fs
+                in not globalMatch && Structural.disjointWeak shape fs
             _ -> false
           common = " has no properties in common with type '" <> expected <> "'."
           callable = case apparent defs source of
@@ -302,7 +424,7 @@ failedRelation defs use at source target =
               TFunction _ _ result | isCall f || isConstruct f -> assignable defs result target
               _ -> false) fs
             _ -> false
-          unqualified name = case Map.lookup name defs of
+          unqualified name = case lookupDef name defs of
             Just (AliasBody _ _ pos level _) | level < 0 -> pos == hiddenDeclaration
             _ -> true
           literal t = case resolve defs t of

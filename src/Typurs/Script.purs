@@ -1,4 +1,4 @@
-module Typurs.Script (Entry, Augmentation, Target, State, Installed, empty, recordExports, prepareInstall, applyInstall, install, augment, target, values, signatures, visible, merged, hideNamespaces, rootOrder, validate, validateWith) where
+module Typurs.Script (Entry, Augmentation, Target, State, Installed, empty, recordExports, recordAmbientGlobal, prepareInstall, applyInstall, install, augment, target, values, groups, signatures, visible, merged, hideNamespaces, rootOrder, validate, validateWith) where
 
 import Prelude
 import Typurs.CommentDirectives as Comments
@@ -22,7 +22,7 @@ import Typurs.NamespaceValues as Values
 import Typurs.Parallel (Batch)
 import Typurs.Scanner as S
 import Typurs.ScriptMerge as Merge
-import Typurs.Syntax (Stmt(..), Type)
+import Typurs.Syntax (Stmt(..), Type(..))
 
 -- Ordinary scripts contribute values to the same global scope. Keep their
 -- source positions outside the importing file's token stream. A graph retry
@@ -128,6 +128,34 @@ applyInstall inst state =
       kinds = foldl (\k e -> Map.insert e.name e.kind k) (foldl space state.kinds inst.spaceNames) inst.entries
   in state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert inst.key inst.entries state.files, sites = Map.insert inst.key inst.sites state.sites }
 
+-- Record global value bindings contributed by an ambient module's
+-- `global { ... }` block in exact registration order so script overload
+-- merging preserves source-file declaration order across libs, ambient
+-- module globals, and top-level `declare global` augmentations.
+recordAmbientGlobal :: String -> Array Binding -> State -> State
+recordAmbientGlobal id vs state
+  | A.null vs = state
+  | otherwise =
+      let isCallableTy = case _ of
+            TFunction _ _ _ -> true
+            TIntersection parts -> A.any isCallableTy parts
+            _ -> false
+          addKind acc b
+            | b.typeOnly = acc
+            | otherwise =
+                let kind = if isCallableTy b.ty then "ambient-fn" else "ambient-var"
+                    kinds' = case Map.lookup b.name acc.kinds of
+                      Nothing -> Map.insert b.name kind acc.kinds
+                      Just "ambient-var" | kind == "ambient-fn" -> Map.insert b.name "ambient-fn" acc.kinds
+                      _ -> acc.kinds
+                    overloads' = acc.overloads || kind == "ambient-fn"
+                in { kinds: kinds', overloads: overloads' }
+          next = foldl addKind { kinds: state.kinds, overloads: state.overloads } vs
+          already = Set.member id state.extensions || Map.member id state.files
+          extensions = Set.insert id state.extensions
+          order = if already then state.order else List.Cons id state.order
+      in state { kinds = next.kinds, overloads = next.overloads, extensions = extensions, order = order }
+
 install :: Boolean -> String -> String -> S.Stream -> Boolean -> Array Stmt -> List.List Namespace -> Array Binding -> State -> State
 install extension key file s skip body spaces bindings state =
   case prepareInstall extension key file s skip body spaces bindings of
@@ -171,12 +199,15 @@ values state key known =
 groups :: State -> Map.Map String (Array Binding) -> (Binding -> Boolean) -> Map.Map String Binding
 groups state files include =
   let placed = A.partition (flip Set.member state.extensions) (A.fromFoldable (List.reverse state.order))
+      orderedKeys = placed.no <> placed.yes
+      orderedSet = Set.fromFoldable orderedKeys
+      extraKeys = A.filter (\k -> not (Set.member k orderedSet)) (Set.toUnfoldable (Map.keys files))
       add table b
         | not (include b) = table
         | Just old <- Map.lookup b.name table = Map.insert b.name (b { ty = Values.merge old.ty b.ty }) table
         | otherwise = Map.insert b.name b table
       visit table k = foldl add table (fromMaybe [] (Map.lookup k files))
-  in foldl visit Map.empty (placed.no <> placed.yes)
+  in foldl visit Map.empty (orderedKeys <> extraKeys)
 
 -- While checking the file that declares one of the overloads, calls
 -- need the complete signature set. Keep publication file-local so that

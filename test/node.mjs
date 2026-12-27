@@ -194,7 +194,7 @@ const fail: boolean = box.value;
   check(['-p', '.'], [2322, 2322, 2322, 2322]);
   check(['-p', '.', '--skipLibCheck', 'false'], [2304, 2322, 2322, 2322, 2322]);
   put('src/syntax.ts', '@decorate class Example {}');
-  assert.match(run(cli, [...file('src/syntax.ts'), '--noEmit', '--experimentalDecorators'], [90001]).output, /decorators/);
+  assert.match(run(cli, [...file('src/syntax.ts'), '--experimentalDecorators'], [90001]).output, /decorators/);
   // Relative imports through a symlink retain the lexical directory.
   // Importing the package itself by its bare name resolves the real entry.
   put('node_modules/through/package.json', { types: 'index.d.ts', type: 'module' });

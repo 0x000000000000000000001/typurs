@@ -8,16 +8,22 @@ import Typurs.Check.ClassShape (isConstructor, sameMethod, signatureOnly)
 import Typurs.Check.Relation (assignable, assignableMember)
 import Typurs.Check.Types (Definitions, diagnostic, eraseSignature, inferred, isAny, resolve, sameType)
 import Typurs.Memo (sameTypeRef)
-import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, FieldKind(..), Type(..))
+import Typurs.Syntax (ClassDecl, ClassMember, Diagnostic, FieldKind(..), Type(..), TypeParam)
 
 type OverloadCheck = { weight :: Int, run :: Definitions -> Array Diagnostic }
 
 -- An implementation can ignore arguments and accept either a narrower
 -- or wider parameter type. Like TypeScript's isImplementationCompatibleWithOverload,
--- erase both signatures' own type parameters before comparing return types
--- (in either direction, except void) and parameter lists.
-compatible :: Definitions -> ClassMember -> ClassMember -> Boolean
-compatible defs impl sig = case eraseSignature impl.ty, eraseSignature sig.ty of
+-- erase both signatures' own type parameters (plus class type parameters for
+-- constructors) before comparing return types (in either direction, except void)
+-- and parameter lists.
+compatible :: Definitions -> Array TypeParam -> ClassMember -> ClassMember -> Boolean
+compatible defs clsParams impl sig =
+  let erase m = case m.ty of
+        TFunction ns ps ret | isConstructor m && not (A.null clsParams) ->
+          eraseSignature (TFunction (clsParams <> ns) ps ret)
+        ty -> eraseSignature ty
+  in case erase impl, erase sig of
   erasedImpl@(TFunction _ _ result), TFunction _ ps expected ->
     let target = { at: sig.at, name: sig.name, ty: TFunction [] ps TVoid
                  , numeric: false, optional: false, kind: MethodKey }
@@ -50,7 +56,7 @@ validateParts cls = if cls.ambient then [] else
           Just impl | sameMethod prev impl && not (signatureOnly impl) ->
             let modErrs = A.concatMap (modifiers impl) pending
                 runGroup defs =
-                  let mismatch = case A.find (not <<< compatible defs impl) pending of
+                  let mismatch = case A.find (not <<< compatible defs cls.params impl) pending of
                         Just bad -> [diagnostic (position bad) 2394 "This overload signature is not compatible with its implementation signature."]
                         Nothing -> []
                   in modErrs <> mismatch

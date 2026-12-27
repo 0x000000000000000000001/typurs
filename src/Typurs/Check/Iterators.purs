@@ -1,5 +1,5 @@
 module Typurs.Check.Iterators
-  ( names, generic, parameters, application, symbolConstructor, symbol, key, method, Channels, channels, generatorType, asyncKey, compatible, constructor, fresh ) where
+  ( names, generic, parameters, application, applicationWith, symbolConstructor, symbol, key, method, Channels, channels, generatorType, asyncKey, compatible, constructor, fresh ) where
 
 import Prelude
 import Data.Array as A
@@ -172,7 +172,10 @@ native n = A.elem n ["ArrayIterator", "StringIterator", "RegExpStringIterator", 
 -- Distinguish an omitted next() argument from explicitly passing undefined.
 -- Include done in both alternatives, so callers can narrow their values.
 application :: String -> Array Type -> Type
-application name types =
+application = applicationWith true true
+
+applicationWith :: Boolean -> Boolean -> String -> Array Type -> Type
+applicationWith includeHelpers includeDispose name types =
   let protocol = channels name types
       async = asynchronous name
       full = generator name
@@ -194,13 +197,14 @@ application name types =
       yielded = TObject [(done "false") {optional = true}, value protocol.yielded]
       returned t = TObject [done "true", value t]
       methods = [next, step "return" parameter, step "throw" TAny]
+      disposeField = if includeDispose then [field (ComputedKey false (symbol "dispose")) "[Symbol.dispose]" (TFunction [] [] TVoid)] else []
   in case name of
        "IteratorResult" -> TUnion [yielded, returned protocol.returned]
        "IteratorYieldResult" -> yielded
        "IteratorReturnResult" -> returned protocol.yielded
        _ | name == "Iterator" || name == "AsyncIterator" -> TObject methods
        _ | iterable -> TObject [iter]
-       _ | native name -> TObject (A.snoc methods iter <> helpers protocol.yielded)
+       _ | native name -> TObject (if includeHelpers then A.snoc methods iter <> helpers protocol.yielded else A.snoc methods iter <> disposeField)
        _ -> TObject (A.snoc methods iter)
 
 -- Canonical iterator interfaces are recursively defined. Their symbol

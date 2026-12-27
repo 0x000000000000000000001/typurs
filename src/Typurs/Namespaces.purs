@@ -146,9 +146,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
         -- Independent signatures keep imported names symbolic and
         -- normally skip the type table altogether.
         seed = case pass of
-          Check -> inherited
           Declarations | shallow -> inherited
           _ -> preparePrefix inherited imports
+        childGlobals = { kinds: Map.empty, correlations: Map.empty, seed: globals.seed }
         forward =
           if skipForward then { diagnostics: [], bindings: [], members: Map.empty, correlations: Map.empty, bases: Map.empty }
           else bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
@@ -216,7 +216,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
         needsValues = any (\(Namespace n) -> A.any alias n.body) declarations
         -- Each child contributes a value shape and a distinct type space.
         -- Its private aliases are retained under unspellable keys.
-        visit preliminary outer acc group =
+        visit preliminary curSeed outer acc group =
           let n = group.item
               path = prefix <> n.name
               publicPath = source /= "" && (prefix == "" || n.exported || n.ambient)
@@ -260,7 +260,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
               canDeferChild = allowDefer && A.length group.parts == 1 && (case childPass of
                 Check -> true
                 _ -> false)
-              joined = checkInDeferredWith provisional canDeferChild seed source members (path <> ".") siblingValues combinedTypes Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
+              joined = checkInDeferredWith provisional canDeferChild curSeed source members (path <> ".") siblingValues combinedTypes Map.empty childGlobals nested childPass shared queries strict (visiblePeers <> n.recovered) n.body sharedChildren
               exported part = if part.ambient && List.null part.clauses then
                   map (Exposed.both <<< _.name) (A.concatMap Members.declared part.body) <>
                   map (\(Namespace child) -> Exposed.both child.name) (A.fromFoldable part.children)
@@ -317,9 +317,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                         in A.cons (msg ch.at) (map (\(Namespace e) -> msg e.at) expPart)
                       else []) (A.fromFoldable partPrivChildren)
                     inner = if List.null partPrivChildren then
-                        bodyWithGlobals { kinds: Map.empty, correlations: Map.empty, seed: Nothing } partInterfaces Map.empty siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
+                        bodyWithTypes false curSeed childGlobals partInterfaces Map.empty siblingKinds pass childScope shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body
                       else
-                        let res = checkIn seed source members (path <> ".") siblingValues partInterfaces Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } siblingKinds pass shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body partPrivChildren
+                        let res = checkIn curSeed source members (path <> ".") siblingValues partInterfaces Map.empty childGlobals siblingKinds pass shared queries strict (visiblePeers <> siblingNames <> part.recovered) part.body partPrivChildren
                         in { diagnostics: sameBlockMixed <> res.diagnostics, bindings: res.bindings, members: res.members, correlations: res.correlations, bases: res.snapshots }
                 in { part, inner }
               fragments = if isolate then map checkPart group.parts else []
@@ -333,7 +333,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                 let chosen entry =
                       let included = Set.fromFoldable (map _.name (A.filter Exposed.value (exported entry.part)))
                       in A.filter (\b -> Set.member b.name included && not b.typeOnly) entry.inner.bindings
-                    merged = namespaceBody nested pass Map.empty shared queries strict visiblePeers (A.concatMap publicBody group.parts)
+                    merged = bodyWithTypes false curSeed childGlobals Map.empty Map.empty nested pass Map.empty shared queries strict visiblePeers (A.concatMap publicBody group.parts)
                     ownIssues = A.concatMap (_.diagnostics <<< _.inner) fragments
                     -- A conflict already visible inside one block should
                     -- not be reported again from the merged public view.
@@ -390,6 +390,11 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                 Just o -> not o.restricted
                 Nothing -> true
               public = A.filter hasValue exposed.surface.public
+              captureOrigin table b = case b.origin of
+                FixedLiteral -> table
+                _ -> Map.insert b.name b.origin table
+              nsMembers = foldl captureOrigin Map.empty public
+              nsOrigin = if Map.isEmpty nsMembers then FixedLiteral else NamespaceLiterals nsMembers
               fields = map field public
               active = not (A.null fields) || A.any Members.instantiated group.parts
               conflicts = if preliminary || not runtimeScope then [] else group.issues <> Members.mergeErrors body group.parts
@@ -411,8 +416,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
              , finalizers: Cons childFin acc.finalizers
              , members: Map.insert n.name types acc.members
              , snapshots: Map.union snapshots acc.snapshots
-             , values: Map.insert n.name { fields, active } acc.values }
-        empty = { locals: Nil, diagnostics: Nil, pending: Nil, finalizers: Nil, members: Map.empty, values: Map.empty, snapshots: Map.empty }
+             , values: Map.insert n.name { fields, active } acc.values
+             , origins: if Map.isEmpty nsMembers then acc.origins else Map.insert n.name nsOrigin acc.origins }
+        empty = { locals: Nil, diagnostics: Nil, pending: Nil, finalizers: Nil, members: Map.empty, values: Map.empty, snapshots: Map.empty, origins: Map.empty }
         flattenChunks :: forall a. List (Array a) -> Array a
         flattenChunks Nil = []
         flattenChunks (Cons one Nil) = one
@@ -454,7 +460,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                 in not (A.any touches body)
           _, _ -> false
         visible = if shallow || noSingleParentInteraction || not runtime && all (\e -> A.null e.item.body && List.null e.item.children) entries then imports <> forward.bindings else
-          let first = foldl (visit true (imports <> forward.bindings)) empty entries
+          let fwdOuter = imports <> forward.bindings
+              fwdSeed = preparePrefix seed fwdOuter
+              first = foldl (visit true fwdSeed fwdOuter) empty entries
               firstLocals = flattenChunks first.locals
               parent = runCheckStepSeq (bodyWithTypesStep provisional false true false (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body)
               combineParent b
@@ -464,7 +472,8 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                 | otherwise = b
               current = if A.null previous then parent.bindings else map combineParent parent.bindings
           in imports <> current <> firstLocals
-        scopes = foldl (visit false visible) empty entries
+        visSeed = if shallow then seed else preparePrefix seed visible
+        scopes = foldl (visit false visSeed visible) empty entries
         scopeLocals = flattenChunks scopes.locals
         scopeDiagnostics = flattenChunks scopes.diagnostics
         scopePending = flattenChunks scopes.pending
@@ -482,7 +491,9 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
     in { diagnostics: scopeDiagnostics <> final.diagnostics, pending: allPending
        , finalize: if A.null allPending then \_ -> scopeDiagnostics <> final.diagnostics else finalizeAll
        , rebase: Nothing, allDeferred: false
-       , bindings: final.bindings <> scopeLocals
+       , bindings: map (\b -> if b.typeOnly then b else case Map.lookup b.name scopes.origins of
+             Just o@(NamespaceLiterals _) -> b { origin = o }
+             _ -> b) final.bindings <> scopeLocals
        , members: Map.union final.members scopes.members, snapshots: Map.union final.bases scopes.snapshots, correlations: final.correlations }
 
   where

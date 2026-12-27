@@ -8,9 +8,11 @@ import Data.Foldable (foldl)
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Data.Set as Set
+import Data.String.CodeUnits as CU
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Template as Template
 import Typurs.Check.Types
+import Typurs.Memo (sameTypeRef)
 import Typurs.Syntax (ClassDecl, Expr(..), Field, FieldKind(..), Property, Diagnostic, Type(..), TypeParam, typeParam)
 
 functionScoped :: String -> Boolean
@@ -346,26 +348,38 @@ sameReference left right = case left, right of
   where
   args xs ys = A.length xs == A.length ys && A.all identity (A.zipWith (\x y -> sameReference x.ty y.ty) xs ys)
 
+canonicalName :: Definitions -> String -> String
+canonicalName defs n
+  | CU.take 8 n == "#global#" =
+      let bare = CU.drop 8 n
+      in case Map.lookup bare defs of
+        Just (AliasBody _ _ _ level _) | level < 0 -> bare
+        _ -> n
+  | otherwise = n
+
 identical :: Definitions -> Int -> Array Pair -> Type -> Type -> Boolean
 identical defs depth seen left right
   | depth > 64 = false
+  | sameTypeRef left right = true
   | otherwise = case left, right of
       TInstantiation _ _, TInstantiation _ _ ->
         sameReference left right || compareParts seen
-      TNamed x lhs xs, TNamed y rhs ys ->
+      TNamed _ lhs xs, TNamed _ rhs ys ->
         -- A recursive edge can keep growing both arguments (e.g.
-        -- Node<T[]>). Track which slots agree at each pair of source
+        -- Node<T[]>). Track which slots agree at each pair of nominal
         -- references. A permutation can reveal a later mismatch, while
         -- differing unused parameters do not change structural identity.
-        let sameArg a b = identical defs (depth + 1) seen a.ty b.ty
+        let clhs = canonicalName defs lhs
+            crhs = canonicalName defs rhs
+            sameArg a b = identical defs (depth + 1) seen a.ty b.ty
             arguments = A.zipWith sameArg xs ys
-            pair = { left: AliasRef x lhs, right: AliasRef y rhs, arguments }
-            same = lhs == rhs && A.length xs == A.length ys && A.all identity arguments
+            pair = { left: AliasRef 0 clhs, right: AliasRef 0 crhs, arguments }
+            same = clhs == crhs && A.length xs == A.length ys && A.all identity arguments
         in same || A.elem pair seen || compareParts (A.cons pair seen)
       TQuery _ x px, TQuery _ y py ->
         x == y && px == py || revisit (QueryRef x px) (QueryRef y py)
-      TQuery _ x px, TNamed at _ _ -> revisit (QueryRef x px) (AliasRef at (render right))
-      TNamed at _ _, TQuery _ y py -> revisit (AliasRef at (render left)) (QueryRef y py)
+      TQuery _ x px, TNamed _ _ _ -> revisit (QueryRef x px) (AliasRef 0 (render right))
+      TNamed _ _ _, TQuery _ y py -> revisit (AliasRef 0 (render left)) (QueryRef y py)
       _, _ -> compareParts seen
   where
   revisit x y =
@@ -424,56 +438,69 @@ identical defs depth seen left right
               inner (lhs (optional p.optional p.ty)) (rhs (optional q.optional q.ty))
         in A.length xs == A.length ys && A.length ps == A.length qs &&
            A.all identity (A.zipWith bounds xs ys) && A.all identity (A.zipWith param ps qs) && inner (lhs a) (rhs b)
+      TEnumMember a ka la ba, TEnumMember b kb lb bb ->
+        let canon d name
+              | d >= 8 = name
+              | otherwise = case Map.lookup name defs of
+                  Just (AliasBody [] (TNamed _ target []) _ _ _) | target /= name -> canon (d + 1) target
+                  _ -> name
+        in ka == kb && canon 0 a == canon 0 b && la == lb && same ba bb
       x, y -> render x == render y
 
 normalized :: Definitions -> Type -> Type
-normalized defs ty = case ty of
-  TNamed _ "ReadonlyArray" [_] | not (Map.member "ReadonlyArray" defs) -> ty
-  _ -> case resolve defs ty of
-    TObject [{ kind: CallKey, ty: fn }] -> fn
-    TIntersection ts ->
-      let parts t@(TQuery _ _ _) = case resolve defs t of
-            TIntersection xs -> xs
-            _ -> [t]
-          parts t = [t]
-          flat = A.concatMap parts ts
-          -- A concrete string pattern either contains the literal or
-          -- excludes it. In a union the wider pattern absorbs the literal.
-          restrict literal other =
-            let pattern = resolve defs other
-            in if not (Template.closedPattern pattern) then TIntersection flat
-               else if indexAccepts pattern literal then literal else TNever
-      in case flat of
-        _ | Just head <- A.head flat, A.all (\t -> render t == render head) flat -> head
-        [literal@(TLiteral _ TString), other] -> restrict literal other
-        [other, literal@(TLiteral _ TString)] -> restrict literal other
-        _ -> TIntersection flat
-    TUnion ts ->
-      let parts = map (resolve defs) ts
-          contains text = A.any (\t -> render t == text) parts
-          primitive t = case t of
-            TLiteral _ base -> not (contains (render base))
-            _ -> true
-          -- Keep the reference at a recursive edge. Eagerly expanding
-          -- both sides of an optional field would discard the query pair
-          -- before the next comparison can recognize it.
-          retain original expanded = case expanded of
-            TObject _ -> original
-            TFunction _ _ _ -> original
-            TArray _ -> original
-            TReadonlyArray _ -> original
-            TTuple _ _ -> original
-            _ -> expanded
-          retained = A.zipWith retain ts parts
-          bools = if contains "true" && contains "false"
-                  then A.cons TBoolean (A.filter (\t -> case t of
-                    TLiteral _ TBoolean -> false
-                    _ -> true) retained)
-                  else retained
-      in if contains "any" then TAny
-         else if contains "unknown" then TUnknown
-         else union (stringAlternatives identity (A.filter primitive bools))
-    t -> t
+normalized defs = go 0
+  where
+  go d ty
+    | d >= 16 = ty
+    | otherwise = case ty of
+        TNamed _ "ReadonlyArray" [_] | not (Map.member "ReadonlyArray" defs) -> ty
+        _ -> case resolve defs ty of
+          TObject [{ kind: CallKey, ty: fn }] -> fn
+          TIntersection ts ->
+            let parts t@(TQuery _ _ _) = case resolve defs t of
+                  TIntersection xs -> xs
+                  _ -> [t]
+                parts t = [t]
+                flat = map (go (d + 1)) (A.concatMap parts ts)
+                -- A concrete string pattern either contains the literal or
+                -- excludes it. In a union the wider pattern absorbs the literal.
+                restrict literal other =
+                  let pattern = resolve defs other
+                  in if not (Template.closedPattern pattern) then TIntersection flat
+                     else if indexAccepts pattern literal then literal else TNever
+            in case flat of
+              _ | Just head <- A.head flat, A.all (\t -> render t == render head) flat -> head
+              [literal@(TLiteral _ TString), other] -> restrict literal other
+              [other, literal@(TLiteral _ TString)] -> restrict literal other
+              _ -> TIntersection flat
+          TUnion ts ->
+            let parts = map (\t -> case resolve defs t of
+                  inter@(TIntersection _) -> go (d + 1) inter
+                  other -> other) ts
+                contains text = A.any (\t -> render t == text) parts
+                primitive t = case t of
+                  TLiteral _ base -> not (contains (render base))
+                  _ -> true
+                -- Keep the reference at a recursive edge. Eagerly expanding
+                -- both sides of an optional field would discard the query pair
+                -- before the next comparison can recognize it.
+                retain original expanded = case expanded of
+                  TObject _ -> original
+                  TFunction _ _ _ -> original
+                  TArray _ -> original
+                  TReadonlyArray _ -> original
+                  TTuple _ _ -> original
+                  _ -> expanded
+                retained = A.zipWith retain ts parts
+                bools = if contains "true" && contains "false"
+                        then A.cons TBoolean (A.filter (\t -> case t of
+                          TLiteral _ TBoolean -> false
+                          _ -> true) retained)
+                        else retained
+            in if contains "any" then TAny
+               else if contains "unknown" then TUnknown
+               else union (stringAlternatives identity (A.filter primitive bools))
+          t -> t
 
 forInErrors :: Definitions -> Int -> Type -> Array Diagnostic
 forInErrors defs at ty =

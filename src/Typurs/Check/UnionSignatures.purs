@@ -106,7 +106,7 @@ mergeParameters merge left right =
 combine :: Definitions -> (Array Param -> Array Param) -> (Type -> Type -> Type)
   -> (Array Type -> Type) -> Array (Array Type) -> Maybe Type
 combine defs expand meet sharedResult lists = do
-  groups <- traverse (traverse (signature defs expand)) lists
+  let groups = map (A.mapMaybe (signature defs expand)) lists
   let merge a b = case a, b of
         TNever, _ -> TNever
         _, TNever -> TNever
