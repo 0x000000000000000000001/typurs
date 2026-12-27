@@ -3,8 +3,8 @@ module Typurs.Check.Implicit (Auto(..), evolving, variable, ambiguous, read) whe
 import Prelude
 import Data.Map as Map
 import Data.Maybe (Maybe(..))
-import Typurs.Check.TypeModel (Definition(..), Definitions, diagnostic)
-import Typurs.Syntax (Diagnostic, Expr(..), Type(..))
+import Typurs.Check.TypeModel (Definitions, diagnostic)
+import Typurs.Syntax (Definition(..), Diagnostic, Expr(..), Type(..))
 
 -- An inferred variable can acquire a type from writes in its own flow.
 -- An explicit 'any' or an initializer of type any is already a fixed type.

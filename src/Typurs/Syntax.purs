@@ -197,6 +197,9 @@ type CatchClause = { at :: Int, name :: String, ty :: Type, typeAt :: Int, init 
 -- Var token, storage class, name, declared type, initializer.
 type FunctionSpec = { signature :: ReturnSpec, overload :: Boolean, exported :: Boolean }
 
+-- Resolved type declarations and in-scope type parameters.
+data Definition = Parameter Type | StaticParameter | AliasBody (Array TypeParam) Type Int Int Boolean
+
 -- Resolved module bindings can be attached to a lexical namespace.
 -- A direct literal can be folded by a template. An inferred expression
 -- may widen without being foldable. A literal annotation prevents both.

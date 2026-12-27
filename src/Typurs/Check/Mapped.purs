@@ -10,7 +10,7 @@ import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Traversable (traverse)
 import Typurs.Check.TypeModel
 import Typurs.Memo (sameTypeRef)
-import Typurs.Syntax (Type(..), Field, FieldKind(..), Mapped)
+import Typurs.Syntax (Definition(..), Type(..), Field, FieldKind(..), Mapped)
 
 readonly :: Type -> Type
 readonly = case _ of

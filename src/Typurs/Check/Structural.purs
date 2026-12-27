@@ -25,7 +25,7 @@ import Typurs.Check.Web as Web
 import Typurs.Memo (lookupDefPeek, markAssumed, markAssumedAt, markNearLimit, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (parseNumber)
-import Typurs.Syntax (Field, FieldKind(..), Param, TypeParam, Type(..), syntheticTuple)
+import Typurs.Syntax (Definition(..), Field, FieldKind(..), Param, TypeParam, Type(..), syntheticTuple)
 
 -- Pass alias resolution explicitly so conditional types can use the same
 -- structural relation as assignments while preserving their expansion path.

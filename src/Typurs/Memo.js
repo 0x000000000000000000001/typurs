@@ -1,6 +1,7 @@
 // The reference host deliberately runs the pure algorithms without
 // native memoization.
 export const sameTypeRef = a => b => a === b;
+export const sameDefRef = a => b => a === b;
 export const typePtrHash = _ty => 0;
 export const hashStr = s => {
   let h = 2166136261;

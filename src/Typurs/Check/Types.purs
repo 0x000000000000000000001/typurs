@@ -1,5 +1,5 @@
 module Typurs.Check.Types
-  ( module Model, minimumArguments, resolve, resolveMember, resolveOwnMember, directMemberTarget, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf, hasComputedObj ) where
+  ( module Model, module DefExport, minimumArguments, resolve, resolveMember, resolveOwnMember, directMemberTarget, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf, hasComputedObj ) where
 
 import Prelude
 import Typurs.Memo (ComparisonInput(..), lookupDefPeek, markAliasCheck, markNearLimit, reuseComparison, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
@@ -21,7 +21,8 @@ import Typurs.Check.Template as Template
 import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel as Model
 import Typurs.Check.TypeModel
-import Typurs.Syntax (Type(..), Field, FieldKind(..), Param, TypeParam)
+import Typurs.Syntax (Definition(..)) as DefExport
+import Typurs.Syntax (Definition(..), Type(..), Field, FieldKind(..), Param, TypeParam)
 
 minimumArguments :: Definitions -> Array Param -> Int
 minimumArguments = minimumArgumentsWith resolve

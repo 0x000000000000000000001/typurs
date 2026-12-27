@@ -5,6 +5,7 @@ module Typurs.Memo
   , withMemoSnapshot
   , withFileMemo
   , sameTypeRef
+  , sameDefRef
   , hashStr
   , reuseTypeFlag
   , reuseTypeValue
@@ -48,11 +49,12 @@ import Data.Int.Bits (xor)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isNothing)
 import Effect (Effect)
-import Typurs.Syntax (FieldKind(..), Type(..)) as Syntax
+import Typurs.Syntax (Definition, FieldKind(..), Type(..)) as Syntax
 
--- Constant-time reference equality on immutable syntax types. Always safe to
--- return false on backends without pointer identity.
+-- Constant-time reference equality on immutable syntax types and definitions.
+-- Always safe to return false on backends without pointer identity.
 foreign import sameTypeRef :: Syntax.Type -> Syntax.Type -> Boolean
+foreign import sameDefRef :: Syntax.Definition -> Syntax.Definition -> Boolean
 
 foreign import typePtrHash :: Syntax.Type -> Int
 foreign import hashStr :: String -> Int
@@ -99,48 +101,48 @@ foreign import markNearLimit :: Boolean -> Boolean
 
 -- Record an observed definition-map lookup for sound cross-scope memo reuse.
 -- Pure identity on non-memoizing hosts.
-foreign import markDefMissing :: forall d a. Map.Map String d -> String -> a -> a
-foreign import markDefMissingMaybe :: forall d m. Map.Map String d -> String -> m -> m
-foreign import markDefFound :: forall d. Map.Map String d -> String -> d -> d
-foreign import markDefFoundWith :: forall d a. Map.Map String d -> String -> d -> a -> a
-foreign import markDefFoundMaybe :: forall d m. Map.Map String d -> String -> d -> m -> m
-foreign import markDefPeekMissing :: forall d m. Map.Map String d -> String -> m -> m
-foreign import markDefPeekFound :: forall d m. Map.Map String d -> String -> d -> m -> m
-foreign import lookupDefImpl :: forall d m. Map.Map String d -> String -> (Map.Map String d -> String -> m) -> m
-foreign import observeDefKeyImpl :: forall d a. Map.Map String d -> String -> (Map.Map String d -> String -> a -> a) -> a -> a
-foreign import lookupDefPeekImpl :: forall d m. Map.Map String d -> String -> (Map.Map String d -> String -> m) -> m
-foreign import memberDefImpl :: forall d. Map.Map String d -> String -> (Map.Map String d -> String -> Boolean) -> Boolean
+foreign import markDefMissing :: forall a. Map.Map String Syntax.Definition -> String -> a -> a
+foreign import markDefMissingMaybe :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefFound :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Syntax.Definition
+foreign import markDefFoundWith :: forall a. Map.Map String Syntax.Definition -> String -> Syntax.Definition -> a -> a
+foreign import markDefFoundMaybe :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefPeekMissing :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefPeekFound :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import lookupDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
+foreign import observeDefKeyImpl :: forall a. Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> a -> a) -> a -> a
+foreign import lookupDefPeekImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
+foreign import memberDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Boolean) -> Boolean
 
-lookupDefMiss :: forall d. Map.Map String d -> String -> Maybe d
+lookupDefMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefMiss defs k = case Map.lookup k defs of
   Nothing -> markDefMissingMaybe defs k Nothing
   Just v -> markDefFoundMaybe defs k v (Just v)
 
-lookupDefPeekMiss :: forall d. Map.Map String d -> String -> Maybe d
+lookupDefPeekMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefPeekMiss defs k = case Map.lookup k defs of
   Nothing -> markDefPeekMissing defs k Nothing
   Just v -> markDefPeekFound defs k v (Just v)
 
-memberDefMiss :: forall d. Map.Map String d -> String -> Boolean
+memberDefMiss :: Map.Map String Syntax.Definition -> String -> Boolean
 memberDefMiss defs k = case Map.lookup k defs of
   Nothing -> markDefMissing defs k false
   Just v -> markDefFoundWith defs k v true
 
-observeDefKeyMiss :: forall d a. Map.Map String d -> String -> a -> a
+observeDefKeyMiss :: forall a. Map.Map String Syntax.Definition -> String -> a -> a
 observeDefKeyMiss defs k acc = case Map.lookup k defs of
   Nothing -> markDefMissing defs k acc
   Just v -> markDefFoundWith defs k v acc
 
-lookupDef :: forall d. String -> Map.Map String d -> Maybe d
+lookupDef :: String -> Map.Map String Syntax.Definition -> Maybe Syntax.Definition
 lookupDef k defs = lookupDefImpl defs k lookupDefMiss
 
-lookupDefPeek :: forall d. String -> Map.Map String d -> Maybe d
+lookupDefPeek :: String -> Map.Map String Syntax.Definition -> Maybe Syntax.Definition
 lookupDefPeek k defs = lookupDefPeekImpl defs k lookupDefPeekMiss
 
-memberDef :: forall d. String -> Map.Map String d -> Boolean
+memberDef :: String -> Map.Map String Syntax.Definition -> Boolean
 memberDef k defs = memberDefImpl defs k memberDefMiss
 
-observeDefDeps :: forall d a. Map.Map String d -> Array String -> a -> a
+observeDefDeps :: forall a. Map.Map String Syntax.Definition -> Array String -> a -> a
 observeDefDeps defs deps out = go 0 out
   where
   go i acc
@@ -149,10 +151,10 @@ observeDefDeps defs deps out = go 0 out
         Nothing -> acc
         Just k -> go (i + 1) (observeDefKeyImpl defs k observeDefKeyMiss acc)
 
-matchDefMissing :: forall d. Map.Map String d -> String -> Boolean
+matchDefMissing :: Map.Map String Syntax.Definition -> String -> Boolean
 matchDefMissing defs k = isNothing (lookupDefPeek k defs)
 
-noDefPresent :: forall d. Map.Map String d -> String -> d -> Boolean
+noDefPresent :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean
 noDefPresent _ _ _ = false
 
 -- Conditional type expansion depends on the active alias path and the
@@ -160,47 +162,47 @@ noDefPresent _ _ _ = false
 -- immutable roots, so the native cache can hold them by pointer identity.
 data ComparisonInput = ComparisonInput Boolean Int (Array String) Syntax.Type
 
-foreign import reuseResolutionImpl :: forall d.
+foreign import reuseResolutionImpl ::
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
-foreign import reuseMemberResolutionImpl :: forall d.
+foreign import reuseMemberResolutionImpl ::
   Boolean ->
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   String ->
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
-foreign import reuseStepImpl :: forall d.
+foreign import reuseStepImpl ::
   Boolean ->
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
-foreign import reuseExpansionImpl :: forall d i.
+foreign import reuseExpansionImpl :: forall i.
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   String ->
   i ->
   Boolean ->
@@ -209,9 +211,9 @@ foreign import reuseExpansionImpl :: forall d i.
   Syntax.Type ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (Map.Map String d -> i -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Map.Map String Syntax.Definition -> i -> Syntax.Type) ->
   Syntax.Type
 
 foreign import reuseComparisonImpl :: forall d i.
@@ -230,9 +232,9 @@ foreign import reuseComparisonImpl :: forall d i.
   (Map.Map String d -> Syntax.Type -> i -> Boolean) ->
   Boolean
 
-foreign import reuseRelationImpl :: forall r d.
+foreign import reuseRelationImpl :: forall r.
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
@@ -240,14 +242,14 @@ foreign import reuseRelationImpl :: forall r d.
   r ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
-foreign import reuseSubRelationImpl :: forall r p d.
+foreign import reuseSubRelationImpl :: forall r p.
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
@@ -256,14 +258,14 @@ foreign import reuseSubRelationImpl :: forall r p d.
   p ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
-foreign import reuseScopedRelationImpl :: forall d.
+foreign import reuseScopedRelationImpl ::
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
@@ -271,14 +273,14 @@ foreign import reuseScopedRelationImpl :: forall d.
   Boolean ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
-foreign import reuseSubScopedRelationImpl :: forall p r s d.
+foreign import reuseSubScopedRelationImpl :: forall p r s.
   Boolean ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
@@ -289,9 +291,9 @@ foreign import reuseSubScopedRelationImpl :: forall p r s d.
   s ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> String -> Boolean) ->
-  (Map.Map String d -> String -> d -> Boolean) ->
-  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 
 foreign import clearResolutions :: Effect Unit
@@ -761,84 +763,84 @@ eqStepType a b = go 64 0 a b >= 0
           in if a1 == a2 && n == A.length p2 && n1 == n2 && (n == 0 || eqStrings 0 n p1 p2) then rem else -1
         _, _ -> -1
 
-reuseResolutionWith :: forall d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseResolutionWith ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   Syntax.Type ->
-  (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseResolutionWith matchPresent defs input compute =
   reuseResolutionImpl true defs input hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseResolution :: forall d.
-  Map.Map String d ->
+reuseResolution ::
+  Map.Map String Syntax.Definition ->
   Syntax.Type ->
-  (Map.Map String d -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseResolution defs input compute =
   reuseResolutionImpl false defs input hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseMemberResolutionWith :: forall d.
-  (Map.Map String d -> String -> d -> Boolean) ->
+reuseMemberResolutionWith ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   String ->
   Syntax.Type ->
-  (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolutionWith matchPresent site defs name input compute =
   reuseMemberResolutionImpl true site defs name input hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseMemberResolution :: forall d.
+reuseMemberResolution ::
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   String ->
   Syntax.Type ->
-  (Map.Map String d -> String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolution site defs name input compute =
   reuseMemberResolutionImpl false site defs name input hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseStepWith :: forall d.
-  (Map.Map String d -> String -> d -> Boolean) ->
+reuseStepWith ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseStepWith matchPresent site defs flags path input compute =
   reuseStepImpl true site defs flags path input hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseStep :: forall d.
+reuseStep ::
   Int ->
-  Map.Map String d ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseStep site defs flags path input compute =
   reuseStepImpl false site defs flags path input hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseExpansionWith :: forall d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseExpansionWith ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   String ->
   ComparisonInput ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> ComparisonInput -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> ComparisonInput -> Syntax.Type) ->
   Syntax.Type
 reuseExpansionWith matchPresent defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
   reuseExpansionImpl true defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing matchPresent compute
 
-reuseExpansion :: forall d.
-  Map.Map String d ->
+reuseExpansion ::
+  Map.Map String Syntax.Definition ->
   String ->
   ComparisonInput ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
-  (Map.Map String d -> ComparisonInput -> Syntax.Type) ->
+  (Map.Map String Syntax.Definition -> ComparisonInput -> Syntax.Type) ->
   Syntax.Type
 reuseExpansion defs tag input@(ComparisonInput matching depth path ty) sameTy compute =
   reuseExpansionImpl false defs tag input matching depth path ty hashComparisonType sameTy matchDefMissing noDefPresent compute
@@ -854,80 +856,80 @@ reuseComparison :: forall d.
 reuseComparison site defs subject input@(ComparisonInput matching depth path ty) sameTy compare =
   reuseComparisonImpl site defs subject input matching depth path ty hashStepType eqStepType hashComparisonType sameTy compare
 
-reuseRelationWith :: forall r d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseRelationWith :: forall r.
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   r ->
-  (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseRelationWith matchPresent defs flags src dst resolve compute =
   reuseRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseRelation :: forall r d.
-  Map.Map String d ->
+reuseRelation :: forall r.
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   r ->
-  (r -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (r -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseRelation defs flags src dst resolve compute =
   reuseRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseSubRelationWith :: forall r p d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseSubRelationWith :: forall r p.
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   r ->
   p ->
-  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubRelationWith matchPresent defs flags src dst resolve path compute =
   reuseSubRelationImpl true defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseSubRelation :: forall r p d.
-  Map.Map String d ->
+reuseSubRelation :: forall r p.
+  Map.Map String Syntax.Definition ->
   Int ->
   Syntax.Type ->
   Syntax.Type ->
   r ->
   p ->
-  (r -> p -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (r -> p -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubRelation defs flags src dst resolve path compute =
   reuseSubRelationImpl false defs flags src dst (isCompoundType src || isCompoundType dst) resolve path hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseScopedRelationWith :: forall d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseScopedRelationWith ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
   Syntax.Type ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseScopedRelationWith matchPresent defs flags path src dst compute =
   reuseScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseScopedRelation :: forall d.
-  Map.Map String d ->
+reuseScopedRelation ::
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
   Syntax.Type ->
-  (Map.Map String d -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> Int -> Array String -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseScopedRelation defs flags path src dst compute =
   reuseScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) hashStepType eqStepType matchDefMissing noDefPresent compute
 
-reuseSubScopedRelationWith :: forall p r s d.
-  (Map.Map String d -> String -> d -> Boolean) ->
-  Map.Map String d ->
+reuseSubScopedRelationWith :: forall p r s.
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
@@ -935,13 +937,13 @@ reuseSubScopedRelationWith :: forall p r s d.
   p ->
   r ->
   s ->
-  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubScopedRelationWith matchPresent defs flags path src dst proj resolve subPath compute =
   reuseSubScopedRelationImpl true defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing matchPresent compute
 
-reuseSubScopedRelation :: forall p r s d.
-  Map.Map String d ->
+reuseSubScopedRelation :: forall p r s.
+  Map.Map String Syntax.Definition ->
   Int ->
   Array String ->
   Syntax.Type ->
@@ -949,7 +951,7 @@ reuseSubScopedRelation :: forall p r s d.
   p ->
   r ->
   s ->
-  (p -> r -> s -> Map.Map String d -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
+  (p -> r -> s -> Map.Map String Syntax.Definition -> Int -> Syntax.Type -> Syntax.Type -> Boolean) ->
   Boolean
 reuseSubScopedRelation defs flags path src dst proj resolve subPath compute =
   reuseSubScopedRelationImpl false defs flags path src dst (isCompoundType src || isCompoundType dst) proj resolve subPath hashStepType eqStepType matchDefMissing noDefPresent compute

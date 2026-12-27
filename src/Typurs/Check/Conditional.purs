@@ -11,7 +11,7 @@ import Typurs.Check.TypeModel
 import Typurs.Check.Structural (intersectWith)
 import Typurs.Check.Template as Template
 import Typurs.Memo (reuseTypeValue)
-import Typurs.Syntax (syntheticTuple, FieldKind(..), Type(..))
+import Typurs.Syntax (Definition(..), syntheticTuple, FieldKind(..), Type(..))
 
 -- An unresolved check remains symbolic until the caller instantiates it.
 -- In particular, a constraint is not the eventual choice of the caller.

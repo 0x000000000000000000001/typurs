@@ -23,9 +23,8 @@ import Typurs.Memo as Memo
 import Typurs.Memo (ComparisonInput, hashStr, memoTypeInScope, reuseExpansionWith, reuseMemberResolutionWith, reuseRelationWith, reuseResolutionWith, reuseScopedRelationWith, reuseStepWith, reuseSubRelationWith, reuseSubScopedRelationWith, reuseTypeFlag, reuseTypeValue, reuseTypeValueAt, sameTypeRef, withTypeMemo)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (decimal, parseNumber)
-import Typurs.Syntax (TupleInfo, typeParam, FieldKind(..), TypeParam, TypeArg, Diagnostic, Expr(..), Field, Param, Type(..))
+import Typurs.Syntax (Definition(..), TupleInfo, typeParam, FieldKind(..), TypeParam, TypeArg, Diagnostic, Expr(..), Field, Param, Type(..))
 
-data Definition = Parameter Type | StaticParameter | AliasBody (Array TypeParam) Type Int Int Boolean
 -- Local declarations use the source token index. Qualified module
 -- definitions have no local token. An exported type can be identified
 -- by its import path in a diagnostic, a hidden declaration cannot.
@@ -45,6 +44,7 @@ observeDefDeps :: forall a. Definitions -> Array String -> a -> a
 observeDefDeps = Memo.observeDefDeps
 
 sameDef :: Definition -> Definition -> Boolean
+sameDef d1 d2 | Memo.sameDefRef d1 d2 = true
 sameDef (AliasBody ps1 b1 a1 l1 i1) (AliasBody ps2 b2 a2 l2 i2) =
   a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && A.length ps1 == A.length ps2 && samePs 0
   where
