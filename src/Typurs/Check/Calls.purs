@@ -5,7 +5,7 @@ import Data.Array as A
 import Data.Foldable (all, foldl)
 import Data.List (List(..))
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing, maybe)
 import Data.Traversable (traverse)
 import Data.Tuple (Tuple(..))
 import Typurs.Check.Async as Async
@@ -1486,7 +1486,7 @@ inferenceParams ps count = case A.last ps of
 -- A type parameter can have several direct arguments. Keep their union
 -- only when all direct evidence is non-widening. A plain argument can
 -- still supply the common primitive type.
-assertedParameters :: Context -> Array Param -> Array Expr -> Array Typed -> Array TypeParam -> Array String
+assertedParameters :: Context -> Array Param -> Array Expr -> Array (Maybe Typed) -> Array TypeParam -> Array String
 assertedParameters env ps args actual names =
   A.mapMaybe keep names
   where
@@ -1532,7 +1532,7 @@ assertedParameters env ps args actual names =
          _ -> Nothing
   slot i param = do
     arg <- A.index args i
-    value <- A.index actual i
+    value <- A.index actual i >>= identity
     let ordinary name = { name, fixed: sameType value.ty TNever || fixedArgument env arg }
         item name = { name, fixed: true }
         effTy = fromMaybe param.ty (Library.restType param)
@@ -1566,14 +1566,14 @@ assertedParameters env ps args actual names =
 
 -- Multiple arguments can supply a common supertype in either order.
 -- A nested candidate must also satisfy the enclosing argument types.
-commonArguments :: Context -> Type -> Array Param -> Array Expr -> Array Typed -> Array TypeParam -> Candidates -> Candidates
+commonArguments :: Context -> Type -> Array Param -> Array Expr -> Array (Maybe Typed) -> Array TypeParam -> Candidates -> Candidates
 commonArguments env result ps args actual names evidence
   | A.null actual = evidence
   | otherwise = evidence { outputs = foldl collect evidence.outputs names }
   where
   slots = inferenceParams ps (A.length actual)
   gather i p = case fromMaybe p.ty (Library.restType p), A.index args i, A.index actual i of
-    TNamed _ n [], Just arg, Just value -> Just { name: n, arg, ty: value.ty }
+    TNamed _ n [], Just arg, Just (Just value) -> Just { name: n, arg, ty: value.ty }
     _, _, _ -> Nothing
   pairs = A.mapMaybe identity (A.mapWithIndex gather slots)
   -- A fresh literal already covered by an inferred literal union
@@ -1651,7 +1651,7 @@ commonArguments env result ps args actual names evidence
     , not (sameType ty prior)
     , inferred p.constraint || (not (primitiveConstraint env.defs p.constraint) && assignable env.defs ty p.constraint) || (A.any (wrapped p.name) slots && assignable env.defs ty p.constraint)
     , next <- Map.insert p.name ty table
-    , A.all identity (A.zipWith (\i (Tuple param value) -> accepts p.name next i param value) (A.range 0 (A.length slots - 1)) (A.zip slots actual)) = next
+    , A.all identity (A.zipWith (\i (Tuple param mValue) -> maybe true (accepts p.name next i param) mValue) (A.range 0 (A.length slots - 1)) (A.zip slots actual)) = next
     | otherwise = table
   normalizedObjects shapes =
     let missing own others =
@@ -1713,10 +1713,10 @@ liftedParameters ps = case A.last ps of
 -- parameters of a returned function. Only lift a callback whose inputs
 -- infer fresh variables. If another argument has already determined one
 -- of those variables, check this callback with the ordinary context.
-propagate :: Definitions -> Array TypeParam -> Array Param -> Type -> Array Expr -> Array Typed ->
-  { types :: Array Typed, lifted :: Array TypeParam, result :: Type }
+propagate :: Definitions -> Array TypeParam -> Array Param -> Type -> Array Expr -> Array (Maybe Typed) ->
+  { types :: Array (Maybe Typed), lifted :: Array TypeParam, result :: Type }
 propagate defs names params result args types
-  | A.any (genericCallback defs) types =
+  | A.any (maybe false (genericCallback defs)) types =
       let canLift = case resolve defs result of
             TFunction [] _ _ -> true
             _ -> false
@@ -1727,9 +1727,9 @@ propagate defs names params result args types
           contextual i = case A.index args i of
             Just (Arrow _ _ ps _ _ _) -> A.any (inferred <<< _.ty) ps
             _ -> false
-          collect i r table = case A.index slots i of
-            Just p | not (contextual i || genericCallback defs r) -> inferFrom defs names (target p) r.ty table
-            _ -> table
+          collect i mr table = case mr, A.index slots i of
+            Just r, Just p | not (contextual i || genericCallback defs r) -> inferFrom defs names (target p) r.ty table
+            _, _ -> table
           fixed = foldl (\m step -> step m) initial (A.mapWithIndex collect types)
           supplied m key = Map.member key m.inputs || Map.member key m.outputs
           occupied m candidate = A.any (\v -> supplied m v.name && supplied candidate v.name) names
@@ -1751,7 +1751,7 @@ propagate defs names params result args types
             TObject fields | A.length fields > 1, A.all (\f -> isCall f && plainSignature f.ty) fields -> Just []
             _ -> Nothing
           lift i acc = case A.index types i, A.index slots i of
-            Just actual, Just slot | TFunction vars ps ret <- singleSignature (resolve defs actual.ty), not (A.null vars)
+            Just (Just actual), Just slot | TFunction vars ps ret <- singleSignature (resolve defs actual.ty), not (A.null vars)
               , pat <- singleSignature (inferencePattern defs (target slot)), Just inputs <- contextInputs pat ->
                 let prior = map _.name acc.lifted
                     ids = A.drop (A.length prior) (foldl reserve prior vars)
@@ -1764,7 +1764,7 @@ propagate defs names params result args types
                     -- tuple with the callback's type variables in scope.
                     inputsOnly = inferFrom scoped names (TFunction [] inputs TInfer) plain initial
                     candidate = inferFrom scoped names pat plain initial
-                    withArg ty = fromMaybe acc.types (A.updateAt i (actual { ty = ty }) acc.types)
+                    withArg ty = fromMaybe acc.types (A.updateAt i (Just (actual { ty = ty })) acc.types)
                 in if canLift && not (Map.isEmpty inputsOnly.inputs && Map.isEmpty inputsOnly.outputs || occupied acc.evidence candidate) then
                      acc { types = withArg plain, lifted = acc.lifted <> lifted
                          , evidence = inferFrom scoped names pat plain acc.evidence }
@@ -1795,7 +1795,7 @@ propagate defs names params result args types
                            (substitute (foldl choose Map.empty vars) ret)
                          constrained = variadicSource names pat projected
                      in acc { types = withArg constrained, evidence = inferFrom scoped names pat constrained acc.evidence }
-            Just actual, Just slot | contextual i ->
+            Just (Just actual), Just slot | contextual i ->
               acc { evidence = inferFrom (parameters defs acc.lifted) names (target slot) actual.ty acc.evidence }
             _, _ -> acc
           state = foldl (flip lift) { types, lifted: [], evidence: fixed } (A.range 0 (A.length types - 1))
@@ -1898,8 +1898,8 @@ returns = case _ of
 -- Infer from ordinary arguments before context-dependent lambdas, even when
 -- the callback appears first. Unsolved output variables must remain open
 -- while checking the callback body so its return type can be inferred.
-inferArguments :: Candidates -> Type -> Type -> Definitions -> (Type -> Expr -> Typed) -> Array TypeParam -> Array Param -> Array Expr -> Array Typed
-inferArguments seed expected resultType defs evaluate names params args =
+inferArguments :: Boolean -> Candidates -> Type -> Type -> Definitions -> (Type -> Expr -> Typed) -> Array TypeParam -> Array Param -> Array Expr -> Array (Maybe Typed)
+inferArguments allowGroundSkip seed expected resultType defs evaluate names params args =
   let -- Reuse const-assertion inference for literal arguments. An existing
       -- variable retains its ordinary type and mutability.
       constParam = case _ of
@@ -2384,6 +2384,18 @@ inferArguments seed expected resultType defs evaluate names params args =
         Just r -> inferFrom defs names (fromMaybe (optional p.optional p.ty) (Library.restType p)) r.ty candidatesSoFar
         Nothing -> candidatesSoFar
       slots = inferenceParams params (A.length args)
+      -- A non-rest parameter mentioning none of the call's type parameters
+      -- contributes zero inference candidates and needs no Round-1 evaluation;
+      -- `checkArg` evaluates it once directly against its concrete target.
+      mentionsAnyName = mayReferTo (\n -> A.any (\v -> v.name == n) names)
+      isGroundSlot i = allowGroundSkip && case A.index slots i of
+        Just p | not p.rest && not (Library.isPredicate p) && not (Library.isEnumeration p) ->
+          not (mentionsAnyName p.ty)
+        _ -> false
+      isSolvedIndexedObj ev i arg = case arg, A.index slots i of
+        ObjectLit _ _, Just p | i > 0 && not p.rest, TIndexed _ _ _ <- p.ty ->
+          not (mayReferTo (\n -> A.any (\v -> v.name == n) names && not (Map.member n ev.outputs)) p.ty)
+        _, _ -> false
       -- A preceding argument can determine the complete context of a
       -- nested factory. Apply only known inputs, before the factory
       -- tries to infer its result from weaker evidence such as keys.
@@ -2408,26 +2420,32 @@ inferArguments seed expected resultType defs evaluate names params args =
       ordinary state arg =
         let i = state.i
             slot = A.index slots i
-            result = case arg, slot of
-              Call _ _ _ _, Just p | i > 0
-                , target@(TNamed _ _ ts) <- fromMaybe p.ty (Library.restType p), not (A.null ts)
-                , used <- A.filter (\v -> usesOwner v.name "" target) names, not (A.null used)
-                , (if dependent arg then A.any else A.all) (\v -> Map.member v.name state.evidence.outputs) used ->
-                  Just (callback state.evidence i arg)
-              New _ _ [] _, Just p | i > 0
-                , target <- fromMaybe p.ty (Library.restType p)
-                , used <- A.filter (\v -> usesOwner v.name "" target) names, not (A.null used)
-                , A.all (\v -> Map.member v.name state.evidence.outputs) used ->
-                  Just (callback state.evidence i arg)
-              _, _ -> defer i arg
-            evidence = case slot of
-              Just p -> case result of
-                Nothing -> annotatedCallbackEvidence p arg state.evidence
-                Just _ -> collect p result state.evidence
-              _ -> state.evidence
-        in { i: i + 1, evidence, results: Cons result state.results }
-      preliminary = foldl ordinary { i: 0, evidence: seed, results: Nil } args
+            skipSlot = isGroundSlot i || isSolvedIndexedObj state.evidence i arg
+            result =
+              if skipSlot then Nothing
+              else case arg, slot of
+                Call _ _ _ _, Just p | i > 0
+                  , target@(TNamed _ _ ts) <- fromMaybe p.ty (Library.restType p), not (A.null ts)
+                  , used <- A.filter (\v -> usesOwner v.name "" target) names, not (A.null used)
+                  , (if dependent arg then A.any else A.all) (\v -> Map.member v.name state.evidence.outputs) used ->
+                    Just (callback state.evidence i arg)
+                New _ _ [] _, Just p | i > 0
+                  , target <- fromMaybe p.ty (Library.restType p)
+                  , used <- A.filter (\v -> usesOwner v.name "" target) names, not (A.null used)
+                  , A.all (\v -> Map.member v.name state.evidence.outputs) used ->
+                    Just (callback state.evidence i arg)
+                _, _ -> defer i arg
+            evidence =
+              if skipSlot then state.evidence
+              else case slot of
+                Just p -> case result of
+                  Nothing -> annotatedCallbackEvidence p arg state.evidence
+                  Just _ -> collect p result state.evidence
+                _ -> state.evidence
+        in { i: i + 1, evidence, results: Cons result state.results, skipped: Cons skipSlot state.skipped }
+      preliminary = foldl ordinary { i: 0, evidence: seed, results: Nil, skipped: Nil } args
       early = A.reverse (A.fromFoldable preliminary.results)
+      skippedEarly = A.reverse (A.fromFoldable preliminary.skipped)
       initialEvidence = case A.last params of
         Just p | p.rest, TNamed _ n [] <- p.ty
           , Just variable <- A.find (\v -> v.name == n) names
@@ -2754,22 +2772,27 @@ inferArguments seed expected resultType defs evaluate names params args =
         _ -> callback evidence i arg
       -- Multiple context-sensitive callbacks are checked left to right.
       -- Each completed signature can inform the next callback's inputs.
-      isPendingSlot i = case A.index early i of
-        Just Nothing -> true
-        Just (Just _) -> case A.index args i of
-          Just arg -> isPartialObjectLit arg
-          Nothing -> false
-        Nothing -> false
+      isSkipped i = A.index skippedEarly i == Just true
+      isPendingSlot i
+        | isSkipped i = false
+        | otherwise = case A.index early i of
+            Just Nothing -> true
+            Just (Just _) -> case A.index args i of
+              Just arg -> isPartialObjectLit arg
+              Nothing -> false
+            Nothing -> false
+      completeMaybe evidence i arg =
+        if isSkipped i then Nothing else Just (complete evidence i arg)
       advance state arg =
         let i = state.i
-            result = complete state.evidence i arg
-            evidence = case A.index slots i of
-              Just p | isPendingSlot i -> collect p (Just result) state.evidence
-              _ -> state.evidence
+            result = completeMaybe state.evidence i arg
+            evidence = case A.index slots i, result of
+              Just p, Just r | isPendingSlot i -> collect p (Just r) state.evidence
+              _, _ -> state.evidence
         in { i: i + 1, evidence, results: Cons result state.results }
       pendingCount = A.length (A.filter isPendingSlot (A.range 0 (A.length args - 1)))
   in if A.length args < 2 || pendingCount < 2 then
-       A.mapWithIndex (complete initialEvidence) args
+       A.mapWithIndex (completeMaybe initialEvidence) args
      else A.reverse (A.fromFoldable (foldl advance { i: 0, evidence: initialEvidence, results: Nil } args).results)
 
 -- Filter, find and every consume the checked callback signature, including an
@@ -3017,20 +3040,22 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
       viable = A.filter (case _ of
         TFunction names _ _ -> A.null explicit || (minimumArity names <= A.length explicit && A.length explicit <= A.length names)
         _ -> false) all
-      accepts = case _ of
-        TFunction names ps _ ->
+      acceptWithParams = case _ of
+        fn@(TFunction names ps _) ->
           let declared = case A.last ps of
                 Just p | p.rest && not (A.null names) && not (A.null explicit) ->
                   A.snoc (A.dropEnd 1 ps) (p { ty = substitute (instantiate names (map _.ty explicit)) p.ty })
                 _ -> ps
               expanded = callParameters defs declared
-          in case A.last expanded of
-               Just p | p.rest && not (isJust (Library.restType p)) ->
-                 A.length args >= minimumArguments defs (A.dropEnd 1 expanded)
-               _ -> A.null (arityErrors defs at expanded args)
-        _ -> false
-      candidates = A.partition hasLiteralParameter (A.filter accepts viable)
-      single fn = applyCallCore (Just explicitIssues) false self expectedResult env evaluate at fn explicit arguments
+              ok = case A.last expanded of
+                Just p | p.rest && not (isJust (Library.restType p)) ->
+                  A.length args >= minimumArguments defs (A.dropEnd 1 expanded)
+                _ -> A.null (arityErrors defs at expanded args)
+          in if ok then Just { fn, expanded } else Nothing
+        _ -> Nothing
+      accepted = A.mapMaybe acceptWithParams viable
+      candidates = A.partition (hasLiteralParameter <<< _.fn) accepted
+      single fn = applyCallCore (Just explicitIssues) false (const false) self expectedResult env evaluate at fn explicit arguments
       n = A.length args
       -- Calls nested in arguments can themselves be overloaded. Infer a
       -- context-independent argument once and carry its diagnostics outside
@@ -3048,13 +3073,11 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                 supplied p = Map.member p.name inputs || A.any (usesOwner p.name "" <<< _.ty) other
             in A.null free || A.any supplied free
         _ -> true
-      tupleTargetAt ordered i = A.any (\sig -> case sig of
-        TFunction _ ps _ -> case A.index (callParameters defs ps) i of
-          Just slot -> case slot.ty of
-            TTuple _ _ -> true
-            _ -> isJust (sequenceTupleHint defs slot.ty)
-          Nothing -> false
-        _ -> false) ordered
+      tupleTargetAt orderedExpanded i = A.any (\ps -> case A.index ps i of
+        Just slot -> case slot.ty of
+          TTuple _ _ -> true
+          _ -> isJust (sequenceTupleHint defs slot.ty)
+        Nothing -> false) orderedExpanded
       hasOpenInfer = case _ of
         TInfer -> true
         TNamed _ _ ts -> A.any (hasOpenInfer <<< _.ty) ts
@@ -3067,34 +3090,40 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
         TObject fs -> A.any (hasOpenInfer <<< _.ty) fs
         TFunction _ ps r -> A.any (hasOpenInfer <<< _.ty) ps || hasOpenInfer r
         _ -> false
-      uncached ordered i = case _ of
+      uncached ordered orderedExpanded hasGeneric i = case _ of
         ObjectLit _ _ -> true
         ArrayLit _ _ -> true
         Template _ _ -> true
         Arrow _ _ _ _ _ _ -> true
         Spread _ _ -> true
         New _ _ [] _ -> true
-        Conditional _ _ a b -> uncached ordered i a || uncached ordered i b
-        Chain _ _ inner -> uncached ordered i inner || tupleTargetAt ordered i
+        Conditional _ _ a b -> uncached ordered orderedExpanded hasGeneric i a || uncached ordered orderedExpanded hasGeneric i b
+        Chain _ _ inner -> uncached ordered orderedExpanded hasGeneric i inner || tupleTargetAt orderedExpanded i
         Binary _ _ op a b | op == "??" || op == "||" ->
-          uncached ordered i a || uncached ordered i b || tupleTargetAt ordered i
+          uncached ordered orderedExpanded hasGeneric i a || uncached ordered orderedExpanded hasGeneric i b || tupleTargetAt orderedExpanded i
         a@(Call _ _ [] _) ->
           (contextDependent a && contextualCall ordered a)
-            || tupleTargetAt ordered i
+            || tupleTargetAt orderedExpanded i
             || not (A.null explicit)
             || (not (inferred expectedResult || isAny expectedResult) && (not (contextDependent a) || not (hasOpenInfer expectedResult)))
-        a@(Call _ _ _ _) -> (contextDependent a && contextualCall ordered a) || tupleTargetAt ordered i
+        a@(Call _ _ _ _) -> (contextDependent a && contextualCall ordered a) || tupleTargetAt orderedExpanded i
         _ -> false
-      cache ordered table { i, arg }
-        | uncached ordered i arg = table
+      cache ordered orderedExpanded hasGeneric table { i, arg }
+        | uncached ordered orderedExpanded hasGeneric i arg = table
         | otherwise = Map.insert (first arg) (evaluate TInfer arg) table
       indexedArgs = A.mapWithIndex (\i arg -> { i, arg }) args
-      select ordered =
-        let -- Different tuple elements synthesized from a spread share
+      select orderedItems =
+        let ordered = map _.fn orderedItems
+            orderedExpanded = map _.expanded orderedItems
+            hasGeneric = A.any (\sig -> case sig of
+              TFunction ns _ _ -> not (A.null ns)
+              _ -> false) ordered
+            hasAnyParam = A.any (\ps -> A.any (\p -> isAny p.ty || sameType p.ty TUnknown || inferred p.ty) ps) orderedExpanded
+            -- Different tuple elements synthesized from a spread share
             -- one source position. Keep their evaluations independent.
-            known = if not (Map.isEmpty arguments.slots) then Map.empty else foldl (cache ordered) Map.empty indexedArgs
+            known = if not (Map.isEmpty arguments.slots) then Map.empty else foldl (cache ordered orderedExpanded hasGeneric) Map.empty indexedArgs
             independent = A.concatMap _.errors (A.fromFoldable (Map.values known))
-            inferCache = if not (Map.isEmpty arguments.slots) then Map.empty else
+            inferCache = if not (Map.isEmpty arguments.slots) || not (hasGeneric || hasAnyParam) then Map.empty else
               foldl (\acc arg -> case arg of
                 Call _ _ [] _ | not (Map.member (first arg) known) && not (contextDependent arg) ->
                   Map.insert (first arg) (evaluate TInfer arg) acc
@@ -3157,9 +3186,9 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
               Just arg -> insideBlockArrow d arg
               _ -> false
             candidate d = not (bodyError d) && (A.elem d.code [2322, 2684, 2344, 2345, 2353, 2554, 2555, 2556, 2559, 2739, 2740, 2741, 4104] || (d.code == 2769 && A.any (\arg -> first arg == d.at) args))
-            trial fn = applyCallCore (Just explicitIssues) false self expectedResult env check at fn explicit arguments
-            trialFast fn = applyCallCore (Just explicitIssues) false self expectedResult env checkFast at fn explicit arguments
-            trialSub fn = applyCallCore (Just explicitIssues) true self expectedResult env checkSub at fn explicit arguments
+            trial fn = applyCallCore (Just explicitIssues) false (const false) self expectedResult env check at fn explicit arguments
+            trialFast fn = applyCallCore (Just explicitIssues) false (A.any candidate) self expectedResult env checkFast at fn explicit arguments
+            trialSub fn = applyCallCore (Just explicitIssues) true (A.any candidate) self expectedResult env checkSub at fn explicit arguments
             -- In the subtype pass, any matches any, unknown, or an
             -- unconstrained own type parameter of the overload. If that
             -- pass fails, try the remaining assignable signatures.
@@ -3317,7 +3346,7 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
           in Just { ty: failureType viable, errors: map issue fallback.errors }
   in case candidates.yes <> candidates.no of
     [] -> noArity unit
-    [fn] -> Just (single fn)
+    [item] -> Just (single item.fn)
     many -> Just (select many)
   where
   defs = env.defs
@@ -3748,10 +3777,10 @@ fixedArguments params args =
 
 applyCall :: Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> CallArguments -> Typed
 applyCall self expectedResult env evaluate at fn explicit arguments =
-  applyCallCore Nothing false self expectedResult env evaluate at fn explicit arguments
+  applyCallCore Nothing false (const false) self expectedResult env evaluate at fn explicit arguments
 
-applyCallCore :: Maybe (Array Diagnostic) -> Boolean -> Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> CallArguments -> Typed
-applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn explicit arguments@{ args } =
+applyCallCore :: Maybe (Array Diagnostic) -> Boolean -> (Array Diagnostic -> Boolean) -> Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> CallArguments -> Typed
+applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env evaluate at fn explicit arguments@{ args } =
   let defs = env.defs
       tupleChoice (TTuple _ _) = true
       tupleChoice _ = false
@@ -3762,7 +3791,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
           | otherwise ->
               let checkExplicit = if env.cold.suppressSuggestions then typeErrorsNoSuggest else typeErrors
               in checkNames env defs (\scope -> A.concatMap (checkExplicit scope <<< _.ty) explicit)
-      recurse targetFn = applyCallCore (Just typeIssues) false self expectedResult env evaluate at targetFn explicit arguments
+      recurse targetFn = applyCallCore (Just typeIssues) false (const false) self expectedResult env evaluate at targetFn explicit arguments
       dynamic (TNamed (-2) "Function" []) = true
       dynamic _ = false
       noSignature errors =
@@ -3868,7 +3897,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
     TFunction [] params result | A.null explicit && fixedArguments params args ->
       let check p arg = (evaluate (optional p.optional p.ty) arg).errors
           errors = callDiagnostics useSubtype params result args (A.zipWith check params args)
-      in { ty: callResult defs result, errors }
+      in { ty: if skipResult errors then TNever else callResult defs result, errors }
     TFunction names raw result ->
       let -- An explicit tuple argument fixes the shape of the rest
           -- before positional matching, including any required suffix.
@@ -3906,7 +3935,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
             Just t | generic -> inferFrom defs names t self initial
             _ -> initial
           inferredArgs = if generic then propagate defs names params result args
-                           (inferArguments seed expectedResult result defs evaluate names params args)
+                           (inferArguments (isNothing layout) seed expectedResult result defs evaluate names params args)
                          else { types: [], lifted: [], result }
           inferTypes = inferredArgs.types
           callDefs = parameters defs inferredArgs.lifted
@@ -3914,12 +3943,14 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
           candidatesForInference =
             if A.null fixedLiterals then names
             else map (\p -> if A.elem p.name fixedLiterals then p { modifier = "const" } else p) names
-          elementType from keep i arg = case A.index args (from + i) of
-            Just expr | Just slot <- spreadSlot arguments expr -> case slot of
-              TSlot loc label true false _ -> TSlot loc label false false (slotType slot)
-              _ -> slot
-            Just expr | fixedArgument env expr -> arg.ty
-            _ -> if keep then arg.ty else widen arg.ty
+          elementType from keep i mArg =
+            let arg = fromMaybe { ty: TInfer, errors: [] } mArg
+            in case A.index args (from + i) of
+              Just expr | Just slot <- spreadSlot arguments expr -> case slot of
+                TSlot loc label true false _ -> TSlot loc label false false (slotType slot)
+                _ -> slot
+              Just expr | fixedArgument env expr -> arg.ty
+              _ -> if keep then arg.ty else widen arg.ty
           packTuple variable bound from values =
             let keep = variable.modifier == "const" || case bound of
                   TArray element -> primitiveConstraint defs element
@@ -3955,7 +3986,9 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
               , Just variable <- A.find (\v -> v.name == n) names
               , Just bound <- Rest.arrayBound defs variable
               , not (A.any identity (A.zipWith (\pm arg -> not pm.rest && usesOwner n "" pm.ty && not (contextDependent arg)) params args)
-                  && Map.member n (foldl (\acc (Tuple pm r) -> if not pm.rest && usesOwner n "" pm.ty then inferFrom callDefs names pm.ty r.ty acc else acc) seed (A.zip params inferTypes)).outputs)
+                  && Map.member n (foldl (\acc (Tuple pm mr) -> case mr of
+                    Just r | not pm.rest && usesOwner n "" pm.ty -> inferFrom callDefs names pm.ty r.ty acc
+                    _ -> acc) seed (A.zip params inferTypes)).outputs)
               , not (A.any identity (A.zipWith (\pm arg -> sharedRest n pm && not (contextDependent arg)) params args)) ->
                 let from = A.length params - 1
                 in Just { from, name: n, ty: packTuple variable bound from (A.drop from inferTypes) }
@@ -3980,7 +4013,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
                 | otherwise =
                     -- Keep null and undefined after choosing a common
                     -- non-nullable type, regardless of argument order.
-                    let pairs = A.mapWithIndex (\i value -> { i, value }) inferTypes
+                    let pairs = A.catMaybes (A.mapWithIndex (\i mv -> map (\value -> { i, value }) mv) inferTypes)
                         groups = A.partition (\item -> nullish item.value.ty) pairs
                         step acc item = shared item.i item.value acc
                     in foldl step (foldl step seed groups.no) groups.yes
@@ -4010,13 +4043,13 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
                       in TFunction ns (A.mapWithIndex input ps) ret
                     _, _, _ -> value
                   add priorOutputs i p acc = case A.index inferTypes i of
-                    Just r
+                    Just (Just r)
                       | p.rest, isNothing (Library.restType p)
                       , Just arg <- A.index args i, not (isSpread arg) -> acc
                       | otherwise ->
                         let target = fromMaybe (optional p.optional p.ty) (Library.restType p)
                         in inferFrom callDefs candidatesForInference target (inferenceSource priorOutputs i target r.ty) acc
-                    Nothing -> acc
+                    _ -> acc
                   gather ps =
                     let indexed = A.mapWithIndex (\i p -> { i, p }) ps
                         isDep item = case A.index args item.i of
@@ -4044,7 +4077,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
                                   _ -> false
                             in if A.null missing then ev
                                else foldl (\acc item -> case A.index inferTypes item.i of
-                                 Just r | not (item.p.rest && isNothing (Library.restType item.p)) ->
+                                 Just (Just r) | not (item.p.rest && isNothing (Library.restType item.p)) ->
                                    let rawT = fromMaybe (optional item.p.optional item.p.ty) (Library.restType item.p)
                                    in if (A.length indexed >= 2 || isDirectUnion rawT) && A.any (\v -> usesOwner v.name "" rawT) missing
                                       then inferFrom callDefs missing (substitute ev.outputs rawT) (inferenceSource noEv.outputs item.i rawT r.ty) acc
@@ -4356,7 +4389,7 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
                   _, _ -> Nothing
             in case directSpread of
               Just operand -> (evaluate target operand).errors
-              Nothing -> case A.index inferTypes i of
+              Nothing -> case A.index inferTypes i >>= identity of
                 Nothing -> case arg of
                   Arrow _ _ ps TInfer spec [Return pos _]
                     | spec.concise && A.null ps
@@ -4421,14 +4454,17 @@ applyCallCore mbExplicitIssues useSubtype self expectedResult env evaluate at fn
                           _ -> subOrAssignMismatch defs Assignment pos actual expected
                   _ | sameTypeRef r.ty target || isAny target || sameType target TUnknown -> r.errors
                   _ -> r.errors <> subOrAssignMismatch callDefs Argument (first arg) r.ty target
-          output = case callResult defs (predicateResult defs params predicate (substitute substitution inferredArgs.result)) of
-            TFunction [] ps ret | not (A.null inferredArgs.lifted) -> TFunction inferredArgs.lifted (liftedParameters ps) ret
-            t -> t
           issues = callDiagnostics useSubtype params result args (A.mapWithIndex checkArg args)
           errors = case layout of
             Just plan -> map (Rest.locate plan substitution args) issues
             Nothing -> issues
-      in { ty: output, errors: typeIssues <> typeArgs <> arity <> receiverErrors <> errors }
+          allErrors = typeIssues <> typeArgs <> arity <> receiverErrors <> errors
+          output =
+            if skipResult allErrors then TNever
+            else case callResult defs (predicateResult defs params predicate (substitute substitution inferredArgs.result)) of
+              TFunction [] ps ret | not (A.null inferredArgs.lifted) -> TFunction inferredArgs.lifted (liftedParameters ps) ret
+              t -> t
+      in { ty: output, errors: allErrors }
     TIntersection [TFunction [variable] [p] result, TFunction [] [_] TAny]
       | p.at == -1, p.name == "entries", [arg] <- args, not (isSpread arg), A.length explicit <= 1 ->
           let selected = fromEntries defs expectedResult evaluate variable p result (A.head explicit) arg
