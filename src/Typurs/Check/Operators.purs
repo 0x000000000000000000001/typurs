@@ -395,41 +395,41 @@ accessReceiverWith app res defs ty = case readReceiverWith app res defs ty of
 -- Only an instance of the original class or a subtype can supply
 -- its polymorphic receiver. Copying a function to an unrelated object
 -- leaves the original receiver intact.
-inherits :: Context -> Int -> Array String -> Type -> Boolean
-inherits env parent seen (TIntersection parts) = A.any (inherits env parent seen) parts
-inherits env parent seen (TUnion parts) = not (A.null parts) && A.all (inherits env parent seen) parts
-inherits env parent seen (TNamed _ "InstanceType" [fn]) | not (A.elem "InstanceType" seen) =
+inherits :: Boolean -> Context -> Int -> Array String -> Type -> Boolean
+inherits allowUnion env parent seen (TIntersection parts) = A.any (inherits allowUnion env parent seen) parts
+inherits true env parent seen (TUnion parts) = not (A.null parts) && A.all (inherits true env parent seen) parts
+inherits allowUnion env parent seen (TNamed _ "InstanceType" [fn]) | not (A.elem "InstanceType" seen) =
   case signatureResult true false (resolve env.defs) fn.ty of
-    Just res -> inherits env parent (A.cons "InstanceType" seen) res
+    Just res -> inherits allowUnion env parent (A.cons "InstanceType" seen) res
     Nothing -> false
-inherits env parent seen (TNamed _ "ReturnType" [fn]) | not (A.elem "ReturnType" seen) =
+inherits allowUnion env parent seen (TNamed _ "ReturnType" [fn]) | not (A.elem "ReturnType" seen) =
   case signatureResult false false (resolve env.defs) fn.ty of
-    Just res -> inherits env parent (A.cons "ReturnType" seen) res
+    Just res -> inherits allowUnion env parent (A.cons "ReturnType" seen) res
     Nothing -> false
-inherits env parent seen ref@(TNamed _ key args) | not (A.elem key seen) =
+inherits allowUnion env parent seen ref@(TNamed _ key args) | not (A.elem key seen) =
   case classInstance env ref of
     Just actual -> derivedClass env actual.at parent
     Nothing -> case Map.lookup key env.defs of
-      Just (Parameter bound) -> inherits env parent (A.cons key seen) bound
+      Just (Parameter bound) -> inherits allowUnion env parent (A.cons key seen) bound
       Just (AliasBody ps body _ _ _) ->
-        inherits env parent (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
+        inherits allowUnion env parent (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
       _ -> false
-inherits env parent seen ty | not (A.elem "#resolved" seen) = case resolve env.defs ty of
+inherits allowUnion env parent seen ty | not (A.elem "#resolved" seen) = case resolve env.defs ty of
   TObject fs -> A.any (\f -> case f.kind of
     ClassProperty owner _ _ -> case classInstance env (TNamed (-1) owner []) of
       Just actual -> derivedClass env actual.at parent
       Nothing -> false
     _ -> false) fs
-  expanded | not (sameType expanded ty) -> inherits env parent (A.cons "#resolved" seen) expanded
+  expanded | not (sameType expanded ty) -> inherits allowUnion env parent (A.cons "#resolved" seen) expanded
   _ -> false
-inherits _ _ _ _ = false
+inherits _ _ _ _ _ = false
 
 -- Exported shapes retain the qualified class reference but have no
 -- entry in the local declaration graph. Check the published instance
 -- type before specializing a method obtained through an import.
 suppliesReceiver :: Context -> Type -> Type -> Boolean
 suppliesReceiver env receiver result = case classInstance env result of
-  Just parent -> inherits env parent.at [] receiver
+  Just parent -> inherits true env parent.at [] receiver
   Nothing -> assignable env.defs receiver result
 
 argHasReceiverSite :: Type -> Boolean
@@ -614,7 +614,7 @@ memberFor writing env strict at obj root name =
     Identifier _ "super" -> Nothing
     _ -> case Suggest.protectedContext env owner static of
       Nothing -> Just (diagnostic at 2445 ("Property '" <> name <> "' is protected and only accessible within class '" <> classLabel owner <> "' and its subclasses."))
-      Just cls | not static, cls.at >= 0, not (inherits env cls.at [] ty) ->
+      Just cls | not static, cls.at >= 0, not (inherits false env cls.at [] ty) ->
         let actual = case classInstance env ty of
               Just ref -> ref.ty
               Nothing -> receiverBase [] ty
@@ -789,7 +789,7 @@ index env strict at receiver key obj ty = case widen (accessReceiver defs obj) o
   TNull -> unavailable unit
   TUndefined -> unavailable unit
   TUnion parts | A.any nullish parts -> unavailable unit
-  _ | isAny (resolve defs ty) -> case fieldsOf defs obj >>= indexField (resolve defs) TString of
+  _ | TInfer <- resolve defs ty -> case fieldsOf defs obj >>= indexField (resolve defs) TAny of
     Just f -> ok (optional (strict || f.optional) (memberType env receiver obj f.ty))
     Nothing -> ok TAny
   TUnion parts | lit@(TLiteral _ TNumber) <- apparent defs ty

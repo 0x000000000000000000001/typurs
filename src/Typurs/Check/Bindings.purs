@@ -456,6 +456,7 @@ normalized defs = go 0
         TNamed _ "ReadonlyArray" [_] | not (Map.member "ReadonlyArray" defs) -> ty
         _ -> case resolve defs ty of
           TObject [{ kind: CallKey, ty: fn }] -> fn
+          TObject [{ kind: MergedCallKey _, ty: fn }] -> fn
           TIntersection ts ->
             let parts t@(TQuery _ _ _) = case resolve defs t of
                   TIntersection xs -> xs

@@ -236,7 +236,8 @@ objectFields defs ty = case apparent defs ty of
     Just fs -> Just (A.filter (copyable (not (isClassType 0 ty || isClassType 0 t))) fs)
     Nothing ->
       let isOpenParam p = case resolve defs p of
-            TNamed _ n [] | Just (Parameter _) <- Map.lookup n defs -> true
+            TNamed _ n [] | Just (Parameter bound) <- Map.lookup n defs ->
+              inferred bound || isAny (resolve defs bound) || sameType (resolve defs bound) TUnknown
             _ -> false
           nonParamParts = A.filter (not <<< isOpenParam) parts
           groups = A.mapMaybe (objectFields defs) nonParamParts
@@ -448,10 +449,27 @@ objectLiteral env infer property props =
                    Just fields -> mergeSpread next stripped fields
                    Nothing -> next
                Just _ | TIntersection parts <- value.ty ->
-                 let nonParams = A.filter (not <<< parameter defs) parts
-                     groups = A.mapMaybe (copiedFields env operand) nonParams
-                 in if A.null groups then next
-                    else foldl (\st fs -> mergeSpread st (TObject fs) fs) next groups
+                 if not (deferredSpread defs value.ty) then
+                   next { dynamic = true, errors = A.snoc next.errors (diagnostic at 2698 "Spread types may only be created from object types.") }
+                 else
+                   let isNarrowedUnionArm = case parts, operand of
+                         [param@(TNamed _ name []), selected], Identifier _ local
+                           | Just (Parameter _) <- Map.lookup name defs
+                           , TUnion arms <- apparent defs param
+                           , A.all (isJust <<< fieldsOf defs) arms
+                           , A.any (sameType selected) arms
+                           , Just binding <- findValue local env
+                           , sameType binding.declared param -> true
+                         _, _ -> false
+                   in if isNarrowedUnionArm then
+                        case copiedFields env operand value.ty of
+                          Just fs -> mergeSpread next value.ty fs
+                          Nothing -> next
+                      else
+                        let nonParams = A.filter (not <<< parameter defs) parts
+                            groups = A.mapMaybe (copiedFields env operand) nonParams
+                        in if A.null groups then next
+                           else foldl (\st fs -> mergeSpread st (TObject fs) fs) next groups
                _ | TIndexed _ _ key <- resolve defs value.ty, parameter defs key, deferredSpread defs value.ty ->
                  mergeSpread (next { bases = A.snoc state.bases value.ty }) value.ty []
                _ -> case copiedFields env operand value.ty of

@@ -19,7 +19,7 @@ fresh env value ty = case ty of
   TLiteral _ TNumber -> source
   TLiteral _ TBigInt -> source
   TEnumMember _ _ _ _ -> source
-  TUnion ts | not (A.null ts) && A.all isFreshAtom ts -> source
+  TUnion ts | not (A.null ts) && A.all isFreshAtom ts -> unionSource value
   _ -> false
   where
   isFreshAtom = case _ of
@@ -29,6 +29,13 @@ fresh env value ty = case ty of
     TUndefined -> true
     _ -> false
   source = literalSource reference value
+  unionSource = case _ of
+    Conditional _ _ yes no -> unionSource yes && unionSource no
+    Binary _ _ op lhs rhs | op == "||" || op == "??" -> case lhs of
+      Identifier _ name | Just { ty: lt@(TLiteral _ _) } <- findValue name env ->
+        unionSource (if Operators.reaches Map.empty op lt then rhs else lhs)
+      _ -> unionSource lhs && unionSource rhs
+    expr -> literalSource reference expr
   reference (Identifier _ name) = case findValue name env of
     Just { origin: FreshLiteral } -> true
     _ -> false
@@ -47,8 +54,6 @@ literalSource known = case _ of
   Template _ _ -> true
   Unary _ "-" (Literal _ _ TNumber) -> true
   Unary _ "-" (Literal _ _ TBigInt) -> true
-  Conditional _ _ yes no -> literalSource known yes && literalSource known no
-  Binary _ _ op lhs rhs | op == "||" || op == "??" -> literalSource known lhs && literalSource known rhs
   expr -> known expr
 
 -- An initializer lets a mutable copy widen. Literal annotations and const

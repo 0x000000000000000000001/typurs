@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (SignatureMode(..), apparentWith, conditionalUpper, readBound, unfoldForward, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, subtypeWith, comparableWith, assignableMemberWith, intersectWith, intersectFor, intersectionGroups, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage, hasReceiverSite, rebindReceiverSite, rebindObjectReceiverSite) where
+module Typurs.Check.Structural (SignatureMode(..), apparentWith, apparentWithUsing, conditionalUpper, readBound, unfoldForward, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, subtypeWith, comparableWith, assignableMemberWith, intersectWith, intersectFor, intersectionGroups, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage, hasReceiverSite, rebindReceiverSite, rebindObjectReceiverSite) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -4296,9 +4296,13 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
               TUnion _ -> depth
               _ -> depth + 1
             matches t = compareAs projection resolve defs next seen mode t dst
+            isUnboundNamed t = case t of
+              TNamed _ n _ -> not (memberDef n defs)
+              _ -> false
             hasAnyArm d t
               | d >= 4 = false
               | isAny t || isErrorAny defs t = true
+              | isUnboundNamed t = false
               | otherwise = case resolve defs t of
                   TAny -> true
                   TUnion inner -> A.any (hasAnyArm (d + 1)) inner
@@ -5079,7 +5083,7 @@ coversDiscriminants resolve defs owner check source arms = case source of
                       indices = A.filter index item.shape
                   in check current item.arm && (A.null indices ||
                     indexCoverage resolve defs owner source indices && check source (TObject indices))
-            in A.any valid remaining
+            in A.all valid remaining
           Just column ->
             let branch value =
                   let accepts item = case fieldNamed column.name item.shape of
@@ -5312,10 +5316,16 @@ wholeEnum defs ts = case A.head ts of
   same _ _ = false
 
 apparentWith :: Resolver -> Definitions -> Type -> Type
-apparentWith resolve defs = apparentWithPath [] resolve defs
+apparentWith resolve defs = apparentWithPathUsing [] resolve resolve defs
+
+apparentWithUsing :: Resolver -> Resolver -> Definitions -> Type -> Type
+apparentWithUsing fullResolve resolve defs = apparentWithPathUsing [] fullResolve resolve defs
 
 apparentWithPath :: Array String -> Resolver -> Definitions -> Type -> Type
-apparentWithPath initPath resolve defs = go initPath
+apparentWithPath initPath resolve defs = apparentWithPathUsing initPath resolve resolve defs
+
+apparentWithPathUsing :: Array String -> Resolver -> Resolver -> Definitions -> Type -> Type
+apparentWithPathUsing initPath fullResolve resolve defs = go initPath
   where
   stripNullish ty = case resolve defs ty of
     TNull -> TNever
@@ -5326,13 +5336,13 @@ apparentWithPath initPath resolve defs = go initPath
     | A.length path >= 16 = t
     | otherwise = case resolve defs t of
         ref@(TNamed _ "Awaited" [arg]) | isBuiltinDef defs "Awaited" && not (A.elem "#awaited" path) ->
-          let argBound = go (A.cons "#awaited" path) arg.ty
+          let argBound = apparentWithPathUsing (A.cons "#awaited" path) fullResolve fullResolve defs arg.ty
           in if sameType argBound arg.ty then ref
-             else go (A.cons "#awaited" path) (resolve defs (TNamed (-1) "Awaited" [{ at: -1, ty: argBound }]))
+             else go (A.cons "#awaited" path) (fullResolve defs (TNamed (-1) "Awaited" [{ at: -1, ty: argBound }]))
         ref@(TNamed _ name _) -> case lookupDef name defs of
           Just (Parameter bound) | not (inferred bound) && not (A.elem name path) -> go (A.cons name path) bound
           _ -> ref
-        idx@(TIndexed _ o k) -> case readBoundWith (A.cons "#idx" path) resolve defs o k of
+        idx@(TIndexed _ o k) -> case readBoundWith (A.cons "#idx" path) fullResolve defs o k of
           Just bound | not (sameType bound idx) -> go (A.cons "#idx" path) bound
           _ -> idx
         TIntersection parts | A.any (\p -> case resolve defs p of
@@ -5374,7 +5384,8 @@ conditionalUpperWith :: Array String -> Resolver -> Definitions -> Int -> Type -
 conditionalUpperWith path resolve defs d t
   | d >= 8 || A.length path >= 16 = t
   | otherwise =
-      let step b = conditionalUpperWith path resolve defs (d + 1) (apparentWithPath path resolve defs b)
+      let stepIn dScope b = conditionalUpperWith path resolve dScope (d + 1) (apparentWithPath path resolve dScope b)
+          step = stepIn defs
       in case t of
       TUnion ts -> union (map (conditionalUpperWith path resolve defs (d + 1)) ts)
       TConditional binder probe bound yes no | not (hasInference bound) ->
@@ -5392,7 +5403,12 @@ conditionalUpperWith path resolve defs d t
             y1 = if sameType y0 probe || sameType (resolve defs y0) (resolve defs probe)
                  then (if isPrimBound then bound else intersectTypes [y0, bound])
                  else y0
-        in union [step y1, step n0]
+            trueDefs = case probe of
+              TNamed _ n [] | Just (Parameter prior) <- lookupDef n defs, not (sameType probe bound) ->
+                let narrowed = if inferred prior then bound else intersectTypes [prior, bound]
+                in Map.insert n (Parameter narrowed) defs
+              _ -> defs
+        in union [stepIn trueDefs y1, stepIn defs n0]
       cond@(TConditional binder probe bound yes no) ->
         let probeBound = apparentWithPath path resolve defs probe
             mapArrMaybe :: forall a. (a -> Maybe a) -> Array a -> Maybe (Array a)
@@ -5596,7 +5612,7 @@ conditionalTargets defs (TConditional binder probe test yes no) =
   where
   local = case probe of
     TNamed _ n [] | binder == "", Just (Parameter _) <- lookupDef n defs ->
-      mayReferTo (_ == n) test || mayReferTo (_ == n) yes || mayReferTo (_ == n) no
+      memberDef "@inBlock" defs || mayReferTo (_ == n) test || mayReferTo (_ == n) yes || mayReferTo (_ == n) no
     _ -> false
   depends (TObject fields) = A.any member fields
   depends (TFunction ns _ _) | A.any (\p -> p.name == binder) ns = false
@@ -6460,6 +6476,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
               let upper = conditionalUpper resolve defs 0 src
               in not (sameType upper src)
                    && not (isAny upper)
+                   && not (sameType upper TNever)
                    && not (sameType upper TUnknown)
                    && check upper dst
       in if comparing projection then
@@ -6486,7 +6503,9 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
     TUnion xs, TUnion ys | Just a <- wholeEnum defs xs, Just b <- wholeEnum defs ys ->
       compatibleEnum defs a b || (comparing projection && compatibleEnum defs b a)
     _, TUnion ts | not (comparing projection), A.length ts > 16, Just included <- literalSubset resolve defs src ts -> included
-    TUnion ts, _ | not (subtyping projection) && A.any (\t -> isAny t || isAny (resolve defs t)) ts -> true
+    TUnion ts, _ | not (subtyping projection) && A.any (\t -> isAny t || isErrorAny defs t || (case t of
+        TNamed _ n _ | not (memberDef n defs) -> false
+        _ -> isAny (resolve defs t))) ts -> true
     TUnion ts, _ | comparing projection -> A.any (\t -> signature t dst) ts
     TUnion ts, _ -> A.all (\t -> signature t dst) ts
     TKeyOf _, TUnion ts | A.all (\k -> A.any (\t -> primitiveMatch k t || case resolve defs t of
@@ -6593,12 +6612,13 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
           isNonWeakPart shape d part
             | d >= 6 = true
             | otherwise = case resolve defs part of
-                TObject fields -> A.null fields || not (A.all _.optional fields)
+                TObject fields -> not (A.null fields) && (not (A.all _.optional fields)
                   || A.any (\f -> isCall f || isConstruct f || case f.kind of
                       IndexKey _ _ -> true
                       _ -> false) fields
-                  || not (disjointWeak shape fields)
-                TUnion arms -> not (A.null arms) && A.any (isNonWeakPart shape (d + 1)) arms
+                  || not (disjointWeak shape fields))
+                TUnknown -> false
+                TUnion arms -> not (A.null arms) && A.any (\arm -> preserveSubSrc (depth + 1) src arm && isNonWeakPart shape (d + 1) arm) arms
                 _ -> true
           parts i skipped hasNonWeak mbShape = case A.index ts i of
             Nothing -> not skipped || hasNonWeak ||
@@ -6700,6 +6720,20 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
             _, _ -> false
       in same && check fx fy && (compatibleEnum defs a b || (comparing projection && compatibleEnum defs b a))
     TEnumMember _ _ { literal: Just x } fx, TLiteral y fy -> sameCooked x y && check fx fy
+    -- Independent type parameters are unrelated, even when both
+    -- are unconstrained. Only a declared bound can connect them.
+    -- Match target type parameters under comparability before widening
+    -- literal or enum-member sources to their base primitive types.
+    TNamed _ name _, TNamed _ target _ | comparing projection
+      , Just (Parameter bound) <- lookupDef name defs, Just (Parameter _) <- lookupDef target defs ->
+        let parameter (TNamed _ key _) | Just (Parameter _) <- lookupDef key defs = true
+            parameter _ = false
+        in case resolve defs bound of
+          TUnion parts -> A.any (\part -> parameter part && check part dst) parts
+          other -> parameter other && check other dst
+    _, TNamed _ name [] | comparing projection
+      , Just (Parameter bound) <- lookupDef name defs ->
+        inferred bound || check bound src
     TEnumMember _ _ _ base, TObject ys | comparing projection -> boxed base ys
     TEnumMember _ _ _ base, _ -> check base dst
     TLiteral x fx, TEnumMember _ _ { literal: Just y } fy | comparing projection ->
@@ -6821,24 +6855,12 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
     TObject _, TNamed _ y [b] | Async.recognized y && (Library.isLibrary dst || isBuiltinDef defs y) ->
       check src (TObject (Async.fields y b.ty))
     TNamed _ x _, TNamed _ y _ | x == y -> true
-    -- Independent type parameters are unrelated, even when both
-    -- are unconstrained. Only a declared bound can connect them.
-    TNamed _ name _, TNamed _ target _ | comparing projection
-      , Just (Parameter bound) <- lookupDef name defs, Just (Parameter _) <- lookupDef target defs ->
-        let parameter (TNamed _ key _) | Just (Parameter _) <- lookupDef key defs = true
-            parameter _ = false
-        in case resolve defs bound of
-          TUnion parts -> A.any (\part -> parameter part && check part dst) parts
-          other -> parameter other && check other dst
     TNamed _ "Awaited" [a], TNamed _ "Awaited" [b] | isBuiltinDef defs "Awaited" ->
       check a.ty b.ty
     TNamed _ "Awaited" [arg], _ | isBuiltinDef defs "Awaited" ->
       let bound = apparentWith resolve defs src
       in check arg.ty dst || (if sameType bound src then comparing projection else check bound dst)
     _, TNamed _ "Awaited" [_] | comparing projection && isBuiltinDef defs "Awaited" -> true
-    _, TNamed _ name [] | comparing projection
-      , Just (Parameter bound) <- lookupDef name defs ->
-        inferred bound || check bound src
     TNamed _ name _, _ -> case lookupDef name defs of
       Just (Parameter bound) | comparing projection && inferred bound -> true
       Just (Parameter bound) | not (inferred bound) ->

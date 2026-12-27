@@ -6758,7 +6758,14 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 body = if not isScript || A.null problems then prunedNode else map recoverBase p.node
                 globalExports = (history p.rest).cold.globals
                 hasUmd = declarationFile && not privateModule && not skipCheck && not (List.null globalExports)
-                implicitDtsExports = declarationFile && not isScript && not (any (\c -> c.from >= -1 || c.from == -3) (history p.rest).clauses)
+                hasExportDeclOrAssign =
+                  any (\c -> c.from >= -1 || c.from == -3 || (c.from == -2 && case c.names of
+                    [spec] -> spec.at == c.first + 2
+                    _ -> false)) (history p.rest).clauses
+                  || A.any (\st -> case st of
+                    Var _ "const" "default" _ _ -> true
+                    _ -> false) p.node
+                implicitDtsExports = declarationFile && not isScript && not hasExportDeclOrAssign
                 canDefer = deferHere && not skipCheck && not skipLib && not isScript && not hasUmd
                   && List.null spaces.external
                   && Map.isEmpty interfaces && Map.isEmpty signatures
@@ -7286,8 +7293,29 @@ publishAmbient fileEdges opts external location stack file key s mode cursor all
     imported <- collectImports loadPart state.cache exportErrors deps
     let cache = imported.cache
         outer = A.concat (A.fromFoldable (Map.values cache.ambient)) <> state.bindings <> localTypes
-        declared = if script || owner /= Nothing then Nothing else
-                     Map.lookup (CU.drop 8 n.name) cache.registry >>= Map.findMin
+        declared0 = if script || owner /= Nothing then Nothing else
+                      Map.lookup (CU.drop 8 n.name) cache.registry >>= Map.findMin
+        -- Follow a forwarding export assignment across ambient modules
+        -- (e.g. `declare module "node:module" { import m = require("module"); export = m; }`).
+        declaredInfo = case declared0 of
+          Just entry ->
+            let direct = Just { modName: CU.drop 8 n.name, entry }
+            in case Map.lookup "=" entry.value.surface.origins of
+              Just origin | Just end <- CU.lastIndexOf (Pattern "#") origin.id
+                , origKey <- CU.take end origin.id, origKey /= entry.key ->
+                  let findOrig = A.findMap (\(Tuple mName mMap) -> case Map.lookup origKey mMap of
+                        Just origVal | Just other <- Map.lookup "=" origVal.surface.origins
+                          , other.id == origin.id -> Just { modName: mName, entry: { key: origKey, value: origVal } }
+                        _ -> Nothing) (Map.toUnfoldable cache.registry :: Array (Tuple String (Map.Map String _)))
+                  in case findOrig of
+                       Just found -> Just found
+                       Nothing -> direct
+              _ -> direct
+          Nothing -> Nothing
+        declared = map _.entry declaredInfo
+        declaredModName = case declaredInfo of
+          Just info -> info.modName
+          Nothing -> CU.drop 8 n.name
         known path = case Map.lookup path cache.graph, Map.lookup path cache.seed of
           Just { info: Checked surface _ }, _ -> Just surface
           _, Just { info: Checked surface _ } -> Just surface
@@ -7344,7 +7372,7 @@ publishAmbient fileEdges opts external location stack file key s mode cursor all
         -- might otherwise survive beside their replacements on retry.
         revised = map (\entry -> Ambient.extendDeclared entry.key entries entry.value.original) declared
         registry = case declared, revised of
-          Just entry, Just surface -> Map.update (Just <<< Map.insert entry.key (entry.value { surface = surface })) result.name entries
+          Just entry, Just surface -> Map.update (Just <<< Map.insert entry.key (entry.value { surface = surface })) declaredModName entries
           _, _ -> entries
         retain defs b = Map.insert b.name (AliasBody b.params b.ty 0 (-1) b.isInterface) defs
         split = A.partition _.typeOnly result.globals
@@ -7433,7 +7461,7 @@ publishAmbient fileEdges opts external location stack file key s mode cursor all
           Just _ -> false
         augTarget = case declared of
           Just entry | not script && not nested && owner == Nothing ->
-            Just { modName: result.name, targetId: entry.key }
+            Just { modName: declaredModName, targetId: entry.key }
           _ -> Nothing
         hasAugTarget = case augTarget of
           Just _ -> true

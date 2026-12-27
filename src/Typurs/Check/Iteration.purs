@@ -21,7 +21,6 @@ type Check = Context -> Use -> Int -> Type -> Expr -> Typed
 reference :: Expr -> Expr
 reference (Cast _ x _) = reference x
 reference (Satisfies _ x _) = reference x
-reference (Instantiation _ x _) = reference x
 reference (Unary _ "nonNull" x) = reference x
 reference x = x
 

@@ -382,6 +382,7 @@ classValue cls parentValue =
   -- Calling its base as a function does not make the subclass callable.
   let namedStatic f = case f.kind of
         CallKey -> false
+        MergedCallKey _ -> false
         IndexKey _ _ -> false
         _ -> not (f.at == -2 && isNamed f && f.name == "prototype")
       inherited = case parentValue of

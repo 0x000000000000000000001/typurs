@@ -623,6 +623,7 @@ ownMember expand receiver name = case receiver of
   TObject fs | A.elem name ["length","name","prototype","arguments","caller","apply","call","bind"] ->
     let call f = case f.kind of
           CallKey -> true
+          MergedCallKey _ -> true
           _ -> false
         construct f = case f.kind of
           ConstructKey -> true

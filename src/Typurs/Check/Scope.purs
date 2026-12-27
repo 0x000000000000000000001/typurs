@@ -1897,7 +1897,9 @@ indexedDomain _ _ _ = Nothing
 
 guarded :: Context -> Expr -> Typed -> Typed
 guarded env expr value
-  | not (A.null env.reads), A.null value.errors, Just path <- accessPath env expr
+  | not (A.null env.reads)
+  , A.null value.errors || (not (isAny value.ty) && A.all (\d -> A.elem d.code [18047, 18048, 18049, 2531, 2532, 2533]) value.errors)
+  , Just path <- accessPath env expr
   , Just fact <- A.find (\g -> g.path == path) env.reads = value { ty = fact.ty }
   | otherwise = value
 
@@ -2816,11 +2818,33 @@ narrowBy env expr positive predicate = case expr of
         -- If any constituent is impossible under truthy (e.g. T & undefined),
         -- the whole intersection reduces to never.
         TIntersection parts ->
-          let narrowed = map (truthyAt (d + 1)) parts
-          in if A.any (sameType TNever) narrowed then TNever
+          let isPrimLike part = case apparent env.defs part of
+                TString -> true
+                TNumber -> true
+                TBigInt -> true
+                TBoolean -> true
+                TLiteral _ _ -> true
+                TEnumMember _ _ _ _ -> true
+                TNull -> true
+                TUndefined -> true
+                TVoid -> true
+                _ -> false
+              isBrandObj part = case resolve env.defs part of
+                TObject _ -> true
+                TNonPrimitive -> true
+                _ -> false
+          in if positive then
+               let narrowed = map (truthyAt (d + 1)) parts
+               in if A.any (sameType TNever) narrowed then TNever
+                  else if A.all identity (A.zipWith sameType parts narrowed) then ty else intersectTypes narrowed
              else case fieldsOf env.defs ty of
-               Just fs | not (A.null fs) -> retain true
-               _ -> if A.all identity (A.zipWith sameType parts narrowed) then ty else intersectTypes narrowed
+               Just fs | not (A.null fs) -> TNever
+               _ ->
+                 let hasPrim = A.any isPrimLike parts
+                     stepPart p = if hasPrim && isBrandObj p then p else truthyAt (d + 1) p
+                     narrowed = map stepPart parts
+                 in if A.any (sameType TNever) narrowed then TNever
+                    else if A.all identity (A.zipWith sameType parts narrowed) then ty else intersectTypes narrowed
         TTuple _ _ -> retain true
         TArray _ -> retain true
         TReadonlyArray _ -> retain true

@@ -1104,11 +1104,7 @@ checkListStep provisional useFork allowDefer deferSink namespaces namespaceField
                    Just b | not inNs && b.at == at, TObject fields <- b.ty, A.any isCall fields -> ordinaryRun unit
                    _ ->
                      let ty0 = if inferred result then TAny else Scope.captureParametersLeave outer ns ns (publicParams ps) result
-                         ty = if Set.isEmpty env.cold.queries then ty0
-                              else captureQueries (\n -> case Scope.findValue n env of
-                                Just b | not (inferred b.declared) -> Just b.declared
-                                Just b | not (inferred b.ty) -> Just b.ty
-                                _ -> Nothing) ty0
+                         ty = captureFunctionQueries env at name ty0
                          boundEnv = bind env at "function" name ty true
                          nextFlow = flow { env = if inNs then namespaceFields name boundEnv else boundEnv }
                      in if provisional then { flow: nextFlow, pending: acc.pending, eager: acc.eager }
@@ -1512,26 +1508,47 @@ seedQueriesCore useFork env statements =
             isEmptyStmt = case _ of
               Block xs -> A.all isEmptyStmt xs
               _ -> false
+            isCleanCollect stmt ownNames cleanNames =
+              let deps = Set.difference (Set.intersection (queryStmtRefs stmt).refs seedNames) ownNames
+              in Set.isEmpty (Set.difference deps cleanNames)
             collect acc stmt = case stmt of
               Var at _ name TInfer _ ->
                 if (selectiveCollect || Set.isEmpty activeQueries) && not (Set.member name neededVarNames) then acc
-                else case fastSeedScope acc.scope stmt of
-                  Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
-                  Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
+                else
+                  let nextEnv = case fastSeedScope acc.scope stmt of
+                        Just ne -> ne
+                        Nothing -> (statement (startFlow acc.scope []) stmt).env
+                      clean = isCleanCollect stmt (Set.singleton name) acc.cleanNames
+                  in { scope: nextEnv
+                     , ran: if clean then Set.insert at acc.ran else acc.ran
+                     , cleanNames: if clean then Set.insert name acc.cleanNames else acc.cleanNames }
               Function at name _ _ TInfer _ _ | Set.member name env.cold.queries ->
-                if isOverloadImpl acc.scope stmt then acc { ran = Set.insert at acc.ran }
-                else case fastSeedScope acc.scope stmt of
-                  Just nextEnv -> { scope: nextEnv, ran: Set.insert at acc.ran }
-                  Nothing -> { scope: (statement (startFlow acc.scope []) stmt).env, ran: Set.insert at acc.ran }
+                if isOverloadImpl acc.scope stmt then
+                  acc { ran = Set.insert at acc.ran, cleanNames = Set.insert name acc.cleanNames }
+                else
+                  let nextEnv = case fastSeedScope acc.scope stmt of
+                        Just ne -> ne
+                        Nothing -> (statement (startFlow acc.scope []) stmt).env
+                      clean = isCleanCollect stmt (Set.singleton name) acc.cleanNames
+                  in { scope: nextEnv
+                     , ran: if clean then Set.insert at acc.ran else acc.ran
+                     , cleanNames: if clean then Set.insert name acc.cleanNames else acc.cleanNames }
               Destructure _ pat _ _ ->
-                if Set.isEmpty activeQueries && not (A.any (\b -> Set.member b.name neededVarNames) (bindings pat)) then acc
-                else { scope: (statement (startFlow acc.scope []) stmt).env, ran: acc.ran }
+                let patNames = map _.name (bindings pat)
+                in if Set.isEmpty activeQueries && not (A.any (\nm -> Set.member nm neededVarNames) patNames) then acc
+                   else
+                     let nextEnv = (statement (startFlow acc.scope []) stmt).env
+                         ownSet = Set.fromFoldable patNames
+                         clean = isCleanCollect stmt ownSet acc.cleanNames
+                     in { scope: nextEnv
+                        , ran: acc.ran
+                        , cleanNames: if clean then Set.union ownSet acc.cleanNames else acc.cleanNames }
               If { at, expr } yes no | A.any isExitStmt yes && A.all isEmptyStmt no ->
                 let cond = guardValue acc.scope at expr [] false
-                in { scope: branchResult at cond acc.scope expr false, ran: acc.ran }
+                in acc { scope = branchResult at cond acc.scope expr false }
               If { at, expr } yes no | A.all isEmptyStmt yes && A.any isExitStmt no ->
                 let cond = guardValue acc.scope at expr [] false
-                in { scope: branchResult at cond acc.scope expr true, ran: acc.ran }
+                in acc { scope = branchResult at cond acc.scope expr true }
               _ -> acc
             inferFunction scope stmt =
               if isOverloadImpl scope stmt then scope
@@ -1606,8 +1623,8 @@ seedQueriesCore useFork env statements =
              let done =
                    if canSeedDirectly then foldl runSeeded { scope: env, initializers: Map.empty } sourceSeedOrder
                    else
-                     let collected = if Set.isEmpty activeQueries && Set.isEmpty captures then { scope: env, ran: Set.empty }
-                                     else foldl collect { scope: env, ran: Set.empty } prefix
+                     let collected = if Set.isEmpty activeQueries && Set.isEmpty captures then { scope: env, ran: Set.empty, cleanNames: Set.empty }
+                                     else foldl collect { scope: env, ran: Set.empty, cleanNames: Set.empty } prefix
                          captured = collected.scope
                          allRan = A.all (\s -> case stmtAt s of
                            Just at -> Set.member at collected.ran
@@ -2291,9 +2308,15 @@ statementWithInitializerBody initializer incoming stmt =
             _ -> annotation
           -- A closure may refer to its enclosing variable before its
           -- initializer's result is inferred. Keep ordinary TDZ checks.
+          -- Block-scoped variable annotations cross a statement block,
+          -- matching TS's `isTypeParameterPossiblyReferenced` (`ast.IsBlock`).
+          markBlock ctx =
+            if env.fn > 0 && not (inferred target)
+            then ctx { defs = Map.insert "@inBlock" (Parameter TNever) ctx.defs }
+            else ctx
           initRes = case initializer of
             Just prechecked -> { checked: prechecked, rawTy: Nothing }
-            Nothing -> checkVarInitializer (readScope value) env at storage name target present value
+            Nothing -> checkVarInitializer (markBlock (readScope value)) (markBlock env) at storage name target present value
           checked = initRes.checked
           ty = if invalidReference then TAny
                else if not (inferred annotation) then annotation
@@ -2428,11 +2451,7 @@ statementWithInitializerBody initializer incoming stmt =
                          then outer { cold = outer.cold { inferOnly = false } }
                          else outer
               fn = signature Nothing Assignment true outerSig (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
-              fnTy = if Set.isEmpty env.cold.queries then fn.ty
-                     else captureQueries (\n -> case Scope.findValue n env of
-                       Just b | not (inferred b.declared) -> Just b.declared
-                       Just b | not (inferred b.ty) -> Just b.ty
-                       _ -> Nothing) fn.ty
+              fnTy = captureFunctionQueries env at name fn.ty
           in flow { env = bind env at "function" name fnTy true, errors = append fn.errors }
     Return at value ->
       let checked = case value of
@@ -4125,7 +4144,45 @@ inferReturn env target expr = case expr of
         conflict d = d.at < 0 || A.elem d.code [1360, 2322, 2353, 2418, 2559, 2739, 2741, 4104]
     in if not (A.any conflict candidate.errors) then candidate
        else if openResult target && A.all (\d -> d.at >= 0 && d.code /= 2353) candidate.errors then candidate { ty = target }
-       else infer env value
+       else case value of
+         ObjectLit _ _ | inputs <- literalInputs env.defs target value, not (inferred inputs) ->
+           checkReceiver env Assignment (-1) TInfer inputs Nothing value
+         _ -> infer env value
+
+-- Snapshot local/narrowable `typeof` queries in a function signature while
+-- preserving symbolic self-queries, dynamic-import queries, top-level
+-- function references, and unfinalized hoisted signatures containing TInfer.
+captureFunctionQueries :: Scope.Context -> Int -> String -> Type -> Type
+captureFunctionQueries env at name fnTy =
+  if Set.isEmpty env.cold.queries then fnTy
+  else captureQueries lookupSafe fnTy
+  where
+  hasInferTy = case _ of
+    TInfer -> true
+    TNamed _ _ args -> A.any (hasInferTy <<< _.ty) args
+    TArray t -> hasInferTy t
+    TReadonlyArray t -> hasInferTy t
+    TTuple _ els -> A.any hasInferTy els
+    TSlot _ _ _ _ t -> hasInferTy t
+    TUnion ts -> A.any hasInferTy ts
+    TIntersection ts -> A.any hasInferTy ts
+    TObject fs -> A.any (hasInferTy <<< _.ty) fs
+    TFunction _ ps r -> A.any (hasInferTy <<< _.ty) ps || hasInferTy r
+    TIndexed _ a b -> hasInferTy a || hasInferTy b
+    TKeyOf t -> hasInferTy t
+    TConditional _ a b c d -> hasInferTy a || hasInferTy b || hasInferTy c || hasInferTy d
+    TMapped m -> hasInferTy m.keys || hasInferTy m.value || (not (inferred m.rename) && hasInferTy m.rename)
+    TPredicate _ _ _ _ t -> hasInferTy t
+    _ -> false
+  lookupSafe n
+    | n == name || CU.take 7 n == "import(" = Nothing
+    | otherwise = case Scope.findValue n env of
+        Just b
+          | b.at == at -> Nothing
+          | b.fn == 0 && b.level <= 0 && b.storage == "function" -> Nothing
+          | not (hasInferTy b.declared) -> Just b.declared
+          | not (hasInferTy b.ty) -> Just b.ty
+        _ -> Nothing
 
 -- An inferred return may have unsolved type arguments inside an otherwise
 -- concrete object shape. Its resolved members still provide input hints.
@@ -4527,27 +4584,39 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                     let resolved = if A.null returnCheck then resolve locals.env.defs q else TAny
                     in locals.env { cold = locals.env.cold { result = resolved } }
                   _ -> locals.env
-      checked = block bodyEnv body
-      -- A unique symbol widens only when it is the entire inferred
-      -- return type. Preserve contextual singletons and let generic
-      -- calls infer their constrained type arguments from callbacks.
-      inferredReturn ty = case ty, use of
+      checked0 = block bodyEnv body
+      -- When an unannotated self-recursive function produces diagnostics during
+      -- its first pass (where its own return type was provisional `TInfer` -> `any`)
+      -- yet infers a concrete non-`any` return type, re-check the body once with
+      -- the inferred return type bound on its own symbol.
+      inferredReturn0 ty = case ty, use of
         TUnique _ _, Argument -> ty
         TUnique _ _, _ | inferred hint || assignable defs TSymbol hint -> TSymbol
         _, _ -> ty
-      -- A non-returning expression infers never. Declarations and
-      -- class methods keep void for compatibility with overrides.
       hasUndefined TUndefined = true
       hasUndefined (TUnion ts) = A.any hasUndefined ts
       hasUndefined _ = false
-      inferredResult
-        | A.null checked.returns && not spec.declaration && checked.exits && not spec.generator = TNever
-        -- A function with no returned expressions infers void unless
-        -- contextual typing specifically includes undefined. A bare
-        -- path mixed with values contributes undefined to their union.
-        | A.all _.bare checked.returns =
+      inferBodyRet ch
+        | A.null ch.returns && not spec.declaration && ch.exits && not spec.generator = TNever
+        | A.all _.bare ch.returns =
             if not spec.generator && not (inferred hint) && hasUndefined (resolve defs hint) then TUndefined else TVoid
-        | otherwise = inferredReturn (returnUnion checked.env.defs checked.exits checked.returns)
+        | otherwise = inferredReturn0 (returnUnion ch.env.defs ch.exits ch.returns)
+      checked =
+        let ret0 = inferBodyRet checked0
+        in case cycle of
+             Just owner
+               | inferred result && not spec.generator && not spec.async
+               , not (A.null checked0.errors)
+               , not (isAny ret0 || inferred ret0 || sameType ret0 TNever || sameType ret0 TVoid)
+               , not (A.any (\p -> p.name == owner.target.name) ps)
+               , Just b <- Scope.findValue owner.target.name bodyEnv, b.at == owner.target.at ->
+                 let refinedSelf = Scope.provisional spec names ps ret0
+                     bodyEnv2 = put bodyEnv owner.target.name (b { ty = refinedSelf, declared = refinedSelf })
+                 in block bodyEnv2 body
+             _ -> checked0
+      -- A non-returning expression infers never. Declarations and
+      -- class methods keep void for compatibility with overrides.
+      inferredResult = inferBodyRet checked
       actual
         | explicitResult && not (inferred result || tupleHint result) = if invalidReturn then TAny else result
         | not (inferred result || tupleHint result)
@@ -5445,7 +5514,10 @@ checkReceiver env use at target receiver inherited expr =
             Nothing -> Map.insert "#outer#this" (Parameter TUnknown) env.defs
           -- A non-primitive guard contributes no contextual members.
           -- Preserve it in the actual target for the assignment check.
-          fields = case fieldsOf fieldDefs fieldContext of
+          hasDeferredCond = not (inferred context) && case resolve env.defs context of
+            TIntersection parts -> A.any (isJust <<< conditionalTargets env.defs <<< resolve env.defs) parts
+            t -> isJust (conditionalTargets env.defs t)
+          fields = if hasDeferredCond then [] else case fieldsOf fieldDefs fieldContext of
             Just fs -> fs
             Nothing | Just _ <- marker, TIntersection ts <- resolve env.defs fieldContext ->
               let objectGuard TNonPrimitive = true
@@ -5694,15 +5766,20 @@ checkReceiver env use at target receiver inherited expr =
                   Arrow _ _ _ _ _ _ | TUnion choices <- resolve env.defs target, A.any clashes choices ->
                     infer scope value
                   ObjectLit _ _ | Just _ <- marker, not (inferred expected) ->
-                    if assertion then checkReceiver scope Assignment (-1) TInfer expected marker value
+                    if assertion || isJust deferred then checkReceiver scope Assignment (-1) TInfer expected marker value
                     else if hintOnly then
-                      let nestedRes = checkReceiver scope Satisfaction (-1) expected expected marker value
+                      let nestedRes = checkReceiver scope SatisfactionMember (-1) expected expected marker value
                       in nestedRes { errors = map (\d -> if d.at < 0 then d { at = p.at } else d) nestedRes.errors }
                     else checkReceiver scope Assignment p.at expected expected marker value
+                  ObjectLit _ _ | isJust deferred, not (inferred expected) ->
+                    checkReceiver scope Assignment (-1) TInfer expected marker value
+                  ArrayLit _ _ | isJust deferred, not (inferred expected) ->
+                    assertionItem scope expected value
                   _ | assertion -> assertionItem scope expected value
                   _ ->
                     let propUse = case use of
-                          Satisfaction -> Satisfaction
+                          Satisfaction -> SatisfactionMember
+                          SatisfactionMember -> SatisfactionMember
                           _ -> Assignment
                         propAt = case value of
                           ObjectLit _ _ | hintOnly -> -1
@@ -5761,6 +5838,11 @@ checkReceiver env use at target receiver inherited expr =
                         TInfer -> false
                         _ -> true) -> checked.ty
                   Satisfaction ->
+                    if inferred expected || Scope.fixedArgument scope p.value then checked.ty
+                    else case checked.ty of
+                      TEnumMember _ _ _ _ | fromUnionHint -> checked.ty
+                      _ -> if assignable env.defs (widen checked.ty) expected then widen checked.ty else checked.ty
+                  SatisfactionMember ->
                     if inferred expected || Scope.fixedArgument scope p.value then checked.ty
                     else case checked.ty of
                       TEnumMember _ _ _ _ | fromUnionHint -> checked.ty
@@ -5856,6 +5938,7 @@ checkReceiver env use at target receiver inherited expr =
             in { ty: TObject (map _.field adjusted), errors: A.concatMap _.errors adjusted }
           owner = case use of
             Satisfaction -> env.initializing
+            SatisfactionMember -> env.initializing
             _ -> at
           cycles = AccessorCycles.object env owner receiver members.pairs props
           errors = keys.errors <> members.errors <> cycles <> result.errors
@@ -5905,17 +5988,33 @@ checkReceiver env use at target receiver inherited expr =
               Just _ -> false
               Nothing -> case resolve env.defs receiver of
                 TUnion origChoices ->
-                  let nonNullChoices = A.filter (\u -> case resolve env.defs u of
-                        TNull -> false
-                        TUndefined -> false
-                        _ -> true) origChoices
+                  let isPrimArm u = case resolve env.defs u of
+                        TNull -> true
+                        TUndefined -> true
+                        TVoid -> true
+                        TNever -> true
+                        TBoolean -> true
+                        TNumber -> true
+                        TString -> true
+                        TBigInt -> true
+                        TSymbol -> true
+                        TLiteral _ _ -> true
+                        TEnumMember _ _ _ _ -> true
+                        TUnique _ _ -> true
+                        TTemplate _ _ -> true
+                        TArray _ -> true
+                        TReadonlyArray _ -> true
+                        TTuple _ _ -> true
+                        TFunction _ _ _ -> true
+                        _ -> false
+                      objChoices = A.filter (not <<< isPrimArm) origChoices
                       hasEmptyObj = A.any (\u -> case resolve env.defs u of
                         TNonPrimitive -> true
                         TObject [] -> true
                         _ -> case fieldsOf env.defs u of
                           Just [] -> true
-                          _ -> false) nonNullChoices
-                  in not hasEmptyObj && not (A.null nonNullChoices) && A.all (absent p) nonNullChoices
+                          _ -> false) objChoices
+                  in not hasEmptyObj && not (A.null objChoices) && A.all (absent p) objChoices
                 _ -> true
           extra = if assertion || hintOnly || A.any incompatible errors then [] else
             -- A dynamic key contributes an index domain. It cannot
@@ -6124,6 +6223,7 @@ checkReceiver env use at target receiver inherited expr =
           element
             | inferred expected || tupleHint expected || allSpread || not (inferred hint) || (case use of
                 Satisfaction -> true
+                SatisfactionMember -> true
                 _ -> false) =
                 let rawItems = A.zipWith (\e r -> { fresh: isFreshLiteral e, ty: elementOf e r }) values results
                 in reduceCallableUnion (combineFreshUnion env.defs rawItems)
@@ -6268,6 +6368,7 @@ functionValueWith assigned immediate env active use at target start names ps res
         _, _ -> false
       context = case callback of
         _ | Satisfaction <- use -> result
+        _ | SatisfactionMember <- use -> result
         _ | spec.async || spec.generator || not spec.concise || at < 0 -> result
         TFunction _ _ (TUnion ts) | A.any inferred ts -> result
         TFunction _ _ TVoid -> result

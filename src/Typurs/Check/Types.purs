@@ -866,12 +866,20 @@ resolveUsing select matching initial active defs input = step select initial Map
             TNamed _ _ _ -> true
             TConditional _ _ _ _ _ -> true
             _ -> false
+          isHomomorphicOptional (TMapped m) = m.optional == "" && case m.keys of
+            TKeyOf src -> case go (depth + 1) Map.empty path src of
+              TObject fs -> A.any _.optional fs
+              _ -> false
+            _ -> false
+          isHomomorphicOptional _ = false
           unexpandedMapped = if not (isParamOrFilterKey k) then Nothing else case matOwner of
-            m@(TMapped _) -> Mapped.parameterRead defs (go (depth + 1) Map.empty path) m k
+            m@(TMapped _) | not (isHomomorphicOptional m) ->
+              Mapped.parameterRead defs (go (depth + 1) Map.empty path) m k
             TNamed _ name args | Just (AliasBody ps body@(TMapped _) _ _ _) <- lookupDef name defs
               , A.length ps == A.length args ->
                 let inst = if A.null ps then body else substitute (instantiate ps (map _.ty args)) body
-                in Mapped.parameterRead defs (go (depth + 1) Map.empty path) inst k
+                in if isHomomorphicOptional inst then Nothing
+                   else Mapped.parameterRead defs (go (depth + 1) Map.empty path) inst k
             _ -> Nothing
           globalUnion = case k of
             TUnion ks | depth < 32 && isGlobalThisQuery defs matOwner ->
@@ -1837,7 +1845,7 @@ apparent :: Definitions -> Type -> Type
 apparent = Structural.apparentWith resolve
 
 apparentMember :: Definitions -> String -> Type -> Type
-apparentMember defs name = Structural.apparentWith (\d t -> resolveMember d name t) defs
+apparentMember defs name = Structural.apparentWithUsing resolve (\d t -> resolveMember d name t) defs
 
 apparentOwnMember :: Definitions -> String -> Type -> Type
-apparentOwnMember defs name = Structural.apparentWith (\d t -> resolveOwnMember d name t) defs
+apparentOwnMember defs name = Structural.apparentWithUsing resolve (\d t -> resolveOwnMember d name t) defs

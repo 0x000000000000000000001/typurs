@@ -19,7 +19,7 @@ import Typurs.Check.Types
 import Typurs.NameIndex as Names
 import Typurs.Syntax (Diagnostic, Field, FieldKind(..), Type(..))
 
-data Use = Assignment | Argument | Satisfaction
+data Use = Assignment | Argument | Satisfaction | SatisfactionMember
 
 fieldsOf :: Definitions -> Type -> Maybe (Array Field)
 fieldsOf defs ty = case ty of
@@ -406,7 +406,21 @@ failedRelation defs use at source target =
               TMapped m -> sequenceMapped m
               _ -> false
           mutable = mutableArray (resolve defs target)
-          weak = case targetFields of
+          isNonNullBound n = case lookupDef n defs of
+            Just (Parameter bound) | not (inferred bound) -> case resolve defs bound of
+              TUnion xs -> not (A.any (\x -> case resolve defs x of
+                TNull -> true
+                TUndefined -> true
+                _ -> false) xs)
+              TNull -> false
+              TUndefined -> false
+              _ -> true
+            _ -> false
+          alreadyNonNullParam = case resolve defs source of
+            TIntersection [TNamed _ n [], TObject []] -> isNonNullBound n
+            TIntersection [TObject [], TNamed _ n []] -> isNonNullBound n
+            _ -> false
+          weak = if alreadyNonNullParam then false else case targetFields of
             Just fs -> case apparent defs source of
               TIntersection parts | A.all _.optional fs ->
                 let globalMatch = A.any (isGlobalThisQuery defs) parts
@@ -449,26 +463,31 @@ failedRelation defs use at source target =
                              , A.length remaining > 1 -> A.mapMaybe literal remaining
                 _ -> []
             _ -> []
+          isAssignUse = case use of
+            Assignment -> true
+            SatisfactionMember -> true
+            _ -> false
           fallback = case use of
             _ | weak && callable -> diagnostic at 2560 ("Value of type '" <> actual <> "'" <> common <> " Did you mean to call it?")
             _ | weak -> diagnostic at 2559 ("Type '" <> actual <> "'" <> common)
-            Assignment | mutable && isReadonlyArray (resolve defs source) ->
+            _ | isAssignUse && mutable && isReadonlyArray (resolve defs source) ->
               readonlyMismatch at actual expected
             -- Diagnostic formatting hides our module prefixes. Require
             -- distinct declared names, since two printed signatures may
             -- also look alike when generic constraints are omitted.
-            Assignment
-              | TNamed _ left _ <- sourceType, TNamed _ right _ <- targetType
+            _ | isAssignUse
+              , TNamed _ left _ <- sourceType, TNamed _ right _ <- targetType
               , left /= right && actual == expected && unqualified left && unqualified right ->
               diagnostic at 2719 ("Type '" <> actual <> "' is not assignable to type '" <> expected <>
                 "'. Two different types with this name exist, but they are unrelated.")
-            Assignment
-              | Just text <- literal source, candidates <- spellings target
+            _ | isAssignUse
+              , Just text <- literal source, candidates <- spellings target
               , not (A.null candidates) && A.length candidates <= 1000
               , Just match <- Suggestion.suggest text candidates ->
               diagnostic at 2820 ("Type '" <> actual <> "' is not assignable to type '" <> expected <>
                 "'. Did you mean '" <> show match <> "'?")
             Assignment -> diagnostic at 2322 ("Type '" <> actual <> "' is not assignable to type '" <> expected <> "'.")
+            SatisfactionMember -> diagnostic at 2322 ("Type '" <> actual <> "' is not assignable to type '" <> expected <> "'.")
             Argument -> diagnostic at 2345 ("Argument of type '" <> actual <> "' is not assignable to parameter of type '" <> expected <> "'.")
             Satisfaction -> diagnostic at 1360 ("Type '" <> actual <> "' does not satisfy the expected type '" <> expected <> "'.")
       in case missing of

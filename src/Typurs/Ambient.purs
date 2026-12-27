@@ -970,13 +970,38 @@ extendAssignment key id part base = case Map.lookup "=" base.origins of
                 Nothing -> members
             _ -> members
         merged = foldl add origin.members additions.yes
+        -- Also merge augmented interfaces directly into the target namespace's
+        -- existing qualified definitions referenced by functions inside `export =`.
+        refUpdates = foldl (\acc b ->
+          let actual = case A.find (\d -> d.name == "#" <> id <> "#" <> b.name) part.definitions of
+                Just d | b.isInterface -> d.ty
+                _ -> b.ty
+              classMember f = f.name == b.name && case f.ty of
+                TObject fs -> A.any isClassKey fs
+                _ -> false
+              refsOf (TNamed _ ref _) = if CU.take 1 ref == "#" then [ref] else []
+              refsOf (TIntersection ts) = A.concatMap refsOf ts
+              refsOf _ = []
+          in case A.find (\old -> old.name == b.name && old.typeOnly) origin.members of
+               Just old | b.isInterface && (old.isInterface || A.any classMember object)
+                 , map _.name old.params == map _.name b.params ->
+                   let nsKey = if origin.namespace == "" then [] else ["#" <> key <> "#" <> origin.namespace <> "." <> b.name]
+                       keys = A.nub (refsOf old.ty <> nsKey)
+                   in foldl (\m k -> Map.insertWith mergeFields k actual m) acc keys
+               _ -> acc) Map.empty additions.yes
+        patchDef d = case Map.lookup d.name refUpdates of
+          Nothing -> d
+          Just extraTy ->
+            let present (TIntersection ts) = A.any present ts || sameType (TIntersection ts) extraTy
+                present t = sameType t extraTy
+            in if present d.ty then d else d { ty = mergeFields d.ty extraTy }
         -- Recursive references in each fragment need a shared target
         -- distinct from any private type of the same name in the file.
         prefix = "#" <> key <> "#assigned#"
         ordinary b = CU.take (CU.length prefix) b.name /= prefix
         qualify b = b { name = prefix <> b.name }
     in base { public = map extendValue base.public, origins = Map.insert "=" (origin { members = merged }) base.origins
-            , definitions = A.filter ordinary base.definitions <> map qualify merged }
+            , definitions = map patchDef (A.filter ordinary base.definitions) <> map qualify merged }
   _ -> base
 
 -- Keep the qualified definition shared by imports, constructor return

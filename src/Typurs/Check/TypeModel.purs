@@ -1932,7 +1932,7 @@ project expand = go 0
               let members = A.mapMaybe read ts
               in if A.length members == A.length ts then Just (union members) else Nothing
             arrayElement t
-              | indexAccepts TNumber key = Just t
+              | indexAccepts TNumber key || isAny key = Just t
               | TUnique _ _ <- key, sameType key Iterators.key =
                   Just (Iterators.method (case owner of
                     TString -> "StringIterator"
@@ -1990,11 +1990,17 @@ project expand = go 0
           -- keys to apply its value template at the same symbolic domain.
           TMapped m, _ | inferred m.rename
             , (let dom = expand m.keys
+                   isIndexDomain = case _ of
+                     TString -> true
+                     TNumber -> true
+                     TSymbol -> true
+                     TUnion ps -> not (A.null ps) && A.any isIndexDomain ps
+                     _ -> false
                in sameType dom key
                   || (case dom of
                         TUnion parts -> A.any (sameType key) parts
                         _ -> false)
-                  || (not (mentionsTypeName m.name m.value) && indexAccepts dom key))
+                  || (not (mentionsTypeName m.name m.value) && (indexAccepts dom key || (isAny key && isIndexDomain dom))))
             , (case key of
                 TKeyOf _ -> true
                 _ -> not (mentionsTypeName m.name m.value)) ->

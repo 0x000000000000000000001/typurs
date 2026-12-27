@@ -111,7 +111,7 @@ constraintSource defs = go 0
             IndexKey _ domain -> indexAccepts (expand domain) TString
             _ -> false
           index = case source of
-            TObject _ | isKeyOf defs owner key -> keyType expand source
+            TObject _ | isKeyOf defs owner key, not (originalKey defs owner key) -> keyType expand source
             TObject fields | A.any indexer fields, originalKey defs owner key -> keyType expand source
             _ -> expand (go (depth + 1) key)
           -- An intersection of keys is a subset of each constituent.
@@ -1489,26 +1489,29 @@ validateTypeCoreWith suggestMissing proof defs ty = case ty of
           | A.any (\f -> validKey f.bound && sameType t f.probe) facts = true
           | otherwise =
               let cs = constraintSource scope t
-                  byType = validKey cs || case apparent scope cs of
-                    TUnion choices -> A.all (check (depth + 1) branch scope facts) choices
-                    -- An intersection is a valid property key when any constituent
-                    -- constrains it to string | number | symbol.
-                    TIntersection parts ->
-                      A.any (check (depth + 1) true scope facts) parts
-                    -- A deferred distributive alias keeps its original binder
-                    -- in both arms. Check the mapped key supplied by the caller,
-                    -- respecting any infer declaration shadowing that binder.
-                    TConditional binder probe bound yes no ->
-                      let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
-                          tested = subst bound
-                          names = inferences tested
-                          positive = if A.any (\p -> p.name == binder) names then yes else subst yes
-                          negative = subst no
-                          posFacts = if A.null names then A.cons { probe, bound: tested } facts else facts
-                      in (validKey positive || check (depth + 1) true (trueBranch scope probe tested names) posFacts positive) &&
-                           (validKey negative || check (depth + 1) true scope facts negative)
-                    TEnumMember _ _ _ _ -> true
-                    t1 -> validKey t1
+                  checkCond binder probe bound yes no =
+                    let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
+                        tested = subst bound
+                        names = inferences tested
+                        positive = if A.any (\p -> p.name == binder) names then yes else subst yes
+                        negative = subst no
+                        posFacts = if A.null names then A.cons { probe, bound: tested } facts else facts
+                    in (validKey positive || check (depth + 1) true (trueBranch scope probe tested names) posFacts positive) &&
+                         (validKey negative || check (depth + 1) true scope facts negative)
+                  byType = validKey cs || case resolve scope cs of
+                    TConditional binder probe bound yes no -> checkCond binder probe bound yes no
+                    _ -> case apparent scope cs of
+                      TUnion choices -> A.all (check (depth + 1) branch scope facts) choices
+                      -- An intersection is a valid property key when any constituent
+                      -- constrains it to string | number | symbol.
+                      TIntersection parts ->
+                        A.any (check (depth + 1) true scope facts) parts
+                      -- A deferred distributive alias keeps its original binder
+                      -- in both arms. Check the mapped key supplied by the caller,
+                      -- respecting any infer declaration shadowing that binder.
+                      TConditional binder probe bound yes no -> checkCond binder probe bound yes no
+                      TEnumMember _ _ _ _ -> true
+                      t1 -> validKey t1
               in byType || A.any (\f -> not (validKey f.bound) && sameType t f.probe && check (depth + 1) true scope (A.filter (\g -> not (sameType g.probe f.probe)) facts) f.bound) facts
         errors = if check 0 false (if renamed then inner else defs) [] key then [] else
           [diagnostic at 2322 ("Type '" <> describeType key <> "' is not assignable to type 'string | number | symbol'.")]
