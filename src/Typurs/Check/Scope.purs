@@ -27,6 +27,7 @@ import Typurs.Check.Overloads as Overloads
 import Typurs.Check.Recursion (Cycle)
 import Typurs.Check.Qualified as Qualified
 import Typurs.Check.Relation (assignable, fieldsOf, fieldsOfMember, namedMemberField, readMemberField)
+import Typurs.Check.Structural (comparableWith)
 import Typurs.Check.Types
 import Typurs.Check.Validation (typeErrors)
 import Typurs.Memo (sameTypeRef)
@@ -282,7 +283,7 @@ fixedArgument env = go
     Nothing -> false
   go (Identifier _ name) = case findValue name env of
     Just { declared, origin: FixedLiteral } | literalType declared -> true
-    Just { ty, origin: FixedLiteral } | literalType ty -> true
+    Just { declared, ty, origin: FixedLiteral } | literalType ty && not (sameType (resolve env.defs declared) TBoolean) -> true
     _ -> false
   go expr@(Member _ owner prop) = case literalOrigin env expr of
     Just FixedLiteral -> not (isStaticClassField owner prop) && case accessPath env expr >>= pathType env of
@@ -956,7 +957,7 @@ closureScope env at =
       -- Function-scoped var is never a stable lexical capture. Track
       -- other writes by declaration position, not just spelling.
       later name = case findValue name env of
-        Just b | b.storage == "var" -> true
+        Just b | b.storage == "var" || b.storage == "ambient-var" -> true
                | Just write <- Map.lookup b.at env.cold.lastWrites -> write >= at
         _ -> false
       restored = if Set.isEmpty env.narrowed then env else foldl restore env env.narrowed
@@ -965,7 +966,7 @@ closureScope env at =
       -- inferred type. Mark that binding only, including for typeof.
       capture name acc source = case findValue name env of
         Just b | source.at == b.at
-          , b.storage == "var" || source.initialized || Map.member b.at env.cold.lastWrites
+          , b.storage == "var" || b.storage == "ambient-var" || source.initialized || Map.member b.at env.cold.lastWrites
           , at < 0 || later name || not b.assigned ->
             let key = "@implicit#" <> name
             in { defs: Map.insert key (AliasBody [] (TNamed b.at "any" []) b.at b.level false) acc.defs
@@ -3152,10 +3153,35 @@ narrowEquality env expr positive predicate op a b =
                       Just ct | sameTypeRef t ct && not (sameType ct TNever) -> false
                       _ -> sameType (resolve next.defs t) TNever
                     Nothing -> false
-              allowCollapse = case curTy of
-                Just ct -> isNullishVal ct && not (isNullishVal boundTy)
-                Nothing -> false
-          in if collapsed && not allowCollapse then ctx else next
+              isLooseEq = case expr of
+                Binary _ _ "==" _ _ -> true
+                Binary _ _ "!=" _ _ -> true
+                _ -> false
+              coercible a b =
+                let isCoercibleSrc t = case resolve ctx.defs t of
+                      TNumber -> true
+                      TString -> true
+                      TLiteral _ TNumber -> true
+                      TLiteral _ TString -> true
+                      TLiteral _ TBoolean -> true
+                      TUnion parts -> A.any isCoercibleSrc parts
+                      _ -> false
+                    isCoercibleDst t = case resolve ctx.defs t of
+                      TNumber -> true
+                      TString -> true
+                      TBoolean -> true
+                      TLiteral _ TNumber -> true
+                      TLiteral _ TString -> true
+                      TLiteral _ TBoolean -> true
+                      TUnion parts -> A.any isCoercibleDst parts
+                      _ -> false
+                in isCoercibleSrc a && isCoercibleDst b
+          in if not collapsed then next
+             else case curTy of
+               Just ct
+                 | isNullishVal ct && not (isNullishVal boundTy) -> next
+                 | not (isLooseEq && coercible ct boundTy) && not (comparableWith resolve ctx.defs ct boundTy) -> next
+               _ -> ctx
       indexFallbackType owner = case accessPath env owner >>= pathType env of
         Just ownerTy -> case apparent env.defs ownerTy of
           TArray elem -> Just (optional env.cold.noUncheckedIndexedAccess elem)
@@ -3528,6 +3554,13 @@ narrowDistribute defs f t = go 0 t
               _ -> TIntersection [ty, part]
         in if A.all identity (A.zipWith sameType choices parts) then ty
            else union (map narrowed parts)
+    TIndexed _ _ _ | TUnion choices <- apparent defs ty ->
+      let parts = map f choices
+          narrowed part = case part of
+            TNever -> TNever
+            _ -> TIntersection [ty, part]
+      in if A.all identity (A.zipWith sameType choices parts) then ty
+         else union (map narrowed parts)
     TConditional binder probe bound yes no | d < 8 && not (hasInference bound) ->
       let direct = f ty
       in if not (sameType direct ty) then direct
@@ -3816,10 +3849,9 @@ narrowFastResolve defs u = case u of
   TLiteral _ _ -> u
   TEnumMember _ _ _ _ -> u
   TUnique _ _ -> u
-  TTemplate _ _ -> u
   TAny -> u
   TUnknown -> u
-  TNonNullUnknown -> u
+  TNonNullUnknown -> TObject []
   TNonPrimitive -> u
   TVoid -> u
   TNever -> u
@@ -4038,6 +4070,13 @@ narrowRefineInSubject expr predicate ctx mbIdent mbPath subject keep target =
                   | not keep, Nothing <- predicate
                   , TNamed _ name [] <- rt
                   , Just (Parameter _) <- lookupDef name ctx.defs -> case target of
+                      TUnion [TNull, TUndefined] -> TIntersection [t, TObject []]
+                      TUnion [TUndefined, TNull] -> TIntersection [t, TObject []]
+                      TNull -> TIntersection [t, TUnion [TObject [], TUndefined]]
+                      TUndefined -> TIntersection [t, TUnion [TObject [], TNull]]
+                      _ -> t
+                  | not keep, Nothing <- predicate
+                  , TIndexed _ _ _ <- rt -> case target of
                       TUnion [TNull, TUndefined] -> TIntersection [t, TObject []]
                       TUnion [TUndefined, TNull] -> TIntersection [t, TObject []]
                       TNull -> TIntersection [t, TUnion [TObject [], TUndefined]]

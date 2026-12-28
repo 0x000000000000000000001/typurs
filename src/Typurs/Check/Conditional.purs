@@ -94,34 +94,42 @@ replaceInferences f = go
 -- relation. A matching field alone cannot satisfy unrelated requirements.
 inferPattern :: Definitions -> (Type -> Type) -> (Type -> Type) -> Type -> Type -> Substitution
 inferPattern defs expand match pattern actual =
-  map finalize (go false 0 [] pattern actual Map.empty)
+  map finalize (go false false 0 [] pattern actual Map.empty)
   where
-  finalize { co, contra }
+  finalize { co, contra, lowCo, lowContra }
     | not (A.null co) = union co
     | Just { head, tail } <- A.uncons contra = foldl (\a b -> intersectTypes [a, b]) head tail
+    | not (A.null lowCo) = union lowCo
+    | Just { head, tail } <- A.uncons lowContra = foldl (\a b -> intersectTypes [a, b]) head tail
     | otherwise = TInfer
-  go isContra depth active pat src table
+  go isContra isLow depth active pat src table
     | depth > 64 = table
     -- Only a subtree containing one of this conditional's infer binders
     -- can contribute a candidate. The final relation below still checks
     -- every member, including constraints unrelated to the captures.
     | depth > 0 && not (hasInference pat) = table
     | otherwise =
-        let collect = go isContra (depth + 1) active
+        let collect = go isContra isLow (depth + 1) active
             pairs ps vs = foldZip (\m p v -> collect p v m) table ps vs
             -- A blocked binder is in scope, but contributes no evidence.
             -- Other occurrences can still supply its actual candidate.
-            blocked acc p = if Map.member p.name acc then acc else Map.insert p.name { co: [], contra: [] } acc
+            blocked acc p = if Map.member p.name acc then acc else Map.insert p.name { co: [], contra: [], lowCo: [], lowContra: [] } acc
             remember name t = Map.insert name (case Map.lookup name table of
               Just prev ->
-                if isContra then prev { contra = A.snoc prev.contra t }
+                if isLow then
+                  if isContra then prev { lowContra = A.snoc prev.lowContra t }
+                  else prev { lowCo = A.snoc prev.lowCo t }
+                else if isContra then prev { contra = A.snoc prev.contra t }
                 else prev { co = A.snoc prev.co t }
               Nothing ->
-                if isContra then { co: [], contra: [t] }
-                else { co: [t], contra: [] }) table
+                if isLow then
+                  if isContra then { co: [], contra: [], lowCo: [], lowContra: [t] }
+                  else { co: [], contra: [], lowCo: [t], lowContra: [] }
+                else if isContra then { co: [], contra: [t], lowCo: [], lowContra: [] }
+                else { co: [t], contra: [], lowCo: [], lowContra: [] }) table
             structural nextActive =
-              let collectS = go isContra (depth + 1) nextActive
-                  collectContra = go (not isContra) (depth + 1) nextActive
+              let collectS = go isContra isLow (depth + 1) nextActive
+                  collectContra = go (not isContra) isLow (depth + 1) nextActive
                   pairsS ps vs = foldZip (\m p v -> collectS p v m) table ps vs
                   pairsContra ps vs = foldZip (\m p v -> collectContra p v m) table ps vs
               in case match pat, if isGlobalThisQuery defs src then src else expand src of
@@ -218,7 +226,12 @@ inferPattern defs expand match pattern actual =
                         TUnion ss -> A.filter (not <<< dropFixed) ss
                         _ -> if dropFixed src' then [] else [src']
                   in case split.yes, remaining of
-                    _, [] -> table
+                    [], _ -> table
+                    ones, [] ->
+                      let fallbackSrc = case src' of
+                            TUnion _ -> src'
+                            _ -> src
+                      in foldl (\m p -> go isContra true (depth + 1) nextActive p fallbackSrc m) table ones
                     ones, [s] -> foldl (\m p -> collectS p s m) table ones
                     ones, ss -> foldl (\m p -> collectS p (union ss) m) table ones
                 _, _ -> table
@@ -402,8 +415,9 @@ reduce defs expand match finish compatible objects prepare raw = case _ of
                 Just TInfer -> Map.insert p.name (fallback table p) table
                 Nothing -> Map.insert p.name (fallback table p) table
                 _ -> table
+              rawChoices = if noCap then Map.empty else inferPattern defs expand match pat subject
               choices = if noCap then Map.empty
-                        else foldl defaultChoice (inferPattern defs expand match pat subject) captures
+                        else foldl defaultChoice rawChoices captures
               pick n = fromMaybe TUnknown (Map.lookup n choices)
               fill _ n _ = pick n
               possible p = inferred p.constraint || compatible (pick p.name) (substitute choices p.constraint)
@@ -583,6 +597,9 @@ reduce defs expand match finish compatible objects prepare raw = case _ of
                 not (A.null captures)
                   && not (openTop t)
                   && not (pending defs pat)
+                  && A.all (\p -> case Map.lookup p.name rawChoices of
+                       Just ty -> not (inferred ty)
+                       Nothing -> false) captures
                   && A.all (\p -> inferred p.constraint || fastRigid (pick p.name) (substitute choices p.constraint)) captures
                   && fastRigid tested target
               rigidDisjoint _ =

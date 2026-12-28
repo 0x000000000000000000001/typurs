@@ -21,7 +21,7 @@ import Typurs.Check.Structural (inferSignature, indexCoverage, readBound, unfold
 import Typurs.Check.UnionSignatures as UnionSignatures
 import Typurs.Check.Validation (argumentErrors, typeErrors, typeErrorsNoSuggest)
 import Typurs.Check.Rest as Rest
-import Typurs.Check.Spread (CallArguments, isSpread, iterableType, withArguments, spreadSlot)
+import Typurs.Check.Spread (CallArguments, isSpread, iterableType, withArguments, spreadSlot, withoutUndefined)
 import Typurs.Check.Types
 import Typurs.Memo (reuseTypeValue, sameTypeRef)
 import Typurs.Syntax (syntheticTuple, Mapped, Field, FieldKind(..), TypeArg, TypeParam, Diagnostic, Expr(..), Param, Type(..), Stmt(..))
@@ -35,16 +35,17 @@ type Candidates =
   , outputs :: Substitution
   , partialOutputs :: Substitution
   , shared :: Substitution
+  , lowPriority :: Substitution
   , keyOwners :: Map.Map String (List Type)
   , alternatives :: List { name :: String, ty :: Type }
   }
 
 initial :: Candidates
-initial = { inputs: Map.empty, inputBounds: Map.empty, outputs: Map.empty, partialOutputs: Map.empty, shared: Map.empty, keyOwners: Map.empty, alternatives: Nil }
+initial = { inputs: Map.empty, inputBounds: Map.empty, outputs: Map.empty, partialOutputs: Map.empty, shared: Map.empty, lowPriority: Map.empty, keyOwners: Map.empty, alternatives: Nil }
 
 combine :: Definitions -> Candidates -> Substitution
 combine defs table =
-  let base = Map.union table.outputs table.shared
+  let base = Map.union (Map.union table.outputs table.shared) table.lowPriority
       step acc (Tuple name input) = case Map.lookup name table.outputs of
         Just value ->
           let upper = fromMaybe input (Map.lookup name table.inputBounds)
@@ -59,7 +60,7 @@ preferred :: Definitions -> Array TypeParam -> Candidates -> Substitution
 preferred defs names table
   | Map.isEmpty table.inputs =
       let mergeShared out sh = if isAny sh || sameType sh TUnknown then out else fromMaybe out (commonType defs [out, sh])
-      in Map.unionWith mergeShared table.outputs table.shared
+      in Map.union (Map.unionWith mergeShared table.outputs table.shared) table.lowPriority
   | otherwise = foldl choose (combine defs table) names
   where
   check n value =
@@ -617,10 +618,10 @@ inferScopedWith forResult defs names projection locals = go
 
   inferKeys n obj table =
     let keys = keyType (resolve defs) obj
-        allKeys = case Map.lookup n table.shared of
+        allKeys = case Map.lookup n table.lowPriority of
           Nothing -> keys
           Just prev -> union [prev, keys]
-    in table { shared = Map.insert n allKeys table.shared }
+    in table { lowPriority = Map.insert n allKeys table.lowPriority }
 
   isLeafNoParam = case _ of
     TString -> true
@@ -767,17 +768,26 @@ inferScopedWith forResult defs names projection locals = go
                   collect acc f = go contra (depth + 1) active m.value f.ty acc
                   fromResolved acc resolved = case resolved of
                     TObject fields ->
-                      let mappedMemberMatch pat ty = shapeMatches pat ty || case inferencePattern projDefs pat, resolve defs ty of
-                            TObject ps, TObject fs ->
-                              not (A.null fs) && A.any (\f -> isNamed f && isJust (fieldNamed f.name ps)) fs
-                            TTuple _ _, TTuple _ _ -> true
-                            TTuple _ _, TArray _ -> true
-                            TTuple _ _, TReadonlyArray _ -> true
-                            TUnion arms, _ -> A.any (\a -> mappedMemberMatch a ty) arms
-                            TIntersection arms, _ -> A.any (\a -> mappedMemberMatch a ty) arms
-                            _, _ -> false
-                          results = map (\f -> { f, mb: projectMember f.ty }) fields
-                          anyHit = A.any (\r -> isJust r.mb || (not forResult && mappedMemberMatch m.value r.f.ty)) results
+                      let hasProjection = mayReferTo (_ == n) m.value && mayReferTo (_ == m.name) m.value
+                          usesMapper = hasProjection || mayReferTo (_ == m.name) m.value
+                          mappedMemberMatch d pat ty
+                            | d >= 6 = false
+                            | otherwise = shapeMatches pat ty || case inferencePattern projDefs pat, resolve defs ty of
+                                _, TUnion srcArms -> A.any (\s -> mappedMemberMatch (d + 1) pat s) srcArms
+                                TConditional _ _ _ yes no, _ -> mappedMemberMatch (d + 1) yes ty || mappedMemberMatch (d + 1) no ty
+                                TObject ps, TObject fs ->
+                                  not (A.null fs) && A.any (\f -> isNamed f && isJust (fieldNamed f.name ps)) fs
+                                TTuple _ _, TTuple _ _ -> true
+                                TTuple _ _, TArray _ -> true
+                                TTuple _ _, TReadonlyArray _ -> true
+                                TUnion arms, _ -> A.any (\a -> mappedMemberMatch (d + 1) a ty) arms
+                                TIntersection arms, _ -> A.any (\a -> mappedMemberMatch (d + 1) a ty) arms
+                                TLiteral a _, TLiteral b _ -> a == b
+                                _, _ -> false
+                          results = if hasProjection then map (\f -> { f, mb: projectMember f.ty }) fields
+                                    else if usesMapper then map (\f -> { f, mb: Nothing }) fields
+                                    else []
+                          anyHit = usesMapper && A.any (\r -> isJust r.mb || (not forResult && mappedMemberMatch 0 m.value r.f.ty)) results
                       in if not anyHit then acc
                          else
                            let members = map (\r -> r.f { ty = fromMaybe TUnknown r.mb }) results
@@ -1046,7 +1056,7 @@ inferScopedWith forResult defs names projection locals = go
                                     withOut = foldl (\acc v ->
                                       let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
                                       in if A.null outs then acc else capture false v.name (union outs) acc) table names
-                                in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared }) withOut subTables
+                                in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared, lowPriority = Map.union acc.lowPriority st.lowPriority }) withOut subTables
                               else foldl (\m s -> go contra (depth + 1) active pattern s m) table arms
               TIntersection parts ->
                 let matchingPart part = case part of
@@ -1240,7 +1250,7 @@ inferScopedWith forResult defs names projection locals = go
                    else fallbackNo
             next = foldl (\m b -> step b actual m) table matched
         in case projection of
-          Just _ | Map.size next.outputs == Map.size table.outputs && Map.size next.shared == Map.size table.shared ->
+          Just _ | Map.size next.outputs == Map.size table.outputs && Map.size next.shared == Map.size table.shared && Map.size next.lowPriority == Map.size table.lowPriority ->
             let noBranch = sub no
             in if usesFree noBranch && not (A.any (sameType noBranch) matched)
                then step noBranch actual next
@@ -1416,10 +1426,21 @@ inferScopedWith forResult defs names projection locals = go
                  member m p = case p.kind of
                    -- An interface lacking the requested index cannot supply
                    -- evidence through its named fields or a narrower domain.
-                   IndexKey _ _ | not (indexCoverage resolve defs actual (TObject fields) [p]) -> m
+                   IndexKey _ _ | not (indexCoverage resolve (parameters defs names) actual (TObject fields) [p]) -> m
                    IndexKey _ key -> case A.filter (selected (resolve defs key)) fields of
                      [] -> m
-                     matched -> step p.ty (union (map _.ty matched)) m
+                     matched ->
+                       let stripOpt f =
+                             if not f.optional then f.ty
+                             else case f.ty of
+                               TUndefined -> TNever
+                               TUnion _ -> withoutUndefined f.ty
+                               TNamed _ _ _ -> case resolve defs f.ty of
+                                 TUndefined -> TNever
+                                 u@(TUnion _) -> withoutUndefined u
+                                 _ -> f.ty
+                               _ -> f.ty
+                       in step p.ty (union (map stripOpt matched)) m
                    _ -> case findFieldIndexed mbIdx fields p of
                      -- Optional members include undefined. Flattening a union
                      -- alias here removes the shared alias identity before
@@ -2287,7 +2308,8 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
           | mutableContext (inferencePattern defs p.ty) ->
               Just (evaluate (TArray TInfer) arg)
         Cast _ inner (TNamed _ "const" []), Just p
-          | (case inner of
+          | not p.rest
+          , (case inner of
               ArrayLit _ _ -> true
               ObjectLit _ _ -> true
               _ -> false)
@@ -2295,12 +2317,12 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
           , Just v <- A.find (\item -> item.name == n) names
           , not (inferred v.constraint) ->
               Just (evaluate v.constraint arg)
-        Template _ _, Just p | TTemplate _ _ <- inferencePattern defs p.ty ->
+        Template _ _, Just p | not p.rest, TTemplate _ _ <- inferencePattern defs p.ty ->
           Just (evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" [])))
-        Template _ _, Just p | TNamed _ n [] <- p.ty, Just v <- A.find (\item -> item.name == n) names
+        Template _ _, Just p | not p.rest, TNamed _ n [] <- p.ty, Just v <- A.find (\item -> item.name == n) names
           , v.modifier == "const" || Interpolation.stringConstraint defs v.constraint ->
               Just (evaluate TInfer (Cast (first arg) arg (TNamed (-1) "const" [])))
-        _, Just p | literal arg && constParam p.ty ->
+        _, Just p | not p.rest, literal arg && constParam p.ty ->
           let bound = case p.ty of
                 TNamed _ name [] -> fromMaybe TInfer (map _.constraint (A.find (\n -> n.name == name) names))
                 _ -> TInfer
@@ -2319,7 +2341,9 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
           , inputs <- literalInputs defs bound arg, not (inferred inputs) -> Just (evaluate inputs arg)
         ObjectLit _ _, Just p | isPartialObjectLit arg -> case stripDepObj arg of
           Just nonDep -> Just (evaluate (hint p.ty nonDep) nonDep)
-          Nothing | A.any (\v -> usesOwner v.name "" p.ty && (not (inferred v.constraint) || Map.member v.name resultHints || A.any (\q -> q.at /= p.at && usesOwner v.name "" q.ty) params)) names -> Nothing
+          Nothing | (case mappedOwner defs names p.ty of
+              Just owner -> owner.modifier /= "const"
+              Nothing -> false) || A.any (\v -> usesOwner v.name "" p.ty && (not (inferred v.constraint) || Map.member v.name resultHints || A.any (\q -> q.at /= p.at && usesOwner v.name "" q.ty) params)) names -> Nothing
           Nothing -> Just (evaluate (hint p.ty arg) arg)
         ObjectLit _ _, Just p -> Just (evaluate (hint p.ty arg) arg)
         ArrayLit _ xs, Just p | not p.rest, mappedIntersection defs names p.ty ->
@@ -2727,10 +2751,19 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
       -- from the untyped callback, when inferring its parameters.
       boundFor inputs t = case t of
         TNamed _ n [] | Just p <- A.find (\v -> v.name == n) names -> substitute inputs p.constraint
-        TUnion parts -> case A.filter (not <<< inferred) (map (boundFor inputs) parts) of
-          [] -> TInfer
-          [one] -> one
-          many -> union many
+        TUnion parts ->
+          let nonNull = A.filter (not <<< nullish) parts
+              boundPart part = case boundFor inputs part of
+                TInfer -> substitute inputs part
+                b -> b
+          in if A.any (\part -> not (inferred (boundFor inputs part))) nonNull then
+               let bounded = map boundPart nonNull
+               in if A.any (mayReferTo (hasTypeParam names)) bounded then TInfer
+                  else case bounded of
+                    [] -> TInfer
+                    [one] -> one
+                    many -> union many
+             else TInfer
         TIntersection parts -> case A.filter (not <<< inferred) (map (case _ of
           t'@(TMapped _) -> substitute inputs t'
           other -> boundFor inputs other) parts) of
@@ -2796,13 +2829,17 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
             -- first pass lacked context and yielded additional evidence.
             checkedPair = case A.index slots i of
               Just p | A.any implicitParameter firstPass.errors ->
-                let refined = targetAt arg i (collect p (Just firstPass) evidence)
+                let ev2 = collect p (Just firstPass) evidence
+                    refined = targetAt arg i ev2
+                    refinedBound = if literal arg && not (constParam written) && hasConstrainedBound written
+                                   then boundFor (contexts arg ev2).inputs written
+                                   else boundCtx
                 in if not (sameType context refined) then
                      let second = evaluate refined arg
-                     in if A.any implicitParameter second.errors && literal arg && not (inferred boundCtx) && not (sameType refined boundCtx)
-                        then { res: evaluate boundCtx arg, usedCtx: boundCtx } else { res: second, usedCtx: refined }
-                   else if literal arg && not (inferred boundCtx) && not (sameType context boundCtx)
-                     then { res: evaluate boundCtx arg, usedCtx: boundCtx }
+                     in if A.any implicitParameter second.errors && literal arg && not (inferred refinedBound) && not (sameType refined refinedBound)
+                        then { res: evaluate refinedBound arg, usedCtx: refinedBound } else { res: second, usedCtx: refined }
+                   else if literal arg && not (inferred refinedBound) && not (sameType context refinedBound)
+                     then { res: evaluate refinedBound arg, usedCtx: refinedBound }
                      else { res: firstPass, usedCtx: context }
               _ -> { res: firstPass, usedCtx: context }
             checked = checkedPair.res
@@ -2844,7 +2881,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               { typed: checked.typed { ty = TFunction ns ps (TLiteral raw base) }, ctx: Nothing }
           _, _ -> checked
       inferredArg evidence i arg = case A.index early i of
-        Just (Just _) | isPartialObjectLit arg ->
+        Just (Just _) | isPartialObjectLit arg, isJust (stripDepObj arg) ->
             callback evidence i arg
         Just (Just _) | ArrayLit _ xs <- arg, A.any dependent xs
           , Just p <- A.index slots i, TTuple _ ts <- resolve defs p.ty, not (A.any restSlot ts) ->
@@ -2877,7 +2914,43 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               ArrayLit _ xs, TTuple _ _ -> not (A.any unannotatedArrow xs) && A.null r.errors
               _, _ -> false)
           , written <- expectedAt Map.empty params i, not (constParam written), hasConstrainedBound written
-          , bound <- boundFor (contexts arg evidence).inputs written, not (inferred bound)
+          , boundInputs <- if dependent arg then (contexts arg evidence).inputs
+                           else
+                             let baseBounds = Map.union resultHints (signatureBounds names)
+                                 usesMappedConstraint d name t
+                                   | d >= 8 = false
+                                   | otherwise = case t of
+                                       TMapped _ -> usesOwner name "" t
+                                       TKeyOf inner -> usesOwner name "" inner
+                                       TNamed _ alias aliasArgs
+                                         | Just body <- mappedAlias defs alias aliasArgs -> usesOwner name "" body
+                                         | Just (AliasBody ps body _ _ _) <- lookupDef alias defs
+                                         , A.length aliasArgs <= A.length ps ->
+                                             usesMappedConstraint (d + 1) name (substitute (instantiate ps (map _.ty aliasArgs)) body)
+                                       TUnion ps -> A.any (usesMappedConstraint (d + 1) name) ps
+                                       TIntersection ps -> A.any (usesMappedConstraint (d + 1) name) ps
+                                       _ -> false
+                                 hasMappedRef name = goWritten written
+                                   where
+                                   goWritten = case _ of
+                                     p@(TMapped _) -> usesOwner name "" p
+                                     TNamed _ wName [] -> A.any (\u -> u.name == wName && usesMappedConstraint 0 name u.constraint) names
+                                     TUnion parts -> A.any goWritten parts
+                                     TIntersection parts -> A.any goWritten parts
+                                     _ -> false
+                                 needsInferred v =
+                                   (not (inferred v.constraint) && (primitiveConstraint defs v.constraint || usesOwner v.name "" v.constraint))
+                                     || hasMappedRef v.name
+                             in if not (A.any needsInferred names) then baseBounds
+                                else
+                                  let inferredInputs = (contexts arg evidence).inputs
+                                  in foldl (\acc v ->
+                                    if needsInferred v then
+                                      case Map.lookup v.name inferredInputs of
+                                        Just ty -> Map.insert v.name ty acc
+                                        Nothing -> acc
+                                    else acc) baseBounds names
+          , bound <- boundFor boundInputs written, not (inferred bound)
           , dependent arg || not (assignable defs r.ty bound) ->
             let res = evaluate bound arg
             in { typed: res, ctx: if A.null res.errors then Just bound else Nothing }
@@ -3779,10 +3852,20 @@ enumerated defs source =
                 TNumber -> true
                 _ -> false
               _ -> false) fs
+            stripOptUndef f =
+              if not f.optional then f.ty
+              else case f.ty of
+                TUndefined -> TNever
+                TUnion _ -> withoutUndefined f.ty
+                TNamed _ _ _ -> case resolve defs f.ty of
+                  TUndefined -> TNever
+                  u@(TUnion _) -> withoutUndefined u
+                  _ -> f.ty
+                _ -> f.ty
             visible f = case f.kind of
-              NamedKey -> Just f.ty
-              ReadonlyKey -> Just f.ty
-              MethodKey -> Just f.ty
+              NamedKey -> Just (stripOptUndef f)
+              ReadonlyKey -> Just (stripOptUndef f)
+              MethodKey -> Just (stripOptUndef f)
               IndexKey _ _ -> Just f.ty
               _ -> Nothing
             members = A.mapMaybe visible fs
@@ -4924,30 +5007,13 @@ applyCallFunctionInfer defs typeIssues useSubtype trialMode skipResult self expe
         | inferred p.defaultType || Map.member p.name table = table
         | not (A.any (\param -> usesOwner p.name "" param.constraint) names) = table
         | otherwise = Map.insert p.name (callResult defs (substitute table p.defaultType)) table
-      promoteConstraint acc u
-        | not generic || inferred u.constraint = acc
-        | Just uTy <- Map.lookup u.name acc
-        , not (isAny uTy || sameType uTy TUnknown || sameType uTy TNever)
-        , A.any (\v -> v.name /= u.name && usesOwner v.name "" u.constraint) names =
-            let extra = inferFrom defs names u.constraint uTy initial
-            in foldl (\m v ->
-                 if v.name == u.name || Map.member v.name evidence.inputs then m
-                 else case Map.lookup v.name extra.outputs, Map.lookup v.name m of
-                   Just candTy, Just curTy
-                     | not (isAny candTy || sameType candTy TUnknown || sameType candTy TNever)
-                     , assignable defs curTy candTy && not (assignable defs candTy curTy)
-                     , inferred v.constraint || assignable callDefs candTy (callResult defs (substitute m v.constraint)) ->
-                       Map.insert v.name candTy m
-                   _, _ -> m) acc names
-        | otherwise = acc
-      promotedCandidates = if generic && A.length names > 1 then foldl promoteConstraint candidates names else candidates
       hasWidenableCand = generic && not (isAny expectedResult || inferred expectedResult)
-        && A.any (\p -> p.modifier /= "const" && case Map.lookup p.name promotedCandidates of
+        && A.any (\p -> p.modifier /= "const" && case Map.lookup p.name candidates of
           Just (TLiteral _ _) -> true
           Just (TUnion _) -> true
           _ -> false) names
       widenResultEv = if hasWidenableCand then getBaseResultEv candPair.resEv else Map.empty
-      provisional = if generic && Map.size promotedCandidates < A.length names then foldl defaultCandidate promotedCandidates names else promotedCandidates
+      provisional = if generic && Map.size candidates < A.length names then foldl defaultCandidate candidates names else candidates
       choose table p =
         let bound = if inferred p.constraint then TInfer
                     else
@@ -4959,7 +5025,7 @@ applyCallFunctionInfer defs typeIssues useSubtype trialMode skipResult self expe
                           scope = if shadowedOuter then Map.delete p.name (Map.union table provisional)
                                   else Map.union table provisional
                       in callResult defs (substitute scope p.constraint)
-            inferredType = case Map.lookup p.name promotedCandidates of
+            inferredType = case Map.lookup p.name candidates of
               Just t | generic && p.modifier /= "const"
                 && (inferred bound || not (primitiveConstraint defs bound))
                 , not (A.elem p.name fixedLiterals), widenCandidate widenResultEv p.name t ->

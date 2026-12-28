@@ -180,20 +180,21 @@ shorthand p errors =
 -- TypeScript checks references in defaults against the flow before the
 -- assignment, even when an earlier target gets a value first at runtime.
 -- Each fallback must fit the target independently of the source type.
-assignment :: Check -> (Context -> Expr -> Typed) -> Context -> Expr -> Expr -> { env :: Context, result :: Typed }
-assignment check writable env pattern value =
+assignment :: Check -> (Context -> Type -> Expr -> Typed) -> (Context -> Expr -> Typed) -> Context -> Expr -> Expr -> { env :: Context, result :: Typed }
+assignment check inferSource writable env pattern value =
   let isSpreadExpr = case _ of
         Spread _ _ -> true
         _ -> false
       targetOf = case _ of
         ObjectLit _ ps | not (A.any (\p -> isSpreadExpr p.value) ps)
-          , not (A.any (\p -> isJust p.keyExpr) ps) ->
+          , not (A.any (\p -> isJust p.keyExpr || not (inferred p.computed)) ps) ->
             let mkField p =
                   let inner = case p.value of
                         Binary _ _ "=" lhs _ -> lhs
                         other -> other
                   in { at: p.at, numeric: false, kind: NamedKey, name: p.name, optional: false, ty: targetOf inner }
             in TObject (map mkField ps)
+        ObjectLit _ _ -> TInfer
         ArrayLit _ xs | not (A.any isSpreadExpr xs) ->
           let mkSlot x =
                 let inner = case x of
@@ -201,6 +202,7 @@ assignment check writable env pattern value =
                       other -> other
                 in targetOf inner
           in syntheticTuple true (map mkSlot xs)
+        ArrayLit _ _ -> TInfer
         expr ->
           let w = writable env expr
           in if A.null w.errors && not (isAny w.ty) then w.ty else TInfer
@@ -213,9 +215,8 @@ assignment check writable env pattern value =
         _, ObjectLit _ _ -> let t = targetOf pattern in if hasHint t then t else TInfer
         _, ArrayLit _ _ -> let t = targetOf pattern in if hasHint t then t else TInfer
         _, _ -> TInfer
-      rawSource = check env Assignment (first value) hint value
-      source = if inferred hint then rawSource
-               else rawSource { errors = A.filter (\d -> not (d.at == first value && A.elem d.code [2322, 2739, 2740, 2741, 4104])) rawSource.errors }
+      source = if inferred hint then check env Assignment (first value) TInfer value
+               else inferSource env hint value
       write ctx lhs ty fallback =
         let dest = writable env lhs
             pos = first lhs

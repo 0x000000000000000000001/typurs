@@ -2103,6 +2103,11 @@ intersectTypes [a, b] = meet 0 a b
         TEnumMember _ _ _ _ -> true
         TUnion us -> A.any (hasLiteral (d + 1)) us
         _ -> false
+  hasUnionPart = case _ of
+    TIntersection ps -> A.any (case _ of
+      TUnion _ -> true
+      _ -> false) ps
+    _ -> false
   meet depth x y = case x, y of
     TNever, _ -> TNever
     _, TNever -> TNever
@@ -2116,6 +2121,8 @@ intersectTypes [a, b] = meet 0 a b
     TUnion xs, _ | includes xs y -> y
     _, TUnion ys | includes ys x -> x
     TUnion xs, TUnion ys | A.length xs * A.length ys > 64 -> mkInter x y
+    TUnion _, _ | hasUnionPart y -> mkInter x y
+    _, TUnion _ | hasUnionPart x -> mkInter x y
     TUnion xs, _ | depth < 2 && A.length xs <= 64 -> union (map (\part -> meet (depth + 1) part y) xs)
     _, TUnion ys | depth < 2 && A.length ys <= 64 -> union (map (meet (depth + 1) x) ys)
     TUndefined, TUndefined -> TUndefined
@@ -2400,16 +2407,27 @@ keyType expand = go 0
                 TUnion ks -> A.length ks
                 _ -> 1
               armKeys = map (go (depth + 1)) alternatives
+              isSymbolicKey = case _ of
+                TKeyOf _ -> true
+                TNamed _ _ _ -> true
+                TIndexed _ _ _ -> true
+                TConditional _ _ _ _ _ -> true
+                TMapped _ -> true
+                TUnion ks -> A.any isSymbolicKey ks
+                _ -> false
               candidates =
                 if not (A.null armKeys) && A.all allSafeConcrete armKeys then
                   case A.head armKeys of
                     Nothing -> TNever
                     Just h -> foldl (\best k -> if keyCount k < keyCount best then k else best) h (A.drop 1 armKeys)
                 else union armKeys
-          in case candidates of
-            TNever -> TNever
-            TUnion choices -> union (A.filter common choices)
-            one -> if common one then one else TNever
+              reduced = case candidates of
+                TNever -> TNever
+                TUnion choices -> union (A.filter common choices)
+                one -> if common one then one else TNever
+          in case reduced of
+            TNever | A.any isSymbolicKey armKeys -> TKeyOf (TUnion alternatives)
+            _ -> reduced
         TTuple _ ts -> union ([TNumber, TLiteral "\"length\"" TString] <> A.mapWithIndex (\i _ -> TLiteral (show (show i)) TString) ts)
         TReadonlyArray _ -> union [TNumber, TLiteral "\"length\"" TString]
         TArray _ -> union [TNumber, TLiteral "\"length\"" TString]
@@ -3983,6 +4001,24 @@ specialize expand owner args =
     TObject fs ->
       let choices = A.mapMaybe field fs
       in { ty: TObject (map _.field choices), candidates: A.concatMap _.candidates choices }
+    TUnion ts ->
+      let hasSig d u
+            | d >= 8 = false
+            | otherwise = case expand u of
+                TFunction _ _ _ -> true
+                TObject fs -> A.any (\f -> isCall f || isConstruct f) fs
+                TIntersection ps -> A.any (hasSig (d + 1)) ps
+                TUnion ps -> A.any (hasSig (d + 1)) ps
+                _ -> false
+          step acc t =
+            if not (hasSig 0 t) then acc { types = A.snoc acc.types t }
+            else
+              let r = specialize expand t args
+              in if A.null r.candidates then acc { failed = true }
+                 else { types: A.snoc acc.types r.ty, candidates: acc.candidates <> r.candidates, failed: acc.failed }
+          res = foldl step { types: [], candidates: [], failed: false } ts
+      in if res.failed || A.null res.candidates then { ty: TAny, candidates: [] }
+         else { ty: union res.types, candidates: res.candidates }
     TIntersection ts ->
       let parts = map (\t ->
             let r = specialize expand t args

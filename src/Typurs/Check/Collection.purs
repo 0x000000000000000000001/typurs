@@ -44,11 +44,11 @@ objects = go 0
           let padField f = case A.find (\nk -> nk.name == f.name) nestedKeys, plainObject f.ty of
                 Just nk, Just subFs ->
                   let subMissing = missing subFs nk.subKeys
-                      paddedSub = subFs <> map (\sf -> sf { optional = true, ty = TUndefined }) subMissing
+                      paddedSub = subFs <> map (\sf -> sf { at = -1, optional = true, ty = TUndefined }) subMissing
                   in f { ty = TObject paddedSub }
                 _, _ -> f
           in if A.null nestedKeys then fs else map padField fs
-        absent f = f { optional = true, ty = TUndefined }
+        absent f = f { at = -1, optional = true, ty = TUndefined }
         normalize fields = TObject (padNested fields <> map absent (missing fields keys))
     in union (map normalize shapes)
 

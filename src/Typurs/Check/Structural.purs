@@ -193,15 +193,29 @@ combineMethodTypes a b =
 mergeFieldsAll :: Array Field -> Array Field
 mergeFieldsAll relevant = mergeFieldsWith combine relevant
   where
+  isReadonlyField f = case f.kind of
+    ReadonlyKey -> true
+    ComputedKey ro _ -> ro
+    IndexKey ro _ -> ro
+    ClassProperty _ _ info -> info.readonly
+    _ -> false
+  clearReadonly f = case f.kind of
+    ReadonlyKey -> f { kind = NamedKey }
+    ComputedKey _ k -> f { kind = ComputedKey false k }
+    IndexKey _ k -> f { kind = IndexKey false k }
+    ClassProperty acc ow info -> f { kind = ClassProperty acc ow (info { readonly = false }) }
+    _ -> f
   combine old f
-    | old.optional == f.optional && sameTypeRef old.ty f.ty = old
+    | old.optional == f.optional && sameTypeRef old.ty f.ty =
+        if isReadonlyField old && not (isReadonlyField f) then f else old
     | otherwise =
         let bothOptional = f.optional && old.optional
             read field = optional (field.optional && not bothOptional) field.ty
             common = case old.kind, f.kind of
               MethodKey, MethodKey -> combineMethodTypes (read old) (read f)
               _, _ -> intersectTypes [read old, read f]
-        in f { optional = bothOptional, ty = common }
+            merged = f { optional = bothOptional, ty = common }
+        in if not (isReadonlyField old) && isReadonlyField f then clearReadonly merged else merged
 
 mergeField :: Array Field -> Field -> Array Field
 mergeField fs f
@@ -2686,6 +2700,7 @@ requiresIndex defs depth ty
         { kind: ClassProperty _ _ _ } -> true
         _ -> false) fs
       TIntersection parts -> A.any (requiresIndex defs (depth + 1)) parts
+      TNonNullUnknown -> true
       _ -> false
   where
   nonEmptyObject (TObject fs) = not (A.null fs)
@@ -2705,7 +2720,12 @@ indexCoverage resolve defs source expanded expected =
         _ -> true
       anyVal ty = case ty of
         TAny -> true
-        _ -> isAny (resolve defs ty)
+        TNamed _ name _ -> memberDef name defs && case resolve defs ty of
+          TAny -> true
+          _ -> false
+        _ -> case resolve defs ty of
+          TAny -> true
+          _ -> false
       hasAnyStringIndex _ = A.any (\g -> case g.kind of
         IndexKey _ k -> sameType (resolve defs k) TString && anyVal g.ty
         _ -> false) expected
@@ -3648,6 +3668,7 @@ resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target
           covered = case src, target of
             TNamed _ _ _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
             TIntersection _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
+            TNonNullUnknown, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
             _, _ -> true
           reqOpt = subtyping projection && isNominalObject defs src
       in case target of
@@ -6402,7 +6423,14 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
           _ ->
             let expectedPlainPublic = isPlainPublicKind expected.kind
                 visibility f = (expectedPlainPublic && isPlainPublicKind f.kind) || fieldsVisibilityCompatible expected f
-                targetMode = methodTarget expected.kind
+                targetMode =
+                  if expected.at >= 0 && case expected.kind of
+                      ClassKey -> true
+                      ClassConstructor _ -> true
+                      AbstractClass _ _ -> true
+                      _ -> false
+                  then Method
+                  else methodTarget expected.kind
                 overloaded _
                   | not srcOvl && not dstOvl = false
                   | isCall expected = (srcOvl && several isCall actual) || (dstOvl && several isCall targets)
@@ -7352,6 +7380,12 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
     _, TEnumMember _ _ _ base | comparing projection && primitiveMatch src base -> true
     TVoid, TUndefined | comparing projection -> true
     TSymbol, TUnique _ _ | comparing projection -> true
+    TNonPrimitive, TObject _ | comparing projection -> true
+    TNonPrimitive, TArray _ | comparing projection -> true
+    TNonPrimitive, TReadonlyArray _ | comparing projection -> true
+    TNonPrimitive, TTuple _ _ | comparing projection -> true
+    TNonPrimitive, TFunction _ _ _ | comparing projection -> true
+    TNonPrimitive, TMapped _ | comparing projection -> true
     TNull, TNull -> true
     TUndefined, TUndefined -> true
     TUndefined, TVoid -> true
@@ -7800,7 +7834,6 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                 TUnion [TUndefined, one] -> callback (d + 1) one
                 _ -> false
           parameter q p
-            | comparing projection = check p q || check q p
             | mode == Strict || mode == StrictParam = compareAs projection resolve defs depth path StrictParam q p
             | mode /= Method = check q p
             | callback depth q && callback depth p =

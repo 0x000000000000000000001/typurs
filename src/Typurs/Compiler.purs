@@ -5727,15 +5727,15 @@ preparePhaseC preDirs opts inputFiles = do
               && not (Set.isEmpty rebindSet)
               && Set.size rebindSet <= 1024 then do
           let rebindKeys = A.filter (\k -> Set.member k rebindSet && Map.member k curr0.graph) discOrder
-              surfOf key = case Map.lookup key curr0.graph of
-                Just { info: Checked value _ } -> Just value
-                _ -> Nothing
-              routes' = if Map.isEmpty curr0.registry then curr0.routes
-                        else Ambient.route surfOf curr0.registry
-              shared' = if Map.isEmpty routes'.links then curr0.shared
-                        else Map.union routes'.links curr0.shared
               runLeadRebind curr subset = do
-                let pruned = A.foldl (flip Map.delete) curr.graph subset
+                let surfOf key = case Map.lookup key curr.graph of
+                      Just { info: Checked value _ } -> Just value
+                      _ -> Nothing
+                    routes' = if Map.isEmpty curr.registry then curr.routes
+                              else Ambient.route surfOf curr.registry
+                    shared' = if Map.isEmpty routes'.links then curr.shared
+                              else Map.union routes'.links curr.shared
+                    pruned = A.foldl (flip Map.delete) curr.graph subset
                     cleaned = (withAmbientVals curr)
                       { graph = pruned, seed = curr.graph, deferred = Set.empty, invalidated = Map.empty
                       , cycles = Set.empty, inference = Map.empty, routes = routes', shared = shared' }
@@ -7476,7 +7476,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                         step acc b =
                           let pos = if Set.member b.name publicKeys then 0 else hiddenDeclaration
                               entry = AliasBody b.params b.ty pos (-1) b.isInterface
-                              unchanged = mayHaveExisting && case Map.lookup b.name imports.cache.shared of
+                              unchanged = mayHaveExisting && case Map.lookup b.name acc.defs of
                                 Just existing -> sameAliasDef existing entry
                                 Nothing -> false
                           in { defs: if skipIns || unchanged then acc.defs else Map.insert b.name entry acc.defs

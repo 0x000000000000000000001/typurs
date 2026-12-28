@@ -8,6 +8,7 @@ import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Set as Set
 import Data.String (joinWith)
+import Data.String.CodeUnits as CU
 import Typurs.Check.Async as Async
 import Typurs.Check.Relation (assignable, fieldsOf)
 import Typurs.Check.Types (Definitions, apparent, resolve, resolveField, fieldNamed, fieldSet, hasField, privateField, sameField, sameType, inferred, isNamed, isConstruct, instantiate, substitute)
@@ -441,6 +442,6 @@ classValueWithPrepared cls surface parentValue staticProtected inherited =
       statics = (membersWithPrepared cls surface true staticProtected inherited).all
       hasProto = A.any (\f -> isNamed f && f.name == "prototype") statics
       protoField =
-        if cls.name == "" || hasProto || not (A.null cls.params) then []
+        if cls.name == "" || CU.take 6 cls.name == "#class" || hasProto || not (A.null cls.params) then []
         else [{ at: -2, numeric: false, kind: NamedKey, name: "prototype", optional: false, ty: instanceTy }]
   in TObject (map construct signatures <> protoField <> statics)

@@ -1191,7 +1191,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                   in numErr <> strErr
                           in A.concatMap checkComplex complexMembers
                     in explicit <> synthetic
-                  indexErrors = indices defs' false inherited <> indices env'.defs true staticsArr
+                  indexErrors = indices defs' false inherited <> indices env'.defs true (A.filter (\f -> not (f.at == -2 && isNamed f && f.name == "prototype")) staticsArr)
                   -- A newly inferred type can make a constructor read unsafe. Run
                   -- definite-assignment checks with the completed member types.
                   initResult = if deferInitAnalysis then Init.analyzeWith inheritedAbstractSet env' (Map.insert "this" (Parameter self) defs') (initializationClass cls) ctor body writes else analysis

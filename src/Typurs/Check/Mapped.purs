@@ -662,6 +662,16 @@ knownMember expand apparent owner key = case key of
           TObject fs
             | TLiteral raw _ <- key, isJust (readField (unquote raw) fs) -> Just false
             | isJust (indexField expand key fs) -> Just true
+          TUnion arms ->
+            let armHas u = case apparent u of
+                  TObject fs
+                    | TLiteral raw _ <- key, isJust (readField (unquote raw) fs) -> Just false
+                    | isJust (indexField expand key fs) -> Just true
+                  _ -> Nothing
+                results = A.mapMaybe armHas arms
+            in if not (A.null arms) && A.length results == A.length arms
+               then Just (A.any identity results)
+               else Nothing
           TMapped inner | preservesKeys inner -> includes (depth + 1) inner.keys
           _ -> Nothing
         TConditional binder input test yes no | binder /= "", Just indexed <- includes (depth + 1) input
