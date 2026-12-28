@@ -27,10 +27,23 @@ import Typurs.Syntax (Definition(..), Type(..), Field, FieldKind(..), Param, Typ
 minimumArguments :: Definitions -> Array Param -> Int
 minimumArguments = minimumArgumentsWith resolve
 
+anyIndexField :: Array Field -> Boolean
+anyIndexField fs = go 0 (A.length fs)
+  where
+  go i n
+    | i >= n = false
+    | otherwise = case A.index fs i of
+        Just f -> case f.kind of
+          IndexKey _ _ -> true
+          _ -> go (i + 1) n
+        Nothing -> false
+
 propertyField :: Definitions -> String -> Array Field -> Maybe Field
 propertyField defs name fields = case fieldNamed name fields of
   Just field -> Just field
-  Nothing -> indexField (resolve defs) (TLiteral (show name) TString) fields
+  Nothing ->
+    if anyIndexField fields then indexField (resolve defs) (TLiteral (show name) TString) fields
+    else Nothing
 
 isKeyOf :: Definitions -> Type -> Type -> Boolean
 isKeyOf defs = go 0
@@ -471,9 +484,36 @@ isResolvedLeaf ty = case ty of
 -- Recursive steps carry both, so they cannot share this key.
 resolve :: Definitions -> Type -> Type
 resolve defs ty = case ty of
+  TString -> ty
+  TNumber -> ty
+  TBoolean -> ty
+  TUndefined -> ty
+  TNull -> ty
+  TVoid -> ty
+  TAny -> ty
+  TUnknown -> ty
+  TNever -> ty
+  TLiteral _ _ -> ty
+  TFunction _ _ _ -> ty
+  TArray _ -> ty
+  TReadonlyArray _ -> ty
+  TSymbol -> ty
+  TBigInt -> ty
+  TNonPrimitive -> ty
+  TInfer -> ty
+  TUnique _ _ -> ty
+  TEnumMember _ _ _ _ -> ty
+  TPredicate _ _ _ _ _ -> ty
+  TInference _ _ _ -> ty
+  TObject fs ->
+    if A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+    then ty else resolveRoot defs ty
   TNamed (-2) name [_] | Async.recognized name -> ty
   TNamed _ "#outer#this" [] -> ty
   TNamed _ _ _ -> reuseDefResolution defs ty resolveRoot
+  TUnion ts ->
+    if A.null ts || (if A.length ts <= 8 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
+    then ty else reuseDefResolution defs ty resolveRoot
   TIndexed _ _ _ -> reuseDefResolution defs ty resolveRoot
   TConditional _ _ _ _ _ -> reuseDefResolution defs ty resolveRoot
   TMapped _ -> reuseDefResolution defs ty resolveRoot
@@ -481,10 +521,9 @@ resolve defs ty = case ty of
   TQuery _ _ _ -> reuseDefResolution defs ty resolveRoot
   TInstantiation _ _ -> reuseDefResolution defs ty resolveRoot
   TKeyOf _ -> reuseDefResolution defs ty resolveRoot
-  TUnion _ | not (isResolvedLeaf ty) -> reuseDefResolution defs ty resolveRoot
+  TTuple _ xs -> if not (anyRestSlot xs) then ty else resolveRoot defs ty
   TNonNullUnknown -> TObject []
   TTupleOverflow -> TAny
-  _ | isResolvedLeaf ty -> ty
   _ -> resolveRoot defs ty
 
 resolveRoot :: Definitions -> Type -> Type
@@ -2155,13 +2194,41 @@ includesSymbol defs = go []
     TNamed _ name _ | not (A.elem name path), A.length path < 64 -> go (A.cons name path) (apparent defs t)
     _ -> false
 
+isApparentLeaf :: Type -> Boolean
+isApparentLeaf ty = case ty of
+  TString -> true
+  TNumber -> true
+  TBoolean -> true
+  TUndefined -> true
+  TNull -> true
+  TVoid -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TLiteral _ _ -> true
+  TFunction _ _ _ -> true
+  TArray _ -> true
+  TReadonlyArray _ -> true
+  TSymbol -> true
+  TBigInt -> true
+  TNonPrimitive -> true
+  TInfer -> true
+  TUnique _ _ -> true
+  TEnumMember _ _ _ _ -> true
+  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  _ -> false
+
 -- Read operations may use a type parameter's constraint. Assignment into
 -- that same parameter still requires the exact type selected by the caller.
 apparent :: Definitions -> Type -> Type
-apparent = Structural.apparentWith resolve
+apparent defs ty = if isApparentLeaf ty then ty else Structural.apparentWith resolve defs ty
 
 apparentMember :: Definitions -> String -> Type -> Type
-apparentMember defs name = Structural.apparentWithUsing resolve (\d t -> resolveMember d name t) defs
+apparentMember defs name ty =
+  if isApparentLeaf ty then ty
+  else Structural.apparentWithUsing resolve (\d t -> resolveMember d name t) defs ty
 
 apparentOwnMember :: Definitions -> String -> Type -> Type
-apparentOwnMember defs name = Structural.apparentWithUsing resolve (\d t -> resolveOwnMember d name t) defs
+apparentOwnMember defs name ty =
+  if isApparentLeaf ty then ty
+  else Structural.apparentWithUsing resolve (\d t -> resolveOwnMember d name t) defs ty

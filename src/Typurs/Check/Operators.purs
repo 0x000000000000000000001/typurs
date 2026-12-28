@@ -476,9 +476,10 @@ memberFor writing env strict at obj root name =
       finish r = if protected then r { ty = restoreThis r.ty } else r
       useMemberProj = name /= "" && not privateId
       resolvedDirect = if useMemberProj then resolveMember workDefs name workRoot else resolve workDefs workRoot
-      resFn = if useMemberProj then \d t -> resolveMember d name t else resolve
-      appFn = if useMemberProj then \d t -> apparentMember d name t else apparent
-      accessSlow tIn = accessReceiverWith appFn resFn workDefs tIn
+      accessSlow tIn =
+        let resFn = if useMemberProj then \d t -> resolveMember d name t else resolve
+            appFn = if useMemberProj then \d t -> apparentMember d name t else apparent
+        in accessReceiverWith appFn resFn workDefs tIn
       nonEmptyConcretePart = case _ of
         TObject fs -> not (A.null fs)
         TNamed a0 nm [] | a0 /= -2 -> case lookupDef nm workDefs of
@@ -486,7 +487,7 @@ memberFor writing env strict at obj root name =
           _ -> false
         _ -> false
       dynamicPart path (TNamed _ nm _) | A.elem nm path || A.length path >= 64 = false
-      dynamicPart path t = case resFn workDefs t of
+      dynamicPart path t = case (if useMemberProj then resolveMember workDefs name t else resolve workDefs t) of
         TAny -> true
         TUnion parts | TNamed _ nm _ <- t -> A.any (dynamicPart (A.cons nm path)) parts
         _ -> false
@@ -519,29 +520,32 @@ memberFor writing env strict at obj root name =
                    | otherwise = code
         in invalid (diagnostic (first obj) actual (label <> suffix))
       nullish values =
-        let hasNull = A.any (\t -> case resolve workDefs t of
-              TNull -> true
-              _ -> false) values
-            hasUndefined = A.any (\t -> case resolve workDefs t of
-              TUndefined -> true
-              _ -> false) values
-            nonNull = A.filter (\t -> case resolve workDefs t of
-              TNull -> false
-              TUndefined -> false
-              _ -> true) values
+        let n = A.length values
+            scanFlags i hn hu
+              | i >= n || (hn && hu) = { hasNull: hn, hasUndefined: hu }
+              | otherwise = case A.index values i of
+                  Nothing -> { hasNull: hn, hasUndefined: hu }
+                  Just t -> case resolve workDefs t of
+                    TNull -> scanFlags (i + 1) true hu
+                    TUndefined -> scanFlags (i + 1) hn true
+                    _ -> scanFlags (i + 1) hn hu
+            flags = scanFlags 0 false false
             withFallback d =
-              if A.null nonNull then d
-              else
-                let useProj = name /= "" && not privateId
-                    res = if useProj then \d' t -> resolveMember d' name t else resolve
-                    app = if useProj then \d' t -> apparentMember d' name t else apparent
-                    sub = case nonNull of
-                      [one] -> accessResolved 0 one (readReceiverWith app res workDefs one)
-                      many -> accessResolved 0 (TUnion many) (TUnion many)
-                in { ty: if A.null sub.errors then sub.ty else TAny, errors: d.errors }
-        in if hasNull && hasUndefined then withFallback (problem 18049 " is possibly 'null' or 'undefined'.")
-           else if hasNull then withFallback (problem 18047 " is possibly 'null'.")
-           else if hasUndefined then withFallback (problem 18048 " is possibly 'undefined'.")
+              let nonNull = A.filter (\t -> case resolve workDefs t of
+                    TNull -> false
+                    TUndefined -> false
+                    _ -> true) values
+              in if A.null nonNull then d
+                 else
+                   let res = if useMemberProj then \d' t -> resolveMember d' name t else resolve
+                       app = if useMemberProj then \d' t -> apparentMember d' name t else apparent
+                       sub = case nonNull of
+                         [one] -> accessResolved 0 one (readReceiverWith app res workDefs one)
+                         many -> accessResolved 0 (TUnion many) (TUnion many)
+                   in { ty: if A.null sub.errors then sub.ty else TAny, errors: d.errors }
+        in if flags.hasNull && flags.hasUndefined then withFallback (problem 18049 " is possibly 'null' or 'undefined'.")
+           else if flags.hasNull then withFallback (problem 18047 " is possibly 'null'.")
+           else if flags.hasUndefined then withFallback (problem 18048 " is possibly 'undefined'.")
            else accessResolved 0 workRoot receiver
       -- Do the spelling search only once, after all constituents were
       -- checked. A missing property of a union can have fewer alternatives.
@@ -564,7 +568,7 @@ memberFor writing env strict at obj root name =
     TUndefined -> problem 18048 " is possibly 'undefined'."
     _ -> suggest (accessResolved 0 workRoot receiver))
   where
-  protected = usesReceiver root && hasArgThis' root
+  protected = hasArgThis' root
   defs = if protected then case Map.lookup "this" env.defs of
     Just entry -> Map.insert "#outer#this" entry env.defs
     Nothing -> Map.insert "#outer#this" (Parameter TUnknown) env.defs

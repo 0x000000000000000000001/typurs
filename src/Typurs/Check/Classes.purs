@@ -333,16 +333,36 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         in case p.pattern of
           Nothing -> state { env = bind state.env p.at "parameter" p.name ty true }
           Just pattern -> destructure check evaluate state.env "parameter" pattern ty (Missing p.at)
+      memberFlags = scanMembers 0 (A.length cls.members) { hasInfInst: false, hasUninitInfInst: false, nonMethodCount: 0, hasUninitField: false, hasInferredInitField: false }
+        where
+        scanMembers i n acc
+          | i >= n = acc
+          | otherwise = case A.index cls.members i of
+              Nothing -> acc
+              Just f ->
+                if f.method then scanMembers (i + 1) n acc
+                else
+                  let isMissing = case f.value of
+                        Missing _ -> true
+                        _ -> false
+                      isInf = inferred f.ty
+                      isInst = not f.isStatic
+                      isNonParam = f.parameter < 0
+                  in scanMembers (i + 1) n
+                    { hasInfInst: acc.hasInfInst || (isInst && isInf)
+                    , hasUninitInfInst: acc.hasUninitInfInst || (isInst && isInf && isMissing)
+                    , nonMethodCount: if isNonParam then acc.nonMethodCount + 1 else acc.nonMethodCount
+                    , hasUninitField: acc.hasUninitField || (isNonParam && isMissing)
+                    , hasInferredInitField: acc.hasInferredInitField || (isInf && not isMissing)
+                    }
       ctorScope = case ctor of
         Just m@{value: Arrow _ _ ps _ _ _}
-          | A.any (\f -> not f.method && not f.isStatic && inferred f.ty) cls.members ->
+          | memberFlags.hasInfInst ->
               let outer = contextEnv m
                   inner = outer { level = outer.level + 1, fn = outer.fn + 1, cold = outer.cold { fnLevel = outer.level + 1 } }
               in Just (Defaults.parameters check bindInput inner ps ps).scope.env
         _ -> Nothing
-      hasUninitImplicitField = A.any (\f -> not f.method && not f.isStatic && inferred f.ty && case f.value of
-        Missing _ -> true
-        _ -> false) cls.members
+      hasUninitImplicitField = memberFlags.hasUninitInfInst
       evaluateWrite local value = (check local Assignment (first value) TInfer value).ty
       writes = if provisional && not hasUninitImplicitField then Map.empty
                else Writes.collect evaluateWrite contextEnv cls ctorScope body
@@ -351,14 +371,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       initializationClass current = case current.parent of
         TNamed at _ _ | nullBase -> current { parent = TNamed at "null" [] }
         _ -> current
-      nonMethodFields = A.filter (\m -> not m.method && m.parameter < 0) cls.members
-      hasUninitField = A.any (\m -> case m.value of
-        Missing _ -> true
-        _ -> false) nonMethodFields
-      hasInferredInitField = A.any (\m -> not m.method && inferred m.ty && not (case m.value of
-        Missing _ -> true
-        _ -> false)) cls.members
-      deferInitAnalysis = defer && isNothing expression && not provisional && not hasUninitField && A.length nonMethodFields <= 1 && Map.isEmpty writes
+      hasUninitField = memberFlags.hasUninitField
+      hasInferredInitField = memberFlags.hasInferredInitField
+      deferInitAnalysis = defer && isNothing expression && not provisional && not hasUninitField && memberFlags.nonMethodCount <= 1 && Map.isEmpty writes
       analysis = if (provisional && not hasInferredInitField && Map.isEmpty writes) || deferInitAnalysis then { pending: Set.empty, dependencies: Map.empty, softDependencies: Map.empty, errors: [] }
                  else Init.analyze env (Map.insert "this" (Parameter self) defs) (initializationClass cls) ctor body writes
       -- The first property declaration determines the symbol's type for
@@ -1369,26 +1384,35 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                in Left (g { pending = [{ weight: w, run: runMethod }] })
                              else Left g
                            else classifyMethod scope1 sInstDefs sStatDefs typed1 m) typed1.members getterPass
-            forkPairs = A.zipWith (\m c -> case c of
-              Right f -> Just { w: methodWeight m, f }
-              Left _ -> Nothing) typed1.members classified
-            forkItems = A.mapMaybe identity forkPairs
-            totalForkWeight = foldl (\acc it -> acc + it.w) 0 forkItems
-            forkThunks = map _.f forkItems
-            mergeBack results = (foldl step { idx: 0, out: [] } classified).out
-              where
-              step acc = case _ of
-                Left entry -> acc { out = A.snoc acc.out entry }
-                Right f -> case A.index results acc.idx of
-                  Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
-                  Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
-        in if useFork && A.length forkThunks >= 2 && totalForkWeight >= 8 then
-             CheckFork forkThunks (\results -> finishWithPass1 fieldsUsed false sUse sInstDefs sStatDefs typed1 outerTyped1 (mergeBack results))
-           else
-             let pass1 = map (case _ of
+        in if not useFork then
+             let runClassified c = case c of
                    Left entry -> entry
-                   Right f -> f unit) classified
-             in finishWithPass1 fieldsUsed (A.null forkThunks) sUse sInstDefs sStatDefs typed1 outerTyped1 pass1
+                   Right f -> f unit
+                 hasAnyRight = A.any (case _ of
+                   Right _ -> true
+                   Left _ -> false) classified
+             in finishWithPass1 fieldsUsed (not hasAnyRight) sUse sInstDefs sStatDefs typed1 outerTyped1 (map runClassified classified)
+           else
+             let forkPairs = A.zipWith (\m c -> case c of
+                   Right f -> Just { w: methodWeight m, f }
+                   Left _ -> Nothing) typed1.members classified
+                 forkItems = A.mapMaybe identity forkPairs
+                 totalForkWeight = foldl (\acc it -> acc + it.w) 0 forkItems
+                 forkThunks = map _.f forkItems
+                 mergeBack results = (foldl step { idx: 0, out: [] } classified).out
+                   where
+                   step acc = case _ of
+                     Left entry -> acc { out = A.snoc acc.out entry }
+                     Right f -> case A.index results acc.idx of
+                       Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
+                       Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
+             in if A.length forkThunks >= 2 && totalForkWeight >= 8 then
+                  CheckFork forkThunks (\results -> finishWithPass1 fieldsUsed false sUse sInstDefs sStatDefs typed1 outerTyped1 (mergeBack results))
+                else
+                  let pass1 = map (case _ of
+                        Left entry -> entry
+                        Right f -> f unit) classified
+                  in finishWithPass1 fieldsUsed (A.null forkThunks) sUse sInstDefs sStatDefs typed1 outerTyped1 pass1
   in if not runTier1 then runAfterGetters []
      else
        let tier1Run m =
@@ -1398,24 +1422,27 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                in if hasInferTy checked.item.ty then method m
                   else { item: checked.item, errors: [], pending: [{ weight: 1, run: \_ -> [] }] }
              else method m
-           tier1Classified = map (\m -> if isTier1 m then Right (\_ -> tier1Run m) else Left { item: m, errors: [], pending: [] }) typed.members
-           tier1Pairs = A.zipWith (\m c -> case c of
-             Right f -> Just { w: methodWeight m, f }
-             Left _ -> Nothing) typed.members tier1Classified
-           tier1Items = A.mapMaybe identity tier1Pairs
-           tier1Weight = foldl (\acc it -> acc + it.w) 0 tier1Items
-           tier1Thunks = map _.f tier1Items
-           mergeGetters results = (foldl step { idx: 0, out: [] } tier1Classified).out
-             where
-             step acc = case _ of
-               Left entry -> acc { out = A.snoc acc.out entry }
-               Right f -> case A.index results acc.idx of
-                 Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
-                 Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
-       in if useFork && A.length tier1Thunks >= 2 && tier1Weight >= 8 then
-            CheckFork tier1Thunks (\results -> runAfterGetters (mergeGetters results))
-          else
+       in if not useFork then
             runAfterGetters (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
+          else
+            let tier1Classified = map (\m -> if isTier1 m then Right (\_ -> tier1Run m) else Left { item: m, errors: [], pending: [] }) typed.members
+                tier1Pairs = A.zipWith (\m c -> case c of
+                  Right f -> Just { w: methodWeight m, f }
+                  Left _ -> Nothing) typed.members tier1Classified
+                tier1Items = A.mapMaybe identity tier1Pairs
+                tier1Weight = foldl (\acc it -> acc + it.w) 0 tier1Items
+                tier1Thunks = map _.f tier1Items
+                mergeGetters results = (foldl step { idx: 0, out: [] } tier1Classified).out
+                  where
+                  step acc = case _ of
+                    Left entry -> acc { out = A.snoc acc.out entry }
+                    Right f -> case A.index results acc.idx of
+                      Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
+                      Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
+            in if A.length tier1Thunks >= 2 && tier1Weight >= 8 then
+                 CheckFork tier1Thunks (\results -> runAfterGetters (mergeGetters results))
+               else
+                 runAfterGetters (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
 
 -- Only the immediate superclass supplies inherited obligations. A subclass
 -- may implement some now and pass the rest to a further subclass if abstract.

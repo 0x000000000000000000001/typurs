@@ -1698,6 +1698,22 @@ commonArguments env result ps args actual names evidence
         normalize fields = TObject (fields <> map absent (missing fields keys))
     in union (map normalize shapes)
 
+arityFitsWith :: Definitions -> Maybe Int -> Array Param -> Array Expr -> Boolean
+arityFitsWith _ Nothing params args | A.length params == A.length args = true
+arityFitsWith defs spreadIdx params args =
+  let hi = A.length params
+      n = A.length args
+  in case spreadIdx, rest params of
+    Just i, variadic ->
+      i >= minimumArguments defs params && (i < hi || isJust variadic)
+    Nothing, Nothing | [p] <- params, Async.isResolver p && n == 0 ->
+      minimumArguments defs params == 0
+    Nothing, Just _ ->
+      n >= minimumArguments defs (A.dropEnd 1 params)
+    Nothing, Nothing ->
+      let lo = minimumArguments defs params
+      in n >= lo && n <= hi
+
 arityErrors :: Definitions -> Int -> Array Param -> Array Expr -> Array Diagnostic
 arityErrors _ _ params args | A.length params == A.length args && not (A.any isSpread args) = []
 arityErrors defs start params args =
@@ -3073,30 +3089,32 @@ sequenceTupleHint defs t =
 -- leak the callback types or excess-property errors of a discarded overload.
 overload :: Array Diagnostic -> Type -> Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Array Type -> Array TypeArg -> CallArguments -> Maybe Typed
 overload explicitIssues self owner expectedResult env evaluate at signatures explicit arguments@{ args } =
-  let all = A.concatMap (case _ of
-        fn@(TFunction _ _ _) -> [fn]
-        TObject fields -> map (receiverType owner <<< _.ty) (orderedCallFields fields)
-        _ -> []) signatures
-      viable = A.filter (case _ of
-        TFunction names _ _ -> A.null explicit || (minimumArity names <= A.length explicit && A.length explicit <= A.length names)
-        _ -> false) all
-      acceptWithParams = case _ of
-        fn@(TFunction names ps _) ->
+  let defs = env.defs
+      nExplicit = A.length explicit
+      n = A.length args
+      spreadIdx = A.findIndex isSpread args
+      viableSig = case _ of
+        TFunction names _ _ -> nExplicit == 0 || (minimumArity names <= nExplicit && nExplicit <= A.length names)
+        _ -> false
+      acceptFn acc fn = case fn of
+        TFunction names ps _ | viableSig fn ->
           let declared = case A.last ps of
-                Just p | p.rest && not (A.null names) && not (A.null explicit) ->
+                Just p | p.rest && not (A.null names) && nExplicit > 0 ->
                   A.snoc (A.dropEnd 1 ps) (p { ty = substitute (instantiate names (map _.ty explicit)) p.ty })
                 _ -> ps
               expanded = callParameters defs declared
               ok = case A.last expanded of
                 Just p | p.rest && not (isJust (Library.restType p)) ->
-                  A.length args >= minimumArguments defs (A.dropEnd 1 expanded)
-                _ -> A.null (arityErrors defs at expanded args)
-          in if ok then Just { fn, expanded } else Nothing
-        _ -> Nothing
-      accepted = A.mapMaybe acceptWithParams viable
+                  n >= minimumArguments defs (A.dropEnd 1 expanded)
+                _ -> arityFitsWith defs spreadIdx expanded args
+          in if ok then A.snoc acc { fn, expanded } else acc
+        _ -> acc
+      accepted = foldl (\acc sig -> case sig of
+        fn@(TFunction _ _ _) -> acceptFn acc fn
+        TObject fields -> foldl (\a f -> acceptFn a (receiverType owner f.ty)) acc (orderedCallFields fields)
+        _ -> acc) [] signatures
       candidates = A.partition (hasLiteralParameter <<< _.fn) accepted
       single fn = applyCallCore (Just explicitIssues) false (const false) self expectedResult env evaluate at fn explicit arguments
-      n = A.length args
       -- Calls nested in arguments can themselves be overloaded. Infer a
       -- context-independent argument once and carry its diagnostics outside
       -- the trial so they never disqualify an otherwise applicable signature.
@@ -3414,7 +3432,13 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
         in chosen { errors = independent <> chosen.errors }
       -- This fallback rechecks the arguments. Keep it lazy so a nested
       -- successful overload call never evaluates both paths.
-      noArity _ = case A.head viable of
+      noArity _ =
+        let all = A.concatMap (case _ of
+              fn@(TFunction _ _ _) -> [fn]
+              TObject fields -> map (receiverType owner <<< _.ty) (orderedCallFields fields)
+              _ -> []) signatures
+            viable = A.filter viableSig all
+        in case A.head viable of
         Nothing ->
           let count = A.length explicit
               bound r (TFunction names _ _) =
@@ -3939,6 +3963,27 @@ fixedArguments params args =
     Just p -> p.name /= "this" && not (Library.isPredicate p)
     Nothing -> true
 
+isTrivialValidCallArg :: Type -> Boolean
+isTrivialValidCallArg = case _ of
+  TInfer -> true
+  TVoid -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TNull -> true
+  TUndefined -> true
+  TString -> true
+  TNumber -> true
+  TBoolean -> true
+  TBigInt -> true
+  TSymbol -> true
+  TNonPrimitive -> true
+  TNonNullUnknown -> true
+  TLiteral _ _ -> true
+  TArray t -> isTrivialValidCallArg t
+  TReadonlyArray t -> isTrivialValidCallArg t
+  _ -> false
+
 applyCall :: Type -> Type -> Context -> (Type -> Expr -> Typed) -> Int -> Type -> Array TypeArg -> CallArguments -> Typed
 applyCall self expectedResult env evaluate at fn explicit arguments =
   applyCallCore Nothing false (const false) self expectedResult env evaluate at fn explicit arguments
@@ -3951,7 +3996,7 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
       typeIssues = case mbExplicitIssues of
         Just prior -> prior
         Nothing
-          | A.null explicit -> []
+          | A.null explicit || A.all (isTrivialValidCallArg <<< _.ty) explicit -> []
           | otherwise ->
               let checkExplicit = if env.cold.suppressSuggestions then typeErrorsNoSuggest else typeErrors
               in checkNames env defs (\scope -> A.concatMap (checkExplicit scope <<< _.ty) explicit)

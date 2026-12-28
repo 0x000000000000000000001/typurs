@@ -4508,8 +4508,6 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         Just ot -> ot.toOuter (capture.enter target)
         Nothing -> capture.enter target
       rawTarget = if noTarget then TInfer else resolve targetDefs enteredTarget
-      rawArity = A.length (runtimeParameters raw)
-      rawHasRest = A.any _.rest (runtimeParameters raw)
       collectCalls d t
         | d >= 8 = []
         | otherwise = case resolve targetDefs t of
@@ -4523,16 +4521,19 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
               [one] -> collectCalls (d + 1) one
               _ -> []
             _ -> []
-      coversArity = case _ of
-        TFunction _ ps _ ->
-          let rps = expandRest targetDefs (runtimeParameters ps)
-          in rawHasRest || A.any _.rest rps || rawArity <= A.length rps
-        _ -> false
       combineOverloads sigs = case sigs of
         [] -> Nothing
         [one] -> Just one
         _ ->
-          let matching = case A.filter coversArity sigs of
+          let rawRuntime = runtimeParameters raw
+              rawArity = A.length rawRuntime
+              rawHasRest = A.any _.rest rawRuntime
+              coversArity = case _ of
+                TFunction _ ps _ ->
+                  let rps = expandRest targetDefs (runtimeParameters ps)
+                  in rawHasRest || A.any _.rest rps || rawArity <= A.length rps
+                _ -> false
+              matching = case A.filter coversArity sigs of
                 [] -> []
                 ms -> ms
           in case matching of
@@ -4655,19 +4656,20 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       defs = if A.null names then env.defs else parameters env.defs names
       -- The receiver is a pseudo-parameter. Contextual argument positions
       -- count only runtime values. Arrows retain their lexical receiver.
-      rawContext = case function of
+      signatureParams = if noTarget then [] else case function of
+        TFunction _ params _ -> expandRest env.defs params
+        _ -> []
+      hasCtxParams = not (noTarget || A.null raw)
+      rawContext = if not hasCtxParams then [] else case function of
         TFunction _ params _ -> case A.head raw of
           Just p | p.name == "this" -> params
           _ -> runtimeParameters params
         _ -> []
-      signatureParams = case function of
-        TFunction _ params _ -> expandRest env.defs params
-        _ -> []
-      contextual = case A.head raw of
+      contextual = if not hasCtxParams then [] else case A.head raw of
         Just p | p.name == "this" -> signatureParams
         _ -> runtimeParameters signatureParams
-      variadic = A.last contextual >>= (\p -> if p.rest then Library.restType (p { ty = apparent defs p.ty }) else Nothing)
-      canInfer = case variadic of
+      variadic = if not hasCtxParams then Nothing else A.last contextual >>= (\p -> if p.rest then Library.restType (p { ty = apparent defs p.ty }) else Nothing)
+      canInfer = if not hasCtxParams then false else case variadic of
         Just _ -> true
         _ -> required (runtimeParameters raw) <= A.length (runtimeParameters signatureParams)
       param i p
@@ -4682,7 +4684,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         | otherwise = case A.index contextual i of
             Just t | not t.rest -> p { ty = optional (t.optional && not p.optional) t.ty }
             _ -> p { ty = fromMaybe p.ty variadic }
-      ps = if noTarget || A.null raw then raw else A.mapWithIndex param raw
+      ps = if not hasCtxParams then raw else A.mapWithIndex param raw
       declarations p = case p.pattern of
         Just pattern -> bindings pattern
         Nothing -> [{ at: if p.rest then p.at + 1 else p.at, name: p.name }]
@@ -4947,7 +4949,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         Try b h c -> localTypeNames b <> fromMaybe [] (map (localTypeNames <<< _.body) h) <> localTypeNames c
         _ -> []
       inlineLocals ty
-        | not (inferred result || tupleHint result) || Set.isEmpty checked.env.localDefs || isTrivialValidType ty = ty
+        | not (inferred result || tupleHint result) || Set.size checked.env.localDefs <= Set.size bodyEnv.localDefs || isTrivialValidType ty = ty
         | otherwise =
             let names' = A.nub (localTypeNames body)
                 defOf n = case Map.lookup n checked.env.defs of
@@ -5777,9 +5779,8 @@ checkReceiver env use at target receiver inherited expr = case expr of
       finishCheck env use at target expr (shortCircuit env target Nothing start rightAt op a b)
     Conditional start condition yes no | not (inferred target) && isContextualExpr expr ->
       let test = guardValue env start condition [Expression yes] false
-          branch t positive = check (branchResult start test env condition positive) use at t
-          a = branch target true yes
-          b = branch target false no
+          a = check (branchResult start test env condition true) use at target yes
+          b = check (branchResult start test env condition false) use at target no
           conciseArrow (Arrow _ _ _ TInfer spec _) = spec.concise
           conciseArrow _ = false
           aAny = isAny (resolve env.defs a.ty)
@@ -5793,8 +5794,8 @@ checkReceiver env use at target receiver inherited expr = case expr of
              , conciseArrow yes && conciseArrow no
              , not (A.null a.errors && A.null b.errors) ->
                let inputOnly = TFunction [] ps TInfer
-                   a2 = branch inputOnly true yes
-                   b2 = branch inputOnly false no
+                   a2 = check (branchResult start test env condition true) use at inputOnly yes
+                   b2 = check (branchResult start test env condition false) use at inputOnly no
                in if A.null a2.errors && A.null b2.errors then
                     finishCheck env use at target expr { ty: union [a2.ty, b2.ty], errors: test.errors }
                   else { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }

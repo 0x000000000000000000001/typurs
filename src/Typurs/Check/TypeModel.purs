@@ -20,7 +20,7 @@ import Typurs.Check.Iterators as Iterators
 import Typurs.Check.Template as Template
 import Typurs.Literal as Literal
 import Typurs.Memo as Memo
-import Typurs.Memo (ComparisonInput, hashStr, memoTypeInScope, reuseExpansionWith, reuseMemberResolutionWith, reuseRelationWith, reuseResolutionWith, reuseScopedRelationWith, reuseStepWith, reuseSubRelationWith, reuseSubScopedRelationWith, reuseTypeFlag, reuseTypeValue, reuseTypeValueAt, sameTypeRef, withTypeMemo)
+import Typurs.Memo (ComparisonInput, hashStr, memoTypeInScope, reuseExpansionWith, reuseMemberResolutionWith, reuseMemberResolutionWithR, reuseRelationWith, reuseResolutionWith, reuseScopedRelationWith, reuseStepWith, reuseSubRelationWith, reuseSubScopedRelationWith, reuseTypeFlag, reuseTypeValue, reuseTypeValueAt, sameTypeRef, withTypeMemo)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (decimal, parseNumber)
 import Typurs.Syntax (Definition(..), TupleInfo, typeParam, FieldKind(..), TypeParam, TypeArg, Diagnostic, Expr(..), Field, Param, Type(..))
@@ -71,6 +71,9 @@ reuseDefResolution = reuseResolutionWith sameType matchDefPresentMiss sameDef
 
 reuseDefMemberResolution :: Int -> Definitions -> String -> Type -> (Definitions -> String -> Type -> Type) -> Type
 reuseDefMemberResolution = reuseMemberResolutionWith sameType matchDefPresentMiss sameDef
+
+reuseDefMemberResolutionWithR :: forall r. Int -> Definitions -> String -> Type -> r -> (r -> Definitions -> String -> Type -> Type) -> Type
+reuseDefMemberResolutionWithR = reuseMemberResolutionWithR sameType matchDefPresentMiss sameDef
 
 reuseDefStep :: Int -> Definitions -> Int -> Array String -> Type -> (Definitions -> Int -> Array String -> Type -> Type) -> Type
 reuseDefStep = reuseStepWith sameType matchDefPresentMiss sameDef
@@ -1497,38 +1500,63 @@ sameType a b = case a of
          Nothing, Nothing -> sameRenderedFields xs ys
 
 sameField :: Field -> Field -> Boolean
-sameField a b = case a.kind, b.kind of
-  -- Inherited methods and properties are usually rejected by spelling.
-  -- Leave keys whose identity depends on a type or owner to the cases below.
-  ClassProperty o1 a1 _, ClassProperty o2 a2 _ ->
-    a.name == b.name && (if a1 == "private-id" || a2 == "private-id" then a1 == "private-id" && a2 == "private-id" && o1 == o2 else true)
-  MethodKey, MethodKey -> a.name == b.name
-  MethodKey, NamedKey -> a.name == b.name
-  MethodKey, ReadonlyKey -> a.name == b.name
-  NamedKey, NamedKey -> a.name == b.name
-  NamedKey, MethodKey -> a.name == b.name
-  NamedKey, ReadonlyKey -> a.name == b.name
-  ReadonlyKey, ReadonlyKey -> a.name == b.name
-  ReadonlyKey, NamedKey -> a.name == b.name
-  ReadonlyKey, MethodKey -> a.name == b.name
-  MethodKey, _ -> a.name == b.name && isNamed b && not (privateField b)
-  NamedKey, _ -> a.name == b.name && isNamed b && not (privateField b)
-  ReadonlyKey, _ -> a.name == b.name && isNamed b && not (privateField b)
-  ClassProperty _ _ _, _ | a.name /= b.name -> false
-  ComputedKey _ (TEnumMember _ _ { literal: Just _ } _), _ -> a.name == b.name && isNamed b && not (privateField b)
-  ComputedKey _ x, ComputedKey _ y -> sameType x y
-  AccessorKey a1, ComputedKey _ y -> sameType a1.key y
-  ComputedKey _ x, AccessorKey b1 -> sameType x b1.key
-  AccessorKey a1, AccessorKey b1 | not (inferred a1.key) -> sameType a1.key b1.key
-  ClassProperty x "private-id" _, ClassProperty y "private-id" _ -> x == y && a.name == b.name
-  _, _ | privateField a || privateField b -> false
-  IndexKey _ x, IndexKey _ y -> sameType x y
-  CallKey, CallKey -> true
-  CallKey, MergedCallKey _ -> true
-  MergedCallKey _, CallKey -> true
-  MergedCallKey _, MergedCallKey _ -> true
-  _, _ | isConstruct a -> isConstruct b
-  _, _ -> isNamed a && isNamed b && a.name == b.name
+sameField a b
+  | a.name /= b.name = case a.kind of
+      NamedKey -> false
+      ReadonlyKey -> false
+      MethodKey -> false
+      ClassProperty _ _ _ -> false
+      ComputedKey _ (TEnumMember _ _ { literal: Just _ } _) -> false
+      ComputedKey _ x -> case b.kind of
+        ComputedKey _ y -> sameType x y
+        AccessorKey b1 -> sameType x b1.key
+        _ -> false
+      AccessorKey a1 -> case b.kind of
+        ComputedKey _ y -> sameType a1.key y
+        AccessorKey b1 | not (inferred a1.key) -> sameType a1.key b1.key
+        _ -> false
+      IndexKey _ x -> case b.kind of
+        IndexKey _ y -> sameType x y
+        _ -> false
+      CallKey -> case b.kind of
+        CallKey -> true
+        MergedCallKey _ -> true
+        _ -> false
+      MergedCallKey _ -> case b.kind of
+        CallKey -> true
+        MergedCallKey _ -> true
+        _ -> false
+      _ -> not (privateField b) && isConstruct a && isConstruct b
+  | otherwise = case a.kind, b.kind of
+      -- Inherited methods and properties are usually rejected by spelling.
+      -- Leave keys whose identity depends on a type or owner to the cases below.
+      ClassProperty o1 a1 _, ClassProperty o2 a2 _ ->
+        if a1 == "private-id" || a2 == "private-id" then a1 == "private-id" && a2 == "private-id" && o1 == o2 else true
+      MethodKey, MethodKey -> true
+      MethodKey, NamedKey -> true
+      MethodKey, ReadonlyKey -> true
+      NamedKey, NamedKey -> true
+      NamedKey, MethodKey -> true
+      NamedKey, ReadonlyKey -> true
+      ReadonlyKey, ReadonlyKey -> true
+      ReadonlyKey, NamedKey -> true
+      ReadonlyKey, MethodKey -> true
+      MethodKey, _ -> isNamed b && not (privateField b)
+      NamedKey, _ -> isNamed b && not (privateField b)
+      ReadonlyKey, _ -> isNamed b && not (privateField b)
+      ComputedKey _ (TEnumMember _ _ { literal: Just _ } _), _ -> isNamed b && not (privateField b)
+      ComputedKey _ x, ComputedKey _ y -> sameType x y
+      AccessorKey a1, ComputedKey _ y -> sameType a1.key y
+      ComputedKey _ x, AccessorKey b1 -> sameType x b1.key
+      AccessorKey a1, AccessorKey b1 | not (inferred a1.key) -> sameType a1.key b1.key
+      _, _ | privateField a || privateField b -> false
+      IndexKey _ x, IndexKey _ y -> sameType x y
+      CallKey, CallKey -> true
+      CallKey, MergedCallKey _ -> true
+      MergedCallKey _, CallKey -> true
+      MergedCallKey _, MergedCallKey _ -> true
+      _, _ | isConstruct a -> isConstruct b
+      _, _ -> isNamed a && isNamed b
 
 -- Repeated lookups on a large object share a table of overloads.
 -- A contextual read selects the first visible declaration. Structural
@@ -2349,7 +2377,7 @@ keyType expand = go 0
     | otherwise = case owner of
         TObject [] -> TNever
         TObject [f] -> key f
-        TObject fs | allSimpleKeyFields fs && not (if A.length fs <= 12 then hasOverloadedFields fs else reuseTypeFlag 21 owner hasOverloadedObj) ->
+        TObject fs | allSimpleKeyFields fs && not (if A.length fs <= 4 then hasOverloadedFields fs else reuseTypeFlag 12 owner hasOverloadedObj) ->
           TUnion (map (\f -> TLiteral (show f.name) TString) fs)
         TObject fs -> union (map key fs)
         TIntersection parts -> union (map (go (depth + 1) <<< expand) parts)
@@ -2947,7 +2975,7 @@ collectNamesIn targets ty acc0
 
 mayReferTo :: (String -> Boolean) -> Type -> Boolean
 mayReferTo matches ty =
-  if isLargeCompound ty then withTypeMemo (\_ -> goMemo ty) else go ty
+  if isLargeCompound ty then withTypeMemo (\_ -> goMemoNode unit ty) else go ty
   where
   goMemo t = case t of
     TNamed _ name args
@@ -3260,9 +3288,21 @@ mentionsTypeNameLeaf name = case _ of
 mentionsTypeName :: String -> Type -> Boolean
 mentionsTypeName target ty = case ty of
   TNamed _ n [] -> n == target
-  _ | isMemoCompound ty -> withTypeMemo (\_ -> mentionsTypeNameGo target ty)
-  _ | isCompoundType ty -> mentionsTypeNameNode target ty
+  TNamed _ n [a] -> n == target || mentionsTypeName target a.ty
+  TUnion [a, b] -> mentionsTypeName target a || mentionsTypeName target b
+  TIntersection [a, b] -> mentionsTypeName target a || mentionsTypeName target b
+  _ | isCompoundType ty -> withTypeMemo (\_ -> mentionsTypeNameNode target ty)
   _ -> mentionsTypeNameLeaf target ty
+
+collectTypeNames :: Type -> Set.Set String
+collectTypeNames = case _ of
+  TNamed _ n [] -> Set.singleton n
+  TNamed _ n [a] -> Set.insert n (collectTypeNames a.ty)
+  TArray t -> collectTypeNames t
+  TReadonlyArray t -> collectTypeNames t
+  TKeyOf t -> collectTypeNames t
+  t | isAtomicNoSubst t -> Set.empty
+  t -> withTypeMemo (\_ -> collectTypeNamesNode unit t)
 
 collectTypeNamesGo :: Unit -> Type -> Set.Set String
 collectTypeNamesGo u t = case t of
@@ -3304,9 +3344,9 @@ wrapSubstFree env = case env of
   SubstEmpty -> SubstEmpty
   SubstFree _ _ -> env
   SubstFn _ -> env
-  SubstSingle _ v -> SubstFree (withTypeMemo (\_ -> collectTypeNamesGo unit v)) env
+  SubstSingle _ v -> SubstFree (collectTypeNames v) env
   SubstInline _ ps v ->
-    let base = withTypeMemo (\_ -> collectTypeNamesGo unit v)
+    let base = collectTypeNames v
     in SubstFree (foldl (\acc p -> Set.delete p.name acc) base ps) env
   SubstMap _ m ->
     if Map.isEmpty m then SubstEmpty
@@ -3542,13 +3582,13 @@ replaceWithEnv SubstEmpty _ = Nothing
 replaceWithEnv env ty
   | isLargeCompound ty =
       let env' = if hasGenericFn ty then wrapSubstFree env else env
-      in withTypeMemo (\_ -> replaceWithEnvLoop (-2) env' ty)
+      in withTypeMemo (\_ -> replaceWithEnvNode (-2) env' ty)
   | otherwise = replaceWithEnvLoop 4 env ty
 
 replaceWithEnvNoCapture :: SubstEnv -> Type -> Maybe Type
 replaceWithEnvNoCapture SubstEmpty _ = Nothing
 replaceWithEnvNoCapture env ty
-  | isLargeCompound ty = withTypeMemo (\_ -> replaceWithEnvLoop (-2) env ty)
+  | isLargeCompound ty = withTypeMemo (\_ -> replaceWithEnvNode (-2) env ty)
   | otherwise = replaceWithEnvLoop 4 env ty
 
 replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type
@@ -3589,18 +3629,18 @@ isDeepMemoCompound = case _ of
 
 isMemoCompound :: Type -> Boolean
 isMemoCompound = case _ of
-  TObject fs -> A.length fs >= 2
+  TObject fs -> A.length fs >= 4
   TFunction [] [] ret -> isCompoundType ret
   TFunction [] [p] ret -> isCompoundType p.ty || isCompoundType ret
   TFunction _ _ _ -> true
   TIntersection [a, b] -> isCompoundType a || isCompoundType b
-  TIntersection ts -> A.length ts >= 3
+  TIntersection ts -> A.length ts >= 4
   TUnion [a, b] -> isCompoundType a || isCompoundType b
-  TUnion ts -> A.length ts >= 3
+  TUnion ts -> A.length ts >= 4
   TInstantiation _ _ -> true
   TMapped _ -> true
   TConditional _ _ _ _ _ -> true
-  TTuple _ xs -> A.length xs >= 2
+  TTuple _ xs -> A.length xs >= 4
   TNamed _ _ [a] -> isCompoundType a.ty
   TNamed _ _ args -> A.length args >= 2
   _ -> false
@@ -3621,7 +3661,7 @@ replaceWithEnvLoop mode env ty
       if isMemoCompound ty then memoTypeInScope env ty replaceWithEnvMemoNode
       else replaceWithEnvNode 0 env ty
   | mode == 1 && isMemoCompound ty =
-      withTypeMemo (\_ -> memoTypeInScope env ty replaceWithEnvMemoNode)
+      withTypeMemo (\_ -> replaceWithEnvNode 0 env ty)
   | otherwise = replaceWithEnvNode (max 1 (mode - 1)) env ty
 
 replaceWithEnvNode :: Int -> SubstEnv -> Type -> Maybe Type
@@ -4379,5 +4419,5 @@ eraseSignatureCore :: Type -> Type
 eraseSignatureCore (TFunction ns ps ret) =
   let env = SubstErase (Set.fromFoldable (map _.name ns))
       body = TFunction [] ps ret
-  in fromMaybe body (withTypeMemo (\_ -> replaceWithEnvLoop 0 env body))
+  in fromMaybe body (withTypeMemo (\_ -> replaceWithEnvNode 0 env body))
 eraseSignatureCore t = t

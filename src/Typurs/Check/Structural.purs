@@ -54,15 +54,27 @@ intersectWith resolve defs parts =
     Just t -> t
     Nothing -> intersectForCached resolve defs (TIntersection parts) parts
 
+intersectAllRoot :: { resolve :: Resolver, ts :: Array Type } -> Definitions -> String -> Type -> Type
+intersectAllRoot r d _ _ = intersectFor r.resolve d Nothing r.ts
+
+intersectMemberRoot :: { resolve :: Resolver, ts :: Array Type } -> Definitions -> String -> Type -> Type
+intersectMemberRoot r d n _ = intersectFor r.resolve d (Just n) r.ts
+
+checkIntersectionRoot :: { resolve :: Resolver, parts :: Array Type } -> Definitions -> String -> Type -> Type
+checkIntersectionRoot r d _ _ =
+  case intersectionGroups r.resolve d r.parts of
+    Just groups -> if contradictory r.resolve d groups then TNever else TObject []
+    Nothing -> TUnknown
+
 intersectForCached :: Resolver -> Definitions -> Type -> Array Type -> Type
 intersectForCached resolve defs orig ts
   | A.length ts < 2 = intersectFor resolve defs Nothing ts
-  | otherwise = reuseDefMemberResolution 5 defs "" orig (\d _ _ -> intersectFor resolve d Nothing ts)
+  | otherwise = reuseDefMemberResolutionWithR 5 defs "" orig { resolve, ts } intersectAllRoot
 
 intersectForCachedMember :: Resolver -> Definitions -> String -> Type -> Array Type -> Type
 intersectForCachedMember resolve defs name orig ts
   | A.length ts < 2 = intersectFor resolve defs (Just name) ts
-  | otherwise = reuseDefMemberResolution 6 defs name orig (\d n _ -> intersectFor resolve d (Just n) ts)
+  | otherwise = reuseDefMemberResolutionWithR 6 defs name orig { resolve, ts } intersectMemberRoot
 
 -- When testing a single named property, only fields of that name can
 -- participate. Collect all bases first so non-object constituents still
@@ -2891,6 +2903,38 @@ objectUsesReceiver :: Type -> Boolean
 objectUsesReceiver (TObject fs) = A.any (usesReceiverOrSite <<< _.ty) fs
 objectUsesReceiver _ = false
 
+objUsesRec :: Type -> Boolean
+objUsesRec ty@(TObject fs) = case A.length fs of
+  0 -> false
+  n | n <= 4 -> go 0 n
+    where
+    go i len
+      | i >= len = false
+      | otherwise = case A.index fs i of
+          Nothing -> false
+          Just f -> case f.ty of
+            TString -> go (i + 1) len
+            TNumber -> go (i + 1) len
+            TBoolean -> go (i + 1) len
+            TBigInt -> go (i + 1) len
+            TSymbol -> go (i + 1) len
+            TNull -> go (i + 1) len
+            TUndefined -> go (i + 1) len
+            TVoid -> go (i + 1) len
+            TAny -> go (i + 1) len
+            TUnknown -> go (i + 1) len
+            TNever -> go (i + 1) len
+            TLiteral _ _ -> go (i + 1) len
+            TUnique _ _ -> go (i + 1) len
+            TEnumMember _ _ _ _ -> go (i + 1) len
+            TNonPrimitive -> go (i + 1) len
+            TNonNullUnknown -> go (i + 1) len
+            TInfer -> go (i + 1) len
+            TNamed at nm [] -> if at == -4 || nm == "this" then true else go (i + 1) len
+            _ -> reuseTypeFlag 4 ty objectUsesReceiver
+  _ -> reuseTypeFlag 4 ty objectUsesReceiver
+objUsesRec _ = false
+
 usesAnonThisWalk :: Type -> Boolean
 usesAnonThisWalk = case _ of
   TObject xs -> A.any (usesAnonReceiver <<< _.ty) xs
@@ -2919,7 +2963,7 @@ isAnonThisRef = case _ of
 instantiateReceiver :: Resolver -> Definitions -> Type -> Type -> Type
 instantiateReceiver resolve defs owner raw = case owner, raw of
   TNamed _ n _, TObject _ | n == "#anon#this" || n == "#anon#this#R" -> raw
-  TNamed _ _ _, TObject _ | reuseTypeFlag 4 raw objectUsesReceiver -> bindFields owner raw
+  TNamed _ _ _, TObject _ | objUsesRec raw -> bindFields owner raw
   TConditional _ _ _ _ _, TIntersection ts -> case receiverParts resolve defs raw 0 ts of
     Just updated -> TIntersection updated
     Nothing -> raw
@@ -3033,7 +3077,7 @@ computeDeclHeadReceiver defs rootName = case lookupDef rootName defs of
   walk d vis deps bound ty
     | d >= 16 = doneDirect deps
     | otherwise = case ty of
-        TObject _ -> { direct: reuseTypeFlag 4 ty objectUsesReceiver, forwards: false, deps }
+        TObject _ -> { direct: objUsesRec ty, forwards: false, deps }
         TIntersection ps -> foldItems (\c p -> merge c (walk (d + 1) vis c.deps bound p)) { direct: false, forwards: false, deps } ps
         TNamed _ "this" [] -> doneDirect deps
         TQuery _ _ _ -> doneDirect deps
@@ -3103,7 +3147,7 @@ partMayProduceReceiver defs = go
   where
   go d _ | d >= 8 = true
   go d ty = case ty of
-    TObject _ -> reuseTypeFlag 4 ty objectUsesReceiver
+    TObject _ -> objUsesRec ty
     TIntersection ps -> A.any (go (d + 1)) ps
     TNamed _ "this" [] -> true
     TQuery _ _ _ -> true
@@ -3166,7 +3210,7 @@ partMayProduceReceiver defs = go
     TTuple _ ts -> A.any (mappedValMay (d + 1) <<< slotType) ts
     TSlot _ _ _ _ t -> mappedValMay (d + 1) t
     TConditional _ _ b y n -> hasInference b || mappedValMay (d + 1) y || mappedValMay (d + 1) n
-    TObject fs -> reuseTypeFlag 4 ty objectUsesReceiver || (A.length fs <= 16 && A.any (mappedValMay (d + 1) <<< _.ty) fs) || A.length fs > 16
+    TObject fs -> objUsesRec ty || (A.length fs <= 16 && A.any (mappedValMay (d + 1) <<< _.ty) fs) || A.length fs > 16
     TFunction _ mps ret -> mappedValMay (d + 1) ret || A.any (mappedValMay (d + 1) <<< _.ty) mps
     _ -> false
 
@@ -3187,7 +3231,7 @@ receiverParts resolve defs owner depth parts
     -- A raw object inside a non-nominal intersection cannot declare its own
     -- polymorphic 'this'; any 'this' inside it belongs to an enclosing class.
     TObject _ ->
-      if nominalOwner && reuseTypeFlag 4 part objectUsesReceiver then Just (bindFields owner part)
+      if nominalOwner && objUsesRec part then Just (bindFields owner part)
       else Nothing
     TNamed at name args | partArgThis part ->
       let info = case lookupDef name defs of
@@ -3204,14 +3248,14 @@ receiverParts resolve defs owner depth parts
                 Nothing -> Map.insert "#outer#this" (Parameter TUnknown) defs
               masked = TNamed at name (map (\a -> a { ty = protect a.ty }) args)
           in case resolve maskedDefs masked of
-            obj@(TObject _) | reuseTypeFlag 4 obj objectUsesReceiver ->
+            obj@(TObject _) | objUsesRec obj ->
               Just (restore (bindFields (protect owner) obj))
             TIntersection nested | Just fields <- receiverParts resolve maskedDefs (protect owner) (depth + 1) nested ->
               Just (restore (TIntersection fields))
             _ -> Nothing
     _ | not (partMayProduceReceiver defs 0 part) -> Nothing
     _ -> case resolve defs part of
-      obj@(TObject _) | reuseTypeFlag 4 obj objectUsesReceiver -> Just (bindFields owner obj)
+      obj@(TObject _) | objUsesRec obj -> Just (bindFields owner obj)
       TIntersection nested | Just fields <- receiverParts resolve defs owner (depth + 1) nested ->
         Just (TIntersection fields)
       _ -> Nothing
@@ -3563,31 +3607,65 @@ resolved projection resolve defs depth path mode src dst =
                 in resolvedBody projection resolve defs' depth nextPath mode src dst
      else resolvedBody projection resolve defs depth path mode src dst
 
+resolvedOwner :: Boolean -> Type -> Type
+resolvedOwner repeated t = case t of
+  TNamed _ _ as | repeated, Just a <- A.head as -> a.ty
+  TIntersection _ | usesAnonThis t -> TNamed (-4) "#anon#this" []
+  _ -> t
+
+resolvedHasArgThis :: Type -> Boolean
+resolvedHasArgThis = case _ of
+  t@(TNamed _ _ args) | not (A.null args) -> usesReceiver t
+  _ -> false
+
+resolveProtectedWith :: Resolver -> Definitions -> Boolean -> Type -> Type
+resolveProtectedWith resolve defs repeated t =
+  let own = resolvedOwner repeated t
+      sentinel = TNamed (-1) "#outer#this" []
+      protect = replaceSingle "this" sentinel
+      restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
+      maskedDefs = case lookupDef "this" defs of
+        Just entry -> Map.insert "#outer#this" entry defs
+        Nothing -> Map.insert "#outer#this" (Parameter TUnknown) defs
+      maskedT = case t of
+        TNamed at name args -> TNamed at name (map (\a -> a { ty = protect a.ty }) args)
+        _ -> t
+  in restore (instantiateReceiver resolve maskedDefs (protect own) (resolve maskedDefs maskedT))
+
+resolvedOrdinary :: RelationMode -> Resolver -> Definitions -> Int -> RelationPath -> SignatureMode -> Type -> Type -> Type -> Type -> Boolean -> Boolean
+resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated =
+  let anonHit =
+        if isAnonThisRef src && isAnonThisRef dst then findCompared raw target path
+        else if isAnonThisRef src then findCompared raw dst path
+        else if isAnonThisRef dst then findCompared src target path
+        else Nothing
+  in case anonHit of
+    Just ancDepth -> markAssumedAt ancDepth true
+    Nothing ->
+      let expanded =
+            if resolvedHasArgThis src then resolveProtectedWith resolve defs repeated src
+            else instantiateReceiver resolve defs (resolvedOwner repeated src) raw
+          covered = case src, target of
+            TNamed _ _ _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
+            TIntersection _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
+            _, _ -> true
+          reqOpt = subtyping projection && isNominalObject defs src
+      in case target of
+        -- The union relation needs the original interface as well as
+        -- its members to enforce an explicit dictionary index.
+        TUnion arms | depth < 64 && requiresIndex defs 0 src ->
+          compareAs projection resolve defs depth path viaMethod src (TUnion arms)
+        TUnion arms | depth < 64 ->
+          directMember src arms || relateWith reqOpt projection resolve defs depth path viaMethod expanded
+            (TUnion (preferInstance resolve defs src arms))
+        _ -> covered && ((sameTypeRef expanded target && sameRefTrue expanded) || relateWith reqOpt projection resolve defs depth path viaMethod expanded target)
+
 resolvedBody :: Comparison
 resolvedBody projection resolve defs depth path mode src dst =
   let repeated = growingReceiver path src dst
-      owner t = case t of
-        TNamed _ _ as | repeated, Just a <- A.head as -> a.ty
-        TIntersection _ | usesAnonThis t -> TNamed (-4) "#anon#this" []
-        _ -> t
-      hasArgThis = case _ of
-        t@(TNamed _ _ args) | not (A.null args) -> usesReceiver t
-        _ -> false
-      resolveProtected t =
-        let own = owner t
-            sentinel = TNamed (-1) "#outer#this" []
-            protect = replaceSingle "this" sentinel
-            restore = replaceSingle "#outer#this" (TNamed (-1) "this" [])
-            maskedDefs = case lookupDef "this" defs of
-              Just entry -> Map.insert "#outer#this" entry defs
-              Nothing -> Map.insert "#outer#this" (Parameter TUnknown) defs
-            maskedT = case t of
-              TNamed at name args -> TNamed at name (map (\a -> a { ty = protect a.ty }) args)
-              _ -> t
-        in restore (instantiateReceiver resolve maskedDefs (protect own) (resolve maskedDefs maskedT))
       target =
-        if hasArgThis dst then resolveProtected dst
-        else instantiateReceiver resolve defs (owner dst) (resolve defs dst)
+        if resolvedHasArgThis dst then resolveProtectedWith resolve defs repeated dst
+        else instantiateReceiver resolve defs (resolvedOwner repeated dst) (resolve defs dst)
       viaMethod = case target of
         TFunction _ _ _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
         TIntersection _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
@@ -3597,31 +3675,6 @@ resolvedBody projection resolve defs depth path mode src dst =
       resolveMember name = case projection of
         Project _ _ select _ _ -> select name
         _ -> resolve
-      anonHit =
-        if isAnonThisRef src && isAnonThisRef dst then findCompared raw target path
-        else if isAnonThisRef src then findCompared raw dst path
-        else if isAnonThisRef dst then findCompared src target path
-        else Nothing
-      ordinary _ = case anonHit of
-        Just ancDepth -> markAssumedAt ancDepth true
-        Nothing ->
-          let expanded =
-                if hasArgThis src then resolveProtected src
-                else instantiateReceiver resolve defs (owner src) raw
-              covered = case src, target of
-                TNamed _ _ _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
-                TIntersection _, TObject fields -> not (hasIndexOrComputedKey target fields) || indexCoverage resolve defs src expanded fields
-                _, _ -> true
-              reqOpt = subtyping projection && isNominalObject defs src
-          in case target of
-            -- The union relation needs the original interface as well as
-            -- its members to enforce an explicit dictionary index.
-            TUnion arms | depth < 64 && requiresIndex defs 0 src ->
-              compareAs projection resolve defs depth path viaMethod src (TUnion arms)
-            TUnion arms | depth < 64 ->
-              directMember src arms || relateWith reqOpt projection resolve defs depth path viaMethod expanded
-                (TUnion (preferInstance resolve defs src arms))
-            _ -> covered && ((sameTypeRef expanded target && sameRefTrue expanded) || relateWith reqOpt projection resolve defs depth path viaMethod expanded target)
       sequenceTarget = case target of
         TArray _ -> true
         TReadonlyArray _ -> true
@@ -3667,7 +3720,7 @@ resolvedBody projection resolve defs depth path mode src dst =
             TObject fs -> A.any (\f -> case f.kind of
               IndexKey _ key | not (stringIndex f), check expected.keys key -> check f.ty expected.value
               _ -> false) fs
-            _ -> ordinary unit
+            _ -> resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
       -- A write through a finite generic key must satisfy every
       -- possible member of the concrete object, including both sides
       -- of an intersection. Never replace a generic owner by its bound.
@@ -3728,7 +3781,7 @@ resolvedBody projection resolve defs depth path mode src dst =
         in isUnsealedObject
           || compareAs projection resolve defs' (depth + 1) path mode lhs m.value
           || compareAs projection resolve defs' (depth + 1) path mode m.value lhs
-          || ordinary unit
+          || resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
     -- Test a homomorphic map at an arbitrary key of its source. Its
     -- declared bound proves that X[P] is one of X[keyof X] while keeping
     -- P distinct from any individual, possibly unrelated property name.
@@ -3794,9 +3847,9 @@ resolvedBody projection resolve defs depth path mode src dst =
          || (case Mapped.identitySource m of
                Just ownerType -> compareTypes projection resolve defs (depth + 1) path ownerType dst
                Nothing -> false)
-         || ordinary unit
+         || resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
     TMapped m, _ | Just ownerType <- Mapped.identitySource m ->
-      compareTypes projection resolve defs (depth + 1) path ownerType dst || ordinary unit
+      compareTypes projection resolve defs (depth + 1) path ownerType dst || resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
     -- A homomorphic mapped type over a constrained type parameter T extends C
     -- has base constraint M[T := C].
     TMapped m, _ | inferred m.rename, TKeyOf (TNamed _ pName []) <- m.keys
@@ -3805,7 +3858,7 @@ resolvedBody projection resolve defs depth path mode src dst =
             reduced = resolve defs (substitute (Map.singleton pName bound') (TMapped m))
         in (case reduced of
               TMapped _ -> false
-              _ -> compareAs projection resolve defs (depth + 1) path mode reduced dst) || ordinary unit
+              _ -> compareAs projection resolve defs (depth + 1) path mode reduced dst) || resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
     _, TMapped m | comparing projection, inferred m.rename, TKeyOf (TNamed _ pName []) <- m.keys
       , Just (Parameter bound) <- lookupDef pName defs ->
         let bound' = if inferred bound then TUnknown else apparentWith resolve defs bound
@@ -3827,14 +3880,14 @@ resolvedBody projection resolve defs depth path mode src dst =
               _ -> false
         in sameParamOverlap unit || (case reduced of
               TMapped _ -> false
-              _ -> compareAs projection resolve defs (depth + 1) path mode src reduced) || ordinary unit
+              _ -> compareAs projection resolve defs (depth + 1) path mode src reduced) || resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
     _, TIndexed _ base key@(TNamed _ name []) | Just (Parameter _) <- lookupDef name defs ->
-      ordinary unit || writeFits (resolve defs base) key
+      resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated || writeFits (resolve defs base) key
     -- A weak target must see whether the source has any other
     -- concrete members, even when the requested name is absent.
     TIntersection parts, TObject [f] | isNamed f && not f.optional
       , Just groups <- intersectionGroups (resolveMember f.name) defs parts
-      , Just selected <- traverse (focusedFields (owner src) (Just f.name)) groups ->
+      , Just selected <- traverse (focusedFields (resolvedOwner repeated src) (Just f.name)) groups ->
         compareTypes projection resolve defs depth path (TObject (foldl mergeField [] (A.concat selected))) target ||
           contradictory resolve defs groups
     -- An inhabited intersection of plain object shapes cannot be a literal.
@@ -3844,7 +3897,7 @@ resolvedBody projection resolve defs depth path mode src dst =
            TNamed _ n _ | Just (AliasBody _ _ _ _ true) <- lookupDef n defs -> false
            _ -> true)
       , Just groups <- intersectionGroups resolve defs parts
-      , Just _ <- traverse (focusedFields (owner src) Nothing) groups -> contradictory resolve defs groups
+      , Just _ <- traverse (focusedFields (resolvedOwner repeated src) Nothing) groups -> contradictory resolve defs groups
     TIntersection _, TLiteral _ _
       | (case src of
            TNamed _ n _ | Just (AliasBody _ _ _ _ true) <- lookupDef n defs -> true
@@ -3861,7 +3914,7 @@ resolvedBody projection resolve defs depth path mode src dst =
       , Just bound <- comparisonBound resolve defs parts ->
         let overlaps = compareAs projection resolve defs depth path mode
         in overlaps bound target || overlaps target bound
-    TIntersection parts, _ -> ordinary unit || case src of
+    TIntersection parts, _ -> resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated || case src of
       TNamed _ n _ | Just (AliasBody _ _ _ _ true) <- lookupDef n defs -> false
       _ ->
         let checkInter _ = case intersectionGroups resolve defs parts of
@@ -3872,16 +3925,13 @@ resolvedBody projection resolve defs depth path mode src dst =
         in case projection of
              Project _ _ _ _ _ -> checkInter unit
              DirectCustom -> checkInter unit
-             _ -> case reuseDefMemberResolution 7 defs "" raw (\d _ _ ->
-               case intersectionGroups resolve d parts of
-                 Just groups -> if contradictory resolve d groups then TNever else TObject []
-                 Nothing -> TUnknown) of
+             _ -> case reuseDefMemberResolutionWithR 7 defs "" raw { resolve, parts } checkIntersectionRoot of
                TNever -> true
                TObject _ -> false
                _ -> case primitiveBound resolve defs parts of
                  Just bound -> compareAs projection resolve defs depth path mode bound target
                  _ -> false
-    _, _ -> ordinary unit
+    _, _ -> resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
 
 compareTypes :: RelationMode -> Resolver -> Definitions -> Int -> RelationPath -> Type -> Type -> Boolean
 compareTypes projection resolve defs depth path = compareAs projection resolve defs depth path Strict
@@ -4116,11 +4166,27 @@ cacheableSub src dst = case src, dst of
   _, _ -> false
 
 trivialFalse :: Type -> Type -> Boolean
-trivialFalse src dst = case dst of
-  TUnion arms | not (A.null arms) && A.length arms <= 4 && canBeTrivialFalseSrc src ->
-    A.all (trivialFalseAtom src) arms
-  _ -> trivialFalseAtom src dst
+trivialFalse src dst = case src of
+  TUnion sArms | not (A.null sArms) && A.length sArms <= 4 ->
+    trivialFalseSrcUnion sArms dst 0 (A.length sArms) false
+  _ -> trivialFalseDst src dst
   where
+  trivialFalseDst s d = case d of
+    TUnion arms | not (A.null arms) && A.length arms <= 4 && canBeTrivialFalseSrc s ->
+      allTrivialFalseDst s arms 0 (A.length arms)
+    _ -> trivialFalseAtom s d
+  allTrivialFalseDst s arms i n
+    | i >= n = true
+    | otherwise = case A.index arms i of
+        Just a -> trivialFalseAtom s a && allTrivialFalseDst s arms (i + 1) n
+        Nothing -> true
+  trivialFalseSrcUnion arms d i n foundFalse
+    | i >= n = foundFalse
+    | otherwise = case A.index arms i of
+        Just a ->
+          if not (canBeTrivialFalseSrc a) then false
+          else trivialFalseSrcUnion arms d (i + 1) n (foundFalse || trivialFalseDst a d)
+        Nothing -> foundFalse
   canBeTrivialFalseSrc = case _ of
     TNull -> true
     TUndefined -> true
@@ -4502,6 +4568,103 @@ compareAsCore projection resolve defs depth path mode src0 dst0
           dst = if depth < 32 then simplifyNamedArgs resolve defs dst0 else dst0
       in compareAsBody projection resolve defs depth path mode src dst
 
+compareDstUnion :: RelationMode -> Resolver -> Definitions -> Int -> RelationPath -> SignatureMode -> Type -> Type -> Array Type -> Boolean
+compareDstUnion projection resolve defs depth path mode src dst ts =
+  let keyOfCovers = case src of
+        TKeyOf _ -> A.all (\k -> A.any (\t -> primitiveMatch k t || case resolve defs t of
+          TNamed pos name [] | pos == -2 || isBuiltinDef defs name, Just prim <- Library.wrapper name -> primitiveMatch k prim
+          _ -> false) ts) [TString, TNumber, TSymbol]
+        _ -> false
+  in if keyOfCovers || (depth < 64 && directMember src ts) then true
+     else
+       let isNamedSrc = case src of
+             TNamed _ _ args -> not (A.null args) || not (A.null path)
+             _ -> false
+           pair = Compared depth src dst
+           seen = if isNamedSrc then A.cons pair path else path
+       in if isNamedSrc && not (A.null path) && onPath pair path then true
+          else case resolve defs src of
+       TUnion parts -> compareAs projection resolve defs (depth + 1) seen mode (TUnion parts) dst
+       -- Each arm of a deferred conditional may satisfy a different
+       -- constituent. Compare both against the complete union first.
+       -- A narrowed variable may also match a single arm directly.
+       t@(TConditional _ _ test _ _) | not (hasInference test)
+         , relate projection resolve defs (depth + 1) seen mode t dst -> true
+       t ->
+         -- Resolving an alias once already reveals whether its value is
+         -- an object. Such a value cannot be null or undefined. Keep the
+         -- original source for all other arms, including named types with
+         -- variance, recursive references and interface index signatures.
+         let source = case src, t of
+               TConditional _ _ _ _ _, _ -> t
+               _, TNull -> t
+               _, TUndefined -> t
+               _, TAny -> t
+               _, TNever -> t
+               _, TVoid -> t
+               _, _ -> src
+             isEmptyObj = case _ of
+               TObject [] -> true
+               _ -> false
+             srcIsDeclaredIface = case src of
+               TNamed _ n _ | Just (AliasBody _ _ _ _ true) <- lookupDef n defs -> true
+               _ -> false
+             srcIsDefiniteObj = case t of
+               TObject _ -> true
+               _ -> srcIsDeclaredIface
+             isPlainPrimOrNullish = case _ of
+               TNull -> true
+               TUndefined -> true
+               TVoid -> true
+               TLiteral _ _ -> true
+               TEnumMember _ _ _ _ -> true
+               TString -> true
+               TNumber -> true
+               TBoolean -> true
+               TBigInt -> true
+               TSymbol -> true
+               _ -> false
+             srcDiscs =
+               if not (comparing projection) && A.length ts >= 6 then case t of
+                 TObject srcFs | not (A.null srcFs) -> extractUnitDiscriminants t srcFs
+                 _ -> []
+               else []
+             armMatchesDisc arm =
+               if A.null srcDiscs then true
+               else case arm of
+                 TObject armFs -> not (objectsDisjointByDiscs true srcDiscs arm armFs)
+                 TNamed _ _ [] -> case resolve defs arm of
+                   armObj@(TObject armFs) -> not (objectsDisjointByDiscs true srcDiscs armObj armFs)
+                   _ -> true
+                 _ -> true
+             matches arm
+               | srcIsDefiniteObj && not (comparing projection) && isPlainPrimOrNullish arm = false
+               | not (armMatchesDisc arm) = false
+               | otherwise = compareAs projection resolve defs (depth + 1) seen mode source arm
+             anyMatches xs i n
+               | i >= n = false
+               | otherwise = case A.index xs i of
+                   Just arm -> matches arm || anyMatches xs (i + 1) n
+                   Nothing -> false
+             singleNullableArm =
+               if not (srcIsDefiniteObj && not (comparing projection)) then Nothing
+               else case ts of
+                 [a, TUndefined] -> Just a
+                 [a, TNull] -> Just a
+                 [TUndefined, a] -> Just a
+                 [TNull, a] -> Just a
+                 _ -> Nothing
+         in case singleNullableArm of
+              Just a ->
+                matches a
+                  || boundFits projection resolve defs (depth + 1) path mode t dst
+              Nothing ->
+                let ordered = preferInstance resolve defs source ts
+                in (A.any isEmptyObj ts && matches (TObject []))
+                   || anyMatches ordered 0 (A.length ordered)
+                   || coversDiscriminants resolve defs src (compareAs projection resolve defs (depth + 1) path mode) t ts
+                   || boundFits projection resolve defs (depth + 1) path mode t dst
+
 compareAsBody :: Comparison
 compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       _, TInfer -> true
@@ -4709,79 +4872,7 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                     matches (A.cons name seen) (substitute (instantiate ps (map _.ty args)) body)
                   _ -> false
         in matches [] src
-      TKeyOf _, TUnion ts | A.all (\k -> A.any (\t -> primitiveMatch k t || case resolve defs t of
-          TNamed pos name [] | pos == -2 || isBuiltinDef defs name, Just prim <- Library.wrapper name -> primitiveMatch k prim
-          _ -> false) ts) [TString, TNumber, TSymbol] -> true
-      _, TUnion ts | depth < 64 && directMember src ts -> true
-      _, TUnion ts ->
-        let isNamedSrc = case src of
-              TNamed _ _ args -> not (A.null args) || not (A.null path)
-              _ -> false
-            pair = Compared depth src dst
-            seen = if isNamedSrc then A.cons pair path else path
-        in if isNamedSrc && not (A.null path) && onPath pair path then true
-           else case resolve defs src of
-        TUnion parts -> compareAs projection resolve defs (depth + 1) seen mode (TUnion parts) dst
-        -- Each arm of a deferred conditional may satisfy a different
-        -- constituent. Compare both against the complete union first.
-        -- A narrowed variable may also match a single arm directly.
-        t@(TConditional _ _ test _ _) | not (hasInference test)
-          , relate projection resolve defs (depth + 1) seen mode t dst -> true
-        t ->
-          -- Resolving an alias once already reveals whether its value is
-          -- an object. Such a value cannot be null or undefined. Keep the
-          -- original source for all other arms, including named types with
-          -- variance, recursive references and interface index signatures.
-          let source = case src, t of
-                TConditional _ _ _ _ _, _ -> t
-                _, TNull -> t
-                _, TUndefined -> t
-                _, TAny -> t
-                _, TNever -> t
-                _, TVoid -> t
-                _, _ -> src
-              isEmptyObj = case _ of
-                TObject [] -> true
-                _ -> false
-              srcIsDeclaredIface = case src of
-                TNamed _ n _ | Just (AliasBody _ _ _ _ true) <- lookupDef n defs -> true
-                _ -> false
-              srcIsDefiniteObj = case t of
-                TObject _ -> true
-                _ -> srcIsDeclaredIface
-              isPlainPrimOrNullish = case _ of
-                TNull -> true
-                TUndefined -> true
-                TVoid -> true
-                TLiteral _ _ -> true
-                TEnumMember _ _ _ _ -> true
-                TString -> true
-                TNumber -> true
-                TBoolean -> true
-                TBigInt -> true
-                TSymbol -> true
-                _ -> false
-              srcDiscs =
-                if not (comparing projection) && A.length ts >= 6 then case t of
-                  TObject srcFs | not (A.null srcFs) -> extractUnitDiscriminants t srcFs
-                  _ -> []
-                else []
-              armMatchesDisc arm =
-                if A.null srcDiscs then true
-                else case arm of
-                  TObject armFs -> not (objectsDisjointByDiscs true srcDiscs arm armFs)
-                  TNamed _ _ [] -> case resolve defs arm of
-                    armObj@(TObject armFs) -> not (objectsDisjointByDiscs true srcDiscs armObj armFs)
-                    _ -> true
-                  _ -> true
-              matches arm
-                | srcIsDefiniteObj && not (comparing projection) && isPlainPrimOrNullish arm = false
-                | not (armMatchesDisc arm) = false
-                | otherwise = compareAs projection resolve defs (depth + 1) seen mode source arm
-          in (A.any isEmptyObj ts && matches (TObject []))
-             || A.any matches (preferInstance resolve defs source ts)
-             || coversDiscriminants resolve defs src (compareAs projection resolve defs (depth + 1) path mode) t ts
-             || boundFits projection resolve defs (depth + 1) path mode t dst
+      _, TUnion ts -> compareDstUnion projection resolve defs depth path mode src dst ts
       -- A self-referential static signature can mention its own constructor.
       -- Compare identical queries before expanding their members recursively.
       TQuery _ x px, TQuery _ y py | x == y && px == py -> true
@@ -6194,7 +6285,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
         in case targets of
           [t] -> yesOk t
           [t, f] -> yesOk t && check src f
-          _ -> A.all (check src) targets
+          _ -> A.all (\t -> check src t) targets
       -- The overload matrix compares erased signatures on both sides.
       -- A single pair still uses contextual instantiation below.
       several predicate fields = scan 0 false
@@ -6206,32 +6297,12 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
               if seen then true else scan (idx + 1) true
             else scan (idx + 1) seen
       hasOverloadedMembers ty = case ty of
-        TObject fs -> case A.length fs of
-          0 -> false
-          1 -> false
-          2 -> case A.index fs 0, A.index fs 1 of
-            Just a, Just b ->
-              (isCall a && isCall b) || (isConstruct a && isConstruct b)
-                || (isNamed a && isNamed b && a.name == b.name)
-            _, _ -> false
-          3 -> scanSmall fs 0 0 0
-          _ -> reuseTypeFlag 12 ty walk
+        TObject fs ->
+          let n = A.length fs
+          in if n < 2 then false
+             else if n <= 4 then hasOverloadedFields fs
+             else reuseTypeFlag 12 ty hasOverloadedObj
         _ -> false
-        where
-        walk (TObject fs) = hasOverloadedFields fs
-        walk _ = false
-        scanSmall fs i calls ctors = case A.index fs i of
-          Nothing -> false
-          Just f
-            | isCall f -> if calls >= 1 then true else scanSmall fs (i + 1) (calls + 1) ctors
-            | isConstruct f -> if ctors >= 1 then true else scanSmall fs (i + 1) calls (ctors + 1)
-            | isNamed f -> if hasPrev fs f.name (i - 1) then true else scanSmall fs (i + 1) calls ctors
-            | otherwise -> scanSmall fs (i + 1) calls ctors
-        hasPrev fs nm j
-          | j < 0 = false
-          | otherwise = case A.index fs j of
-              Just g | isNamed g && g.name == nm -> true
-              _ -> hasPrev fs nm (j - 1)
       isDataField f = case f.kind of
         NamedKey -> notFn f.ty
         ReadonlyKey -> notFn f.ty
@@ -6275,35 +6346,33 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
             let expectedPlainPublic = isPlainPublicKind expected.kind
                 visibility f = (expectedPlainPublic && isPlainPublicKind f.kind) || fieldsVisibilityCompatible expected f
                 targetMode = methodTarget expected.kind
-                sameMethodField f = isNamed f && f.name == expected.name && case f.ty of
-                  TFunction _ _ _ -> true
-                  _ -> false
-                severalInIndex table name = case Names.lookupGroup name table of
-                  Names.GroupMany fs -> go fs false
-                    where
-                    go Nil _ = false
-                    go (Cons f rest) seen =
-                      if sameMethodField f then (if seen then true else go rest true)
-                      else go rest seen
-                  _ -> false
-                overloadedActualMethod _
-                  | not srcOvl = false
-                  | otherwise = case names of
-                      Just table -> severalInIndex table expected.name
-                      Nothing -> several sameMethodField actual
-                overloadedTargetMethod _
-                  | not dstOvl = false
-                  | otherwise = case dstNames of
-                      Just table -> severalInIndex table expected.name
-                      Nothing ->
-                        if A.length targets >= 16 then severalInIndex (fieldIndexOf dst) expected.name
-                        else several sameMethodField targets
                 overloaded _
                   | not srcOvl && not dstOvl = false
                   | isCall expected = (srcOvl && several isCall actual) || (dstOvl && several isCall targets)
                   | isConstruct expected = (srcOvl && several isConstruct actual) || (dstOvl && several isConstruct targets)
                   | isNamed expected, TFunction _ _ _ <- expected.ty =
-                      overloadedActualMethod unit || overloadedTargetMethod unit
+                      let sameMethodField f = isNamed f && f.name == expected.name && case f.ty of
+                            TFunction _ _ _ -> true
+                            _ -> false
+                          severalInIndex table name = case Names.lookupGroup name table of
+                            Names.GroupMany fs -> go fs false
+                              where
+                              go Nil _ = false
+                              go (Cons f rest) seen =
+                                if sameMethodField f then (if seen then true else go rest true)
+                                else go rest seen
+                            _ -> false
+                          overloadedActual =
+                            srcOvl && case names of
+                              Just table -> severalInIndex table expected.name
+                              Nothing -> several sameMethodField actual
+                          overloadedTarget =
+                            dstOvl && case dstNames of
+                              Just table -> severalInIndex table expected.name
+                              Nothing ->
+                                if A.length targets >= 16 then severalInIndex (fieldIndexOf dst) expected.name
+                                else several sameMethodField targets
+                      in overloadedActual || overloadedTarget
                   | otherwise = false
                 bivarInstantiatedMethod source target =
                   if targetMode /= Method then false
@@ -6419,7 +6488,6 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                        in if not matched then Nothing
                           else if reusable then Just (Cons (Passed targetMode source target) prior)
                           else Just prior
-                accept = acceptAt depth
                 declOrigin d n
                   | d >= 8 = n
                   | otherwise = case lookupDef n defs of
@@ -6481,8 +6549,8 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                         TUndefined -> Just prior
                         _ | isDefinitelyDefined defs f.ty ->
                           acceptAt (depth + optionalDstShift expected.ty) (Just f) f.ty expected.ty
-                        _ -> accept (Just f) f.ty (optional true expected.ty)
-                    else accept (Just f) (optional f.optional f.ty) (optional expected.optional expected.ty)
+                        _ -> acceptAt depth (Just f) f.ty (optional true expected.ty)
+                    else acceptAt depth (Just f) (optional f.optional f.ty) (optional expected.optional expected.ty)
                   else Nothing
                 -- Try the corresponding overload first. On a miss, keep the
                 -- original declaration order and check the key before doing
@@ -6496,7 +6564,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                 inheritedObject _ =
                   if isNamed expected && isPublic expected && not (privateField expected) then
                     case Library.member (Library.reference "Object") expected.name of
-                      Just member -> accept Nothing member (optional expected.optional expected.ty)
+                      Just member -> acceptAt depth Nothing member (optional expected.optional expected.ty)
                       Nothing -> Nothing
                   else Nothing
                 remaining j matchedAny
@@ -6545,7 +6613,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                        in if A.length matching > 1 && A.length matching <= 16 && A.all isFnField matching then
                             let combinedTy = TIntersection (map _.ty matching)
                                 anyOpt = A.any _.optional matching
-                            in accept Nothing (optional anyOpt combinedTy) (optional expected.optional expected.ty)
+                            in acceptAt depth Nothing (optional anyOpt combinedTy) (optional expected.optional expected.ty)
                           else Nothing
             in case A.index actual i of
               Just f | matchesExpected f -> case compatible f of
@@ -7035,7 +7103,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                 armObj@(TObject armFs) -> not (objectsDisjointByDiscs true srcDiscs armObj armFs)
                 _ -> true
               _ -> true
-      in depth < 64 && directMember src ts || A.any (\part -> armOk part && preserveSubSrc depth src part) ts || coversDiscriminants resolve defs src signature src ts || boundFits projection resolve defs depth path mode src dst
+      in depth < 64 && directMember src ts || A.any (\part -> armOk part && preserveSubSrc depth src part) ts || coversDiscriminants resolve defs src (\a b -> compareAs projection resolve defs depth path mode a b) src ts || boundFits projection resolve defs depth path mode src dst
     -- TS compares overload sets by finding a source for each target,
     -- erasing both signatures for this relation only. A single
     -- signature on each side still uses contextual instantiation.
@@ -7315,7 +7383,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
     TLiteral raw TString, TTemplate h ps -> Template.matches h ps (unquote raw)
     TTemplate _ _, TString -> true
     TTemplate _ _, TNamed pos "String" [] | pos == -2 -> true
-    TTemplate h ps, TTemplate k qs -> Template.included check h ps k qs
+    TTemplate h ps, TTemplate k qs -> Template.included (\a b -> compareTypes projection resolve defs depth path a b) h ps k qs
     TLiteral _ TNumber, TLiteral _ TNumber -> sameType src dst
     TLiteral x fx, TLiteral y fy -> sameCooked x y && check fx fy
     TLiteral _ base, TObject ys | comparing projection -> boxed base ys

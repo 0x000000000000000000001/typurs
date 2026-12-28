@@ -201,17 +201,19 @@ findValueIn local ambient name = case Map.lookup name local of
   Nothing -> Map.lookup name ambient
 
 findValue :: String -> Context -> Maybe Binding
-findValue name env = case Map.lookup name env.locals of
-  hit@(Just _) -> hit
-  Nothing ->
-    if not (Set.isEmpty env.hidden) && Set.member name env.hidden then Nothing
-    else case Map.lookup name env.values of
-      hit@(Just _) -> hit
-      Nothing -> Map.lookup name env.cold.ambientValues
+findValue name env =
+  let localHit = if Map.isEmpty env.locals then Nothing else Map.lookup name env.locals
+  in case localHit of
+    hit@(Just _) -> hit
+    Nothing ->
+      if not (Set.isEmpty env.hidden) && Set.member name env.hidden then Nothing
+      else case Map.lookup name env.values of
+        hit@(Just _) -> hit
+        Nothing -> Map.lookup name env.cold.ambientValues
 
 hasValue :: String -> Context -> Boolean
 hasValue name env =
-  Map.member name env.locals
+  (not (Map.isEmpty env.locals) && Map.member name env.locals)
     || ((Set.isEmpty env.hidden || not (Set.member name env.hidden))
         && (Map.member name env.values || Map.member name env.cold.ambientValues))
 
@@ -375,50 +377,61 @@ put :: Context -> String -> Binding -> Context
 put env name binding =
   -- Anonymous declarations and expressions have a synthetic "default"
   -- binding for module consumers, never a local value for type queries.
-  let hasQuery = not (Set.isEmpty env.cold.queries) && Set.member name env.cold.queries && name /= "default"
-      defs = if hasQuery then
-               let ty = AliasBody [] binding.ty binding.at binding.level false
-                   scope = Map.insert (queryKey name) ty env.defs
-               in if binding.storage == "umd" then Map.insert ("@umd#" <> name) ty scope else scope
-             else env.defs
-      localDefs = if hasQuery && binding.level > 0 then
-                    let qk = queryKey name
-                        s1 = if Set.member qk env.localDefs then env.localDefs else Set.insert qk env.localDefs
-                    in if binding.storage == "umd" then Set.insert ("@umd#" <> name) s1 else s1
-                  else env.localDefs
-      cold0 = case binding.arrayState of
-        Ordinary -> env.cold
-        _ -> if Set.member name env.cold.evolvingOwners then env.cold
-             else env.cold { evolvingOwners = Set.insert name env.cold.evolvingOwners }
-      cold = if env.fn > 0 && (binding.storage == "function" || binding.storage == "ambient-fn") && binding.fn == env.fn
-                && not (Set.member name cold0.expandoCandidates)
-             then cold0 { expandoCandidates = Set.insert name cold0.expandoCandidates }
-             else cold0
-      hidden' = if not (Set.isEmpty env.hidden) && Set.member name env.hidden
-                then Set.delete name env.hidden
-                else env.hidden
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || binding.storage == "arguments" || binding.storage == "class-arguments" || (not (Map.isEmpty env.locals) && Map.member name env.locals)
-     then env { locals = Map.insert name binding env.locals, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
-     else env { values = Map.insert name binding env.values, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
+  let isLocal = env.level > 0 || binding.level > 0 || isSpecialValue name || binding.storage == "arguments" || binding.storage == "class-arguments" || (not (Map.isEmpty env.locals) && Map.member name env.locals)
+      hasQuery = not (Set.isEmpty env.cold.queries) && Set.member name env.cold.queries && name /= "default"
+      isOrdinary = case binding.arrayState of
+        Ordinary -> true
+        _ -> false
+      isFnCandidate = env.fn > 0 && (binding.storage == "function" || binding.storage == "ambient-fn") && binding.fn == env.fn
+      hasHidden = not (Set.isEmpty env.hidden) && Set.member name env.hidden
+  in if not hasQuery && isOrdinary && not isFnCandidate && not hasHidden then
+       if isLocal then env { locals = Map.insert name binding env.locals }
+       else env { values = Map.insert name binding env.values }
+     else
+       let defs = if hasQuery then
+                    let ty = AliasBody [] binding.ty binding.at binding.level false
+                        scope = Map.insert (queryKey name) ty env.defs
+                    in if binding.storage == "umd" then Map.insert ("@umd#" <> name) ty scope else scope
+                  else env.defs
+           localDefs = if hasQuery && binding.level > 0 then
+                         let qk = queryKey name
+                             s1 = if Set.member qk env.localDefs then env.localDefs else Set.insert qk env.localDefs
+                         in if binding.storage == "umd" then Set.insert ("@umd#" <> name) s1 else s1
+                       else env.localDefs
+           cold0 = if isOrdinary then env.cold
+                   else if Set.member name env.cold.evolvingOwners then env.cold
+                   else env.cold { evolvingOwners = Set.insert name env.cold.evolvingOwners }
+           cold = if isFnCandidate && not (Set.member name cold0.expandoCandidates)
+                  then cold0 { expandoCandidates = Set.insert name cold0.expandoCandidates }
+                  else cold0
+           hidden' = if hasHidden then Set.delete name env.hidden else env.hidden
+       in if isLocal
+          then env { locals = Map.insert name binding env.locals, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
+          else env { values = Map.insert name binding env.values, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
 
 bind :: Context -> Int -> String -> String -> Type -> Boolean -> Context
 bind = declareBinding true FixedLiteral
 
 declareBinding :: Boolean -> LiteralOrigin -> Context -> Int -> String -> String -> Type -> Boolean -> Context
 declareBinding explicit origin env at storage name ty assigned =
-  let local = env.fn > 0 && explicit && (storage == "const" || storage == "let" || storage == "function")
-      lookup n = case findValue n env of
-        Just b | local && b.fn > 0 && not (inferred b.declared) -> Just b.declared
-        _ -> Nothing
-      -- A member signature introduces a static function scope.
-      -- Plain property annotations retain the surrounding flow facts.
-      closeMember f = case f.ty of
-        TFunction _ _ _ | hasQueryType f.ty -> f { ty = captureQueries lookup f.ty }
-        _ -> f
-      closed = if Set.isEmpty env.cold.queries then ty else case ty of
-        TFunction _ _ _ | hasQueryType ty -> captureQueries lookup ty
-        TObject fs | local && hasQueryType ty -> TObject (map closeMember fs)
-        _ -> ty
+  let closed =
+        if Set.isEmpty env.cold.queries then ty
+        else case ty of
+          TFunction _ _ _ | hasQueryType ty ->
+            let local = env.fn > 0 && explicit && (storage == "const" || storage == "let" || storage == "function")
+                lookup n = case findValue n env of
+                  Just b | local && b.fn > 0 && not (inferred b.declared) -> Just b.declared
+                  _ -> Nothing
+            in captureQueriesCore lookup ty
+          TObject fs | env.fn > 0 && explicit && (storage == "const" || storage == "let" || storage == "function") && hasQueryType ty ->
+            let lookup n = case findValue n env of
+                  Just b | b.fn > 0 && not (inferred b.declared) -> Just b.declared
+                  _ -> Nothing
+                closeMember f = case f.ty of
+                  TFunction _ _ _ | hasQueryType f.ty -> f { ty = captureQueriesCore lookup f.ty }
+                  _ -> f
+            in TObject (map closeMember fs)
+          _ -> ty
   in put env name { at, ty: closed, declared: closed, repeated: [], storage, explicit, origin, arrayState: Ordinary, assigned, level: env.level, fn: env.fn }
 
 -- Ordinary type validation only needs the type namespace. On an
@@ -1929,11 +1942,18 @@ hoistWithFlags skipInstance lazyClass env statements =
       | otherwise ->
           { scope: symbol scope at storage name ty (A.elem storage ["ambient", "ambient-let", "ambient-var"])
           , hasInfVar: hasInfVar || (storage == "var" && inferred ty && scope.env.level == scope.env.cold.fnLevel) }
-    _ | scope.env.level == scope.env.cold.fnLevel ->
-        foldVars (\acc at name ty ->
-          { scope: symbol acc.scope at "var" name ty false
-          , hasInfVar: acc.hasInfVar || inferred ty }) { scope, hasInfVar } stmt
+    Block _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    If _ _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    Labelled _ _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    Switch _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    Try _ _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    Loop _ _ _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
+    ForEach _ _ _ _ _ _ _ | scope.env.level == scope.env.cold.fnLevel -> hoistVars
     _ -> { scope, hasInfVar }
+    where
+    hoistVars = foldVars (\acc at name ty ->
+      { scope: symbol acc.scope at "var" name ty false
+      , hasInfVar: acc.hasInfVar || inferred ty }) { scope, hasInfVar } stmt
 
   classAt ctx pos name = case findValue name ctx of
     Just old -> old.at == pos && (old.storage == "class" || old.storage == "ambient-class")
@@ -1996,25 +2016,52 @@ hoistWithFlags skipInstance lazyClass env statements =
 
 -- Walk only statements sharing a function scope. A nested function or
 -- class owns its declarations, including every var inside its blocks.
+foldVarsArr :: forall a. (a -> Int -> String -> Type -> a) -> a -> Array Stmt -> Int -> Int -> a
+foldVarsArr add state stmts i n
+  | i >= n = state
+  | otherwise = case A.index stmts i of
+      Just s -> foldVarsArr add (foldVars add state s) stmts (i + 1) n
+      Nothing -> state
+
+foldVarsClauses :: forall a r. (a -> Int -> String -> Type -> a) -> a -> Array { body :: Array Stmt | r } -> Int -> Int -> a
+foldVarsClauses add state clauses i n
+  | i >= n = state
+  | otherwise = case A.index clauses i of
+      Just clause -> foldVarsClauses add (foldVarsArr add state clause.body 0 (A.length clause.body)) clauses (i + 1) n
+      Nothing -> state
+
+foldVarsBindings :: forall a. (a -> Int -> String -> Type -> a) -> a -> Array { at :: Int, name :: String } -> Int -> Int -> a
+foldVarsBindings add state bs i n
+  | i >= n = state
+  | otherwise = case A.index bs i of
+      Just b -> foldVarsBindings add (add state b.at b.name TInfer) bs (i + 1) n
+      Nothing -> state
+
 foldVars :: forall a. (a -> Int -> String -> Type -> a) -> a -> Stmt -> a
-foldVars add state stmt =
-  let visit = foldl (foldVars add)
-  in case stmt of
-    Destructure "var" pattern _ _ -> foldl (\s b -> add s b.at b.name TInfer) state (bindings pattern)
-    Var at "var" name ty _ -> add state at name ty
-    Block body -> visit state body
-    If _ yes no -> visit (visit state yes) no
-    Labelled _ _ nested -> foldVars add state nested
-    Switch _ clauses -> foldl (\acc clause -> visit acc clause.body) state clauses
-    Try body handler cleanup ->
-      let attempt = visit state body
-          caught = case handler of
-            Just h -> visit attempt h.body
-            Nothing -> attempt
-      in visit caught cleanup
-    Loop init _ _ body -> visit (visit state init) body
-    ForEach _ _ _ _ declarations _ body -> visit (visit state declarations) body
-    _ -> state
+foldVars add state = case _ of
+  Destructure "var" pattern _ _ ->
+    let bs = bindings pattern
+    in foldVarsBindings add state bs 0 (A.length bs)
+  Var at "var" name ty _ -> add state at name ty
+  Block body -> foldVarsArr add state body 0 (A.length body)
+  If _ yes no ->
+    let s1 = foldVarsArr add state yes 0 (A.length yes)
+    in foldVarsArr add s1 no 0 (A.length no)
+  Labelled _ _ nested -> foldVars add state nested
+  Switch _ clauses -> foldVarsClauses add state clauses 0 (A.length clauses)
+  Try body handler cleanup ->
+    let attempt = foldVarsArr add state body 0 (A.length body)
+        caught = case handler of
+          Just h -> foldVarsArr add attempt h.body 0 (A.length h.body)
+          Nothing -> attempt
+    in foldVarsArr add caught cleanup 0 (A.length cleanup)
+  Loop init _ _ body ->
+    let s1 = foldVarsArr add state init 0 (A.length init)
+    in foldVarsArr add s1 body 0 (A.length body)
+  ForEach _ _ _ _ declarations _ body ->
+    let s1 = foldVarsArr add state declarations 0 (A.length declarations)
+    in foldVarsArr add s1 body 0 (A.length body)
+  _ -> state
 
 -- Only a declaration in the same function can finish the prebound var.
 -- Conditional branches contribute types even when they may never execute.

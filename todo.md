@@ -207,7 +207,7 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
 
 ## 7. Suite du plan actif (après clôture, publication et commit de `6.7`)
 
-> **Consigne utilisateur (validée)** : une fois `6.7` validée, publiée et committée (avec Full Credo `< 1,10x` et les 4 autres projets `<= 1,00x`), **enchaîner directement sur la Section 7 (`7.1` -> `7.2` -> `7.3`)** dans l'ordre, en publiant et committant proprement à chaque jalon validé. Garder la Section 8 hors périmètre de cette session.
+> **Consigne utilisateur (validée)** : une fois `6.7` validée, publiée et committée (avec Full Credo `< 1,10x` et les 4 autres projets `<= 1,00x`), **enchaîner directement sur la Section 7 (`7.1` -> `7.2` -> `7.3` -> `7.4`)** dans l'ordre, en publiant et committant proprement à chaque jalon validé. Garder la Section 8 hors périmètre de cette session.
 
 - [x] **7.1 Palier 2 pure TS (poids lourds, `0,45 s` à `0,75 s` sur TS7)**
   - [x] Intégré `drizzle-orm` (`15454dbe`, `-p drizzle-orm/tsconfig.build.json --noEmit --incremental false --pretty false`, mode par défaut 100 % déterministe, `exactDiagnosticParity: true` `32` vs `32`, jalon intermédiaire publié sur `a982ce04` : `4 074,98 ms` / `2 198,1 MiB` RSS vs `737,36 ms` / `1 151,0 MiB` TS7, soit `5,53x` vs TS7, `11,8x` plus rapide et `-48,5 %` de RSS face au départ `47,90 s` / `4 265 MiB`, avec `+1` accord sur le corpus isolé `4 851 / 4 923`, `hono-core` à `51,22 ms` / `0,57x`, `date-fns-core` `0,99x`, `zod-src` `1,00x`, et Credo RSS abaissé à `313,1 MiB`).
@@ -218,12 +218,15 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
   - [ ] Ajouter `aff` et `parallel` dans `spago.yaml` et migrer les appels `parTraverse` / `parBoth` non imbriqués de `src/Main.purs` et `src/Typurs/Compiler.purs` vers `Control.Parallel` (`purust-aff` `SyncParBatch`), en validant l'absence de régression sur la baseline `<= 1,00x` de `6.7`.
   - [ ] Extraire en fonctions top-level pures les lambdas locales de `src/Typurs/Compiler.purs` (captures dans le bloc `do`) pour remplacer les `parTraverse (\x -> pure ...)` et `parBoth (pure ...) (pure ...)` par du simple `map` standard parallélisé automatiquement par `AutoPar` dans `purust`.
   - [ ] Réduire `src/Typurs/Parallel.rs` (`1 782` LOC) au strict noyau spécialisé (`parDag` / `parDagFork` / `parExplore` / `Prefetch`, ou factoriser ces primitives génériques hors de `typurs`), examiner une réduction supplémentaire de `src/Typurs/Memo.rs` (`2 149` LOC), abaisser d'autant `MAX_RUST_FFI_LOC` dans `tools/check-conventions.mjs`, puis mettre à jour `loc-comparison.svg` et `README.md` (zéro régression sur Full Credo, Credo Web, Palier 1, parité `6 002 / 6 002`, `retention.mjs` et `polypurs-purust`).
+- [ ] **7.4 Validation « à l'aveugle » sur projets réels inédits (preuve anti-overfitting, pure mesure sans tuning dédié)**
+  - [ ] Une fois `7.2` et `7.3` bouclées, évaluer `bin/typurs` **tel quel, sans aucune retouche ni boucle d'optimisation dédiée**, sur 2 à 3 projets Palier 2/3 pure TS jamais utilisés pendant les vagues d'optimisation (ex. `typeorm`, `xstate-main`, `mikro-orm` depuis `htdocs/tsrs/bench/projects.json`).
+  - [ ] Publier les résultats bruts et honnêtes (parité de diagnostics face à TS7, temps mural et ratio vs TS7, instructions, pic RSS) dans `bench/RESULTS.md` (et `README.md` si pertinent) pour démontrer empiriquement la généralisation hors échantillon, sans transformer `7.4` en chantier d'optimisation dédié.
 
 ---
 
 ## 8. Horizons longs : complétude produit TypeScript 7 et multi-cibles (hors périmètre du `/goal` courant)
 
-> **À NE PAS EXÉCUTER dans la session courante** : feuille de route produit post-Section 7 (après les Paliers 2/3 pure TS et la migration `AutoPar`/`Aff` `7.3`).
+> **À NE PAS EXÉCUTER dans la session courante** : feuille de route produit post-Section 7 (après les Paliers 2/3 pure TS, la migration `AutoPar`/`Aff` `7.3` et la mesure à l'aveugle `7.4`).
 
 - [ ] **8.1 JSX / TSX et écosystème front-end (React, Next.js, Solid, Preact)**
   - [ ] Implémenter en PureScript idiomatique le parsing, le typechecking (`JSX.IntrinsicElements`, attributs, composants génériques, modes `react-jsx` / `react` / `preserve`) et l'émission JSX/TSX.
@@ -236,5 +239,3 @@ Objectif du jalon : rendre la génération de déclarations `.d.ts` exemplaire e
   - [ ] Résorber les écarts restants documentés dans `BUILDING.md` : émission CommonJS, cibles JS antérieures à ESNext (ex. `ES2020`, décorateurs legacy), options `tsconfig` avancées (`allowJs`/`checkJs`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` exhaustif), et complétude DOM / Node / `BigInt` / RegExp pour rapprocher le corpus isolé de `100 %`.
 - [ ] **8.5 Preuve multi-cibles (`gopurs` et futurs backends)**
   - [ ] Porter les feuilles FFI minimales (post-`7.3`) vers `gopurs` (Go natif) et vérifier la parité octet pour octet face à `bin/typurs` (Rust) et `tools/typurs-js.mjs` (Node), afin de valider concrètement le modèle « 1 compilateur en PureScript, N cibles natives sans réécriture ».
-- [ ] **8.6 Validation « à l'aveugle » sur projets réels inédits (preuve anti-overfitting)**
-  - [ ] Évaluer `typurs` sans retouche dédiée sur 2 à 3 projets Palier 2/3 pure TS jamais utilisés pendant les boucles d'optimisation (ex. `typeorm`, `xstate-main`, `mikro-orm` depuis `htdocs/tsrs/bench/projects.json`) et publier les mesures brutes (parité exacte `exactDiagnosticParity: true`, temps mural `<= 1,00x` vs TS7, pic RSS) pour démontrer empiriquement la généralisation hors échantillon.
