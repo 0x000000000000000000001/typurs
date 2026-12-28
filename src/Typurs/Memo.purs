@@ -107,24 +107,28 @@ foreign import markAliasCheck :: String -> Boolean -> Boolean
 foreign import markNearLimit :: Boolean -> Boolean
 
 -- Record an observed definition-map lookup for sound cross-scope memo reuse.
+data DefProbe
+  = DefMiss
+  | DefNone
+  | DefSome Syntax.Definition
+
 -- Pure identity on non-memoizing hosts.
 foreign import markDefMissing :: forall a. Map.Map String Syntax.Definition -> String -> a -> a
-foreign import markDefMissingMaybe :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
 foreign import markDefFoundWith :: forall a. Map.Map String Syntax.Definition -> String -> Syntax.Definition -> a -> a
-foreign import markDefFoundMaybe :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefFoundProbe :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> DefProbe -> Maybe Syntax.Definition -> Maybe Syntax.Definition
 foreign import markDefPeekMissing :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
-foreign import markDefPeekFound :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefPeekFoundProbe :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> DefProbe -> Maybe Syntax.Definition -> Maybe Syntax.Definition
 foreign import markDefPeekMissingBool :: Map.Map String Syntax.Definition -> String -> Boolean
 foreign import markDefPeekFoundBool :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean
 foreign import withDagDefs :: forall a. Effect a -> Effect a
 foreign import publishDagDefsImpl :: forall a. (a -> String) -> (a -> Syntax.Definition) -> Array a -> Effect Unit
 foreign import lookupDagDefImpl :: forall r. r -> (Syntax.Definition -> r) -> String -> r
 foreign import lookupDagMembersImpl :: forall r. (String -> Syntax.Definition -> r) -> String -> Array r
-foreign import lookupDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
+foreign import lookupDefProbe :: DefProbe -> DefProbe -> Map.Map String Syntax.Definition -> String -> DefProbe
 foreign import isObservingDefs :: Int -> Boolean
-foreign import observeDefKeyImpl :: forall a. Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> a -> a) -> a -> a
-foreign import lookupDefPeekImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
-foreign import memberDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Boolean) -> Boolean
+foreign import observeDefKeyHit :: Map.Map String Syntax.Definition -> String -> Boolean
+foreign import lookupDefPeekProbe :: DefProbe -> DefProbe -> Map.Map String Syntax.Definition -> String -> DefProbe
+foreign import memberDefProbe :: Map.Map String Syntax.Definition -> String -> Int
 
 publishDagDefs :: Array (Tuple String Syntax.Definition) -> Effect Unit
 publishDagDefs = publishDagDefsImpl fst snd
@@ -137,16 +141,16 @@ lookupDagMembers = lookupDagMembersImpl
 
 lookupDefMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefMiss defs k = case Map.lookup k defs of
-  Just v -> markDefFoundMaybe defs k v (Just v)
+  Just v -> markDefFoundProbe defs k v (DefSome v) (Just v)
   Nothing -> case lookupDagDef k of
-    Just v -> markDefFoundMaybe defs k v (Just v)
-    Nothing -> markDefMissingMaybe defs k Nothing
+    Just v -> markDefFoundProbe defs k v (DefSome v) (Just v)
+    Nothing -> markDefMissing defs k Nothing
 
 lookupDefPeekMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefPeekMiss defs k = case Map.lookup k defs of
-  Just v -> markDefPeekFound defs k v (Just v)
+  Just v -> markDefPeekFoundProbe defs k v (DefSome v) (Just v)
   Nothing -> case lookupDagDef k of
-    Just v -> markDefPeekFound defs k v (Just v)
+    Just v -> markDefPeekFoundProbe defs k v (DefSome v) (Just v)
     Nothing -> markDefPeekMissing defs k Nothing
 
 memberDefMiss :: Map.Map String Syntax.Definition -> String -> Boolean
@@ -164,13 +168,21 @@ observeDefKeyMiss defs k acc = case Map.lookup k defs of
     Nothing -> markDefMissing defs k acc
 
 lookupDef :: String -> Map.Map String Syntax.Definition -> Maybe Syntax.Definition
-lookupDef k defs = lookupDefImpl defs k lookupDefMiss
+lookupDef k defs = case lookupDefProbe DefMiss DefNone defs k of
+  DefSome v -> Just v
+  DefNone -> Nothing
+  DefMiss -> lookupDefMiss defs k
 
 lookupDefPeek :: String -> Map.Map String Syntax.Definition -> Maybe Syntax.Definition
-lookupDefPeek k defs = lookupDefPeekImpl defs k lookupDefPeekMiss
+lookupDefPeek k defs = case lookupDefPeekProbe DefMiss DefNone defs k of
+  DefSome v -> Just v
+  DefNone -> Nothing
+  DefMiss -> lookupDefPeekMiss defs k
 
 memberDef :: String -> Map.Map String Syntax.Definition -> Boolean
-memberDef k defs = memberDefImpl defs k memberDefMiss
+memberDef k defs =
+  let res = memberDefProbe defs k
+  in if res >= 0 then res /= 0 else memberDefMiss defs k
 
 observeDefDeps :: forall a. Map.Map String Syntax.Definition -> Array String -> a -> a
 observeDefDeps defs deps out
@@ -182,7 +194,9 @@ observeDefDeps defs deps out
     | i >= n = acc
     | otherwise = case A.index deps i of
         Nothing -> acc
-        Just k -> go (i + 1) (observeDefKeyImpl defs k observeDefKeyMiss acc)
+        Just k ->
+          if observeDefKeyHit defs k then go (i + 1) acc
+          else go (i + 1) (observeDefKeyMiss defs k acc)
 
 matchDefMissing :: Map.Map String Syntax.Definition -> String -> Boolean
 matchDefMissing defs k = case Map.lookup k defs of

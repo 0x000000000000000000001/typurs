@@ -31,11 +31,10 @@ export const markAssumedAt = _depth => flag => flag;
 export const markAliasCheck = _name => hit => hit;
 export const markNearLimit = flag => flag;
 export const markDefMissing = _defs => _k => out => out;
-export const markDefMissingMaybe = _defs => _k => out => out;
 export const markDefFoundWith = _defs => _k => _v => out => out;
-export const markDefFoundMaybe = _defs => _k => _v => out => out;
+export const markDefFoundProbe = _defs => _k => _v => _p => out => out;
 export const markDefPeekMissing = _defs => _k => out => out;
-export const markDefPeekFound = _defs => _k => _v => out => out;
+export const markDefPeekFoundProbe = _defs => _k => _v => _p => out => out;
 export const markDefPeekMissingBool = _defs => _k => true;
 export const markDefPeekFoundBool = _defs => _k => _v => false;
 const dagDefsStack = [];
@@ -76,11 +75,11 @@ export const lookupDagMembersImpl = mk => owner => {
   for (const [rest, v] of m.entries()) out.push(mk(rest)(v));
   return out;
 };
-export const lookupDefImpl = defs => k => miss => miss(defs)(k);
+export const lookupDefProbe = miss => _none => _defs => _k => miss;
 export const isObservingDefs = _tag => false;
-export const observeDefKeyImpl = defs => k => miss => out => miss(defs)(k)(out);
-export const lookupDefPeekImpl = defs => k => miss => miss(defs)(k);
-export const memberDefImpl = defs => k => miss => miss(defs)(k);
+export const observeDefKeyHit = _defs => _k => false;
+export const lookupDefPeekProbe = miss => _none => _defs => _k => miss;
+export const memberDefProbe = _defs => _k => -1;
 export const reuseResolutionImpl = _x => defs => input => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
   resolve(defs)(input);
 export const reuseMemberResolutionImpl = _x => _site => defs => name => input => r => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>

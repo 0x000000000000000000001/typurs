@@ -77,7 +77,40 @@ impl Stored {
     #[inline(always)] fn matches<T: Deref + 'static>(&self, target: &T, eq_fn: &impl Fn(&T, &T) -> bool) -> bool { self.addr == deref_addr(target) || self.val.downcast_ref::<T>().is_some_and(|e| eq_fn(e, target)) }
 }
 
-#[inline] fn hash_str_bytes(s: &str) -> u64 { let mut h = FxHasher::default(); h.write(s.as_bytes()); h.finish() }
+#[inline(always)] fn hash_str_bytes(s: &str) -> u64 {
+    const K: u64 = 0x517cc1b727220a95;
+    let b = s.as_bytes();
+    let n = b.len();
+    if n == 0 { return 0; }
+    let mut h = n as u64;
+    if n <= 8 {
+        let w = if n >= 4 {
+            let lo = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as u64;
+            let hi = u32::from_ne_bytes([b[n - 4], b[n - 3], b[n - 2], b[n - 1]]) as u64;
+            lo | (hi << 32)
+        } else {
+            (b[0] as u64) | ((b[n >> 1] as u64) << 8) | ((b[n - 1] as u64) << 16)
+        };
+        return (h.rotate_left(5) ^ w).wrapping_mul(K);
+    }
+    if n <= 16 {
+        let w0 = u64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let w1 = u64::from_ne_bytes([b[n - 8], b[n - 7], b[n - 6], b[n - 5], b[n - 4], b[n - 3], b[n - 2], b[n - 1]]);
+        h = (h.rotate_left(5) ^ w0).wrapping_mul(K);
+        return (h.rotate_left(5) ^ w1).wrapping_mul(K);
+    }
+    let mut rest = b;
+    while rest.len() >= 8 {
+        let w = u64::from_ne_bytes([rest[0], rest[1], rest[2], rest[3], rest[4], rest[5], rest[6], rest[7]]);
+        h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+        rest = &rest[8..];
+    }
+    if !rest.is_empty() {
+        let w = u64::from_ne_bytes([b[n - 8], b[n - 7], b[n - 6], b[n - 5], b[n - 4], b[n - 3], b[n - 2], b[n - 1]]);
+        h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+    }
+    h
+}
 #[inline] fn hash_str_slice(xs: &[String]) -> u64 {
     if xs.is_empty() { return 0; }
     let mut h = FxHasher::default();
@@ -88,10 +121,11 @@ impl Stored {
 fn disjoint_path(path: &[String], obs: &context_obs::Obs) -> bool {
     let Some(touched) = obs.touched_slice() else { return true; };
     if touched.is_empty() || path.is_empty() { return true; }
-    let bloom = obs.bloom;
+    let (blo, bhi) = (obs.bloom, obs.bloom_hi);
     for s in path {
         let h = hash_str_bytes(s);
-        if (bloom & (1u64 << (h & 63))) != 0 && touched.iter().any(|(th, t)| *th == h && t.as_ref() == s.as_str()) { return false; }
+        if (blo & (1u64 << (h & 63))) != 0 && (bhi & (1u64 << ((h >> 6) & 63))) != 0
+            && touched.iter().any(|(th, t)| *th == h && t.as_ref() == s.as_str()) { return false; }
     }
     true
 }
@@ -183,48 +217,32 @@ mod memo_stats {
 
 mod context_obs {
     use super::Stored;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     const MAX_TOUCHED: usize = 128;
     const MAX_DEF_DEPS: usize = 32;
     const INTERN_MASK: usize = 8191;
     pub const MAX_DEPTH_SHIFT: u8 = 24;
-    pub type DefDep = (u64, Rc<str>, Option<Stored>);
-    pub type SharedDefDep = (u64, Arc<str>, Option<Stored>);
+    pub type DefDep = (u64, Arc<str>, Option<Stored>);
 
     #[derive(Clone)]
     pub struct SharedObs {
-        pub hit_path: bool, pub near_limit: bool, pub depth_shift: u8, pub bloom: u64,
+        pub hit_path: bool, pub near_limit: bool, pub depth_shift: u8, pub bloom: u64, pub bloom_hi: u64,
         pub touched: Option<Arc<Vec<(u64, Arc<str>)>>>,
         pub def_bloom_lo: u64, pub def_bloom_hi: u64,
-        pub def_deps: Option<Arc<Vec<SharedDefDep>>>,
+        pub def_deps: Option<Arc<Vec<DefDep>>>,
     }
     impl SharedObs {
         pub fn try_from_obs(obs: &Obs) -> Option<Self> {
             if obs.def_overflow { return None; }
             if obs.def_deps.as_ref().is_some_and(|v| v.len() > 24) || obs.touched.as_ref().is_some_and(|v| v.len() > 24) { return None; }
-            let def_deps = match &obs.def_deps {
-                Some(rc) if !rc.is_empty() => {
-                    let mut out = Vec::with_capacity(rc.len());
-                    for (h, s, dv) in rc.iter() {
-                        if let Some(d) = dv { if !d.val.is_inline() { return None; } }
-                        out.push((*h, Arc::from(s.as_ref()), dv.clone()));
-                    }
-                    Some(Arc::new(out))
-                }
-                _ => None,
-            };
-            let touched = match &obs.touched {
-                Some(rc) if !rc.is_empty() => Some(Arc::new(rc.iter().map(|(h, s)| (*h, Arc::from(s.as_ref()))).collect())),
-                _ => None,
-            };
-            Some(Self { hit_path: obs.hit_path, near_limit: obs.near_limit, depth_shift: obs.depth_shift, bloom: obs.bloom, touched, def_bloom_lo: obs.def_bloom_lo, def_bloom_hi: obs.def_bloom_hi, def_deps })
+            if let Some(rc) = &obs.def_deps {
+                for (_, _, dv) in rc.iter() { if let Some(d) = dv { if !d.val.is_inline() { return None; } } }
+            }
+            Some(Self { hit_path: obs.hit_path, near_limit: obs.near_limit, depth_shift: obs.depth_shift, bloom: obs.bloom, bloom_hi: obs.bloom_hi, touched: obs.touched.as_ref().filter(|v| !v.is_empty()).map(Arc::clone), def_bloom_lo: obs.def_bloom_lo, def_bloom_hi: obs.def_bloom_hi, def_deps: obs.def_deps.as_ref().filter(|v| !v.is_empty()).map(Arc::clone) })
         }
         #[inline] pub fn to_obs(&self, defs_ptr: usize) -> Obs {
-            let touched = self.touched.as_ref().map(|a| Rc::new(a.iter().map(|(h, s)| (*h, Rc::from(s.as_ref()))).collect()));
-            let def_deps = self.def_deps.as_ref().map(|a| Rc::new(a.iter().map(|(h, s, d)| (*h, Rc::from(s.as_ref()), d.clone())).collect()));
-            Obs { hit_path: self.hit_path, near_limit: self.near_limit, depth_shift: self.depth_shift, bloom: self.bloom, touched, def_overflow: false, def_origin: defs_ptr, def_bloom_lo: self.def_bloom_lo, def_bloom_hi: self.def_bloom_hi, def_deps }
+            Obs { hit_path: self.hit_path, near_limit: self.near_limit, depth_shift: self.depth_shift, bloom: self.bloom, bloom_hi: self.bloom_hi, touched: self.touched.as_ref().map(Arc::clone), def_overflow: false, def_origin: defs_ptr, def_bloom_lo: self.def_bloom_lo, def_bloom_hi: self.def_bloom_hi, def_deps: self.def_deps.as_ref().map(Arc::clone) }
         }
         #[inline] pub fn can_reuse_at(&self, added_shift: usize) -> Option<u8> {
             if self.hit_path || self.near_limit || added_shift > MAX_DEPTH_SHIFT as usize { return None; }
@@ -236,7 +254,7 @@ mod context_obs {
             if touched.is_empty() || path.is_empty() { return true; }
             for s in path {
                 let h = super::hash_str_bytes(s);
-                if (self.bloom & (1u64 << (h & 63))) != 0 && touched.iter().any(|(th, t)| *th == h && t.as_ref() == s.as_str()) { return false; }
+                if (self.bloom & (1u64 << (h & 63))) != 0 && (self.bloom_hi & (1u64 << ((h >> 6) & 63))) != 0 && touched.iter().any(|(th, t)| *th == h && t.as_ref() == s.as_str()) { return false; }
             }
             true
         }
@@ -247,14 +265,14 @@ mod context_obs {
     }
 
     #[derive(Clone, Default)]
-    pub struct Obs { pub hit_path: bool, pub near_limit: bool, pub depth_shift: u8, pub bloom: u64, touched: Option<Rc<Vec<(u64, Rc<str>)>>>, pub def_overflow: bool, pub def_origin: usize, pub def_bloom_lo: u64, pub def_bloom_hi: u64, pub def_deps: Option<Rc<Vec<DefDep>>> }
+    pub struct Obs { pub hit_path: bool, pub near_limit: bool, pub depth_shift: u8, pub bloom: u64, pub bloom_hi: u64, touched: Option<Arc<Vec<(u64, Arc<str>)>>>, pub def_overflow: bool, pub def_origin: usize, pub def_bloom_lo: u64, pub def_bloom_hi: u64, pub def_deps: Option<Arc<Vec<DefDep>>> }
 
     impl Obs {
         #[inline] pub fn is_context_free(&self) -> bool { !self.hit_path && !self.near_limit }
         #[inline] pub fn is_trivial(&self) -> bool { !self.hit_path && !self.near_limit && self.depth_shift == 0 && self.touched_is_empty() && !self.def_overflow && self.def_deps.is_none() }
-        #[inline] pub fn touched_slice(&self) -> Option<&[(u64, Rc<str>)]> { self.touched.as_deref().map(|v| v.as_slice()) }
+        #[inline] pub fn touched_slice(&self) -> Option<&[(u64, Arc<str>)]> { self.touched.as_deref().map(|v| v.as_slice()) }
         #[inline] pub fn touched_is_empty(&self) -> bool { self.touched.as_ref().map_or(true, |v| v.is_empty()) }
-        #[inline] pub fn clear_touched(&mut self) { self.bloom = 0; self.touched = None; }
+        #[inline] pub fn clear_touched(&mut self) { self.bloom = 0; self.bloom_hi = 0; self.touched = None; }
         #[inline] pub fn mark_def_overflow(&mut self) { self.def_overflow = true; self.def_origin = 0; self.def_bloom_lo = 0; self.def_bloom_hi = 0; self.def_deps = None; }
         #[inline] fn has_def(&self, h: u64, b0: u64, b1: u64, name: &str) -> bool {
             if (self.def_bloom_lo & b0) == 0 || (self.def_bloom_hi & b1) == 0 { return false; }
@@ -263,27 +281,27 @@ mod context_obs {
             while i > 0 { i -= 1; let (th, tn, _) = &rc[i]; if *th == h && tn.as_ref() == name { return true; } }
             false
         }
-        #[inline] fn push_def_interned(&mut self, h: u64, b0: u64, b1: u64, origin: usize, name: &Rc<str>, val: Option<&Stored>) {
+        #[inline] fn push_def_interned(&mut self, h: u64, b0: u64, b1: u64, origin: usize, name: &Arc<str>, val: Option<&Stored>) {
             if self.def_overflow { return; }
             if let Some(rc) = &self.def_deps {
                 if (self.def_bloom_lo & b0) != 0 && (self.def_bloom_hi & b1) != 0 {
                     let mut i = rc.len();
-                    while i > 0 { i -= 1; let (th, tn, _) = &rc[i]; if *th == h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref()) { return; } }
+                    while i > 0 { i -= 1; let (th, tn, _) = &rc[i]; if *th == h && (Arc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref()) { return; } }
                 }
                 if rc.len() >= MAX_DEF_DEPS { self.mark_def_overflow(); return; }
                 if self.def_origin != origin { self.def_origin = 0; }
             } else { self.def_origin = origin; }
             self.def_bloom_lo |= b0; self.def_bloom_hi |= b1;
-            Rc::make_mut(self.def_deps.get_or_insert_with(|| Rc::new(Vec::with_capacity(4)))).push((h, Rc::clone(name), val.cloned()));
+            Arc::make_mut(self.def_deps.get_or_insert_with(|| Arc::new(Vec::with_capacity(4)))).push((h, Arc::clone(name), val.cloned()));
         }
-        #[inline] fn ensure_unique_cap<T: Clone>(rc: &mut Rc<Vec<T>>, extra: usize, cap_limit: usize) -> &mut Vec<T> {
-            if Rc::strong_count(rc) > 1 {
+        #[inline] fn ensure_unique_cap<T: Clone>(rc: &mut Arc<Vec<T>>, extra: usize, cap_limit: usize) -> &mut Vec<T> {
+            if Arc::strong_count(rc) > 1 {
                 let old = rc.as_slice();
                 let mut v = Vec::with_capacity((old.len() + extra).max(8).min(cap_limit));
                 v.extend_from_slice(old);
-                *rc = Rc::new(v);
+                *rc = Arc::new(v);
             }
-            Rc::get_mut(rc).unwrap()
+            Arc::get_mut(rc).unwrap()
         }
         fn merge_defs_from(&mut self, other: &Obs, retag_origin: Option<usize>) {
             if self.def_overflow { return; }
@@ -292,9 +310,9 @@ mod context_obs {
             if orc.is_empty() { return; }
             let o_orig = retag_origin.unwrap_or(other.def_origin);
             match &self.def_deps {
-                None => { self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi; self.def_origin = o_orig; self.def_deps = Some(Rc::clone(orc)); return; }
-                Some(src) if src.is_empty() => { self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi; self.def_origin = o_orig; self.def_deps = Some(Rc::clone(orc)); return; }
-                Some(src) if Rc::ptr_eq(src, orc) => { if self.def_origin != o_orig { self.def_origin = 0; } return; }
+                None => { self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi; self.def_origin = o_orig; self.def_deps = Some(Arc::clone(orc)); return; }
+                Some(src) if src.is_empty() => { self.def_bloom_lo = other.def_bloom_lo; self.def_bloom_hi = other.def_bloom_hi; self.def_origin = o_orig; self.def_deps = Some(Arc::clone(orc)); return; }
+                Some(src) if Arc::ptr_eq(src, orc) => { if self.def_origin != o_orig { self.def_origin = 0; } return; }
                 Some(src) if (self.def_bloom_lo & other.def_bloom_lo) == 0 || (self.def_bloom_hi & other.def_bloom_hi) == 0 => {
                     if src.len() + orc.len() > MAX_DEF_DEPS { self.mark_def_overflow(); return; }
                     self.def_bloom_lo |= other.def_bloom_lo; self.def_bloom_hi |= other.def_bloom_hi;
@@ -312,28 +330,28 @@ mod context_obs {
                 if (orig_lo & b0) != 0 && (orig_hi & b1) != 0 {
                     let slice = &self.def_deps.as_ref().unwrap()[..orig_len];
                     let (mut dup, mut i) = (false, orig_len);
-                    while i > 0 { i -= 1; let (th, tn, _) = &slice[i]; if *th == *h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref()) { dup = true; break; } }
+                    while i > 0 { i -= 1; let (th, tn, _) = &slice[i]; if *th == *h && (Arc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref()) { dup = true; break; } }
                     if dup { continue; }
                 }
                 if cur_len >= MAX_DEF_DEPS { self.mark_def_overflow(); return; }
                 self.def_bloom_lo |= b0; self.def_bloom_hi |= b1;
-                let dst = if !dst_made { dst_made = true; Self::ensure_unique_cap(self.def_deps.as_mut().unwrap(), orc.len(), MAX_DEF_DEPS) } else { Rc::get_mut(self.def_deps.as_mut().unwrap()).unwrap() };
-                dst.push((*h, Rc::clone(name), val.clone()));
+                let dst = if !dst_made { dst_made = true; Self::ensure_unique_cap(self.def_deps.as_mut().unwrap(), orc.len(), MAX_DEF_DEPS) } else { Arc::get_mut(self.def_deps.as_mut().unwrap()).unwrap() };
+                dst.push((*h, Arc::clone(name), val.clone()));
                 cur_len += 1;
             }
         }
-        #[inline] fn push_touched_interned(&mut self, h: u64, name: &Rc<str>) {
+        #[inline] fn push_touched_interned(&mut self, h: u64, name: &Arc<str>) {
             if self.hit_path || self.near_limit { return; }
-            let bit = 1u64 << (h & 63);
+            let (b0, b1) = (1u64 << (h & 63), 1u64 << ((h >> 6) & 63));
             if let Some(rc) = &self.touched {
-                if (self.bloom & bit) != 0 {
+                if (self.bloom & b0) != 0 && (self.bloom_hi & b1) != 0 {
                     let mut i = rc.len();
-                    while i > 0 { i -= 1; let (th, t) = &rc[i]; if *th == h && (Rc::ptr_eq(t, name) || t.as_ref() == name.as_ref()) { return; } }
+                    while i > 0 { i -= 1; let (th, t) = &rc[i]; if *th == h && (Arc::ptr_eq(t, name) || t.as_ref() == name.as_ref()) { return; } }
                 }
                 if rc.len() >= MAX_TOUCHED { self.hit_path = true; self.clear_touched(); return; }
             }
-            self.bloom |= bit;
-            Self::ensure_unique_cap(self.touched.get_or_insert_with(|| Rc::new(Vec::with_capacity(4))), 1, MAX_TOUCHED).push((h, Rc::clone(name)));
+            self.bloom |= b0; self.bloom_hi |= b1;
+            Self::ensure_unique_cap(self.touched.get_or_insert_with(|| Arc::new(Vec::with_capacity(4))), 1, MAX_TOUCHED).push((h, Arc::clone(name)));
         }
         #[inline] fn merge_from(&mut self, other: &Obs) { self.merge_from_shifted_retag(other, 0, None); }
         fn merge_from_shifted_retag(&mut self, other: &Obs, added_shift: u8, retag_origin: Option<usize>) {
@@ -346,51 +364,55 @@ mod context_obs {
             let Some(other_rc) = &other.touched else { return; };
             if other_rc.is_empty() { return; }
             match &self.touched {
-                None => { self.bloom = other.bloom; self.touched = Some(Rc::clone(other_rc)); return; }
-                Some(self_rc) if self_rc.is_empty() => { self.bloom = other.bloom; self.touched = Some(Rc::clone(other_rc)); return; }
-                Some(self_rc) if Rc::ptr_eq(self_rc, other_rc) => { return; }
-                Some(self_rc) if (self.bloom & other.bloom) == 0 => {
+                None => { self.bloom = other.bloom; self.bloom_hi = other.bloom_hi; self.touched = Some(Arc::clone(other_rc)); return; }
+                Some(self_rc) if self_rc.is_empty() => { self.bloom = other.bloom; self.bloom_hi = other.bloom_hi; self.touched = Some(Arc::clone(other_rc)); return; }
+                Some(self_rc) if Arc::ptr_eq(self_rc, other_rc) => { return; }
+                Some(self_rc) if (self.bloom & other.bloom) == 0 || (self.bloom_hi & other.bloom_hi) == 0 => {
                     if self_rc.len() + other_rc.len() > MAX_TOUCHED { self.hit_path = true; self.clear_touched(); return; }
-                    self.bloom |= other.bloom; Self::ensure_unique_cap(self.touched.as_mut().unwrap(), other_rc.len(), MAX_TOUCHED).extend_from_slice(other_rc); return;
+                    self.bloom |= other.bloom; self.bloom_hi |= other.bloom_hi;
+                    Self::ensure_unique_cap(self.touched.as_mut().unwrap(), other_rc.len(), MAX_TOUCHED).extend_from_slice(other_rc); return;
                 }
                 _ => {}
             }
-            let (orig_bloom, orig_len) = (self.bloom, self.touched.as_ref().unwrap().len());
+            let (orig_lo, orig_hi, orig_len) = (self.bloom, self.bloom_hi, self.touched.as_ref().unwrap().len());
             let mut cur_len = orig_len;
             let mut dst_made = false;
             for (h, name) in other_rc.iter() {
-                let bit = 1u64 << (*h & 63);
-                if (orig_bloom & bit) != 0 {
+                let (b0, b1) = (1u64 << (*h & 63), 1u64 << ((*h >> 6) & 63));
+                if (orig_lo & b0) != 0 && (orig_hi & b1) != 0 {
                     let slice = &self.touched.as_ref().unwrap()[..orig_len];
                     let (mut dup, mut i) = (false, orig_len);
-                    while i > 0 { i -= 1; let (th, t) = &slice[i]; if *th == *h && (Rc::ptr_eq(t, name) || t.as_ref() == name.as_ref()) { dup = true; break; } }
+                    while i > 0 { i -= 1; let (th, t) = &slice[i]; if *th == *h && (Arc::ptr_eq(t, name) || t.as_ref() == name.as_ref()) { dup = true; break; } }
                     if dup { continue; }
                 }
                 if cur_len >= MAX_TOUCHED { self.hit_path = true; self.clear_touched(); return; }
-                self.bloom |= bit;
-                let dst = if !dst_made { dst_made = true; Self::ensure_unique_cap(self.touched.as_mut().unwrap(), other_rc.len(), MAX_TOUCHED) } else { Rc::get_mut(self.touched.as_mut().unwrap()).unwrap() };
-                dst.push((*h, Rc::clone(name)));
+                self.bloom |= b0; self.bloom_hi |= b1;
+                let dst = if !dst_made { dst_made = true; Self::ensure_unique_cap(self.touched.as_mut().unwrap(), other_rc.len(), MAX_TOUCHED) } else { Arc::get_mut(self.touched.as_mut().unwrap()).unwrap() };
+                dst.push((*h, Arc::clone(name)));
                 cur_len += 1;
             }
         }
     }
 
-    #[inline(always)] fn lookup_dc_slot<'a>(dc: &'a super::memo_store::DefLookupCache, cur_epoch: usize, defs_ptr: usize, h: u64, name: &str) -> Option<&'a super::memo_store::DefCacheSlot> {
+    #[inline(always)] fn lookup_dc_slot<'a>(dc: &'a super::memo_store::DefLookupCache, cur_epoch: usize, cur_pub_gen: u32, defs_ptr: usize, h: u64, name: &str) -> Option<&'a super::memo_store::DefCacheSlot> {
         if dc.epoch != cur_epoch { return None; }
         let sl = dc.slots.as_deref()?[super::memo_store::DefLookupCache::slot_idx(defs_ptr, h)].as_ref()?;
-        (sl.defs_ptr == defs_ptr && sl.name.as_ref() == name).then_some(sl)
+        if sl.defs_ptr != defs_ptr { return None; }
+        if let super::memo_store::DefPayload::Absent(pg) = sl.payload { if pg != 0 && pg != cur_pub_gen { return None; } }
+        (sl.name.as_ref() == name).then_some(sl)
     }
     fn check_def_slice<const ALLOW_CLEAR: bool, D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static, S: AsRef<str>>(
         cur_epoch: usize, defs_ptr: usize, deps: &[(u64, S, Option<Stored>)], defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool,
     ) -> Option<u32> {
+        let cur_pub_gen = super::dag_defs::pub_gen();
         let (mut miss_mask, mut clear_mask) = (0u32, 0u32);
         let cached_ok = super::memo_store::with_tls(|tls| {
             let dc = tls.def_cache.borrow();
             if dc.epoch != cur_epoch || dc.slots.is_none() { miss_mask = if deps.len() >= 32 { u32::MAX } else { (1u32 << deps.len()) - 1 }; return true; }
             for (i, (h, name_s, mb_val)) in deps.iter().enumerate() {
-                match (mb_val.as_ref(), lookup_dc_slot(&dc, cur_epoch, defs_ptr, *h, name_s.as_ref())) {
-                    (None, Some(sl)) => if sl.def_val.is_some() { return false; },
-                    (Some(sv), Some(sl)) => match &sl.def_val {
+                match (mb_val.as_ref(), lookup_dc_slot(&dc, cur_epoch, cur_pub_gen, defs_ptr, *h, name_s.as_ref())) {
+                    (None, Some(sl)) => if sl.def_val().is_some() { return false; },
+                    (Some(sv), Some(sl)) => match sl.def_val() {
                         None => if ALLOW_CLEAR { clear_mask |= 1u32 << i; } else { return false; }
                         Some(actual) if actual.addr == sv.addr => {}
                         Some(actual) => if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { return false; }
@@ -407,7 +429,8 @@ mod context_obs {
             match mb_val.as_ref() {
                 None => if !mm(defs, name) { return None; },
                 Some(sv) => if !mp(defs, name, sv.get_ref::<V>()) {
-                    if ALLOW_CLEAR && super::memo_store::with_tls(|tls| lookup_dc_slot(&tls.def_cache.borrow(), cur_epoch, defs_ptr, *h, name).is_some_and(|sl| sl.def_val.is_none())) {
+                    let cur_pg = super::dag_defs::pub_gen();
+                    if ALLOW_CLEAR && super::memo_store::with_tls(|tls| lookup_dc_slot(&tls.def_cache.borrow(), cur_epoch, cur_pg, defs_ptr, *h, name).is_some_and(|sl| sl.def_val().is_none())) {
                         clear_mask |= 1u32 << i;
                     } else { return None; }
                 }
@@ -422,9 +445,9 @@ mod context_obs {
         if obs.def_overflow { return false; }
         let Some(deps) = obs.def_deps.as_deref() else { return true; };
         if obs.def_origin == defs_ptr { return true; }
-        let Some(mut clear_mask) = check_def_slice::<true, D, V, Rc<str>>(cur_epoch, defs_ptr, deps, defs, mm, mp, sd) else { obs.mark_def_overflow(); return false; };
+        let Some(mut clear_mask) = check_def_slice::<true, D, V, Arc<str>>(cur_epoch, defs_ptr, deps, defs, mm, mp, sd) else { obs.mark_def_overflow(); return false; };
         if clear_mask != 0 {
-            let vec = Rc::make_mut(obs.def_deps.as_mut().unwrap());
+            let vec = Arc::make_mut(obs.def_deps.as_mut().unwrap());
             while clear_mask != 0 { let i = clear_mask.trailing_zeros() as usize; clear_mask &= clear_mask - 1; vec[i].2 = None; }
         }
         obs.def_origin = defs_ptr; true
@@ -434,13 +457,13 @@ mod context_obs {
         !obs.def_overflow && obs.def_deps.as_ref().map_or(true, |rc| validate_def_slice(cur_epoch, defs_ptr, rc, defs, mm, mp, sd))
     }
     #[inline] pub fn clone_obs_for_x(obs: &Obs) -> Obs { let mut out = obs.clone(); out.def_origin = 0; out }
-    #[inline] pub fn intern_str(table: &mut Option<Box<[Option<(u64, Rc<str>)>]>>, h: u64, name: &str) -> Rc<str> {
+    #[inline] pub fn intern_str(table: &mut Option<Box<[Option<(u64, Arc<str>)>]>>, h: u64, name: &str) -> Arc<str> {
         let slots = table.get_or_insert_with(|| vec![None; INTERN_MASK + 1].into_boxed_slice());
         let idx = (h as usize) & INTERN_MASK;
-        if let Some((sh, rc)) = &slots[idx] { if *sh == h && rc.as_ref() == name { return Rc::clone(rc); } }
-        let rc: Rc<str> = Rc::from(name); slots[idx] = Some((h, Rc::clone(&rc))); rc
+        if let Some((sh, rc)) = &slots[idx] { if *sh == h && rc.as_ref() == name { return Arc::clone(rc); } }
+        let rc: Arc<str> = Arc::from(name); slots[idx] = Some((h, Arc::clone(&rc))); rc
     }
-    #[inline] pub fn record_def_cached(ctx: &mut Ctx, defs_ptr: usize, h: u64, rc_name: &Rc<str>, val: Option<&Stored>) {
+    #[inline] pub fn record_def_cached(ctx: &mut Ctx, defs_ptr: usize, h: u64, rc_name: &Arc<str>, val: Option<&Stored>) {
         let (b0, b1) = (1u64 << (h & 63), 1u64 << ((h >> 6) & 63));
         if let Some(top) = ctx.obs.last_mut() { if !top.def_overflow { top.push_def_interned(h, b0, b1, defs_ptr, rc_name, val); } }
         if let Some(rtop) = ctx.res_obs.last_mut() { if !rtop.def_overflow { rtop.push_def_interned(h, b0, b1, defs_ptr, rc_name, val); } }
@@ -455,7 +478,7 @@ mod context_obs {
             let (b0, b1) = (1u64 << (h & 63), 1u64 << ((h >> 6) & 63));
             let (push_o, push_r) = (need_o && !ctx.obs.last().unwrap().has_def(h, b0, b1, name), need_r && !ctx.res_obs.last().unwrap().has_def(h, b0, b1, name));
             if !push_o && !push_r { return; }
-            let rc_name = if let Ok(mut dc) = tls.def_cache.try_borrow_mut() { intern_str(&mut dc.str_intern, h, name) } else { Rc::from(name) };
+            let rc_name = if let Ok(mut dc) = tls.def_cache.try_borrow_mut() { intern_str(&mut dc.str_intern, h, name) } else { Arc::from(name) };
             if push_o { ctx.obs.last_mut().unwrap().push_def_interned(h, b0, b1, defs_ptr, &rc_name, val.as_ref()); }
             if push_r { ctx.res_obs.last_mut().unwrap().push_def_interned(h, b0, b1, defs_ptr, &rc_name, val.as_ref()); }
             tls.obs_flags.set(ctx.flags());
@@ -487,7 +510,7 @@ mod context_obs {
             let push_o = !hit && need_o;
             if !push_o && !need_r { tls.obs_flags.set(ctx.flags()); return; }
             let h = super::hash_str_bytes(name);
-            let arc = if let Ok(mut dc) = tls.def_cache.try_borrow_mut() { intern_str(&mut dc.str_intern, h, name) } else { Rc::from(name) };
+            let arc = if let Ok(mut dc) = tls.def_cache.try_borrow_mut() { intern_str(&mut dc.str_intern, h, name) } else { Arc::from(name) };
             if push_o { ctx.obs.last_mut().unwrap().push_touched_interned(h, &arc); }
             if need_r { ctx.res_obs.last_mut().unwrap().push_touched_interned(h, &arc); }
             tls.obs_flags.set(ctx.flags());
@@ -559,24 +582,30 @@ mod dag_defs {
     pub struct DagDefs {
         shards: Box<[RwLock<FastMap<String, Stored>>]>,
         by_owner: RwLock<FastMap<String, Vec<(String, Stored)>>>,
+        has_global: AtomicBool,
     }
     impl DagDefs {
         fn new() -> Self {
             Self {
                 shards: (0..SHARDS).map(|_| RwLock::new(FastMap::default())).collect::<Vec<_>>().into_boxed_slice(),
                 by_owner: RwLock::new(FastMap::default()),
+                has_global: AtomicBool::new(false),
             }
         }
         fn clear_all(&self) {
             for lock in self.shards.iter() { if let Ok(mut g) = lock.write() { *g = FastMap::default(); } }
             if let Ok(mut g) = self.by_owner.write() { *g = FastMap::default(); }
+            self.has_global.store(false, Ordering::Relaxed);
         }
     }
     static DAG_ACTIVE: AtomicBool = AtomicBool::new(false);
     static DAG_GEN: AtomicUsize = AtomicUsize::new(0);
+    static DAG_PUB_GEN: AtomicUsize = AtomicUsize::new(1);
     static ACTIVE: OnceLock<RwLock<Option<Arc<DagDefs>>>> = OnceLock::new();
     #[inline] fn active_lock() -> &'static RwLock<Option<Arc<DagDefs>>> { ACTIVE.get_or_init(|| RwLock::new(None)) }
     #[inline(always)] pub fn is_active() -> bool { DAG_ACTIVE.load(Ordering::Relaxed) }
+    #[inline(always)] pub fn pub_gen() -> u32 { (DAG_PUB_GEN.load(Ordering::Acquire) as u32) | 1 }
+    #[inline(always)] fn bump_pub_gen() { DAG_PUB_GEN.fetch_add(2, Ordering::Release); }
     #[inline] fn with_current<R>(f: impl FnOnce(&DagDefs) -> R) -> Option<R> {
         if !DAG_ACTIVE.load(Ordering::Acquire) { return None; }
         let gen = DAG_GEN.load(Ordering::Acquire);
@@ -597,6 +626,7 @@ mod dag_defs {
                 let has_prev = self.prev.is_some();
                 if let Ok(mut g) = active_lock().write() { *g = self.prev.take(); }
                 DAG_GEN.fetch_add(1, Ordering::Release);
+                bump_pub_gen();
                 DAG_ACTIVE.store(has_prev, Ordering::Release);
                 memo_store::with_tls(|tls| { tls.dag_gen.set(0); *tls.dag_ref.borrow_mut() = None; });
             }
@@ -604,6 +634,7 @@ mod dag_defs {
         let cur = Arc::new(DagDefs::new());
         let prev = active_lock().write().ok().and_then(|mut g| g.replace(Arc::clone(&cur)));
         DAG_GEN.fetch_add(1, Ordering::Release);
+        bump_pub_gen();
         DAG_ACTIVE.store(true, Ordering::Release);
         memo_store::with_tls(|tls| { tls.dag_gen.set(0); *tls.dag_ref.borrow_mut() = None; });
         let _guard = Guard { prev, cur };
@@ -614,8 +645,10 @@ mod dag_defs {
         let _ = with_current(|d| {
             let mut owner_batch: Vec<(String, String, Stored)> = Vec::new();
             let mut by_shard: [Vec<(String, Stored)>; SHARDS] = std::array::from_fn(|_| Vec::new());
+            let mut saw_global = false;
             for item in items {
                 let k = get_key(item.clone());
+                if k.starts_with("#global#") { saw_global = true; }
                 let sv = Stored::new(get_val(item));
                 if let Some(after_hash) = k.rfind('#').map(|i| i + 1) {
                     for (rel, _) in k[after_hash..].match_indices('.') {
@@ -629,6 +662,7 @@ mod dag_defs {
             for (i, batch) in by_shard.into_iter().enumerate() {
                 if !batch.is_empty() { if let Ok(mut g) = d.shards[i].write() { for (k, v) in batch { g.insert(k, v); } } }
             }
+            if saw_global { d.has_global.store(true, Ordering::Release); }
             if !owner_batch.is_empty() {
                 if let Ok(mut g) = d.by_owner.write() {
                     for (owner, rest, sv) in owner_batch {
@@ -637,14 +671,19 @@ mod dag_defs {
                     }
                 }
             }
+            bump_pub_gen();
         });
     }
     #[inline] pub fn lookup<V: Clone + 'static>(key: &str) -> Option<V> {
         let b = key.as_bytes();
         if b.is_empty() || (b[0] != b'#' && !key.starts_with("@base##")) { return None; }
-        let h = hash_str_bytes(key);
-        let idx = ((h ^ (h >> 16)) as usize) & (SHARDS - 1);
-        with_current(|d| d.shards[idx].read().ok().and_then(|g| g.get(key).map(|s| s.get::<V>()))).flatten()
+        let is_global = key.starts_with("#global#");
+        with_current(|d| {
+            if is_global && !d.has_global.load(Ordering::Acquire) { return None; }
+            let h = hash_str_bytes(key);
+            let idx = ((h ^ (h >> 16)) as usize) & (SHARDS - 1);
+            d.shards[idx].read().ok().and_then(|g| g.get(key).map(|s| s.get::<V>()))
+        }).flatten()
     }
     pub fn members<V: Clone + 'static, R>(mk: impl Fn(String, V) -> R, owner: &str) -> Vec<R> {
         let b = owner.as_bytes();
@@ -711,12 +750,14 @@ mod memo_store {
     pub struct RelEntry { pub _src: Stored, pub _dst: Stored, pub obs: context_obs::Obs, pub value: bool }
     pub struct ScopedEntry { pub src: Stored, pub dst: Stored, pub path: Vec<String>, pub obs: context_obs::Obs, pub value: bool }
     pub struct MapKeyObsEntry { pub ptrs: Vec<(usize, Stored)>, pub value: DynVal }
-    pub struct DefCacheSlot { pub defs_ptr: usize, pub name: Rc<str>, pub def_val: Option<Stored>, pub maybe_val: Option<InlineAny<1>> }
+    pub enum DefPayload { Absent(u32), Present(Stored, Option<InlineAny<1>>) }
+    pub struct DefCacheSlot { pub defs_ptr: usize, pub name: Arc<str>, pub payload: DefPayload }
+    impl DefCacheSlot { #[inline(always)] pub fn def_val(&self) -> Option<&Stored> { match &self.payload { DefPayload::Present(sv, _) => Some(sv), DefPayload::Absent(_) => None } } }
     const _: () = assert!(std::mem::size_of::<Option<DefCacheSlot>>() == 64);
     #[derive(Default)]
-    pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16>, pub nothing_val: Option<InlineAny<1>>, pub str_intern: Option<Box<[Option<(u64, Rc<str>)>]>> }
+    pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16>, pub str_intern: Option<Box<[Option<(u64, Arc<str>)>]>> }
     impl DefLookupCache {
-        pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new(), nothing_val: None, str_intern: None } }
+        pub const fn new() -> Self { Self { epoch: 0, live_defs: Vec::new(), slots: None, dirty: Vec::new(), str_intern: None } }
         pub fn clear(&mut self) { self.live_defs.clear(); self.dirty.clear(); self.slots = None; self.str_intern = None; }
         pub fn clear_in_place(&mut self) { self.live_defs.clear(); if let Some(s) = &mut self.slots { for &i in &self.dirty { s[i as usize] = None; } } self.dirty.clear(); }
         #[inline] pub fn slot_idx(defs_ptr: usize, h: u64) -> usize { ((defs_ptr >> 4).wrapping_mul(0x9e37_79b9) ^ (h as usize)) & 16383 }
@@ -913,74 +954,95 @@ mod memo_store {
     #[inline(always)] pub fn with_active_def_ctx(f: impl FnOnce(&mut context_obs::Ctx)) { with_tls(|tls| { if (tls.obs_flags.get() & 1) == 0 { return; } let mut ctx = tls.ctx.borrow_mut(); f(&mut ctx); tls.obs_flags.set(ctx.flags()); }); }
 
     #[inline]
-    pub fn def_cache_get_maybe<M: Clone + 'static>(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str, record: bool) -> Option<M> {
+    pub fn def_cache_get_probe<P: Clone + 'static>(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str, record: bool, miss: P, none: P) -> P {
         with_tls(|tls| {
             let dc = tls.def_cache.borrow();
-            if dc.epoch != cur_epoch { return None; }
-            let slot = dc.slots.as_deref()?[idx].as_ref()?;
-            if slot.defs_ptr != defs_ptr || slot.name.as_ref() != name { return None; }
-            let mv = if slot.def_val.is_none() {
-                dc.nothing_val.as_ref()?.downcast_ref::<M>()?
-            } else {
-                slot.maybe_val.as_ref()?.downcast_ref::<M>()?
+            if dc.epoch != cur_epoch { return miss; }
+            let Some(slot) = dc.slots.as_deref().and_then(|s| s[idx].as_ref()) else { return miss; };
+            if slot.defs_ptr != defs_ptr { return miss; }
+            let (out, dv) = match &slot.payload {
+                DefPayload::Absent(pg) => {
+                    if *pg != 0 && *pg != super::dag_defs::pub_gen() { return miss; }
+                    if slot.name.as_ref() != name { return miss; }
+                    (none, None)
+                }
+                DefPayload::Present(sv, pv_opt) => {
+                    if slot.name.as_ref() != name { return miss; }
+                    let Some(p) = pv_opt.as_ref().and_then(|pv| pv.downcast_ref::<P>()) else { return miss; };
+                    (p.clone(), Some(sv))
+                }
             };
             if record && (tls.obs_flags.get() & 1) != 0 {
                 let mut ctx = tls.ctx.borrow_mut();
-                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, dv);
                 tls.obs_flags.set(ctx.flags());
             }
-            Some(mv.clone())
+            out
         })
     }
 
     #[inline]
-    pub fn def_cache_get_member(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str) -> Option<bool> {
+    pub fn def_cache_get_member(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str) -> i64 {
         with_tls(|tls| {
             let dc = tls.def_cache.borrow();
-            if dc.epoch != cur_epoch { return None; }
-            let slot = dc.slots.as_deref()?[idx].as_ref()?;
-            if slot.defs_ptr != defs_ptr || slot.name.as_ref() != name { return None; }
+            if dc.epoch != cur_epoch { return -1; }
+            let Some(slot) = dc.slots.as_deref().and_then(|s| s[idx].as_ref()) else { return -1; };
+            if slot.defs_ptr != defs_ptr { return -1; }
+            if let DefPayload::Absent(pg) = slot.payload { if pg != 0 && pg != super::dag_defs::pub_gen() { return -1; } }
+            if slot.name.as_ref() != name { return -1; }
+            let dv = slot.def_val();
             if (tls.obs_flags.get() & 1) != 0 {
                 let mut ctx = tls.ctx.borrow_mut();
-                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, dv);
                 tls.obs_flags.set(ctx.flags());
             }
-            Some(slot.def_val.is_some())
+            if dv.is_some() { 1 } else { 0 }
         })
     }
 
     #[inline]
-    pub fn def_cache_record<D: Deref + Clone + 'static, M: Clone + 'static>(cur_epoch: usize, defs: &D, name: &str, val: Option<Stored>, maybe_out: Option<&M>, record_obs: bool) {
+    pub fn def_cache_record<D: Deref + Clone + 'static, P: Clone + 'static>(cur_epoch: usize, defs: &D, name: &str, val: Option<Stored>, probe_out: Option<&P>, record_obs: bool) {
         let (defs_ptr, h) = (deref_addr(defs), hash_str_bytes(name));
         let idx = DefLookupCache::slot_idx(defs_ptr, h);
-        let skip_neg = val.is_none() && super::dag_defs::is_active() && (name.starts_with('#') || name.starts_with("@base##"));
+        let pub_gen = if val.is_none() && super::dag_defs::is_active() && (name.starts_with('#') || name.starts_with("@base##")) {
+            super::dag_defs::pub_gen()
+        } else { 0 };
         with_tls(|tls| {
             let active = record_obs && (tls.obs_flags.get() & 1) != 0;
             let mut dc_b = tls.def_cache.borrow_mut();
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
-            if skip_neg {
-                if active { let rc_name = context_obs::intern_str(&mut dc.str_intern, h, name); let mut ctx = tls.ctx.borrow_mut(); context_obs::record_def_cached(&mut ctx, defs_ptr, h, &rc_name, None); tls.obs_flags.set(ctx.flags()); }
-                return;
-            }
             if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) {
                 if dc.live_defs.len() >= 2048 { dc.clear_in_place(); }
                 dc.live_defs.push((defs_ptr, Stored::new(defs.clone())));
             }
             let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
-            if val.is_none() && dc.nothing_val.is_none() { if let Some(mo) = maybe_out { dc.nothing_val = Some(InlineAny::<1>::new(mo.clone())); } }
             if let Some(slot) = &mut slots[idx] {
                 if slot.defs_ptr == defs_ptr && slot.name.as_ref() == name {
-                    if val.is_some() && slot.maybe_val.is_none() { if let Some(mo) = maybe_out { slot.maybe_val = Some(InlineAny::<1>::new(mo.clone())); } }
-                    if active { let mut ctx = tls.ctx.borrow_mut(); context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref()); tls.obs_flags.set(ctx.flags()); }
+                    match val {
+                        Some(sv) => match &mut slot.payload {
+                            DefPayload::Present(cur_sv, cur_pv) => {
+                                *cur_sv = sv;
+                                if cur_pv.is_none() { if let Some(po) = probe_out { *cur_pv = Some(InlineAny::<1>::new(po.clone())); } }
+                            }
+                            DefPayload::Absent(_) => {
+                                slot.payload = DefPayload::Present(sv, probe_out.map(|po| InlineAny::<1>::new(po.clone())));
+                            }
+                        },
+                        None => { slot.payload = DefPayload::Absent(pub_gen); }
+                    }
+                    if active { let mut ctx = tls.ctx.borrow_mut(); context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val()); tls.obs_flags.set(ctx.flags()); }
                     return;
                 }
             }
             let rc_name = context_obs::intern_str(&mut dc.str_intern, h, name);
             if active { let mut ctx = tls.ctx.borrow_mut(); context_obs::record_def_cached(&mut ctx, defs_ptr, h, &rc_name, val.as_ref()); tls.obs_flags.set(ctx.flags()); }
             if slots[idx].is_none() { dc.dirty.push(idx as u16); }
-            let mv = if val.is_none() { None } else { maybe_out.map(|m| InlineAny::<1>::new(m.clone())) };
-            slots[idx] = Some(DefCacheSlot { defs_ptr, name: rc_name, def_val: val, maybe_val: mv });
+            let payload = match val {
+                Some(sv) => DefPayload::Present(sv, probe_out.map(|p| InlineAny::<1>::new(p.clone()))),
+                None => DefPayload::Absent(pub_gen),
+            };
+            slots[idx] = Some(DefCacheSlot { defs_ptr, name: rc_name, payload });
         });
     }
 
@@ -991,9 +1053,11 @@ mod memo_store {
             let dc = tls.def_cache.borrow();
             if dc.epoch != cur_epoch { return false; }
             let Some(slot) = dc.slots.as_deref().and_then(|s| s[idx].as_ref()) else { return false; };
-            if slot.defs_ptr != defs_ptr || slot.name.as_ref() != name { return false; }
+            if slot.defs_ptr != defs_ptr { return false; }
+            if let DefPayload::Absent(pg) = slot.payload { if pg != 0 && pg != super::dag_defs::pub_gen() { return false; } }
+            if slot.name.as_ref() != name { return false; }
             let mut ctx = tls.ctx.borrow_mut();
-            context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+            context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val());
             tls.obs_flags.set(ctx.flags());
             true
         })
@@ -1071,12 +1135,12 @@ mod memo_store {
             if !super::dag_defs::is_active() && tls.dag_gen.get() != 0 { tls.dag_gen.set(0); *tls.dag_ref.borrow_mut() = None; }
             {
                 let mut dc = tls.def_cache.borrow_mut();
-                if dc.live_defs.len() >= 16 || dc.dirty.len() >= 8192 { dc.clear_in_place(); }
+                if dc.live_defs.len() >= 32 || dc.dirty.len() >= 8192 { dc.clear_in_place(); }
             }
             tls.type_meta.borrow_mut().trim_if_full();
             if !tls.has_overlay.get() {
                 if let Some(m) = tls.memo.borrow_mut().as_deref_mut() {
-                    if m.live_defs.len() >= 16 || m.res_ptr_dirty.len() >= 4096 || m.rel_fast_dirty.len() >= 8192 || m.resolutions.len() >= 4096 || m.rel_ctx_free.len() >= 8192 {
+                    if m.live_defs.len() >= 32 || m.res_ptr_dirty.len() >= 4096 || m.rel_fast_dirty.len() >= 8192 || m.resolutions.len() >= 4096 || m.rel_ctx_free.len() >= 8192 {
                         m.trim_per_defs();
                     }
                 }
@@ -1193,11 +1257,10 @@ impl Drop for MemoSnapshot {
 #[inline(always)] pub fn markAliasCheck(name: &str, hit: bool) -> bool { context_obs::record_alias(name, hit); hit }
 #[inline(always)] pub fn markNearLimit(flag: bool) -> bool { if flag { context_obs::record_near_limit(); } flag }
 #[inline(always)] pub fn markDefMissing<D: Deref + Clone + 'static, A>(defs: &D, name: &str, out: A) -> A { if cache_enabled() { memo_store::def_cache_record::<D, ()>(memo_store::cur_epoch(), defs, name, None, None, true); } else { context_obs::record_def(deref_addr(defs), name, None); } out }
-#[inline(always)] pub fn markDefMissingMaybe<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, None, Some(&out), true); } else { context_obs::record_def(deref_addr(defs), name, None); } out }
 #[inline(always)] pub fn markDefFoundWith<D: Deref + Clone + 'static, V: Deref + Clone + 'static, A>(defs: &D, name: &str, val: V, out: A) -> A { let sv = Stored::new(val); if cache_enabled() { memo_store::def_cache_record::<D, ()>(memo_store::cur_epoch(), defs, name, Some(sv), None, true); } else { context_obs::record_def(deref_addr(defs), name, Some(sv)); } out }
-#[inline(always)] pub fn markDefFoundMaybe<D: Deref + Clone + 'static, V: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, val: V, out: M) -> M { let sv = Stored::new(val); if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, Some(sv), Some(&out), true); } else { context_obs::record_def(deref_addr(defs), name, Some(sv)); } out }
-#[inline(always)] pub fn markDefPeekMissing<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, None, Some(&out), false); } out }
-#[inline(always)] pub fn markDefPeekFound<D: Deref + Clone + 'static, V: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, val: V, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, Some(Stored::new(val)), Some(&out), false); } out }
+#[inline(always)] pub fn markDefFoundProbe<D: Deref + Clone + 'static, V: Deref + Clone + 'static, P: Clone + 'static, M>(defs: &D, name: &str, val: V, probe: P, out: M) -> M { let sv = Stored::new(val); if cache_enabled() { memo_store::def_cache_record::<D, P>(memo_store::cur_epoch(), defs, name, Some(sv), Some(&probe), true); } else { context_obs::record_def(deref_addr(defs), name, Some(sv)); } out }
+#[inline(always)] pub fn markDefPeekMissing<D: Deref + Clone + 'static, M>(defs: &D, name: &str, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, ()>(memo_store::cur_epoch(), defs, name, None, None, false); } out }
+#[inline(always)] pub fn markDefPeekFoundProbe<D: Deref + Clone + 'static, V: Deref + Clone + 'static, P: Clone + 'static, M>(defs: &D, name: &str, val: V, probe: P, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, P>(memo_store::cur_epoch(), defs, name, Some(Stored::new(val)), Some(&probe), false); } out }
 #[inline(always)] pub fn markDefPeekMissingBool<D: Deref + Clone + 'static>(defs: &D, name: &str) -> bool { if cache_enabled() { memo_store::def_cache_record::<D, ()>(memo_store::cur_epoch(), defs, name, None, None, false); } true }
 #[inline(always)] pub fn markDefPeekFoundBool<D: Deref + Clone + 'static, V: Deref + Clone + 'static>(defs: &D, name: &str, val: V) -> bool { if cache_enabled() { memo_store::def_cache_record::<D, ()>(memo_store::cur_epoch(), defs, name, Some(Stored::new(val)), None, false); } false }
 pub fn withDagDefs<A>(eff: impl Fn() -> A) -> A { dag_defs::with_scope(eff) }
@@ -1205,33 +1268,29 @@ pub fn publishDagDefsImpl<A: Clone, V: Deref + Clone + 'static>(get_key: impl Fn
 #[inline] pub fn lookupDagDefImpl<V: Clone + 'static, R>(nothing: R, just: impl Fn(V) -> R, key: &str) -> R { match dag_defs::lookup::<V>(key) { Some(v) => just(v), None => nothing } }
 pub fn lookupDagMembersImpl<V: Clone + 'static, R>(mk: impl Fn(String, V) -> R, owner: &str) -> Vec<R> { dag_defs::members(mk, owner) }
 #[inline(always)] pub fn isObservingDefs(_tag: i64) -> bool { memo_store::with_tls(|tls| (tls.obs_flags.get() & 1) != 0) }
-#[inline] pub fn lookupDefImpl<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, miss: impl Fn(D, &str) -> M) -> M {
-    if !cache_enabled() { return miss(defs.clone(), name); }
+#[inline] pub fn lookupDefProbe<P: Clone + 'static, D: Deref + Clone + 'static>(miss: P, none: P, defs: &D, name: &str) -> P {
+    if !cache_enabled() { return miss; }
     let (defs_ptr, cur_epoch, h) = (deref_addr(defs), memo_store::cur_epoch(), hash_str_bytes(name));
     let idx = memo_store::DefLookupCache::slot_idx(defs_ptr, h);
-    if let Some(hit) = memo_store::def_cache_get_maybe::<M>(cur_epoch, defs_ptr, h, idx, name, true) { return hit; }
-    miss(defs.clone(), name)
+    memo_store::def_cache_get_probe::<P>(cur_epoch, defs_ptr, h, idx, name, true, miss, none)
 }
-#[inline] pub fn observeDefKeyImpl<D: Deref + Clone + 'static, A>(defs: &D, name: &str, miss: impl Fn(D, &str, A) -> A, out: A) -> A {
-    if !cache_enabled() { return miss(defs.clone(), name, out); }
+#[inline] pub fn observeDefKeyHit<D: Deref + Clone + 'static>(defs: &D, name: &str) -> bool {
+    if !cache_enabled() { return false; }
     let (defs_ptr, cur_epoch, h) = (deref_addr(defs), memo_store::cur_epoch(), hash_str_bytes(name));
     let idx = memo_store::DefLookupCache::slot_idx(defs_ptr, h);
-    if memo_store::def_cache_observe_hit(cur_epoch, defs_ptr, h, idx, name) { return out; }
-    miss(defs.clone(), name, out)
+    memo_store::def_cache_observe_hit(cur_epoch, defs_ptr, h, idx, name)
 }
-#[inline] pub fn lookupDefPeekImpl<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, miss: impl Fn(D, &str) -> M) -> M {
-    if !cache_enabled() { return miss(defs.clone(), name); }
+#[inline] pub fn lookupDefPeekProbe<P: Clone + 'static, D: Deref + Clone + 'static>(miss: P, none: P, defs: &D, name: &str) -> P {
+    if !cache_enabled() { return miss; }
     let (defs_ptr, cur_epoch, h) = (deref_addr(defs), memo_store::cur_epoch(), hash_str_bytes(name));
     let idx = memo_store::DefLookupCache::slot_idx(defs_ptr, h);
-    if let Some(hit) = memo_store::def_cache_get_maybe::<M>(cur_epoch, defs_ptr, h, idx, name, false) { return hit; }
-    miss(defs.clone(), name)
+    memo_store::def_cache_get_probe::<P>(cur_epoch, defs_ptr, h, idx, name, false, miss, none)
 }
-#[inline] pub fn memberDefImpl<D: Deref + Clone + 'static>(defs: &D, name: &str, miss: impl Fn(D, &str) -> bool) -> bool {
-    if !cache_enabled() { return miss(defs.clone(), name); }
+#[inline] pub fn memberDefProbe<D: Deref + Clone + 'static>(defs: &D, name: &str) -> i64 {
+    if !cache_enabled() { return -1; }
     let (defs_ptr, cur_epoch, h) = (deref_addr(defs), memo_store::cur_epoch(), hash_str_bytes(name));
     let idx = memo_store::DefLookupCache::slot_idx(defs_ptr, h);
-    if let Some(hit) = memo_store::def_cache_get_member(cur_epoch, defs_ptr, h, idx, name) { return hit; }
-    miss(defs.clone(), name)
+    memo_store::def_cache_get_member(cur_epoch, defs_ptr, h, idx, name)
 }
 pub fn clearResolutions() { memo_store::clear(); verify::report(); context_obs::clear(); }
 pub fn trimFileMemo() { memo_store::trim_file(); }
