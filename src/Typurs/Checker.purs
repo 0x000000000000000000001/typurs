@@ -1337,25 +1337,38 @@ seedForwardClasses env statements
          else
            let allNames = Set.fromFoldable (map (_.name <<< _.cls) allClasses)
                byName = Map.fromFoldable (map (\c -> Tuple c.cls.name c) allClasses)
+               baseDeps cls =
+                 let fromParent = case cls.parent of
+                       TNamed _ nm _ | Set.member nm allNames -> Set.singleton nm
+                       _ -> Set.empty
+                     fromExpr = case cls.baseExpression of
+                       Just e -> referencedNames allNames Nil [Expression e] Nil
+                       Nothing -> Set.empty
+                 in Set.union fromParent fromExpr
+               requiresSeed visited nm
+                 | Set.member nm visited = false
+                 | otherwise = case Map.lookup nm byName of
+                     Nothing -> false
+                     Just c -> needsSeed c.cls || any (requiresSeed (Set.insert nm visited)) (baseDeps c.cls)
+               seedable = Set.filter (requiresSeed Set.empty) allNames
                addStmtTypeNames acc s = case s of
                  Class c ->
-                   let a0 = collectNamesIn allNames c.parent acc
+                   let a0 = collectNamesIn seedable c.parent acc
                    in foldl (\a m ->
-                        let a1 = collectNamesIn allNames m.ty a
+                        let a1 = collectNamesIn seedable m.ty a
                         in case m.value of
                              Arrow _ _ ps ret _ _ ->
-                               foldl (\a2 p -> collectNamesIn allNames p.ty a2) (collectNamesIn allNames ret a1) ps
+                               foldl (\a2 p -> collectNamesIn seedable p.ty a2) (collectNamesIn seedable ret a1) ps
                              _ -> a1) a0 c.members
                  Function _ _ _ ps ret _ _ ->
-                   foldl (\a p -> collectNamesIn allNames p.ty a) (collectNamesIn allNames ret acc) ps
-                 Var _ _ _ ty _ -> collectNamesIn allNames ty acc
+                   foldl (\a p -> collectNamesIn seedable p.ty a) (collectNamesIn seedable ret acc) ps
+                 Var _ _ _ ty _ -> collectNamesIn seedable ty acc
                  _ -> acc
-               -- Single linear O(S) pass up to the last class: a class is
-               -- directly forward-used iff an earlier statement referenced its
-               -- value or type name. Statements after the last class cannot
-               -- forward-reference any local class.
-               lastClassIdx = foldl (\m c -> max m c.idx) 0 allClasses
-               directUsed = go 0 Set.empty allNames Set.empty
+               -- Single linear O(S) pass up to the last seedable class: a class
+               -- is directly forward-used iff an earlier statement referenced its
+               -- value or type name.
+               lastClassIdx = foldl (\m c -> if Set.member c.cls.name seedable then max m c.idx else m) 0 allClasses
+               directUsed = go 0 Set.empty seedable Set.empty
                  where
                  go i seen rem used
                    | i > lastClassIdx || Set.isEmpty rem = used
@@ -1372,14 +1385,6 @@ seedForwardClasses env statements
                             else
                               let seen1 = Set.union (addStmtTypeNames seen stmt) (referencedNames rem1 Nil [stmt] Nil)
                               in go (i + 1) seen1 rem1 used1
-               baseDeps cls =
-                 let fromParent = case cls.parent of
-                       TNamed _ nm _ | Set.member nm allNames -> Set.singleton nm
-                       _ -> Set.empty
-                     fromExpr = case cls.baseExpression of
-                       Just e -> referencedNames allNames Nil [Expression e] Nil
-                       Nothing -> Set.empty
-                 in Set.union fromParent fromExpr
                close active frontier
                  | Set.isEmpty frontier = active
                  | otherwise =
@@ -1389,12 +1394,7 @@ seedForwardClasses env statements
                          fresh = Set.difference next active
                      in close (Set.union active fresh) fresh
                needed = close directUsed directUsed
-               requiresSeed visited nm
-                 | Set.member nm visited = false
-                 | otherwise = case Map.lookup nm byName of
-                     Nothing -> false
-                     Just c -> needsSeed c.cls || any (requiresSeed (Set.insert nm visited)) (baseDeps c.cls)
-               toSeed = Set.filter (requiresSeed Set.empty) needed
+               toSeed = Set.intersection needed seedable
                visit state nm
                  | Set.member nm state.done || Set.member nm state.visiting || not (Set.member nm toSeed) = state
                  | otherwise = case Map.lookup nm byName of
@@ -2548,13 +2548,19 @@ stmtVar initializer prevWritten flow at storage name annotation value =
                     Nothing -> envForInit
               in checkVarInitializer readEnvForInit envForInit at storage name target present value
           checked = initRes.checked
+          mayBeFixedVar = case _, _ of
+            Cast _ _ _, _ -> true
+            _, TLiteral _ _ -> true
+            _, TUnion _ -> true
+            _, TNamed _ _ _ -> true
+            _, _ -> false
           ty = if invalidReference then TAny
                else if not (inferred annotation) then annotation
                else if symbol then TUnique at ""
                else if (case checked.ty of
                     TUnique _ _ -> true
                     _ -> false) then TSymbol
-               else if storage == "const" || storage == "ambient" || Scope.fixedArgument env value then checked.ty
+               else if storage == "const" || storage == "ambient" || (mayBeFixedVar value checked.ty && Scope.fixedArgument env value) then checked.ty
                else if isAny checked.ty && not (A.null checked.errors) then TInfer
                else
                  let isStaticFreshOf = case _ of
@@ -2641,7 +2647,9 @@ stmtVar initializer prevWritten flow at storage name annotation value =
           assigned = case final, updated of
             Binary _ _ "=" (Identifier pos key) _, Nothing
               | Just b <- Scope.findValue key env, not (beforeDeclaration env pos b), key /= name ->
-                  Just (Scope.refined published key (b { assigned = true, ty = Scope.assignedType env.defs b.declared checked }))
+                  let nextTy = if A.null checked.errors then Scope.assignedTypeValidated env.defs b.declared checked
+                               else Scope.assignedType env.defs b.declared checked
+                  in Just (Scope.refined published key (b { assigned = true, ty = nextTy }))
             _, _ -> updated
           beforeWrite = fromMaybe published assigned
           cleared = invalidateReads beforeWrite final
@@ -2712,11 +2720,19 @@ stmtReturn prevWritten flow at value =
               in res { errors = map (\d -> if d.at < 0 then d { at = at } else d) res.errors }
             _ -> check (fieldReadOrEnv prevWritten env value) Assignment at env.cold.result value
           recur = Recursion.returns (bindingAt env) env.cold.cycle value checked.ty
-          keep = Scope.fixedArgument env value
+          needsKeep = case value of
+            Missing _ -> false
+            _ | env.cold.explicitResult && not (inferred env.cold.result || tupleHint env.cold.result) && isNothing env.cold.generator -> false
+            _ -> case recur.ty of
+              TLiteral _ _ -> true
+              TEnumMember _ _ _ _ -> true
+              TUnion _ -> true
+              _ -> false
+          keep = needsKeep && (Scope.fixedArgument env value
             || (case value, recur.ty of
                   Conditional _ _ yes no, TLiteral _ _ -> Scope.fixedArgument env yes || Scope.fixedArgument env no
                   _, _ -> false)
-            || (not (inferred env.cold.returnHint) && not (assignable env.defs (widen recur.ty) env.cold.returnHint))
+            || (not (inferred env.cold.returnHint) && not (assignable env.defs (widen recur.ty) env.cold.returnHint)))
           evidence = case value of
             Missing _ -> { ty: TUndefined, keep: false, bare: true, fresh: false }
             ObjectLit _ props -> { ty: recur.ty, keep, bare: false, fresh: not (A.any (isSpread <<< _.value) props) }
@@ -2756,6 +2772,8 @@ stmtExpression prevWritten flow value =
                          then case checked.ty of
                            TArray TNever -> TArray TAny
                            t -> widen t
+                         else if op == "=" && A.null checked.errors
+                         then Scope.assignedTypeValidated baseEnv.defs b.declared checked
                          else Scope.assignedType baseEnv.defs b.declared checked
                 in case evolving of
                   Just current -> current
@@ -4882,51 +4900,54 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         | A.all _.bare ch.returns =
             if not spec.generator && not (inferred hint) && hasUndefined (resolve defs hint) then TUndefined else TVoid
         | otherwise = inferredReturn0 (returnUnion ch.env.defs ch.exits ch.returns)
-      checked =
-        let ret0 = inferBodyRet checked0
-        in case cycle of
-             Just owner
-               | inferred result && not spec.generator && not spec.async
-               , not (A.null checked0.errors)
-               , not (isAny ret0 || inferred ret0 || sameType ret0 TNever || sameType ret0 TVoid)
-               , not (A.any (\p -> p.name == owner.target.name) ps)
-               , Just b <- Scope.findValue owner.target.name bodyEnv, b.at == owner.target.at ->
+      checked = case cycle of
+        Just owner
+          | inferred result && not spec.generator && not spec.async
+          , not (A.null checked0.errors)
+          , not (A.any (\p -> p.name == owner.target.name) ps)
+          , Just b <- Scope.findValue owner.target.name bodyEnv, b.at == owner.target.at ->
+            let ret0 = inferBodyRet checked0
+            in if not (isAny ret0 || inferred ret0 || sameType ret0 TNever || sameType ret0 TVoid) then
                  let refinedSelf = Scope.provisional spec names ps ret0
                      bodyEnv2 = put bodyEnv owner.target.name (b { ty = refinedSelf, declared = refinedSelf })
                  in block bodyEnv2 body
-             _ -> checked0
+               else checked0
+        _ -> checked0
       -- A non-returning expression infers never. Declarations and
       -- class methods keep void for compatibility with overrides.
-      inferredResult = inferBodyRet checked
-      actual
-        | explicitResult && not (inferred result || tupleHint result) = if invalidReturn then TAny else result
-        | not (inferred result || tupleHint result)
-        , not (not (inferred inferredResult) && not (isAny inferredResult) && not (sameType inferredResult TNever) && assignable defs inferredResult result) =
-            if invalidReturn then TAny else result
-        | spec.generator = Generators.inferredType defs spec.async checked.yields inferredResult
-        | spec.async = Async.promise inferredResult
-        | [Return _ (Call _ _ _ args)] <- body, [{ ty: TPredicate _ _ i false targetType }] <- checked.returns
-        , Just arg@(Identifier pos name) <- A.index args i =
-            let params = runtimeParameters ps
-                after = Scope.narrowBy locals.env arg true (Just targetType)
-            in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
-              Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
-                case b.ty of
-                  TNever -> TBoolean
-                  _ -> TPredicate pos name index false b.ty
-              _, _ -> TBoolean
-        | [Return _ (Unary _ "!" inner@(Call _ _ _ args))] <- body
-        , TPredicate _ _ i false targetType <- (testValue locals.env inner).ty
-        , Just arg@(Identifier pos name) <- A.index args i =
-            let params = runtimeParameters ps
-                after = Scope.narrowBy locals.env arg false (Just targetType)
-            in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
-              Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
-                case b.ty of
-                  TNever -> TBoolean
-                  _ -> TPredicate pos name index false b.ty
-              _, _ -> TBoolean
-        | otherwise = inferredPredicate locals.env (runtimeParameters ps) body inferredResult
+      actual =
+        if explicitResult && not (inferred result || tupleHint result) then
+          if invalidReturn then TAny else result
+        else
+          let inferredResult = inferBodyRet checked
+          in if not (inferred result || tupleHint result)
+                && not (not (inferred inferredResult) && not (isAny inferredResult) && not (sameType inferredResult TNever) && assignable defs inferredResult result)
+             then if invalidReturn then TAny else result
+             else if spec.generator then Generators.inferredType defs spec.async checked.yields inferredResult
+             else if spec.async then Async.promise inferredResult
+             else case body, checked.returns of
+               [Return _ (Call _ _ _ args)], [{ ty: TPredicate _ _ i false targetType }]
+                 | Just arg@(Identifier pos name) <- A.index args i ->
+                   let params = runtimeParameters ps
+                       after = Scope.narrowBy locals.env arg true (Just targetType)
+                   in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
+                     Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
+                       case b.ty of
+                         TNever -> TBoolean
+                         _ -> TPredicate pos name index false b.ty
+                     _, _ -> TBoolean
+               [Return _ (Unary _ "!" inner@(Call _ _ _ args))], _
+                 | TPredicate _ _ i false targetType <- (testValue locals.env inner).ty
+                 , Just arg@(Identifier pos name) <- A.index args i ->
+                   let params = runtimeParameters ps
+                       after = Scope.narrowBy locals.env arg false (Just targetType)
+                   in case A.findIndex (\p -> p.name == name && not p.rest) params, Scope.findValue name after of
+                     Just index, Just b | not (isAny b.ty) && (isAny b.declared || not (assignable env.defs b.declared b.ty)) ->
+                       case b.ty of
+                         TNever -> TBoolean
+                         _ -> TPredicate pos name index false b.ty
+                     _, _ -> TBoolean
+               _, _ -> inferredPredicate locals.env (runtimeParameters ps) body inferredResult
       move d = if spec.async && inferred result && (d.code == 1058 || d.code == 1062) then d { at = origin } else d
       missing = case resolve bodyEnv.defs bodyEnv.cold.result of
         _ | checked.exits || spec.generator && inferred result -> []

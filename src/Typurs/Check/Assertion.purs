@@ -204,93 +204,124 @@ checkProperty assigning env member obj start at owner key result =
         Identifier _ "this", ComputedKey _ _ -> env.cold.constructorFn == env.fn && env.cold.className /= ""
         _, _ -> false
       denied name = diagnostic at 2540 ("Cannot assign to '" <> name <> "' because it is a read-only property.")
-      readonlyIndex _ = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
-      writeType fs k = do
-        selected <- case k of
-          TLiteral raw _ -> fieldNamed (unquote raw) fs
-          _ -> indexField (resolve defs) k fs
-        case selected.kind of
-          AccessorKey a -> Just a.write
-          ClassProperty _ _ info | not (inferred info.write) -> Just info.write
-          _ -> Nothing
-      -- An array intersection can also declare named properties. A
-      -- mutable declaration in another constituent permits the write.
-      -- Plain object intersections keep the normal fieldsOf path.
-      arrayRestriction parts k =
-        let members = map (apparent defs) parts
-            name = case k of
-              TLiteral raw _ -> Just (unquote raw)
+      allIfaceParts d parts
+        | d >= 4 = false
+        | otherwise = A.all (\p -> case p of
+            TObject _ -> true
+            TNamed at2 bn _ | at2 /= -2 -> case lookupDef bn defs of
+              Just (AliasBody _ (TObject _) _ _ true) -> true
+              Just (AliasBody _ (TIntersection sub) _ _ true) -> allIfaceParts (d + 1) sub
+              _ -> false
+            _ -> false) parts
+      fastNamed = case member, key of
+        Just name, TLiteral raw TString | A.null result.errors && name /= "length" && not (numericName name) && unquote raw == name ->
+          case owner of
+            TObject fs -> fieldNamedObj owner name fs
+            TNamed oAt nm _ | oAt /= -2 -> case lookupDef nm defs of
+              Just (AliasBody _ (TObject _) _ _ _) -> fieldsOfMember defs name owner >>= fieldNamed name
+              Just (AliasBody _ (TIntersection parts) _ _ true)
+                | (case obj of
+                    Identifier _ "this" -> false
+                    _ -> true) && allIfaceParts 0 parts -> fieldsOfMember defs name owner >>= fieldNamed name
               _ -> Nothing
-            array readonly
-              | name == Just "length" || indexAccepts TNumber k = Just readonly
-              | otherwise = Nothing
-            lookup = case _ of
-              TArray _ -> array false
-              TReadonlyArray _ -> array true
-              obj@(TObject fs) -> case name of
-                Just n | Just field <- fieldNamedObj obj n fs -> Just (isReadonly field)
-                _ -> map isReadonly (indexField (resolve defs) k fs)
+            _ -> Nothing
+        _, _ -> Nothing
+  in case fastNamed of
+    Just f ->
+      if namespaceImport || (isReadonly f && not (initializing f)) then
+        { ty: TAny, errors: [denied f.name] }
+      else case f.kind of
+        AccessorKey a -> result { ty = a.write }
+        ClassProperty _ _ info | not (inferred info.write) -> result { ty = info.write }
+        _ -> result
+    Nothing ->
+      let readonlyIndex _ = diagnostic start 2542 ("Index signature in type '" <> describeType owner <> "' only permits reading.")
+          writeType fs k = do
+            selected <- case k of
+              TLiteral raw _ -> fieldNamed (unquote raw) fs
+              _ -> indexField (resolve defs) k fs
+            case selected.kind of
+              AccessorKey a -> Just a.write
+              ClassProperty _ _ info | not (inferred info.write) -> Just info.write
               _ -> Nothing
-            restrictions = A.mapMaybe lookup members
-        in A.any isReadonlyArray members && not (A.null restrictions) && A.all identity restrictions
-      -- A write must be valid in every possible receiver. Preserve the
-      -- named slot even when a different member supplies only an index
-      -- signature. Intersections retain their ordinary merged fields.
-      indexed blocked = { name: Nothing, blocked }
-      named name blocked = { name: Just name, blocked }
-      combine a b = { name: if isJust a.name then a.name else b.name, blocked: a.blocked || b.blocked }
-      permission depth k ty
-        | depth >= 64 = indexed false
-        | otherwise = case apparent defs ty, k of
-            TUnion choices, _ -> foldl (\acc t -> combine acc (permission (depth + 1) k t)) (indexed false) choices
-            TMapped m, _ | m.readonly /= "" && m.readonly /= "-readonly" -> case k of
-              TLiteral raw _ -> named (unquote raw) true
-              _ -> indexed true
-            t@(TObject _), _ | Ops.enumIndex env obj t k -> indexed true
-            TIntersection parts, _ | arrayRestriction parts k -> case k of
-              TLiteral raw TString | not (indexAccepts TNumber k) -> named (unquote raw) true
-              _ -> indexed true
-            t, TLiteral raw TString | unquote raw == "length" && arrayLike t -> named "length" (isReadonlyArray t)
-            TTuple info ts, _ | Just i <- tuplePosition k, isJust (A.index ts i) -> named (show i) info.readonly
-            t, _ | isReadonlyArray t && indexAccepts TNumber k -> indexed true
-            TString, _ | indexAccepts TNumber k -> indexed true
-            _, _ ->
-              let mbFs = case k of
-                    TLiteral raw _ -> fieldsOfMember defs (unquote raw) ty
-                    _ -> fieldsOf defs ty
-              in case mbFs of
-              Just fs -> case k of
-                TLiteral raw _ | Just f <- fieldNamed (unquote raw) fs ->
-                  named f.name (namespaceImport || isReadonly f && not (initializing f))
-                _ -> case indexField (resolve defs) k fs of
-                  Just {kind: IndexKey ro _} -> indexed ro
-                  Just f@{kind: ComputedKey ro _, name} -> named ("[" <> name <> "]") (namespaceImport || ro && not (initializing f))
-                  _ -> indexed false
-              Nothing -> indexed false
-      arrayLike t = case t of
-        TTuple _ _ -> true
-        TArray _ -> true
-        TReadonlyArray _ -> true
-        _ -> false
-      restriction k = case permission 0 k owner of
-        { blocked: true, name: Just name } -> Just (denied name)
-        { blocked: true } -> Just (readonlyIndex unit)
-        _ -> Nothing
-      missing d = A.elem d.code [2339, 2551, 2576, 7053, 2538]
-      issues = if A.any missing result.errors then [] else case resolve defs key of
-        TUnion keys -> A.mapMaybe (restriction <<< resolve defs) keys
-        k -> A.fromFoldable (restriction k)
-  in case owner, key of
-    _, _ | not (A.null issues) ->
-      { ty: if A.any (\d -> d.code == 2540) issues then TAny else result.ty, errors: result.errors <> issues }
-    _, _ | Just ty <- (let rk = resolve defs key
-                           mbFs = case rk of
-                             TLiteral raw _ -> fieldsOfMember defs (unquote raw) owner
-                             _ -> fieldsOf defs owner
-                       in mbFs >>= \fs -> writeType fs rk) -> result { ty = ty }
-    _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
-      Just name, _ | Just issue <- Suggest.member env owner at name -> { ty: TAny, errors: [issue] }
-      Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }
-      _, TNamed _ k [] | Just (Parameter _) <- Map.lookup k defs -> result { ty = TIndexed at owner key }
-      _, _ -> { ty: TAny, errors: [diagnostic start 2862 ("Type '" <> describeType owner <> "' is generic and can only be indexed for reading.")] }
-    _, _ -> result
+          -- An array intersection can also declare named properties. A
+          -- mutable declaration in another constituent permits the write.
+          -- Plain object intersections keep the normal fieldsOf path.
+          arrayRestriction parts k =
+            let members = map (apparent defs) parts
+                name = case k of
+                  TLiteral raw _ -> Just (unquote raw)
+                  _ -> Nothing
+                array readonly
+                  | name == Just "length" || indexAccepts TNumber k = Just readonly
+                  | otherwise = Nothing
+                lookup = case _ of
+                  TArray _ -> array false
+                  TReadonlyArray _ -> array true
+                  obj@(TObject fs) -> case name of
+                    Just n | Just field <- fieldNamedObj obj n fs -> Just (isReadonly field)
+                    _ -> map isReadonly (indexField (resolve defs) k fs)
+                  _ -> Nothing
+                restrictions = A.mapMaybe lookup members
+            in A.any isReadonlyArray members && not (A.null restrictions) && A.all identity restrictions
+          -- A write must be valid in every possible receiver. Preserve the
+          -- named slot even when a different member supplies only an index
+          -- signature. Intersections retain their ordinary merged fields.
+          indexed blocked = { name: Nothing, blocked }
+          named name blocked = { name: Just name, blocked }
+          combine a b = { name: if isJust a.name then a.name else b.name, blocked: a.blocked || b.blocked }
+          permission depth k ty
+            | depth >= 64 = indexed false
+            | otherwise = case apparent defs ty, k of
+                TUnion choices, _ -> foldl (\acc t -> combine acc (permission (depth + 1) k t)) (indexed false) choices
+                TMapped m, _ | m.readonly /= "" && m.readonly /= "-readonly" -> case k of
+                  TLiteral raw _ -> named (unquote raw) true
+                  _ -> indexed true
+                t@(TObject _), _ | Ops.enumIndex env obj t k -> indexed true
+                TIntersection parts, _ | arrayRestriction parts k -> case k of
+                  TLiteral raw TString | not (indexAccepts TNumber k) -> named (unquote raw) true
+                  _ -> indexed true
+                t, TLiteral raw TString | unquote raw == "length" && arrayLike t -> named "length" (isReadonlyArray t)
+                TTuple info ts, _ | Just i <- tuplePosition k, isJust (A.index ts i) -> named (show i) info.readonly
+                t, _ | isReadonlyArray t && indexAccepts TNumber k -> indexed true
+                TString, _ | indexAccepts TNumber k -> indexed true
+                _, _ ->
+                  let mbFs = case k of
+                        TLiteral raw _ -> fieldsOfMember defs (unquote raw) ty
+                        _ -> fieldsOf defs ty
+                  in case mbFs of
+                  Just fs -> case k of
+                    TLiteral raw _ | Just f <- fieldNamed (unquote raw) fs ->
+                      named f.name (namespaceImport || isReadonly f && not (initializing f))
+                    _ -> case indexField (resolve defs) k fs of
+                      Just {kind: IndexKey ro _} -> indexed ro
+                      Just f@{kind: ComputedKey ro _, name} -> named ("[" <> name <> "]") (namespaceImport || ro && not (initializing f))
+                      _ -> indexed false
+                  Nothing -> indexed false
+          arrayLike t = case t of
+            TTuple _ _ -> true
+            TArray _ -> true
+            TReadonlyArray _ -> true
+            _ -> false
+          restriction k = case permission 0 k owner of
+            { blocked: true, name: Just name } -> Just (denied name)
+            { blocked: true } -> Just (readonlyIndex unit)
+            _ -> Nothing
+          missing d = A.elem d.code [2339, 2551, 2576, 7053, 2538]
+          issues = if A.any missing result.errors then [] else case resolve defs key of
+            TUnion keys -> A.mapMaybe (restriction <<< resolve defs) keys
+            k -> A.fromFoldable (restriction k)
+      in case owner, key of
+        _, _ | not (A.null issues) ->
+          { ty: if A.any (\d -> d.code == 2540) issues then TAny else result.ty, errors: result.errors <> issues }
+        _, _ | Just ty <- (let rk = resolve defs key
+                               mbFs = case rk of
+                                 TLiteral raw _ -> fieldsOfMember defs (unquote raw) owner
+                                 _ -> fieldsOf defs owner
+                           in mbFs >>= \fs -> writeType fs rk) -> result { ty = ty }
+        _, _ | A.null result.errors && genericIndex defs owner key -> case member, resolve defs key of
+          Just name, _ | Just issue <- Suggest.member env owner at name -> { ty: TAny, errors: [issue] }
+          Just name, _ -> { ty: TAny, errors: [diagnostic at 2339 ("Property '" <> name <> "' does not exist on type '" <> describeType owner <> "'.")] }
+          _, TNamed _ k [] | Just (Parameter _) <- Map.lookup k defs -> result { ty = TIndexed at owner key }
+          _, _ -> { ty: TAny, errors: [diagnostic start 2862 ("Type '" <> describeType owner <> "' is generic and can only be indexed for reading.")] }
+        _, _ -> result

@@ -19,6 +19,7 @@ import Typurs.Check.Scope (findValue, Context, Typed, classInstance, derivedClas
 import Typurs.Check.Validation (constraintSource)
 import Typurs.Check.Types
 import Typurs.Check.TypeModel (reuseDefRelation)
+import Typurs.Memo (sameTypeRef)
 import Typurs.Syntax (FieldKind(..), Expr(..), Type(..))
 
 -- A generic constraint can contain bigint even when the operand
@@ -191,128 +192,144 @@ reaches defs op t = case part defs op false t of
   _ -> true
 
 binary :: Definitions -> Int -> Int -> String -> Expr -> Type -> Expr -> Type -> Typed
-binary defs start rightAt op a x b y =
-  -- Check a known member by its primitive type. Widening a numeric
-  -- member of a heterogeneous enum would admit unrelated string members.
-  let rawLeft = apparent defs x
-      rawRight = apparent defs y
-      operand = case _ of
-        TEnumMember _ _ _ base -> base
-        other -> widen other
-      left = operand rawLeft
-      right = operand rawRight
-      arithmetic side at code = diagnostic at code ("The " <> side <> "-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.")
-      unsupported _ = invalid (diagnostic start 2365 ("Operator '" <> op <> "' cannot be applied to types '" <> describeType (widen rawLeft) <> "' and '" <> describeType (widen rawRight) <> "'."))
-      symbol at = diagnostic at 2469 ("The '" <> op <> "' operator cannot be applied to type 'symbol'.")
-      converted ty
-        | includesSymbol defs left = { ty, errors: [symbol start] }
-        | includesSymbol defs right = { ty, errors: [symbol rightAt] }
-        | otherwise = ok ty
-      numeric t = assignable defs t TNumber
-      big t = assignable defs t TBigInt
-      arithmeticType t = numeric t || includesBigInt defs t && assignable defs t (TUnion [TNumber, TBigInt])
-      boolean t = not (isAny t) && assignable defs t TBoolean
-  in case op of
-    _ | op == "+" || op == "+=" -> case left, right of
-      TString, _ -> converted TString
-      _, TString -> converted TString
-      _, _ | isAny left || isAny right -> converted TAny
-      _, _ | numeric left && numeric right -> ok TNumber
-      _, _ | big left && big right -> ok TBigInt
-      _, _ | assignable defs left TString || assignable defs right TString -> converted TString
-      _, _ -> unsupported unit
-    _ | op == "&&" || op == "||" || op == "??" ->
-        ok (if reaches defs op x then union [part defs op true x, y] else x)
-    _ | A.elem op ["==", "===", "!=", "!=="] ->
-        let nullish t = case apparent defs t of
-              TNull -> true
-              TUndefined -> true
-              _ -> false
-            -- A fresh {} describes a value with no own properties.
-            -- After storage the same shape denotes the wider empty type.
-            fresh (ObjectLit _ []) target = case apparent defs target of
-              TFunction _ _ _ -> true
-              TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> true
-              _ -> assignable defs (TObject []) target
-            fresh _ _ = true
-        in if nullish x || nullish y || comparable defs x y && fresh a y && fresh b x
-           then ok TBoolean
-           else
-             let narrowPair = case x, y of
-                   TEnumMember aName _ _ _, TEnumMember bName _ _ _ -> aName == bName
-                   TLiteral _ _, TLiteral _ _ -> true
-                   TNamed _ _ _, _ -> true
-                   _, TNamed _ _ _ -> true
-                   TUnion _, _ -> true
-                   _, TUnion _ -> true
-                   _, _ -> false
-                 describe t = describeType (if narrowPair then t else widen t)
-                 pair = "'" <> describe x <> "' and '" <> describe y <> "'"
-             in { ty: TBoolean, errors: [ diagnostic start 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
-    _ | A.elem op ["<", ">", "<=", ">="] ->
-        let result = converted TBoolean
-            n = arithmeticType left
-            m = arithmeticType right
-            -- Every alternative must be numeric when the other operand is.
-            -- Other ordered types need overlap after literal widening.
-            base (TUnion ts) = union (map widen ts)
-            base t = widen t
-            compatible = if n || m then n && m else comparable defs (base x) (base y)
-        in if not (A.null result.errors) || isAny left || isAny right || compatible then result
-           else { ty: TBoolean, errors: (unsupported unit).errors }
-    "in" ->
-      let check at t target = if assignable defs t target then [] else
-            [diagnostic at 2322 ("Type '" <> describeType t <> "' is not assignable to type '" <> describeType target <> "'.")]
-          object = case y of
-            TNonNullUnknown ->
-              [diagnostic rightAt 2638 "Type '{}' may represent a primitive value, which is not permitted as the right operand of the 'in' operator."]
-            _ -> check rightAt right TNonPrimitive
-      in { ty: TBoolean, errors: check start left (TUnion [TString, TNumber, TSymbol]) <> object }
-    "instanceof" ->
-      let -- One possible object constituent suffices on the left. The
-          -- right operand must be callable in every union alternative.
-          object d t
-            | d >= 16 = false
-            | otherwise = case resolve defs t of
-                TUnion choices -> A.any (object (d + 1)) choices
-                TUnknown -> true
-                TNamed _ n _ | Just (Parameter _) <- Map.lookup n defs -> true
-                _ -> assignable defs t TNonPrimitive
-          callable d t
-            | d >= 16 = false
-            | otherwise = case apparent defs t of
-                TUnion choices -> A.all (callable (d + 1)) choices
-                TIntersection members -> A.any (callable (d + 1)) members
-                TNamed (-2) "Function" [] -> true
-                TFunction _ _ _ -> true
-                TObject fs -> A.any (\f -> isClassKey f || isConstruct f || isCall f || case f.kind of
-                  ComputedKey _ key -> case resolve defs key of
-                    TUnique (-2) "Symbol.hasInstance" -> true
-                    _ -> false
-                  _ -> false) fs
-                _ -> isAny t
-          lhs = if object 0 x then [] else [diagnostic start 2358 "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter."]
-          rhs = if callable 0 right then [] else [diagnostic rightAt 2359 "The right-hand side of an 'instanceof' expression must be a function, class or object with a 'Symbol.hasInstance' method."]
-      in { ty: TBoolean, errors: lhs <> rhs }
-    -- These operators occupy one token. TS2447 points there,
-    -- even when the operand begins with several parentheses.
-    _ | A.elem op ["&", "|", "^", "&=", "|=", "^="] && boolean left && boolean right ->
-      let suggestion = case CU.take 1 op of
-            "&" -> "&&"
-            "|" -> "||"
-            _ -> "!=="
-      in { ty: TNumber, errors: [diagnostic (rightAt - 1) 2447 ("The '" <> op <> "' operator is not allowed for boolean types. Consider using '" <> suggestion <> "' instead.")] }
-    _ ->
-      let lhs = if arithmeticType left then [] else [arithmetic "left" start 2362]
-          rhs = if arithmeticType right then [] else [arithmetic "right" rightAt 2363]
-          -- Bitwise and arithmetic operations cannot mix the two numeric
-          -- domains. Unsigned right shift has no bigint representation.
-          result
-            | not (includesBigInt defs left || includesBigInt defs right) = ok TNumber
-            | not (big left && big right) = unsupported unit
-            | op == ">>>" || op == ">>>=" = (unsupported unit) { ty = TBigInt }
-            | otherwise = ok TBigInt
-      in result { errors = lhs <> rhs <> result.errors }
+binary defs start rightAt op a x b y
+  | op == "&&" || op == "||" || op == "??" =
+      ok (if reaches defs op x then union [part defs op true x, y] else x)
+  | op == "==" || op == "===" || op == "!=" || op == "!==" =
+      let isEmptyObjLit = case _ of
+            ObjectLit _ [] -> true
+            _ -> false
+          isNullishRaw = case _ of
+            TNull -> true
+            TUndefined -> true
+            _ -> false
+          sameSimplePrim = case x, y of
+            TString, TString -> true
+            TNumber, TNumber -> true
+            TBoolean, TBoolean -> true
+            TBigInt, TBigInt -> true
+            TSymbol, TSymbol -> true
+            _, _ -> false
+      in if isNullishRaw x || isNullishRaw y || ((sameTypeRef x y || sameSimplePrim) && not (isEmptyObjLit a || isEmptyObjLit b)) then
+           ok TBoolean
+         else
+           let ax = apparent defs x
+               ay = apparent defs y
+               -- A fresh {} describes a value with no own properties.
+               -- After storage the same shape denotes the wider empty type.
+               fresh (ObjectLit _ []) appTarget target = case appTarget of
+                 TFunction _ _ _ -> true
+                 TNamed _ name _ | Just (Parameter _) <- Map.lookup name defs -> true
+                 _ -> assignable defs (TObject []) target
+               fresh _ _ _ = true
+           in if isNullishRaw ax || isNullishRaw ay || (comparable defs x y && fresh a ay y && fresh b ax x)
+              then ok TBoolean
+              else
+                let narrowPair = case x, y of
+                      TEnumMember aName _ _ _, TEnumMember bName _ _ _ -> aName == bName
+                      TLiteral _ _, TLiteral _ _ -> true
+                      TNamed _ _ _, _ -> true
+                      _, TNamed _ _ _ -> true
+                      TUnion _, _ -> true
+                      _, TUnion _ -> true
+                      _, _ -> false
+                    describe t = describeType (if narrowPair then t else widen t)
+                    pair = "'" <> describe x <> "' and '" <> describe y <> "'"
+                in { ty: TBoolean, errors: [ diagnostic start 2367 ("This comparison appears to be unintentional because the types " <> pair <> " have no overlap.") ] }
+  | otherwise =
+      -- Check a known member by its primitive type. Widening a numeric
+      -- member of a heterogeneous enum would admit unrelated string members.
+      let rawLeft = apparent defs x
+          rawRight = apparent defs y
+          operand = case _ of
+            TEnumMember _ _ _ base -> base
+            other -> widen other
+          left = operand rawLeft
+          right = operand rawRight
+          arithmetic side at code = diagnostic at code ("The " <> side <> "-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.")
+          unsupported _ = invalid (diagnostic start 2365 ("Operator '" <> op <> "' cannot be applied to types '" <> describeType (widen rawLeft) <> "' and '" <> describeType (widen rawRight) <> "'."))
+          symbol at = diagnostic at 2469 ("The '" <> op <> "' operator cannot be applied to type 'symbol'.")
+          converted ty
+            | includesSymbol defs left = { ty, errors: [symbol start] }
+            | includesSymbol defs right = { ty, errors: [symbol rightAt] }
+            | otherwise = ok ty
+          numeric t = assignable defs t TNumber
+          big t = assignable defs t TBigInt
+          arithmeticType t = numeric t || includesBigInt defs t && assignable defs t (TUnion [TNumber, TBigInt])
+          boolean t = not (isAny t) && assignable defs t TBoolean
+      in case op of
+        _ | op == "+" || op == "+=" -> case left, right of
+          TString, _ -> converted TString
+          _, TString -> converted TString
+          _, _ | isAny left || isAny right -> converted TAny
+          _, _ | numeric left && numeric right -> ok TNumber
+          _, _ | big left && big right -> ok TBigInt
+          _, _ | assignable defs left TString || assignable defs right TString -> converted TString
+          _, _ -> unsupported unit
+        _ | A.elem op ["<", ">", "<=", ">="] ->
+            let result = converted TBoolean
+                n = arithmeticType left
+                m = arithmeticType right
+                -- Every alternative must be numeric when the other operand is.
+                -- Other ordered types need overlap after literal widening.
+                base (TUnion ts) = union (map widen ts)
+                base t = widen t
+                compatible = if n || m then n && m else comparable defs (base x) (base y)
+            in if not (A.null result.errors) || isAny left || isAny right || compatible then result
+               else { ty: TBoolean, errors: (unsupported unit).errors }
+        "in" ->
+          let check at t target = if assignable defs t target then [] else
+                [diagnostic at 2322 ("Type '" <> describeType t <> "' is not assignable to type '" <> describeType target <> "'.")]
+              object = case y of
+                TNonNullUnknown ->
+                  [diagnostic rightAt 2638 "Type '{}' may represent a primitive value, which is not permitted as the right operand of the 'in' operator."]
+                _ -> check rightAt right TNonPrimitive
+          in { ty: TBoolean, errors: check start left (TUnion [TString, TNumber, TSymbol]) <> object }
+        "instanceof" ->
+          let -- One possible object constituent suffices on the left. The
+              -- right operand must be callable in every union alternative.
+              object d t
+                | d >= 16 = false
+                | otherwise = case resolve defs t of
+                    TUnion choices -> A.any (object (d + 1)) choices
+                    TUnknown -> true
+                    TNamed _ n _ | Just (Parameter _) <- Map.lookup n defs -> true
+                    _ -> assignable defs t TNonPrimitive
+              callable d t
+                | d >= 16 = false
+                | otherwise = case apparent defs t of
+                    TUnion choices -> A.all (callable (d + 1)) choices
+                    TIntersection members -> A.any (callable (d + 1)) members
+                    TNamed (-2) "Function" [] -> true
+                    TFunction _ _ _ -> true
+                    TObject fs -> A.any (\f -> isClassKey f || isConstruct f || isCall f || case f.kind of
+                      ComputedKey _ key -> case resolve defs key of
+                        TUnique (-2) "Symbol.hasInstance" -> true
+                        _ -> false
+                      _ -> false) fs
+                    _ -> isAny t
+              lhs = if object 0 x then [] else [diagnostic start 2358 "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type parameter."]
+              rhs = if callable 0 right then [] else [diagnostic rightAt 2359 "The right-hand side of an 'instanceof' expression must be a function, class or object with a 'Symbol.hasInstance' method."]
+          in { ty: TBoolean, errors: lhs <> rhs }
+        -- These operators occupy one token. TS2447 points there,
+        -- even when the operand begins with several parentheses.
+        _ | A.elem op ["&", "|", "^", "&=", "|=", "^="] && boolean left && boolean right ->
+          let suggestion = case CU.take 1 op of
+                "&" -> "&&"
+                "|" -> "||"
+                _ -> "!=="
+          in { ty: TNumber, errors: [diagnostic (rightAt - 1) 2447 ("The '" <> op <> "' operator is not allowed for boolean types. Consider using '" <> suggestion <> "' instead.")] }
+        _ ->
+          let lhs = if arithmeticType left then [] else [arithmetic "left" start 2362]
+              rhs = if arithmeticType right then [] else [arithmetic "right" rightAt 2363]
+              -- Bitwise and arithmetic operations cannot mix the two numeric
+              -- domains. Unsigned right shift has no bigint representation.
+              result
+                | not (includesBigInt defs left || includesBigInt defs right) = ok TNumber
+                | not (big left && big right) = unsupported unit
+                | op == ">>>" || op == ">>>=" = (unsupported unit) { ty = TBigInt }
+                | otherwise = ok TBigInt
+          in result { errors = lhs <> rhs <> result.errors }
 
 privateWrite :: Context -> Expr -> Int -> String -> Typed -> Typed
 privateWrite env obj at name result =
@@ -331,17 +348,20 @@ privateWrite env obj at name result =
 -- upper bound. A generic key may still depend on mapped modifiers.
 -- Keep the symbolic receiver itself for 'this' and write checking.
 readReceiver :: Definitions -> Type -> Type
-readReceiver defs = readReceiverWith apparent resolve defs
+readReceiver defs = readReceiverMember defs ""
 
-readReceiverWith :: (Definitions -> Type -> Type) -> (Definitions -> Type -> Type) -> Definitions -> Type -> Type
-readReceiverWith app res defs = go 0
+readReceiverMember :: Definitions -> String -> Type -> Type
+readReceiverMember defs memName = go 0
   where
+  useProj = memName /= ""
+  doApp d t = if useProj then apparentMember d memName t else apparent d t
+  doRes d t = if useProj then resolveMember d memName t else resolve d t
   go d ty
     | d >= 8 = ty
-    | otherwise = case app defs ty of
+    | otherwise = case doApp defs ty of
         t@(TIndexed _ _ key) -> case resolve defs key of
-          TLiteral _ _ -> app defs (constraintSource defs t)
-          TUnique _ _ -> app defs (constraintSource defs t)
+          TLiteral _ _ -> doApp defs (constraintSource defs t)
+          TUnique _ _ -> doApp defs (constraintSource defs t)
           _ -> t
         TConditional binder probe test yes TNever
           | binder /= "", sameArgument (substitute (Map.singleton binder probe) yes) probe -> go (d + 1) test
@@ -349,7 +369,7 @@ readReceiverWith app res defs = go 0
           let subst = if binder == "" then identity else substitute (Map.singleton binder probe)
               y0 = subst yes
               n0 = subst no
-              isPrimBound = case res defs bound of
+              isPrimBound = case doRes defs bound of
                 TString -> true
                 TNumber -> true
                 TSymbol -> true
@@ -357,15 +377,15 @@ readReceiverWith app res defs = go 0
                 TBigInt -> true
                 TLiteral _ _ -> true
                 _ -> false
-              y1 = if sameType y0 probe || sameType (res defs y0) (res defs probe)
+              y1 = if sameType y0 probe || sameType (doRes defs y0) (doRes defs probe)
                    then (if isPrimBound then bound else intersectTypes [y0, bound])
                    else y0
           in go (d + 1) (union [y1, n0])
         cond@(TConditional binder probe bound yes no) ->
-          let probeBound = app defs probe
+          let probeBound = doApp defs probe
           in if sameType probeBound probe then cond
              else
-               let reduced = res defs (TConditional binder probeBound bound yes no)
+               let reduced = doRes defs (TConditional binder probeBound bound yes no)
                in if isAny reduced || sameType reduced TUnknown || sameType reduced cond then cond
                   else go (d + 1) reduced
         t@(TMapped _) -> case Mapped.sequenceBound defs (resolve defs) ty of
@@ -376,18 +396,17 @@ readReceiverWith app res defs = go 0
 -- Union construction preserves names. An alias can therefore hide
 -- the absorbing any constituent until lookup. Collapse it before
 -- checking nullability or requiring a property on every member.
-accessReceiver :: Definitions -> Type -> Type
-accessReceiver defs = accessReceiverWith apparent resolve defs
-
-accessReceiverWith :: (Definitions -> Type -> Type) -> (Definitions -> Type -> Type) -> Definitions -> Type -> Type
-accessReceiverWith app res defs ty = case readReceiverWith app res defs ty of
+accessReceiverMember :: Definitions -> String -> Type -> Type
+accessReceiverMember defs memName ty = case readReceiverMember defs memName ty of
   TUnion parts | A.any (dynamic []) parts -> TAny
   t -> t
   where
+  useProj = memName /= ""
+  doRes d t = if useProj then resolveMember d memName t else resolve d t
   -- A generic alias can reveal another union after substitution.
   -- Follow names only along the current path to bound recursive aliases.
   dynamic path (TNamed _ name _) | A.elem name path || A.length path >= 64 = false
-  dynamic path t = case res defs t of
+  dynamic path t = case doRes defs t of
     TAny -> true
     TUnion parts | TNamed _ name _ <- t -> A.any (dynamic (A.cons name path)) parts
     _ -> false
@@ -475,99 +494,120 @@ memberFor writing env strict at obj root name =
       workDefs = defs
       finish r = if protected then r { ty = restoreThis r.ty } else r
       useMemberProj = name /= "" && not privateId
-      resolvedDirect = if useMemberProj then resolveMember workDefs name workRoot else resolve workDefs workRoot
-      accessSlow tIn =
-        let resFn = if useMemberProj then \d t -> resolveMember d name t else resolve
-            appFn = if useMemberProj then \d t -> apparentMember d name t else apparent
-        in accessReceiverWith appFn resFn workDefs tIn
-      nonEmptyConcretePart = case _ of
-        TObject fs -> not (A.null fs)
-        TNamed a0 nm [] | a0 /= -2 -> case lookupDef nm workDefs of
-          Just (AliasBody [] (TObject fs) _ _ _) -> not (A.null fs)
-          _ -> false
+      projKey = if useMemberProj then name else ""
+      isSuperObj = case obj of
+        Identifier _ "super" -> true
         _ -> false
-      dynamicPart path (TNamed _ nm _) | A.elem nm path || A.length path >= 64 = false
-      dynamicPart path t = case (if useMemberProj then resolveMember workDefs name t else resolve workDefs t) of
-        TAny -> true
-        TUnion parts | TNamed _ nm _ <- t -> A.any (dynamicPart (A.cons nm path)) parts
-        _ -> false
-      receiver = case resolvedDirect of
-        TNamed _ _ _ -> accessSlow resolvedDirect
-        TIndexed _ _ _ -> accessSlow resolvedDirect
-        TIntersection parts ->
-          if not (A.null parts) && A.all nonEmptyConcretePart parts then resolvedDirect
-          else accessSlow resolvedDirect
-        TConditional _ _ _ _ _ -> accessSlow resolvedDirect
-        TMapped _ -> accessSlow workRoot
-        TUnion parts ->
-          if A.any (dynamicPart []) parts then TAny else resolvedDirect
-        other -> other
-      problem code suffix =
-        let label = case obj of
-              Identifier _ "this" -> "Object"
-              Identifier _ n -> "'" <> n <> "'"
-              Member _ (Identifier _ n) key -> "'" <> n <> "." <> key <> "'"
-              _ -> "Object"
-            named = case _ of
-              Member _ parent _ -> named parent
-              Identifier _ n -> n /= "this"
+      -- For declared multi-base/generic-base interfaces where directMemberTarget
+      -- misses, resolve directly via fieldsOfMember (site 4 -> site 2) instead of
+      -- running site-1 resolveMember only to discard the TIntersection in accessResolved.
+      fastIfaceDirect =
+        if not useMemberProj || isSuperObj then Nothing
+        else case workRoot of
+          TNamed at0 nm _ | at0 /= -2 -> case directMemberTarget workDefs name workRoot of
+            Just fast@(TObject _) -> Just (accessResolved 0 workRoot fast)
+            Nothing -> case lookupDef nm workDefs of
+              Just (AliasBody _ (TIntersection _) _ _ true) ->
+                case fieldsOfMember workDefs name workRoot of
+                  Just fs ->
+                    let direct = accessResolved 0 workRoot (TObject fs)
+                    in if A.null direct.errors || A.any (\d -> d.code /= 2339) direct.errors
+                       then Just direct else Nothing
+                  Nothing -> Nothing
+              _ -> Nothing
+            _ -> Nothing
+          _ -> Nothing
+  in case fastIfaceDirect of
+    Just hit -> finish (suggest hit)
+    Nothing ->
+      let resolvedDirect = if useMemberProj then resolveMember workDefs name workRoot else resolve workDefs workRoot
+          accessSlow tIn = accessReceiverMember workDefs projKey tIn
+          nonEmptyConcretePart = case _ of
+            TObject fs -> not (A.null fs)
+            TNamed a0 nm [] | a0 /= -2 -> case lookupDef nm workDefs of
+              Just (AliasBody [] (TObject fs) _ _ _) -> not (A.null fs)
               _ -> false
-            actual | named obj = code
-                   | code == 18046 = 2571
-                   | code == 18047 = 2531
-                   | code == 18048 = 2532
-                   | code == 18049 = 2533
-                   | otherwise = code
-        in invalid (diagnostic (first obj) actual (label <> suffix))
-      nullish values =
-        let n = A.length values
-            scanFlags i hn hu
-              | i >= n || (hn && hu) = { hasNull: hn, hasUndefined: hu }
-              | otherwise = case A.index values i of
-                  Nothing -> { hasNull: hn, hasUndefined: hu }
-                  Just t -> case resolve workDefs t of
-                    TNull -> scanFlags (i + 1) true hu
-                    TUndefined -> scanFlags (i + 1) hn true
-                    _ -> scanFlags (i + 1) hn hu
-            flags = scanFlags 0 false false
-            withFallback d =
-              let nonNull = A.filter (\t -> case resolve workDefs t of
-                    TNull -> false
-                    TUndefined -> false
-                    _ -> true) values
-              in if A.null nonNull then d
-                 else
-                   let res = if useMemberProj then \d' t -> resolveMember d' name t else resolve
-                       app = if useMemberProj then \d' t -> apparentMember d' name t else apparent
-                       sub = case nonNull of
-                         [one] -> accessResolved 0 one (readReceiverWith app res workDefs one)
-                         many -> accessResolved 0 (TUnion many) (TUnion many)
-                   in { ty: if A.null sub.errors then sub.ty else TAny, errors: d.errors }
-        in if flags.hasNull && flags.hasUndefined then withFallback (problem 18049 " is possibly 'null' or 'undefined'.")
-           else if flags.hasNull then withFallback (problem 18047 " is possibly 'null'.")
-           else if flags.hasUndefined then withFallback (problem 18048 " is possibly 'undefined'.")
-           else accessResolved 0 workRoot receiver
-      -- Do the spelling search only once, after all constituents were
-      -- checked. A missing property of a union can have fewer alternatives.
-      suggest checked = case checked.errors of
-        [{ code: 2339 }] | Just d <- Suggest.member env root at name -> invalid d
-        _ -> checked
-  in finish (case receiver of
-    TNull | Literal _ _ TNull <- obj -> invalid (diagnostic (first obj) 18050 "The value 'null' cannot be used here.")
-    TUndefined | Literal _ _ TUndefined <- obj -> invalid (diagnostic (first obj) 18050 "The value 'undefined' cannot be used here.")
-    TNull | Identifier _ "super" <- obj -> invalid (diagnostic (first obj) 2531 "Object is possibly 'null'.")
-    _ | Identifier _ "super" <- obj, TNamed _ owner _ <- root,
-        Just binding <- findValue owner env, A.elem name (abstractNames binding.ty) ->
-      invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
-    TUnion ts -> suggest (nullish ts)
-    TIntersection _ | not (isDeclaredInterface workRoot) && impossible receiver -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
-    TUnknown ->
-      let unknown = problem 18046 " is of type 'unknown'."
-      in if privateId then unknown { errors = unknown.errors <> (access 0 TAny).errors } else unknown
-    TNull -> problem 18047 " is possibly 'null'."
-    TUndefined -> problem 18048 " is possibly 'undefined'."
-    _ -> suggest (accessResolved 0 workRoot receiver))
+            _ -> false
+          dynamicPart path (TNamed _ nm _) | A.elem nm path || A.length path >= 64 = false
+          dynamicPart path t = case (if useMemberProj then resolveMember workDefs name t else resolve workDefs t) of
+            TAny -> true
+            TUnion parts | TNamed _ nm _ <- t -> A.any (dynamicPart (A.cons nm path)) parts
+            _ -> false
+          receiver = case resolvedDirect of
+            TNamed _ _ _ -> accessSlow resolvedDirect
+            TIndexed _ _ _ -> accessSlow resolvedDirect
+            TIntersection parts ->
+              if not (A.null parts) && A.all nonEmptyConcretePart parts then resolvedDirect
+              else accessSlow resolvedDirect
+            TConditional _ _ _ _ _ -> accessSlow resolvedDirect
+            TMapped _ -> accessSlow workRoot
+            TUnion parts ->
+              if A.any (dynamicPart []) parts then TAny else resolvedDirect
+            other -> other
+          problem code suffix =
+            let label = case obj of
+                  Identifier _ "this" -> "Object"
+                  Identifier _ n -> "'" <> n <> "'"
+                  Member _ (Identifier _ n) key -> "'" <> n <> "." <> key <> "'"
+                  _ -> "Object"
+                named = case _ of
+                  Member _ parent _ -> named parent
+                  Identifier _ n -> n /= "this"
+                  _ -> false
+                actual | named obj = code
+                       | code == 18046 = 2571
+                       | code == 18047 = 2531
+                       | code == 18048 = 2532
+                       | code == 18049 = 2533
+                       | otherwise = code
+            in invalid (diagnostic (first obj) actual (label <> suffix))
+          nullish values =
+            let n = A.length values
+                scanFlags i hn hu
+                  | i >= n || (hn && hu) = { hasNull: hn, hasUndefined: hu }
+                  | otherwise = case A.index values i of
+                      Nothing -> { hasNull: hn, hasUndefined: hu }
+                      Just t -> case resolve workDefs t of
+                        TNull -> scanFlags (i + 1) true hu
+                        TUndefined -> scanFlags (i + 1) hn true
+                        _ -> scanFlags (i + 1) hn hu
+                flags = scanFlags 0 false false
+                withFallback d =
+                  let nonNull = A.filter (\t -> case resolve workDefs t of
+                        TNull -> false
+                        TUndefined -> false
+                        _ -> true) values
+                  in if A.null nonNull then d
+                     else
+                       let sub = case nonNull of
+                             [one] -> accessResolved 0 one (readReceiverMember workDefs projKey one)
+                             many -> accessResolved 0 (TUnion many) (TUnion many)
+                       in { ty: if A.null sub.errors then sub.ty else TAny, errors: d.errors }
+            in if flags.hasNull && flags.hasUndefined then withFallback (problem 18049 " is possibly 'null' or 'undefined'.")
+               else if flags.hasNull then withFallback (problem 18047 " is possibly 'null'.")
+               else if flags.hasUndefined then withFallback (problem 18048 " is possibly 'undefined'.")
+               else accessResolved 0 workRoot receiver
+      in finish (case receiver of
+        TNull | Literal _ _ TNull <- obj -> invalid (diagnostic (first obj) 18050 "The value 'null' cannot be used here.")
+        TUndefined | Literal _ _ TUndefined <- obj -> invalid (diagnostic (first obj) 18050 "The value 'undefined' cannot be used here.")
+        TNull | Identifier _ "super" <- obj -> invalid (diagnostic (first obj) 2531 "Object is possibly 'null'.")
+        _ | Identifier _ "super" <- obj, TNamed _ owner _ <- root,
+            Just binding <- findValue owner env, A.elem name (abstractNames binding.ty) ->
+          invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
+        TUnion ts -> suggest (nullish ts)
+        TIntersection _ | not (isDeclaredInterface workRoot) && impossible receiver -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
+        TUnknown ->
+          let unknown = problem 18046 " is of type 'unknown'."
+          in if privateId then unknown { errors = unknown.errors <> (access 0 TAny).errors } else unknown
+        TNull -> problem 18047 " is possibly 'null'."
+        TUndefined -> problem 18048 " is possibly 'undefined'."
+        _ -> suggest (accessResolved 0 workRoot receiver))
   where
+  -- Do the spelling search only once, after all constituents were
+  -- checked. A missing property of a union can have fewer alternatives.
+  suggest checked = case checked.errors of
+    [{ code: 2339 }] | Just d <- Suggest.member env root at name -> invalid d
+    _ -> checked
   protected = hasArgThis' root
   defs = if protected then case Map.lookup "this" env.defs of
     Just entry -> Map.insert "#outer#this" entry env.defs
@@ -627,9 +667,8 @@ memberFor writing env strict at obj root name =
   access depth ty
     | depth > 64 = error unit
     | otherwise =
-        let res = if name /= "" && not privateId then \d t -> resolveMember d name t else resolve
-            app = if name /= "" && not privateId then \d t -> apparentMember d name t else apparent
-        in accessResolved depth ty (readReceiverWith app res defs ty)
+        let key = if name /= "" && not privateId then name else ""
+        in accessResolved depth ty (readReceiverMember defs key ty)
   classLabel owner = case lookupDef owner defs of
     Just (AliasBody params _ _ _ _) | not (A.null params) ->
       describeType (TNamed 0 owner (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) params))
@@ -708,11 +747,9 @@ memberFor writing env strict at obj root name =
         TUnion ts ->
           if A.any isAny ts then ok TAny else
           let useProj = name /= "" && not privateId
-              res = if useProj then \d t -> resolveMember d name t else resolve
-              app = if useProj then \d t -> apparentMember d name t else apparent
-              memberFields = if useProj then \t -> fieldsOfMember defs name t else fieldsOf defs
+              key = if useProj then name else ""
               branch part =
-                let view = readReceiverWith app res defs part
+                let view = readReceiverMember defs key part
                     impCheck = case view of
                       TNever -> true
                       TIntersection _ -> not (isDeclaredInterface part) && impossible view
@@ -746,10 +783,10 @@ memberFor writing env strict at obj root name =
                 TFunction _ _ _ -> Nothing
                 TNamed at0 nm _ | at0 /= -2 -> case lookupDef nm defs of
                   Just (AliasBody _ (TObject _) _ _ true) -> Nothing
-                  _ -> case memberFields part of
+                  _ -> case (if useProj then fieldsOfMember defs name part else fieldsOf defs part) of
                     Just fs -> protectedField (readField name fs)
                     Nothing -> Nothing
-                _ -> case memberFields part of
+                _ -> case (if useProj then fieldsOfMember defs name part else fieldsOf defs part) of
                   Just fs -> protectedField (readField name fs)
                   Nothing -> Nothing
               shared _ = case A.uncons ts of
@@ -767,14 +804,14 @@ memberFor writing env strict at obj root name =
                 Just t | not privateId -> ok (memberType env obj ty t)
                 _ | depth < 64 ->
                   let useProj = name /= "" && not privateId
-                      res = if useProj then \d t -> resolveMember d name t else resolve
-                      app = if useProj then \d t -> apparentMember d name t else apparent
-                      branch part = case readReceiverWith app res defs part of
+                      key = if useProj then name else ""
+                      doRes d t = if useProj then resolveMember d name t else resolve d t
+                      branch part = case readReceiverMember defs key part of
                         TConditional binder probe bound yes no ->
                           let scope = if binder == "" then Map.empty else Map.singleton binder probe
                               y0 = substitute scope yes
                               n0 = substitute scope no
-                              isPrimBound = case res defs bound of
+                              isPrimBound = case doRes defs bound of
                                 TString -> true
                                 TNumber -> true
                                 TSymbol -> true
@@ -782,7 +819,7 @@ memberFor writing env strict at obj root name =
                                 TBigInt -> true
                                 TLiteral _ _ -> true
                                 _ -> false
-                              y1 = if not (hasInference bound) && (sameType y0 probe || sameType (res defs y0) (res defs probe))
+                              y1 = if not (hasInference bound) && (sameType y0 probe || sameType (doRes defs y0) (doRes defs probe))
                                    then (if isPrimBound then bound else intersectTypes [y0, bound])
                                    else y0
                               expanded = union [y1, n0]
@@ -835,26 +872,27 @@ memberFor writing env strict at obj root name =
 -- Numeric enums expose a readonly reverse index even before the first
 -- member is declared. An ordinary empty object has no such signature.
 enumIndex :: Context -> Expr -> Type -> Type -> Boolean
-enumIndex env receiver owner key = case apparent env.defs owner of
-  TObject fs | numericKey -> case fs, receiver of
-    _, Identifier _ name | Just b <- findValue name env, isEnum b.storage ->
-      A.null fs || A.any numericMember fs
-    _, _ -> isJust (enumName fs) && A.any numericMember fs
-  _ -> false
-  where
-  numericMember f = case f.ty of
-    TEnumMember _ _ _ TNumber -> true
-    _ -> false
-  numericKey = case key of
-    TLiteral raw TString -> numericName (unquote raw)
-    _ -> assignable env.defs key TNumber
+enumIndex env receiver owner key =
+  let numericKey = case key of
+        TLiteral raw TString -> numericName (unquote raw)
+        _ -> assignable env.defs key TNumber
+      numericMember f = case f.ty of
+        TEnumMember _ _ _ TNumber -> true
+        _ -> false
+  in if not numericKey then false
+     else case apparent env.defs owner of
+       TObject fs -> case fs, receiver of
+         _, Identifier _ name | Just b <- findValue name env, isEnum b.storage ->
+           A.null fs || A.any numericMember fs
+         _, _ -> isJust (enumName fs) && A.any numericMember fs
+       _ -> false
 
 index :: Context -> Boolean -> Int -> Expr -> Expr -> Type -> Type -> Typed
 index env strict at receiver key obj (TEnumMember _ _ { literal: Just raw } primitive) =
   index env strict at receiver key obj (TLiteral raw primitive)
 index env strict at receiver key obj (TEnumMember _ _ { literal: Nothing } TNumber) =
   index env strict at receiver key obj TNumber
-index env strict at receiver key obj ty = case widen (accessReceiver defs obj) of
+index env strict at receiver key obj ty = case widen (accessReceiverMember defs "" obj) of
   TAny -> ok TAny
   TInfer -> ok TInfer
   TUnknown -> unavailable unit

@@ -4266,6 +4266,48 @@ checkKnownPair defs kvTy expected = case kvTy, expected of
   _, _ | assignable defs kvTy expected -> 1
   _, _ -> 2
 
+checkFixedArgs :: Boolean -> Array Param -> Type -> Array Expr -> (Type -> Expr -> Typed) -> Array Diagnostic
+checkFixedArgs useSubtype params result args evaluate = go 0
+  where
+  nArgs = A.length args
+  evalAt i arg = case A.index params i of
+    Just p -> (evaluate (optional p.optional p.ty) arg).errors
+    Nothing -> []
+  go i
+    | i >= nArgs = []
+    | otherwise = case A.index args i of
+        Just arg ->
+          let errs = evalAt i arg
+          in if A.null errs then go (i + 1)
+             else
+               let prefix = A.replicate i []
+                   restErrs = A.mapWithIndex (\j a -> evalAt (i + 1 + j) a) (A.drop (i + 1) args)
+               in callDiagnostics useSubtype params result args (prefix <> [errs] <> restErrs)
+        Nothing -> []
+
+checkFixedRestArgs :: Boolean -> Array Param -> Type -> Type -> Array Expr -> (Type -> Expr -> Typed) -> Array Diagnostic
+checkFixedRestArgs useSubtype raw restElem result args evaluate = go 0
+  where
+  nArgs = A.length args
+  lastIdx = A.length raw - 1
+  evalAt i arg =
+    let target = if i < lastIdx then case A.index raw i of
+          Just p -> optional p.optional p.ty
+          Nothing -> restElem
+        else restElem
+    in (evaluate target arg).errors
+  go i
+    | i >= nArgs = []
+    | otherwise = case A.index args i of
+        Just arg ->
+          let errs = evalAt i arg
+          in if A.null errs then go (i + 1)
+             else
+               let prefix = A.replicate i []
+                   restErrs = A.mapWithIndex (\j a -> evalAt (i + 1 + j) a) (A.drop (i + 1) args)
+               in callDiagnostics useSubtype raw result args (prefix <> [errs] <> restErrs)
+        Nothing -> []
+
 checkArgsWithTrial :: Boolean -> Boolean -> (Array Diagnostic -> Boolean) -> Array Param -> Type -> Array Expr -> (Int -> Expr -> Array Diagnostic) -> Array Diagnostic
 checkArgsWithTrial useSubtype trialMode skipResult params result args evalAt =
   let nArgs = A.length args
@@ -4426,11 +4468,15 @@ applyCallCore mbExplicitIssues useSubtype trialMode mbPreExpanded skipResult sel
           let selected = enumerationCall defs expectedResult evaluate variable p result (A.head explicit) arg
           in selected { errors = typeIssues <> selected.errors }
     TFunction [] params result | A.null explicit && fixedArguments params args ->
-      let evalAt i arg = case A.index params i of
-            Just p -> (evaluate (optional p.optional p.ty) arg).errors
-            Nothing -> []
-          errors = checkArgsWithTrial useSubtype trialMode skipResult params result args evalAt
-      in { ty: if skipResult errors then TNever else callResult defs result, errors }
+      if not trialMode then
+        let errors = checkFixedArgs useSubtype params result args evaluate
+        in { ty: callResult defs result, errors }
+      else
+        let evalAt i arg = case A.index params i of
+              Just p -> (evaluate (optional p.optional p.ty) arg).errors
+              Nothing -> []
+            errors = checkArgsWithTrial useSubtype true skipResult params result args evalAt
+        in { ty: if skipResult errors then TNever else callResult defs result, errors }
     TFunction names raw result ->
       applyCallFunction typeIssues useSubtype trialMode mbPreExpanded skipResult self expectedResult env evaluate at names raw result explicit arguments
     TIntersection [TFunction [variable] [p] result, TFunction [] [_] TAny]
@@ -4472,15 +4518,19 @@ applyCallFunction
   -> Array TypeParam -> Array Param -> Type -> Array TypeArg -> CallArguments -> Typed
 applyCallFunction typeIssues useSubtype trialMode mbPreExpanded skipResult self expectedResult env evaluate at names raw result explicit arguments@{ args }
   | A.null names && A.null explicit, Just restElem <- fixedArrayRestArguments raw args =
-      let lastIdx = A.length raw - 1
-          evalAt i arg =
-            let target = if i < lastIdx then case A.index raw i of
-                  Just p -> optional p.optional p.ty
-                  Nothing -> restElem
-                else restElem
-            in (evaluate target arg).errors
-          errors = checkArgsWithTrial useSubtype trialMode skipResult raw result args evalAt
-      in { ty: if skipResult errors then TNever else callResult env.defs result, errors }
+      if not trialMode then
+        let errors = checkFixedRestArgs useSubtype raw restElem result args evaluate
+        in { ty: callResult env.defs result, errors }
+      else
+        let lastIdx = A.length raw - 1
+            evalAt i arg =
+              let target = if i < lastIdx then case A.index raw i of
+                    Just p -> optional p.optional p.ty
+                    Nothing -> restElem
+                  else restElem
+              in (evaluate target arg).errors
+            errors = checkArgsWithTrial useSubtype true skipResult raw result args evalAt
+        in { ty: if skipResult errors then TNever else callResult env.defs result, errors }
   | otherwise =
       let defs = env.defs
           generic = not (A.null names) && A.null explicit

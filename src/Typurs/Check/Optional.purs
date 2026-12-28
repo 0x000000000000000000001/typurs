@@ -116,47 +116,74 @@ chain check env context expr =
       strip (TUnion ts) = union (map strip ts)
       strip t = t
       expected = if inferred context then TInfer else strip (resolve env.defs context)
-      end = chainStep check env expected expr
+      end = chainStep false check env expected expr
       skip = case expr of
         Unary _ "nonNull" _ -> false
         _ -> end.skipped
   in end.result { ty = optional skip end.result.ty }
 
-chainStep :: Eval -> Context -> Type -> Expr -> Step
-chainStep check env expected = visit expected
+chainStep :: Boolean -> Eval -> Context -> Type -> Expr -> Step
+chainStep needEnv check env expected = visit needEnv expected
   where
-  visit :: Type -> Expr -> Step
-  visit outer = case _ of
+  definitelyNonUnknown = case _ of
+    TNever -> true
+    TObject _ -> true
+    TFunction _ _ _ -> true
+    TArray _ -> true
+    TReadonlyArray _ -> true
+    TTuple _ _ -> true
+    TString -> true
+    TNumber -> true
+    TBoolean -> true
+    TBigInt -> true
+    TSymbol -> true
+    TLiteral _ _ -> true
+    TEnumMember _ _ _ _ -> true
+    TUnique _ _ -> true
+    TNamed at nm _ | at /= -2 -> case lookupDef nm env.defs of
+      Just (AliasBody _ _ _ _ true) -> true
+      _ -> false
+    _ -> false
+  visit :: Boolean -> Type -> Expr -> Step
+  visit keepEnv outer = case _ of
     Optional owner ->
-      let state = visit TInfer owner
+      let state = visit keepEnv TInfer owner
           parts = splitWith true env.defs state.result.ty
-          result = case apparent env.defs parts.ty of
-            TUnknown -> state.result { ty = TObject [] }
-            _ -> state.result { ty = parts.ty }
-      in { env: narrow state.env (Binary 0 0 "!=" owner (Literal 0 "null" TNull)) true, result, receiver: state.receiver, skipped: state.skipped || parts.nullable || parts.undef }
+          result = if definitelyNonUnknown parts.ty then state.result { ty = parts.ty }
+            else case apparent env.defs parts.ty of
+              TUnknown -> state.result { ty = TObject [] }
+              _ -> state.result { ty = parts.ty }
+          nextEnv = if keepEnv then narrow state.env (Binary 0 0 "!=" owner (Literal 0 "null" TNull)) true else state.env
+      in { env: nextEnv, result, receiver: state.receiver, skipped: state.skipped || parts.nullable || parts.undef }
     Member at obj name ->
-      let state = visit TInfer obj
-          value = requiredValue state.env false obj state.result
+      let state = visit keepEnv TInfer obj
+          value = case obj of
+            Optional _ -> state.result
+            _ -> requiredValue state.env false obj state.result
           result = case value.ty of
             TNever -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
             _ -> guarded state.env (Member at obj name) (Ops.member state.env env.cold.noUncheckedIndexedAccess at obj value.ty name)
       in state { receiver = value.ty, result = result { errors = value.errors <> result.errors } }
     Index at obj key ->
-      let state = visit TInfer obj
-          value = requiredValue state.env false obj state.result
+      let state = visit true TInfer obj
+          value = case obj of
+            Optional _ -> state.result
+            _ -> requiredValue state.env false obj state.result
           index = check state.env Assignment (-1) TInfer key
           result = case value.ty of
             TNever -> ok TNever
             _ -> guarded state.env (Index at obj key) (Ops.index state.env env.cold.noUncheckedIndexedAccess at obj key value.ty index.ty)
       in state { receiver = value.ty, result = result { errors = value.errors <> index.errors <> result.errors } }
     Call at callee types args ->
-      let state = visit TInfer callee
-          fn = requiredValue state.env true callee state.result
+      let state = visit (keepEnv || not (A.null args)) TInfer callee
+          fn = case callee of
+            Optional _ -> state.result
+            _ -> requiredValue state.env true callee state.result
           arg target e = check state.env Argument (first e) target e
           result = invoke outer env arg at callee state.receiver fn types args
       in state { receiver = TVoid, result = result { ty = returnValue result.ty, errors = fn.errors <> result.errors } }
     Unary _ "nonNull" inner ->
-      let state = visit outer inner
+      let state = visit true outer inner
           stripped = Ops.unary env.defs "nonNull" state.result.ty
           ty = case resolve env.defs stripped of
             TNever | not (sameType (resolve env.defs state.result.ty) TNever) -> case inner of
@@ -180,7 +207,7 @@ remove check env keyword operand =
         _ -> first target
       issue code = diagnostic at code
       access obj member keyExpr index =
-        let state = chainStep check env TInfer obj
+        let state = chainStep true check env TInfer obj
             owner = requiredValue state.env false obj state.result
             keyAt = first keyExpr
             key = apparent defs index.ty

@@ -45,9 +45,179 @@ enumSites collect values roots body = case statements roots (Enums collect value
   _ -> Nil
 
 enumSitesNoLocal :: EnumValues -> Names -> Array Stmt -> List EnumRead
-enumSitesNoLocal values roots body = case statements roots (EnumsNoLocal values Nil) body of
-  EnumsNoLocal _ found -> found
-  _ -> Nil
+enumSitesNoLocal values roots body
+  | Set.isEmpty roots || A.null body = Nil
+  | otherwise = enumScanStmts values (shadowAll roots body) Nil body
+
+enumScanStmts :: EnumValues -> Names -> List EnumRead -> Array Stmt -> List EnumRead
+enumScanStmts values locals found body
+  | Set.isEmpty locals || A.null body = found
+  | otherwise = go 0 found
+  where
+  n = A.length body
+  go i acc
+    | i >= n = acc
+    | otherwise = case A.index body i of
+        Nothing -> acc
+        Just s -> go (i + 1) (enumScanStmt values locals acc s)
+
+enumScanBlock :: EnumValues -> Names -> List EnumRead -> Array Stmt -> List EnumRead
+enumScanBlock values locals found body
+  | Set.isEmpty locals || A.null body = found
+  | otherwise = enumScanStmts values (shadowAll locals body) found body
+
+enumScanFn :: EnumValues -> Names -> List EnumRead -> Array Param -> Array Stmt -> List EnumRead
+enumScanFn values locals found ps body =
+  let remove names p = case p.pattern of
+        Just pattern -> withoutParameters names (bindings pattern)
+        Nothing -> Set.delete p.name names
+      available = foldl remove locals ps
+      defaults acc p = case p.pattern of
+        Just pattern -> enumScanExpr values available acc pattern
+        Nothing -> acc
+  in if Set.isEmpty available then found
+     else enumScanBlock values available (foldl defaults found ps) body
+
+enumScanClass :: EnumValues -> Names -> List EnumRead -> ClassDecl -> List EnumRead
+enumScanClass values locals found cls =
+  let start = case cls.baseExpression, cls.parent of
+        Just base, _ -> enumScanExpr values locals found base
+        _, TNamed at name _ ->
+          let root = fromMaybe name (A.head (split (Pattern ".") name))
+          in if Set.member root locals then Cons { at, name: root, values } found else found
+        _, _ -> found
+      goDecs j arr acc
+        | j >= A.length arr = acc
+        | otherwise = case A.index arr j of
+            Nothing -> acc
+            Just d -> goDecs (j + 1) arr (enumScanExpr values locals acc d.value)
+      decorated = goDecs 0 cls.decorators start
+      nested = Set.delete "super" locals
+      goMembers j acc
+        | j >= A.length cls.members = acc
+        | otherwise = case A.index cls.members j of
+            Nothing -> acc
+            Just m ->
+              let refs = goDecs 0 m.decorators acc
+                  usedKey = case m.computed of
+                    _ | Just key <- m.keyExpr, not m.abstract -> enumScanExpr values locals refs key
+                    TQuery at root _ | not m.abstract ->
+                      if Set.member root locals then Cons { at, name: root, values } refs else refs
+                    _ -> refs
+              in goMembers (j + 1) (enumScanExpr values nested usedKey m.value)
+      goBlocks j acc
+        | j >= A.length cls.staticBlocks = acc
+        | otherwise = case A.index cls.staticBlocks j of
+            Nothing -> acc
+            Just b -> goBlocks (j + 1) (enumScanBlock values nested acc b.body)
+  in goBlocks 0 (goMembers 0 decorated)
+
+enumScanStmt :: EnumValues -> Names -> List EnumRead -> Stmt -> List EnumRead
+enumScanStmt values locals acc = case _ of
+  Destructure _ pattern _ e -> enumScanExpr values locals (enumScanExpr values locals acc e) pattern
+  Var _ _ _ _ e -> enumScanExpr values locals acc e
+  Expression e -> enumScanExpr values locals acc e
+  Return _ e -> enumScanExpr values locals acc e
+  Block nested -> enumScanBlock values locals acc nested
+  Function _ _ _ ps _ _ nested -> enumScanFn values locals acc ps nested
+  Labelled _ _ nested -> enumScanStmt values locals acc nested
+  Switch subject clauses ->
+    let afterSubject = enumScanExpr values locals acc subject
+        swLocals = foldl (\l clause -> shadowAll l clause.body) locals clauses
+    in if Set.isEmpty swLocals then afterSubject
+       else foldl (\a clause -> enumScanStmts values swLocals (enumScanExpr values swLocals a clause.test) clause.body) afterSubject clauses
+  Try attempt handler cleanup ->
+    let tried = enumScanBlock values locals acc attempt
+        caught = case handler of
+          Nothing -> tried
+          Just h ->
+            let names = Set.delete h.name locals
+            in enumScanBlock values names (enumScanExpr values names tried h.init) h.body
+    in enumScanBlock values locals caught cleanup
+  Throw value -> enumScanExpr values locals acc value
+  Loop init test step nested ->
+    let loopLocals = shadowAll locals init
+    in if Set.isEmpty loopLocals then acc
+       else
+         let a1 = enumScanStmts values loopLocals acc init
+             a2 = enumScanExpr values loopLocals (enumScanExpr values loopLocals a1 test.expr) step
+         in enumScanBlock values loopLocals a2 nested
+  ForEach _ _ storage target declarations collection nested ->
+    if storage == "" then
+      let after = enumScanExpr values locals (enumScanExpr values locals acc target) collection
+      in enumScanBlock values locals after nested
+    else
+      let feLocals = shadowAll locals declarations
+      in if Set.isEmpty feLocals then acc
+         else
+           let a1 = enumScanStmts values feLocals acc declarations
+               a2 = enumScanExpr values feLocals a1 collection
+           in enumScanBlock values feLocals a2 nested
+  If cond yes no -> enumScanBlock values locals (enumScanBlock values locals (enumScanExpr values locals acc cond.expr) yes) no
+  Class cls | not cls.ambient -> enumScanClass values locals acc cls
+  _ -> acc
+
+enumScanExprs :: EnumValues -> Names -> List EnumRead -> Array Expr -> List EnumRead
+enumScanExprs values locals init xs = go 0 init
+  where
+  n = A.length xs
+  go i acc
+    | i >= n = acc
+    | otherwise = case A.index xs i of
+        Nothing -> acc
+        Just x -> go (i + 1) (enumScanExpr values locals acc x)
+
+enumScanExpr :: EnumValues -> Names -> List EnumRead -> Expr -> List EnumRead
+enumScanExpr values locals acc = case _ of
+  Identifier at name -> if Set.member name locals then Cons { at, name, values } acc else acc
+  Literal _ _ _ -> acc
+  TemplateObject _ -> acc
+  Missing _ -> acc
+  Member _ obj _ -> enumScanExpr values locals acc obj
+  Call _ fn _ args -> enumScanExprs values locals (enumScanExpr values locals acc fn) args
+  Binary _ _ _ x y -> enumScanExpr values locals (enumScanExpr values locals acc x) y
+  Unary _ _ x -> enumScanExpr values locals acc x
+  Index _ obj key -> enumScanExpr values locals (enumScanExpr values locals acc obj) key
+  Optional value -> enumScanExpr values locals acc value
+  Chain _ _ value -> enumScanExpr values locals acc value
+  Conditional _ cond yes no -> enumScanExpr values locals (enumScanExpr values locals (enumScanExpr values locals acc cond) yes) no
+  Template _ template -> enumScanExprs values locals acc template.values
+  Spread _ value -> enumScanExpr values locals acc value
+  ArrayLit _ vs -> enumScanExprs values locals acc vs
+  New _ fn _ args -> enumScanExprs values locals (enumScanExpr values locals acc fn) args
+  Cast _ x _ -> enumScanExpr values locals acc x
+  Satisfies _ x _ -> enumScanExpr values locals acc x
+  Instantiation _ x _ -> enumScanExpr values locals acc x
+  ObjectLit _ fields -> goFields 0 acc
+    where
+    n = A.length fields
+    goFields i cur
+      | i >= n = cur
+      | otherwise = case A.index fields i of
+          Nothing -> cur
+          Just p ->
+            let next = case p.computed of
+                  _ | Just key <- p.keyExpr -> enumScanExpr values locals (enumScanExpr values locals cur key) p.value
+                  TQuery at root _ ->
+                    let r1 = if Set.member root locals then Cons { at, name: root, values } cur else cur
+                    in enumScanExpr values locals r1 p.value
+                  _ | Identifier at name <- p.value, at == p.at ->
+                    if Set.member name locals then Cons { at, name, values } cur else cur
+                  _ | Binary _ _ "=" (Identifier at name) rhs <- p.value, at == p.at ->
+                    let r1 = if Set.member name locals then Cons { at, name, values } cur else cur
+                    in enumScanExpr values locals r1 rhs
+                  _ -> enumScanExpr values locals cur p.value
+            in goFields (i + 1) next
+  ClassExpr _ cls ->
+    if cls.ambient then acc
+    else
+      let clsLocals = if cls.name == "" then locals else Set.delete cls.name locals
+      in if Set.isEmpty clsLocals then acc else enumScanClass values clsLocals acc cls
+  Arrow _ _ ps _ spec body ->
+    let scope = case spec.self of
+          Just id -> Set.delete id.name locals
+          _ -> locals
+    in enumScanFn values scope acc ps body
 
 namespaceSites :: Names -> Array Stmt -> List Site
 namespaceSites candidates body = case statements candidates (Sites Nil) body of
@@ -259,52 +429,232 @@ lastWrites candidates body = (lastWritesTracked candidates body).writes
 writeFlags :: WalkFlags
 writeFlags = { dot: false, assign: false, plain: false }
 
+addWrite :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Expr -> { writes :: Map.Map String Int, last :: Int }
+addWrite nested locals acc = case _ of
+  Identifier at name ->
+    if Set.member name locals
+    then acc { writes = Map.insertWith max name (if nested then 2147483647 else at) acc.writes }
+    else acc
+  Member _ _ _ -> acc
+  Index _ _ _ -> acc
+  target ->
+    let add seen b
+          | not (Set.member b.name locals) = seen
+          | otherwise = Map.insertWith max b.name (if nested then 2147483647 else b.at) seen
+    in acc { writes = foldl add acc.writes (bindings target) }
+
+writeScanStmts :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Array Stmt -> { writes :: Map.Map String Int, last :: Int }
+writeScanStmts nested locals init body
+  | Set.isEmpty locals || A.null body = init
+  | otherwise = go 0 init
+  where
+  n = A.length body
+  go i acc
+    | i >= n = acc
+    | otherwise = case A.index body i of
+        Nothing -> acc
+        Just s -> go (i + 1) (writeScanStmt nested locals acc s)
+
+writeScanBlock :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Array Stmt -> { writes :: Map.Map String Int, last :: Int }
+writeScanBlock nested locals init body
+  | Set.isEmpty locals || A.null body = init
+  | otherwise = writeScanStmts nested (shadowAll locals body) init body
+
+writeScanFn :: Names -> { writes :: Map.Map String Int, last :: Int } -> Array Param -> Array Stmt -> { writes :: Map.Map String Int, last :: Int }
+writeScanFn locals acc ps body =
+  let remove names p = case p.pattern of
+        Just pattern -> withoutParameters names (bindings pattern)
+        Nothing -> Set.delete p.name names
+      available = foldl remove locals ps
+      defaults a p = case p.pattern of
+        Just pattern -> writeScanExpr true available a pattern
+        Nothing -> a
+  in if Set.isEmpty available then acc
+     else writeScanBlock true available (foldl defaults acc ps) body
+
+writeScanClass :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> ClassDecl -> { writes :: Map.Map String Int, last :: Int }
+writeScanClass nested locals acc cls =
+  let start = case cls.baseExpression of
+        Just base -> writeScanExpr nested locals acc base
+        Nothing -> acc
+      goDecs j arr cur
+        | j >= A.length arr = cur
+        | otherwise = case A.index arr j of
+            Nothing -> cur
+            Just d -> goDecs (j + 1) arr (writeScanExpr nested locals cur d.value)
+      decorated = goDecs 0 cls.decorators start
+      inner = Set.delete "super" locals
+      goMembers j cur
+        | j >= A.length cls.members = cur
+        | otherwise = case A.index cls.members j of
+            Nothing -> cur
+            Just m ->
+              let refs = goDecs 0 m.decorators cur
+                  usedKey = case m.keyExpr of
+                    Just key | not m.abstract -> writeScanExpr nested locals refs key
+                    _ -> refs
+              in goMembers (j + 1) (writeScanExpr nested inner usedKey m.value)
+      goBlocks j cur
+        | j >= A.length cls.staticBlocks = cur
+        | otherwise = case A.index cls.staticBlocks j of
+            Nothing -> cur
+            Just b -> goBlocks (j + 1) (writeScanBlock nested inner cur b.body)
+  in goBlocks 0 (goMembers 0 decorated)
+
+writeScanStmt :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Stmt -> { writes :: Map.Map String Int, last :: Int }
+writeScanStmt nested locals acc = case _ of
+  Destructure _ pattern _ e -> writeScanExpr nested locals (writeScanExpr nested locals acc e) pattern
+  Var _ _ _ _ e -> writeScanExpr nested locals acc e
+  Expression e -> writeScanExpr nested locals acc e
+  Return _ e -> writeScanExpr nested locals acc e
+  Block items -> writeScanBlock nested locals acc items
+  Function _ _ _ ps _ _ items -> writeScanFn locals acc ps items
+  Labelled _ _ item -> writeScanStmt nested locals acc item
+  Switch subject clauses ->
+    let afterSubject = writeScanExpr nested locals acc subject
+        swLocals = foldl (\l clause -> shadowAll l clause.body) locals clauses
+    in if Set.isEmpty swLocals then afterSubject
+       else foldl (\a clause -> writeScanStmts nested swLocals (writeScanExpr nested swLocals a clause.test) clause.body) afterSubject clauses
+  Try attempt handler cleanup ->
+    let tried = writeScanBlock nested locals acc attempt
+        caught = case handler of
+          Nothing -> tried
+          Just h ->
+            let hNames = Set.delete h.name locals
+            in writeScanBlock nested hNames (writeScanExpr nested hNames tried h.init) h.body
+    in writeScanBlock nested locals caught cleanup
+  Throw value -> writeScanExpr nested locals acc value
+  Loop init test step items ->
+    let loopLocals = shadowAll locals init
+    in if Set.isEmpty loopLocals then acc
+       else
+         let a1 = writeScanStmts nested loopLocals acc init
+             a2 = writeScanExpr nested loopLocals (writeScanExpr nested loopLocals a1 test.expr) step
+         in writeScanBlock nested loopLocals a2 items
+  ForEach _ _ storage target declarations collection items ->
+    if storage == "" then
+      let assigned = addWrite nested locals acc target
+          after = writeScanExpr nested locals (writeScanExpr nested locals assigned target) collection
+      in writeScanBlock nested locals after items
+    else
+      let feLocals = shadowAll locals declarations
+      in if Set.isEmpty feLocals then acc
+         else
+           let a1 = writeScanStmts nested feLocals acc declarations
+               a2 = writeScanExpr nested feLocals a1 collection
+           in writeScanBlock nested feLocals a2 items
+  If cond yes no -> writeScanBlock nested locals (writeScanBlock nested locals (writeScanExpr nested locals acc cond.expr) yes) no
+  Class cls | not cls.ambient -> writeScanClass nested locals acc cls
+  _ -> acc
+
+writeScanExprs :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Array Expr -> { writes :: Map.Map String Int, last :: Int }
+writeScanExprs nested locals init xs = go 0 init
+  where
+  n = A.length xs
+  go i acc
+    | i >= n = acc
+    | otherwise = case A.index xs i of
+        Nothing -> acc
+        Just x -> go (i + 1) (writeScanExpr nested locals acc x)
+
+writeScanExpr :: Boolean -> Names -> { writes :: Map.Map String Int, last :: Int } -> Expr -> { writes :: Map.Map String Int, last :: Int }
+writeScanExpr nested locals acc = case _ of
+  Identifier _ _ -> acc
+  Literal _ _ _ -> acc
+  TemplateObject _ -> acc
+  Missing _ -> acc
+  Member _ obj _ -> writeScanExpr nested locals acc obj
+  Call _ fn _ args -> writeScanExprs nested locals (writeScanExpr nested locals acc fn) args
+  Binary _ _ op x y ->
+    let assigned = if op == "=" || isCompoundAssign op then addWrite nested locals acc x else acc
+    in writeScanExpr nested locals (writeScanExpr nested locals assigned x) y
+  Unary _ op x | isUpdate op -> writeScanExpr nested locals (addWrite nested locals acc x) x
+  Unary _ _ x -> writeScanExpr nested locals acc x
+  Index _ obj key -> writeScanExpr nested locals (writeScanExpr nested locals acc obj) key
+  Optional value -> writeScanExpr nested locals acc value
+  Chain _ _ value -> writeScanExpr nested locals acc value
+  Conditional _ cond yes no -> writeScanExpr nested locals (writeScanExpr nested locals (writeScanExpr nested locals acc cond) yes) no
+  Template _ template -> writeScanExprs nested locals acc template.values
+  Spread _ value -> writeScanExpr nested locals acc value
+  ArrayLit _ vs -> writeScanExprs nested locals acc vs
+  New _ fn _ args -> writeScanExprs nested locals (writeScanExpr nested locals acc fn) args
+  Cast _ x _ -> writeScanExpr nested locals acc x
+  Satisfies _ x _ -> writeScanExpr nested locals acc x
+  Instantiation _ x _ -> writeScanExpr nested locals acc x
+  ObjectLit _ fields -> goFields 0 acc
+    where
+    n = A.length fields
+    goFields i cur
+      | i >= n = cur
+      | otherwise = case A.index fields i of
+          Nothing -> cur
+          Just p ->
+            let next = case p.keyExpr of
+                  Just key -> writeScanExpr nested locals (writeScanExpr nested locals cur key) p.value
+                  Nothing -> case p.value of
+                    Identifier _ _ | p.at == firstId p.value -> cur
+                    Binary _ _ "=" (Identifier at _) rhs | at == p.at -> writeScanExpr nested locals cur rhs
+                    _ -> writeScanExpr nested locals cur p.value
+            in goFields (i + 1) next
+    firstId (Identifier at _) = at
+    firstId _ = -1
+  ClassExpr _ cls ->
+    if cls.ambient then acc
+    else
+      let clsLocals = if cls.name == "" then locals else Set.delete cls.name locals
+      in if Set.isEmpty clsLocals then acc else writeScanClass nested clsLocals acc cls
+  Arrow at _ ps _ spec body ->
+    let scope = case spec.self of
+          Just id -> Set.delete id.name locals
+          _ -> locals
+    in writeScanFn scope (acc { last = max acc.last at }) ps body
+
 lastWritesTracked :: Names -> Array Stmt -> { writes :: Map.Map String Int, last :: Int }
-lastWritesTracked candidates body = foldl (scan candidates) { writes: Map.empty, last: 0 } body
+lastWritesTracked candidates body
+  | Set.isEmpty candidates || A.null body = { writes: Map.empty, last: 0 }
+  | otherwise = foldl (scan candidates) { writes: Map.empty, last: 0 } body
   where
   -- A write in a compound statement precludes preserving an outer
   -- narrowing anywhere inside that statement. Only closure creation
   -- sites query these positions, so the last such site suffices.
   -- An ordinary nested block introduces scope without grouping writes.
   scan names acc (Block items) =
-    foldl (scan (shadowAll names items)) acc items
+    let inner = shadowAll names items
+    in if Set.isEmpty inner then acc else foldl (scan inner) acc items
   scan names acc (Try attempt handler cleanup) =
-    let attemptRes = foldl (scan (shadowAll names attempt)) { writes: Map.empty, last: 0 } attempt
+    let innerAttempt = shadowAll names attempt
+        attemptRes = if Set.isEmpty innerAttempt then { writes: Map.empty, last: 0 }
+                     else foldl (scan innerAttempt) { writes: Map.empty, last: 0 } attempt
         handlerW = case handler of
-          Nothing -> Writes false attemptRes.last Map.empty
+          Nothing -> { writes: Map.empty, last: attemptRes.last }
           Just h ->
             let hNames = Set.delete h.name names
-            in statementsWith writeFlags hNames (exprWith writeFlags hNames (Writes false attemptRes.last Map.empty) h.init) h.body
-        tailW = statementsWith writeFlags names handlerW cleanup
-        Tuple tailLast tailPositions = case tailW of
-          Writes _ l ps -> Tuple l ps
-          _ -> Tuple attemptRes.last Map.empty
-        fullLast = max attemptRes.last tailLast
-        merged = if Map.isEmpty tailPositions then attemptRes.writes
-                 else Map.unionWith max attemptRes.writes (map (max fullLast) tailPositions)
+            in writeScanBlock false hNames (writeScanExpr false hNames { writes: Map.empty, last: attemptRes.last } h.init) h.body
+        tailW = writeScanBlock false names handlerW cleanup
+        fullLast = max attemptRes.last tailW.last
+        merged = if Map.isEmpty tailW.writes then attemptRes.writes
+                 else Map.unionWith max attemptRes.writes (map (max fullLast) tailW.writes)
     in { writes: Map.unionWith max acc.writes merged, last: max acc.last fullLast }
   scan names acc item
     | Set.isEmpty names = acc
-    | otherwise = case visitStmtWith writeFlags names (Writes false 0 Map.empty) item of
-        Writes _ last positions ->
-          let writes' = if Map.isEmpty positions then acc.writes
-                        else Map.unionWith max acc.writes (map (max last) positions)
-          in { writes: writes', last: max acc.last last }
-        _ -> acc
+    | otherwise =
+        let res = writeScanStmt false names { writes: Map.empty, last: 0 } item
+            writes' = if Map.isEmpty res.writes then acc.writes
+                      else Map.unionWith max acc.writes (map (max res.last) res.writes)
+        in { writes: writes', last: max acc.last res.last }
 
 ifBranchLastWrites :: Names -> Stmt -> Array Stmt -> Array Stmt -> { full :: Map.Map String Int, yes :: Map.Map String Int, no :: Map.Map String Int }
 ifBranchLastWrites candidates stmt yes no = case stmt of
   If cond _ _ | not (A.any declares yes || A.any declares no) ->
-    let condW = expr candidates (Writes false 0 Map.empty) cond.expr
-        Tuple condLast condPos = case condW of
-          Writes _ l ps -> Tuple l ps
-          _ -> Tuple 0 Map.empty
-        yesRes = lastWritesTracked candidates yes
-        noRes = lastWritesTracked candidates no
-        fullLast = max condLast (max yesRes.last noRes.last)
-        combined = Map.unionWith max condPos (Map.unionWith max yesRes.writes noRes.writes)
-        full = if Map.isEmpty combined then Map.empty else map (max fullLast) combined
-    in { full, yes: yesRes.writes, no: noRes.writes }
+    if Set.isEmpty candidates then { full: Map.empty, yes: Map.empty, no: Map.empty }
+    else
+      let condW = writeScanExpr false candidates { writes: Map.empty, last: 0 } cond.expr
+          yesRes = lastWritesTracked candidates yes
+          noRes = lastWritesTracked candidates no
+          fullLast = max condW.last (max yesRes.last noRes.last)
+          combined = Map.unionWith max condW.writes (Map.unionWith max yesRes.writes noRes.writes)
+          full = if Map.isEmpty combined then Map.empty else map (max fullLast) combined
+      in { full, yes: yesRes.writes, no: noRes.writes }
   _ ->
     { full: lastWrites candidates [stmt]
     , yes: lastWrites candidates yes
@@ -319,15 +669,28 @@ ifBranchLastWrites candidates stmt yes no = case stmt of
     _ -> false
 
 recordWrite :: Names -> Uses -> Expr -> Uses
-recordWrite locals (Writes nested at found) target =
-  let add seen b
-        | not (Set.member b.name locals) = seen
-        | otherwise = Map.insertWith max b.name (if nested then 2147483647 else b.at) seen
-  in Writes nested at (foldl add found (bindings target))
-recordWrite _ (Assigned plain found) target =
-  Assigned plain (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
-recordWrite locals (Names found) target | Set.member "=" locals || Set.member ":=" locals =
-  Names (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
+recordWrite locals (Writes nested at found) target = case target of
+  Identifier pos name ->
+    if Set.member name locals
+    then Writes nested at (Map.insertWith max name (if nested then 2147483647 else pos) found)
+    else Writes nested at found
+  Member _ _ _ -> Writes nested at found
+  Index _ _ _ -> Writes nested at found
+  _ ->
+    let add seen b
+          | not (Set.member b.name locals) = seen
+          | otherwise = Map.insertWith max b.name (if nested then 2147483647 else b.at) seen
+    in Writes nested at (foldl add found (bindings target))
+recordWrite _ (Assigned plain found) target = case target of
+  Identifier _ name -> Assigned plain (Set.insert name found)
+  Member _ _ _ -> Assigned plain found
+  Index _ _ _ -> Assigned plain found
+  _ -> Assigned plain (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
+recordWrite locals (Names found) target | Set.member "=" locals || Set.member ":=" locals = case target of
+  Identifier _ name -> Names (Set.insert name found)
+  Member _ _ _ -> Names found
+  Index _ _ _ -> Names found
+  _ -> Names (foldl (\acc b -> Set.insert b.name acc) found (bindings target))
 recordWrite _ used _ = used
 
 shadow :: Names -> Stmt -> Names
@@ -370,11 +733,13 @@ statementsWith fl candidates used body =
   else visitStatementsWith fl (shadowAll candidates body) used body
 
 shadowAll :: Names -> Array Stmt -> Names
-shadowAll init body = go 0 init
+shadowAll init body
+  | Set.isEmpty init = init
+  | otherwise = go 0 init
   where
   n = A.length body
   go i acc
-    | i >= n = acc
+    | i >= n || Set.isEmpty acc = acc
     | otherwise = case A.index body i of
         Nothing -> acc
         Just s -> go (i + 1) (shadow acc s)

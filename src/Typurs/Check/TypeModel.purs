@@ -2704,40 +2704,62 @@ replaceAnonReceiver self ty = fromMaybe ty (go 0 ty)
     TObject [f@{ kind: ConstructorTypeKey _ }] -> map (\u -> TObject [f { ty = u }]) (go (d + 1) f.ty)
     _ -> Nothing
 
+isReceiverLeaf :: Type -> Boolean
+isReceiverLeaf = case _ of
+  TString -> true
+  TNumber -> true
+  TBoolean -> true
+  TVoid -> true
+  TNull -> true
+  TUndefined -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TSymbol -> true
+  TBigInt -> true
+  TInfer -> true
+  TNonPrimitive -> true
+  TNonNullUnknown -> true
+  TLiteral _ _ -> true
+  TEnumMember _ _ _ _ -> true
+  TUnique _ _ -> true
+  TNamed _ name [] -> name /= "this" && name /= "#anon#this"
+  _ -> false
+
 usesAnyReceiver :: Type -> Boolean
 usesAnyReceiver ty = case ty of
   TNamed _ name [] -> name == "this" || name == "#anon#this"
-  TNamed _ _ [a] -> usesAnyReceiver a.ty
-  TNamed _ _ [a, b] -> usesAnyReceiver a.ty || usesAnyReceiver b.ty
+  TNamed _ _ [a] | isReceiverLeaf a.ty -> false
+  TNamed _ _ [a, b] | isReceiverLeaf a.ty && isReceiverLeaf b.ty -> false
   TNamed _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
-  TArray t -> usesAnyReceiver t
-  TReadonlyArray t -> usesAnyReceiver t
-  TKeyOf owner -> usesAnyReceiver owner
-  TSlot _ _ _ _ t -> usesAnyReceiver t
-  TPredicate _ _ _ _ t -> usesAnyReceiver t
-  TInference _ _ t -> usesAnyReceiver t
-  TIndexed _ owner key -> usesAnyReceiver owner || usesAnyReceiver key
-  TFunction [] [] result -> usesAnyReceiver result
-  TFunction [] [p] result -> usesAnyReceiver result || usesAnyReceiver p.ty
-  TFunction [] [p1, p2] result -> usesAnyReceiver result || usesAnyReceiver p1.ty || usesAnyReceiver p2.ty
+  TArray t -> not (isReceiverLeaf t) && usesAnyReceiver t
+  TReadonlyArray t -> not (isReceiverLeaf t) && usesAnyReceiver t
+  TKeyOf owner -> not (isReceiverLeaf owner) && usesAnyReceiver owner
+  TSlot _ _ _ _ t -> not (isReceiverLeaf t) && usesAnyReceiver t
+  TPredicate _ _ _ _ t -> not (isReceiverLeaf t) && usesAnyReceiver t
+  TInference _ _ t -> not (isReceiverLeaf t) && usesAnyReceiver t
+  TIndexed _ owner key -> (not (isReceiverLeaf owner) && usesAnyReceiver owner) || (not (isReceiverLeaf key) && usesAnyReceiver key)
+  TFunction [] [] result -> not (isReceiverLeaf result) && usesAnyReceiver result
+  TFunction [] [p] result | isReceiverLeaf result && isReceiverLeaf p.ty -> false
+  TFunction [] [p1, p2] result | isReceiverLeaf result && isReceiverLeaf p1.ty && isReceiverLeaf p2.ty -> false
   TFunction _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TUnion [] -> false
-  TUnion [a] -> usesAnyReceiver a
-  TUnion [a, b] -> usesAnyReceiver a || usesAnyReceiver b
-  TUnion [a, b, c] -> usesAnyReceiver a || usesAnyReceiver b || usesAnyReceiver c
+  TUnion [a] -> not (isReceiverLeaf a) && usesAnyReceiver a
+  TUnion [a, b] | isReceiverLeaf a && isReceiverLeaf b -> false
+  TUnion [a, b, c] | isReceiverLeaf a && isReceiverLeaf b && isReceiverLeaf c -> false
   TUnion _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TIntersection [] -> false
-  TIntersection [a] -> usesAnyReceiver a
-  TIntersection [a, b] -> usesAnyReceiver a || usesAnyReceiver b
+  TIntersection [a] -> not (isReceiverLeaf a) && usesAnyReceiver a
+  TIntersection [a, b] | isReceiverLeaf a && isReceiverLeaf b -> false
   TIntersection _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TTuple _ [] -> false
-  TTuple _ [a] -> usesAnyReceiver a
-  TTuple _ [a, b] -> usesAnyReceiver a || usesAnyReceiver b
+  TTuple _ [a] -> not (isReceiverLeaf a) && usesAnyReceiver a
+  TTuple _ [a, b] | isReceiverLeaf a && isReceiverLeaf b -> false
   TTuple _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TConditional _ _ _ _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TTemplate _ _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
   TMapped _ -> reuseTypeFlag 13 ty usesAnyReceiverWalk
-  TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> usesAnyReceiver inner
+  TObject [{ kind: ConstructorTypeKey _, ty: inner }] -> not (isReceiverLeaf inner) && usesAnyReceiver inner
   _ -> false
 
 usesAnyReceiverWalk :: Type -> Boolean

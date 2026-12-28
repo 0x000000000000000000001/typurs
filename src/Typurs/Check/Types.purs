@@ -612,29 +612,30 @@ directMemberTarget defs name ty = walk 0 ty
             Just _ -> Nothing
           Just (TNamed _ _ _) -> goObj (i + 1) found
           _ -> Nothing
-  scanParts d parts = go 0 Nothing Nothing 0
+  scanParts d parts = go 0 Nothing Nothing 0 true
     where
     n = A.length parts
-    go i foundObj foundBase baseCount
+    go i foundObj foundBase baseCount allSimpleBases
       | i >= n = case foundObj of
           Just obj@(TObject fs) ->
             let noComp = not (hasComputedObj obj fs)
             in if noComp && hasOwnMemberName obj name fs then Just obj
-               else if baseCount == 1 && noComp && not (hasSpecialOrIndex obj fs)
+               else if allSimpleBases && baseCount == 1 && noComp && not (hasSpecialOrIndex obj fs)
                  then case foundBase of
                    Just b -> walk (d + 1) b
                    Nothing -> Nothing
                else Nothing
-          Nothing | baseCount == 1, Just b <- foundBase -> walk (d + 1) b
+          Nothing | allSimpleBases && baseCount == 1, Just b <- foundBase -> walk (d + 1) b
           _ -> Nothing
       | otherwise = case A.index parts i of
           Nothing -> Nothing
           Just p@(TObject _) -> case foundObj of
-            Nothing -> go (i + 1) (Just p) foundBase baseCount
+            Nothing -> go (i + 1) (Just p) foundBase baseCount allSimpleBases
             Just _ -> Nothing
           Just (TIntersection _) -> Nothing
           Just (TNamed _ pn _) | CU.take 9 pn == "#@global#" || CU.take 8 pn == "#global#" -> Nothing
-          Just b@(TNamed bAt _ []) | bAt /= -2 -> go (i + 1) foundObj (Just b) (baseCount + 1)
+          Just b@(TNamed bAt _ []) | bAt /= -2 -> go (i + 1) foundObj (Just b) (baseCount + 1) allSimpleBases
+          Just (TNamed _ _ _) -> go (i + 1) foundObj foundBase (baseCount + 1) false
           Just _ -> Nothing
 
 resolveMember :: Definitions -> String -> Type -> Type
