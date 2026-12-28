@@ -2133,6 +2133,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
       literalReturns _ = false
       needsArrayElems xs = A.null xs || A.any (\x -> dependent x || hasFreshObject x || simple x || case x of
         Template _ _ -> true
+        Unary _ "await" _ -> true
         Unary _ op (Literal _ _ TNumber) -> op == "-" || op == "+"
         Call _ _ [] _ -> true
         New _ _ [] _ -> true
@@ -2296,6 +2297,21 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
           let field f g = if sameField f g then f { ty = completeShape f.ty g.ty } else g
           in TObject (A.zipWith field xs ys)
         _, _ -> source
+      needsTupleOrLiteral d ty
+        | d >= 6 = false
+        | otherwise = case resolve defs ty of
+            TTuple _ _ -> true
+            TLiteral _ _ -> true
+            TEnumMember _ _ _ _ -> true
+            TUnion _ -> true
+            TArray el -> needsTupleOrLiteral (d + 1) el
+            TReadonlyArray el -> needsTupleOrLiteral (d + 1) el
+            TNamed _ _ as -> A.any (needsTupleOrLiteral (d + 1) <<< _.ty) as
+            _ -> false
+      hasArrayContextHint p =
+        not (Map.isEmpty resultHints) && A.any (\v -> case Map.lookup v.name resultHints of
+          Just h | usesOwner v.name "" p.ty -> needsTupleOrLiteral 0 h
+          _ -> false) names
       hasUsefulResultHint p =
         not (Map.isEmpty resultHints) && A.any (\v -> case Map.lookup v.name resultHints of
           Just h | usesOwner v.name "" p.ty ->
@@ -2399,7 +2415,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
                 Just slotTy | narrowElement slotTy -> hint slotTy x
                 _ -> TInfer
           in Just (evaluate (syntheticTuple false (A.mapWithIndex context xs)) arg)
-        ArrayLit _ xs, Just p | hasUsefulResultHint p && needsArrayElems xs -> Nothing
+        ArrayLit _ xs, Just p | hasUsefulResultHint p && (needsArrayElems xs || hasArrayContextHint p) -> Nothing
         ArrayLit _ _, Just p | not (dependent arg), p.rest, isNothing (Library.restType p)
           , (case p.ty of
               TNamed _ n [] | A.any (\v -> v.name == n) names -> false

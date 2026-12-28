@@ -6,7 +6,7 @@ import Data.Foldable (any, foldl, foldr)
 import Data.List (List(..))
 import Data.List as List
 import Data.Map as Map
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, isNothing)
 import Data.Set as Set
 import Data.String (Pattern(..), joinWith, split)
 import Data.String.CodeUnits as CU
@@ -712,9 +712,17 @@ describe literals context s spans instances types stmt =
       item at name (if S.lexeme s (at - 1) == "enum" then enumText (S.lexeme s (at - 2) == "const") name ty else aliasText context s spans at params ty)
     Class cls -> item cls.at cls.name (classText context s instances types cls)
     Function at name names ps result _ _ ->
-      let ty = case result of
-            TInfer -> inferred name
-            _ | A.any Defaults.defaulted ps -> inferred name
+      let mergeParam p q =
+            if not (Types.inferred p.ty) && not (Defaults.defaulted p) && isNothing p.pattern then p else q
+          ty = case result of
+            TInfer -> case inferred name of
+              TFunction _ ips ret | A.length ips == A.length ps ->
+                TFunction names (A.zipWith mergeParam ps ips) ret
+              other -> other
+            _ | A.any Defaults.defaulted ps -> case inferred name of
+              TFunction _ ips ret | A.length ips == A.length ps ->
+                TFunction names (A.zipWith mergeParam ps ips) ret
+              other -> other
             _ -> TFunction names ps result
       in item at name (functionText context name ty)
     -- A default assignment can denote a type, a value, a namespace
