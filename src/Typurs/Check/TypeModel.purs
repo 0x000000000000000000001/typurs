@@ -335,19 +335,17 @@ namespaceTarget defs name = case lookupDef name defs of
 
 lookupType :: Definitions -> String -> Maybe Definition
 lookupType defs name = case lookupDef name defs of
-  Nothing | CU.contains (Pattern ".") name ->
+  Nothing | Just dot1 <- CU.indexOf (Pattern ".") name, Just _ <- CU.indexOf' (Pattern ".") (dot1 + 1) name ->
     let parts = split (Pattern ".") name
-    in if A.length parts <= 2 then Nothing
-       else
-         let follow owner i = case A.index parts i of
-               Just key ->
-                 let path = owner <> "." <> key
-                 in if i + 1 == A.length parts then lookupDef path defs
-                    else follow (fromMaybe path (namespaceTarget defs path)) (i + 1)
-               Nothing -> Nothing
-         in case A.head parts of
-           Just root -> follow root 1
-           Nothing -> Nothing
+        follow owner i = case A.index parts i of
+          Just key ->
+            let path = owner <> "." <> key
+            in if i + 1 == A.length parts then lookupDef path defs
+               else follow (fromMaybe path (namespaceTarget defs path)) (i + 1)
+          Nothing -> Nothing
+    in case A.head parts of
+      Just root -> follow root 1
+      Nothing -> Nothing
   direct -> direct
 
 buildEnumMemberIndex :: Type -> Names.Index Type

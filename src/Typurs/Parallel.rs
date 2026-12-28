@@ -1,51 +1,68 @@
 use std::sync::Arc;
 
 #[cfg(target_os = "macos")]
-fn default_jobs() -> usize {
-    // Prefer performance cores on Apple Silicon so critical-path compiler work
-    // avoids efficiency cores and excess filesystem lock contention.
-    extern "C" {
-        fn sysctlbyname(
-            name: *const std::ffi::c_char,
-            oldp: *mut std::ffi::c_void,
-            oldlenp: *mut usize,
-            newp: *mut std::ffi::c_void,
-            newlen: usize,
-        ) -> i32;
-    }
-    let mut perf: u32 = 0;
-    let mut len = std::mem::size_of::<u32>();
-    let key = b"hw.perflevel0.physicalcpu\0";
-    let ok = unsafe {
-        sysctlbyname(
-            key.as_ptr() as *const std::ffi::c_char,
-            &mut perf as *mut u32 as *mut std::ffi::c_void,
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if ok == 0 && perf > 0 {
-        return perf as usize;
-    }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+fn perf_cpus() -> usize {
+    static PERF: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PERF.get_or_init(|| {
+        extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                oldp: *mut std::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut std::ffi::c_void,
+                newlen: usize,
+            ) -> i32;
+        }
+        let mut perf: u32 = 0;
+        let mut len = std::mem::size_of::<u32>();
+        let key = b"hw.perflevel0.physicalcpu\0";
+        let ok = unsafe {
+            sysctlbyname(
+                key.as_ptr() as *const std::ffi::c_char,
+                &mut perf as *mut u32 as *mut std::ffi::c_void,
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if ok == 0 && perf > 0 {
+            perf as usize
+        } else {
+            default_jobs()
+        }
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-fn default_jobs() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+fn perf_cpus() -> usize {
+    default_jobs()
 }
 
-fn jobs() -> usize {
-    let available = default_jobs();
+fn default_jobs() -> usize {
+    static AVAIL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AVAIL.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    })
+}
+
+fn explicit_jobs() -> Option<usize> {
     std::env::var("TYPURS_JOBS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(available)
+}
+
+fn jobs() -> usize {
+    explicit_jobs().unwrap_or_else(default_jobs).clamp(1, 16)
+}
+
+fn jobs_for_batch(n: usize) -> usize {
+    explicit_jobs()
+        .unwrap_or_else(|| {
+            let all = default_jobs();
+            if n <= 256 { perf_cpus().min(all) } else { all }
+        })
         .clamp(1, 16)
 }
 
@@ -55,7 +72,7 @@ fn pin_pcore_qos() {
     extern "C" {
         fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
     }
-    // QOS_CLASS_USER_INTERACTIVE = 0x21 keeps latency-critical compiler threads on Apple Silicon P-cores.
+    // QOS_CLASS_USER_INTERACTIVE = 0x21 keeps latency-critical compiler threads at full turbo.
     unsafe {
         let _ = pthread_set_qos_class_self_np(0x21, 0);
     }
@@ -1422,7 +1439,7 @@ where
     if n == 0 {
         return Vec::new();
     }
-    let max_workers = jobs();
+    let max_workers = jobs_for_batch(n);
     if n == 1 || max_workers <= 1 {
         return items.into_iter().map(f).collect();
     }
@@ -1458,7 +1475,7 @@ where
     if seeds.is_empty() {
         return Vec::new();
     }
-    let max_workers = jobs();
+    let max_workers = jobs_for_batch(seeds.len());
     let nested = par_pool::in_pool();
     // Avoid spawning the global worker pool for tiny graphs (< 3 seeds and
     // < 4 queued nodes), single-worker runs, or nested pool calls. Explore
@@ -1538,7 +1555,7 @@ where
     if n == 0 {
         return Vec::new();
     }
-    let max_workers = jobs();
+    let max_workers = jobs_for_batch(n);
     if max_workers <= 1 {
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
         for i in 0..n {

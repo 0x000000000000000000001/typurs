@@ -7224,9 +7224,11 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                   | otherwise = case imports.cache.ambientValues of
                       Just av -> Just av
                       Nothing -> Just (makeAmbientValues imports.cache.scripts.kinds imports.cache.shared earlier)
-                ambGlobNames = case ambientValues of
+                ambGlobNames = case imports.cache.ambientValues of
                   Just av -> av.globalNames
-                  Nothing -> Qualification.collectGlobalNames shared
+                  Nothing -> case ambientValues of
+                    Just av -> av.globalNames
+                    Nothing -> Qualification.collectGlobalNames shared
                 -- Retain the type environment once. Rebinding every global type
                 -- for each namespace would repeatedly rebuild the same map.
                 split = A.partition _.typeOnly globals

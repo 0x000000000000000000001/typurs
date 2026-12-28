@@ -766,7 +766,7 @@ mod memo_store {
     pub const RES_PTR_MASK: usize = 8191;
     pub const MRES_PTR_MASK: usize = 2047;
     pub const REL_FAST_MASK: usize = 16383;
-    pub const TYPE_META_MASK: usize = 32767;
+    pub const TYPE_META_MASK: usize = 65535;
     pub const FLAG_HAS_HASH: u32 = 1u32 << 31;
     #[inline(always)] pub fn res_ptr_idx(defs_ptr: usize, input_ptr: usize) -> usize { ((defs_ptr >> 4) ^ ((input_ptr >> 4).wrapping_mul(0x9e37_79b9))) & RES_PTR_MASK }
     #[inline(always)] pub fn mres_ptr_idx(defs_ptr: usize, input_ptr: usize, name_h: u64, site_u: usize) -> usize { ((defs_ptr >> 4) ^ ((input_ptr >> 4).wrapping_mul(0x9e37_79b9)) ^ (name_h as usize) ^ site_u.wrapping_mul(0x517c_c1b7)) & MRES_PTR_MASK }
@@ -786,7 +786,7 @@ mod memo_store {
             self.dirty.clear(); self.slots = None; self.vtable = None; self.epoch = next_epoch;
         }
         pub fn trim_if_full(&mut self) {
-            if self.dirty.len() < 12288 { return; }
+            if self.dirty.len() < 24576 { return; }
             if let (Some(vt), Some(slots)) = (self.vtable, self.slots.as_mut()) {
                 for &i in &self.dirty { let sl = &mut slots[i as usize]; if sl.addr != 0 { sl.addr = 0; unsafe { (vt.drop_fn)(&mut sl.raw as *mut u64 as *mut u8); } } }
             }
