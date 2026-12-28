@@ -18,6 +18,7 @@ module Typurs.Demand
   , PreScanEntry
   , prepare
   , scanKeys
+  , scanKeysFor
   , needsAmbientScan
   , needsSeedMentionScan
   , scanNode
@@ -2743,6 +2744,21 @@ newtype PreScanEntry = PreScanEntry
 
 scanKeys :: AmbientPrep -> { guardKeys :: Array String, umdKeys :: Array String }
 scanKeys (AmbientPrep p) = { guardKeys: p.ambientInfo.guardKeyArr, umdKeys: p.ambientInfo.umdKeyArr }
+
+scanKeysFor :: forall r. Array (NodeInfo r) -> (Array String -> String -> Boolean) -> AmbientPrep -> { guardKeys :: Array String, umdKeys :: Array String }
+scanKeysFor nodeArr mayContainAny (AmbientPrep p) =
+  let info = p.ambientInfo
+      hasGlobalEscape = not (Set.isEmpty info.lazyGlobalKeys) && A.any (\n ->
+        not n.external && (n.isScript || n.hasGlobalAccess || mayContainAny ["globalThis", "window", "self", "global"] n.key)) nodeArr
+      umdKeys =
+        if not hasGlobalEscape then info.umdKeyArr
+        else
+          let needsScan k = not (Set.member k info.lazyGlobalKeys)
+                || Set.member k info.globalPruneKeys
+                || Set.member k info.ambGlobalPruneKeys
+                || Set.member k info.lazyPendingKeys
+          in A.mapMaybe (\(Tuple nm ks) -> if A.any needsScan ks then Just nm else Nothing) info.umdEntries
+  in { guardKeys: info.guardKeyArr, umdKeys }
 
 needsAmbientScan :: forall r. NodeInfo r -> Boolean
 needsAmbientScan node = case node.pre of

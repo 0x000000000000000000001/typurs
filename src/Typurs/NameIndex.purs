@@ -1,20 +1,23 @@
-module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromArrays, fromKeys, groupPairs, mergeByKey, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
+module Typurs.NameIndex (Index, Grouped, GroupHit(..), Offsets, offsets, position, emptyGrouped, fromPairs, fromArrays, fromKeys, groupPairs, mergeByKey, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
 
 import Prelude
 import Control.Monad.ST as ST
 import Data.Array as A
 import Data.Array.ST as STA
+import Data.Int.Bits ((.&.), shl)
 import Data.List (List(..))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Tuple (Tuple(..))
+import Typurs.Memo (hashStr)
 
--- Immutable lookup for a scope assembled in one pass. Keep the payload
--- in PureScript. The native index stores just the last offset of each key,
--- so an entry later in the input shadows one earlier in the same scope.
-foreign import data Offsets :: Type
-foreign import offsets :: Array String -> Offsets
-foreign import position :: Offsets -> String -> Int
-foreign import uniqueCount :: Offsets -> Int
+-- Immutable open-addressed lookup table for a scope assembled in one pass.
+-- Stores the last offset of each key so later declarations shadow earlier ones.
+type Offsets =
+  { keys :: Array String
+  , slots :: Array Int
+  , mask :: Int
+  , unique :: Int
+  }
 
 data Index a
   = Empty
@@ -36,6 +39,74 @@ data GroupHit a
 
 emptyGrouped :: forall a. Grouped a
 emptyGrouped = GroupedEmpty
+
+nextPow2 :: Int -> Int
+nextPow2 target = go 8
+  where
+  go c = if c >= target then c else go (shl c 1)
+
+probeInsert :: forall h. Array String -> Int -> Int -> String -> Int -> Int -> STA.STArray h Int -> ST.ST h Unit
+probeInsert keys mask cap key idx s slots = do
+  cur <- STA.peek s slots
+  case cur of
+    Just prev | prev >= 0 ->
+      if A.index keys prev == Just key then
+        void (STA.poke s idx slots)
+      else
+        probeInsert keys mask cap key idx ((s + 1) .&. mask) slots
+    _ -> do
+      _ <- STA.poke s idx slots
+      u <- STA.peek cap slots
+      case u of
+        Just cnt -> void (STA.poke cap (cnt + 1) slots)
+        Nothing -> void (STA.poke cap 1 slots)
+
+probeDup :: forall h. Array String -> Int -> String -> Int -> Int -> STA.STArray h Int -> ST.ST h Boolean
+probeDup keys mask key idx s slots = do
+  cur <- STA.peek s slots
+  case cur of
+    Just prev | prev >= 0 ->
+      if A.index keys prev == Just key then pure true
+      else probeDup keys mask key idx ((s + 1) .&. mask) slots
+    _ -> do
+      _ <- STA.poke s idx slots
+      pure false
+
+scanDupLoop :: forall h. Array String -> Int -> Int -> Int -> STA.STArray h Int -> ST.ST h Boolean
+scanDupLoop keys mask n i slots
+  | i >= n = pure false
+  | otherwise = case A.index keys i of
+      Nothing -> scanDupLoop keys mask n (i + 1) slots
+      Just k -> do
+        dup <- probeDup keys mask k i ((hashStr k) .&. mask) slots
+        if dup then pure true else scanDupLoop keys mask n (i + 1) slots
+
+offsets :: Array String -> Offsets
+offsets keys =
+  let n = A.length keys
+      cap = nextPow2 (n * 2)
+      mask = cap - 1
+      arr = ST.run do
+        slots <- STA.unsafeThaw (A.replicate (cap + 1) (-1))
+        _ <- STA.poke cap 0 slots
+        ST.for 0 n \i -> case A.index keys i of
+          Nothing -> pure unit
+          Just k -> probeInsert keys mask cap k i ((hashStr k) .&. mask) slots
+        STA.unsafeFreeze slots
+      unique = fromMaybe 0 (A.index arr cap)
+  in { keys, slots: arr, mask, unique }
+
+position :: Offsets -> String -> Int
+position tbl target = go ((hashStr target) .&. tbl.mask)
+  where
+  go s = case A.index tbl.slots s of
+    Just idx | idx >= 0 ->
+      if A.index tbl.keys idx == Just target then idx
+      else go ((s + 1) .&. tbl.mask)
+    _ -> -1
+
+uniqueCount :: Offsets -> Int
+uniqueCount tbl = tbl.unique
 
 elemStr :: String -> Array String -> Boolean
 elemStr target keys = go 0 (A.length keys)
@@ -99,10 +170,9 @@ groupPairs keys vals =
 mergeByKey :: forall a. (a -> a -> a) -> Array String -> Array a -> Array a
 mergeByKey combine keys vals =
   let n = A.length vals
-  in if n <= 1 then vals
+  in if n <= 1 || not (hasDuplicate keys) then vals
      else if n <= 12 then
-       if not (hasDuplicate keys) then vals
-       else ST.run do
+       ST.run do
          outKeys <- STA.new
          outVals <- STA.new
          ST.for 0 n \i -> case A.index keys i, A.index vals i of
@@ -126,8 +196,7 @@ mergeByKey combine keys vals =
          STA.unsafeFreeze outVals
      else
        let table = offsets keys
-       in if uniqueCount table == n then vals
-          else ST.run do
+       in ST.run do
             slotToOut <- STA.unsafeThaw (A.replicate n (-1))
             out <- STA.new
             ST.for 0 n \i -> case A.index keys i, A.index vals i of
@@ -151,7 +220,12 @@ hasDuplicate keys =
   let n = A.length keys
   in if n <= 1 then false
      else if n <= 16 then scanSmall 0
-     else uniqueCount (offsets keys) < n
+     else
+       let cap = nextPow2 (n * 2)
+           mask = cap - 1
+       in ST.run do
+            slots <- STA.unsafeThaw (A.replicate cap (-1))
+            scanDupLoop keys mask n 0 slots
   where
   n0 = A.length keys
   scanSmall i

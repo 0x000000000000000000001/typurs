@@ -57,12 +57,14 @@ foreign import parExplore :: forall s a b.
 -- before the node runs; `run` receives the item and the completed results of
 -- its `deps` in exact `deps` order. Higher `priorities` run first among ready
 -- nodes. Non-threaded backends run sequentially in topological order.
-foreign import parDag :: forall a b.
+parDag :: forall a b.
   Array a ->
   Array (Array Int) ->
   Array Int ->
   (a -> Array b -> Effect b) ->
   Effect (Array b)
+parDag items deps priorities run =
+  parDagFork items deps priorities run (\_ -> ([] :: Array { weight :: Int, run :: Unit -> Unit })) (\b _ -> b)
 
 -- Execute an acyclic dependency graph of tasks in parallel without wave
 -- barriers, allowing each completed node to fork independent follow-up tasks

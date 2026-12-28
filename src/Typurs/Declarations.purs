@@ -170,7 +170,7 @@ privateAlias context name =
       allowed (TConditional _ _ _ _ _) = true
       allowed (TNamed _ base _) = A.elem base ["Record", "Pick", "Omit", "Exclude", "Extract", "Partial", "Required", "Readonly"]
       allowed _ = false
-  in case Map.lookup name context.shared of
+  in case Types.lookupDef name context.shared of
     Just (AliasBody params body _ _ false) | allowed body -> do
       -- The module's own edge order and the declaration's source
       -- order are independent of root order and worker scheduling.
@@ -280,7 +280,7 @@ parenthesize position ty = case position, ty of
   _, _ -> false
 
 enumMemberKeys :: Names.Context -> String -> Maybe (Array String)
-enumMemberKeys context owner = case Map.lookup owner context.shared of
+enumMemberKeys context owner = case Types.lookupDef owner context.shared of
   Just (AliasBody [] (TUnion ms) _ _ _) | not (A.null ms) ->
     let keys = A.mapMaybe (case _ of
           TEnumMember _ k _ _ -> Just k
@@ -970,7 +970,7 @@ namespaceItems context ancestor s spans snapshots visible spaces =
                   text = withoutDeclare content.text
                   prefix = if isExported exported item && (private || CU.take 7 text == "import ") then "export " else ""
               in content { text = prefix <> text, refs = A.filter (\r -> not (Set.member r names || case path of
-                    Just root -> Map.member (root <> r) context.shared
+                    Just root -> Types.memberDef (root <> r) context.shared
                     Nothing -> false)) content.refs }
             retained = A.filter (\item -> isExported exported item || Set.member item.name needed) items
             private = A.any (\item -> not (isExported exported item)) retained

@@ -22,10 +22,15 @@ module Typurs.Memo
   , lookupDefPeekMiss
   , memberDef
   , observeDefDeps
+  , withDagDefs
+  , publishDagDefs
+  , lookupDagDef
+  , lookupDagMembers
   , reuseResolution
   , reuseResolutionWith
   , reuseMemberResolution
   , reuseMemberResolutionWith
+  , reuseMemberResolutionWithR
   , reuseStep
   , reuseStepWith
   , reuseExpansion
@@ -49,6 +54,7 @@ import Data.Array as A
 import Data.Int.Bits (xor)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), isNothing)
+import Data.Tuple (Tuple, fst, snd)
 import Effect (Effect)
 import Typurs.Syntax (Definition, FieldKind(..), Type(..)) as Syntax
 
@@ -104,36 +110,58 @@ foreign import markNearLimit :: Boolean -> Boolean
 -- Pure identity on non-memoizing hosts.
 foreign import markDefMissing :: forall a. Map.Map String Syntax.Definition -> String -> a -> a
 foreign import markDefMissingMaybe :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
-foreign import markDefFound :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Syntax.Definition
 foreign import markDefFoundWith :: forall a. Map.Map String Syntax.Definition -> String -> Syntax.Definition -> a -> a
 foreign import markDefFoundMaybe :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
 foreign import markDefPeekMissing :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition -> Maybe Syntax.Definition
 foreign import markDefPeekFound :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Maybe Syntax.Definition -> Maybe Syntax.Definition
+foreign import markDefPeekMissingBool :: Map.Map String Syntax.Definition -> String -> Boolean
+foreign import markDefPeekFoundBool :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean
+foreign import withDagDefs :: forall a. Effect a -> Effect a
+foreign import publishDagDefsImpl :: forall a. (a -> String) -> (a -> Syntax.Definition) -> Array a -> Effect Unit
+foreign import lookupDagDefImpl :: forall r. r -> (Syntax.Definition -> r) -> String -> r
+foreign import lookupDagMembersImpl :: forall r. (String -> Syntax.Definition -> r) -> String -> Array r
 foreign import lookupDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
 foreign import isObservingDefs :: Int -> Boolean
 foreign import observeDefKeyImpl :: forall a. Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> a -> a) -> a -> a
 foreign import lookupDefPeekImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition) -> Maybe Syntax.Definition
 foreign import memberDefImpl :: Map.Map String Syntax.Definition -> String -> (Map.Map String Syntax.Definition -> String -> Boolean) -> Boolean
 
+publishDagDefs :: Array (Tuple String Syntax.Definition) -> Effect Unit
+publishDagDefs = publishDagDefsImpl fst snd
+
+lookupDagDef :: String -> Maybe Syntax.Definition
+lookupDagDef k = lookupDagDefImpl Nothing Just k
+
+lookupDagMembers :: forall r. (String -> Syntax.Definition -> r) -> String -> Array r
+lookupDagMembers = lookupDagMembersImpl
+
 lookupDefMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefMiss defs k = case Map.lookup k defs of
-  Nothing -> markDefMissingMaybe defs k Nothing
   Just v -> markDefFoundMaybe defs k v (Just v)
+  Nothing -> case lookupDagDef k of
+    Just v -> markDefFoundMaybe defs k v (Just v)
+    Nothing -> markDefMissingMaybe defs k Nothing
 
 lookupDefPeekMiss :: Map.Map String Syntax.Definition -> String -> Maybe Syntax.Definition
 lookupDefPeekMiss defs k = case Map.lookup k defs of
-  Nothing -> markDefPeekMissing defs k Nothing
   Just v -> markDefPeekFound defs k v (Just v)
+  Nothing -> case lookupDagDef k of
+    Just v -> markDefPeekFound defs k v (Just v)
+    Nothing -> markDefPeekMissing defs k Nothing
 
 memberDefMiss :: Map.Map String Syntax.Definition -> String -> Boolean
 memberDefMiss defs k = case Map.lookup k defs of
-  Nothing -> markDefMissing defs k false
   Just v -> markDefFoundWith defs k v true
+  Nothing -> case lookupDagDef k of
+    Just v -> markDefFoundWith defs k v true
+    Nothing -> markDefMissing defs k false
 
 observeDefKeyMiss :: forall a. Map.Map String Syntax.Definition -> String -> a -> a
 observeDefKeyMiss defs k acc = case Map.lookup k defs of
-  Nothing -> markDefMissing defs k acc
   Just v -> markDefFoundWith defs k v acc
+  Nothing -> case lookupDagDef k of
+    Just v -> markDefFoundWith defs k v acc
+    Nothing -> markDefMissing defs k acc
 
 lookupDef :: String -> Map.Map String Syntax.Definition -> Maybe Syntax.Definition
 lookupDef k defs = lookupDefImpl defs k lookupDefMiss
@@ -157,7 +185,11 @@ observeDefDeps defs deps out
         Just k -> go (i + 1) (observeDefKeyImpl defs k observeDefKeyMiss acc)
 
 matchDefMissing :: Map.Map String Syntax.Definition -> String -> Boolean
-matchDefMissing defs k = isNothing (lookupDefPeekMiss defs k)
+matchDefMissing defs k = case Map.lookup k defs of
+  Just v -> markDefPeekFoundBool defs k v
+  Nothing -> case lookupDagDef k of
+    Just v -> markDefPeekFoundBool defs k v
+    Nothing -> markDefPeekMissingBool defs k
 
 noDefPresent :: Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean
 noDefPresent _ _ _ = false
@@ -183,19 +215,20 @@ foreign import reuseResolutionImpl ::
   (Map.Map String Syntax.Definition -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
-foreign import reuseMemberResolutionImpl ::
+foreign import reuseMemberResolutionImpl :: forall r.
   Boolean ->
   Int ->
   Map.Map String Syntax.Definition ->
   String ->
   Syntax.Type ->
+  r ->
   (Syntax.Type -> Int) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
   (Syntax.Definition -> Syntax.Definition -> Boolean) ->
-  (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
+  (r -> Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 
 foreign import reuseStepImpl ::
@@ -798,6 +831,28 @@ reuseResolution ::
 reuseResolution defs input compute =
   reuseResolutionImpl false defs input hashStepType eqStepType eqStepType matchDefMissing noDefPresent noSameDef compute
 
+applyMemRes ::
+  (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
+  Map.Map String Syntax.Definition ->
+  String ->
+  Syntax.Type ->
+  Syntax.Type
+applyMemRes f d n t = f d n t
+
+reuseMemberResolutionWithR :: forall r.
+  (Syntax.Type -> Syntax.Type -> Boolean) ->
+  (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
+  (Syntax.Definition -> Syntax.Definition -> Boolean) ->
+  Int ->
+  Map.Map String Syntax.Definition ->
+  String ->
+  Syntax.Type ->
+  r ->
+  (r -> Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
+  Syntax.Type
+reuseMemberResolutionWithR verifyEq matchPresent sameDef site defs name input r compute =
+  reuseMemberResolutionImpl true site defs name input r hashStepType eqStepType verifyEq matchDefMissing matchPresent sameDef compute
+
 reuseMemberResolutionWith ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->
   (Map.Map String Syntax.Definition -> String -> Syntax.Definition -> Boolean) ->
@@ -809,7 +864,7 @@ reuseMemberResolutionWith ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolutionWith verifyEq matchPresent sameDef site defs name input compute =
-  reuseMemberResolutionImpl true site defs name input hashStepType eqStepType verifyEq matchDefMissing matchPresent sameDef compute
+  reuseMemberResolutionImpl true site defs name input compute hashStepType eqStepType verifyEq matchDefMissing matchPresent sameDef applyMemRes
 
 reuseMemberResolution ::
   Int ->
@@ -819,7 +874,7 @@ reuseMemberResolution ::
   (Map.Map String Syntax.Definition -> String -> Syntax.Type -> Syntax.Type) ->
   Syntax.Type
 reuseMemberResolution site defs name input compute =
-  reuseMemberResolutionImpl false site defs name input hashStepType eqStepType eqStepType matchDefMissing noDefPresent noSameDef compute
+  reuseMemberResolutionImpl false site defs name input compute hashStepType eqStepType eqStepType matchDefMissing noDefPresent noSameDef applyMemRes
 
 reuseStepWith ::
   (Syntax.Type -> Syntax.Type -> Boolean) ->

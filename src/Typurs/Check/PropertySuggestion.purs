@@ -30,7 +30,7 @@ staticOwner env root name = find [] root
     , A.any isClassKey fields
     , Just f <- fieldNamed name fields
     , static f = Just (describeType ty)
-    | Just (AliasBody _ alias@(TNamed _ _ _) _ _ false) <- Map.lookup key env.defs =
+    | Just (AliasBody _ alias@(TNamed _ _ _) _ _ false) <- lookupDef key env.defs =
         find (A.cons key path) alias
   find _ _ = Nothing
 

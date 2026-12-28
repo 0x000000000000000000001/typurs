@@ -2,12 +2,11 @@ module Typurs.Check.FieldVariance (dependency) where
 
 import Prelude
 import Data.Array as A
-import Data.Map as Map
 import Data.Maybe (Maybe(..))
 import Typurs.Check.Calls (callSignatures)
 import Typurs.Check.ClassShape (constructSignatures, constructorType)
 import Typurs.Check.Relation (assignable)
-import Typurs.Check.Types (Definition(..), Definitions, inferred, instantiate, runtimeParameters, sameType, substitute)
+import Typurs.Check.Types (Definition(..), Definitions, inferred, instantiate, lookupDef, runtimeParameters, sameType, substitute)
 import Typurs.Syntax (ClassDecl, ClassMember, Expr(..), Type(..), TypeParam)
 
 measured :: TypeParam -> Boolean
@@ -19,7 +18,7 @@ reference defs = follow []
   where
   follow path (TNamed _ name args)
     | not (A.elem name path)
-    , Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- Map.lookup name defs =
+    , Just (AliasBody ps body@(TNamed _ _ _) _ _ _) <- lookupDef name defs =
         follow (A.cons name path) (substitute (instantiate ps (map _.ty args)) body)
   follow _ ty = ty
 
@@ -33,7 +32,7 @@ readsInstance defs cls local source target = case reference defs source, referen
   actual@(TNamed _ name _), expected@(TNamed _ key inputs)
     | name == key && name /= cls.name && not (A.null inputs)
     , not (sameType actual expected) || A.any (parameter local <<< _.ty) inputs
-    , Just (AliasBody ps body _ _ _) <- Map.lookup name defs ->
+    , Just (AliasBody ps body _ _ _) <- lookupDef name defs ->
         visit [name] (A.filter measured ps) body
   _, _ -> false
   where
@@ -47,7 +46,7 @@ readsInstance defs cls local source target = case reference defs source, referen
       TNamed _ key inputs | key == cls.name -> not (A.null (marked inputs cls.params))
       TNamed _ key inputs
         | not (A.elem key path)
-        , Just (AliasBody ps body _ _ _) <- Map.lookup key defs
+        , Just (AliasBody ps body _ _ _) <- lookupDef key defs
         , active <- marked inputs ps, not (A.null active) ->
             visit (A.cons key path) active body
       TNamed _ _ inputs -> A.any (nested <<< _.ty) inputs

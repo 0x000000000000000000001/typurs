@@ -32,11 +32,50 @@ export const markAliasCheck = _name => hit => hit;
 export const markNearLimit = flag => flag;
 export const markDefMissing = _defs => _k => out => out;
 export const markDefMissingMaybe = _defs => _k => out => out;
-export const markDefFound = _defs => _k => v => v;
 export const markDefFoundWith = _defs => _k => _v => out => out;
 export const markDefFoundMaybe = _defs => _k => _v => out => out;
 export const markDefPeekMissing = _defs => _k => out => out;
 export const markDefPeekFound = _defs => _k => _v => out => out;
+export const markDefPeekMissingBool = _defs => _k => true;
+export const markDefPeekFoundBool = _defs => _k => _v => false;
+const dagDefsStack = [];
+export const withDagDefs = eff => () => {
+  dagDefsStack.push({ defs: new Map(), byOwner: new Map() });
+  try { return eff(); }
+  finally { dagDefsStack.pop(); }
+};
+export const publishDagDefsImpl = getKey => getVal => items => () => {
+  if (!dagDefsStack.length || !items.length) return;
+  const cur = dagDefsStack[dagDefsStack.length - 1];
+  for (let i = 0; i < items.length; i++) {
+    const k = getKey(items[i]), v = getVal(items[i]);
+    cur.defs.set(k, v);
+    const hash = k.lastIndexOf("#");
+    if (hash >= 0) {
+      let pos = k.indexOf(".", hash + 1);
+      while (pos >= 0) {
+        const owner = k.slice(0, pos), rest = k.slice(pos + 1);
+        let m = cur.byOwner.get(owner);
+        if (!m) { m = new Map(); cur.byOwner.set(owner, m); }
+        m.set(rest, v);
+        pos = k.indexOf(".", pos + 1);
+      }
+    }
+  }
+};
+export const lookupDagDefImpl = nothing => just => key => {
+  if (!dagDefsStack.length || !key.length || (key.charCodeAt(0) !== 35 && !key.startsWith("@base##"))) return nothing;
+  const cur = dagDefsStack[dagDefsStack.length - 1];
+  return cur.defs.has(key) ? just(cur.defs.get(key)) : nothing;
+};
+export const lookupDagMembersImpl = mk => owner => {
+  if (!dagDefsStack.length || !owner.length || (owner.charCodeAt(0) !== 35 && !owner.startsWith("@base##"))) return [];
+  const m = dagDefsStack[dagDefsStack.length - 1].byOwner.get(owner);
+  if (!m) return [];
+  const out = [];
+  for (const [rest, v] of m.entries()) out.push(mk(rest)(v));
+  return out;
+};
 export const lookupDefImpl = defs => k => miss => miss(defs)(k);
 export const isObservingDefs = _tag => false;
 export const observeDefKeyImpl = defs => k => miss => out => miss(defs)(k)(out);
@@ -44,8 +83,8 @@ export const lookupDefPeekImpl = defs => k => miss => miss(defs)(k);
 export const memberDefImpl = defs => k => miss => miss(defs)(k);
 export const reuseResolutionImpl = _x => defs => input => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
   resolve(defs)(input);
-export const reuseMemberResolutionImpl = _x => _site => defs => name => input => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
-  resolve(defs)(name)(input);
+export const reuseMemberResolutionImpl = _x => _site => defs => name => input => r => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
+  resolve(r)(defs)(name)(input);
 export const reuseStepImpl = _x => _site => defs => flags => path => input => _hash => _eq => _veq => _mm => _mp => _sd => compute =>
   compute(defs)(flags)(path)(input);
 export const reuseExpansionImpl = _x => defs => _tag => input => _m => _d => _p => _ty => _hash => _same => _veq => _mm => _mp => _sd => compute =>

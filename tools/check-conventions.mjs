@@ -11,7 +11,6 @@ const SRC_DIR = join(ROOT, "src");
 
 const ALLOWED_RS_FILES = new Set([
   "src/Typurs/Memo.rs",
-  "src/Typurs/NameIndex.rs",
   "src/Typurs/Parallel.rs",
   "src/Typurs/Project.rs",
   "src/Typurs/Scanner.rs",

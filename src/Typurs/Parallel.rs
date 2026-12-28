@@ -230,19 +230,26 @@ mod par_pool {
     static GLOBAL_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
     static SUB_POOL: OnceLock<Arc<GlobalPool>> = OnceLock::new();
     static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static COUNTED_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
-    struct ActiveGuard;
+    struct ActiveGuard(bool);
     impl ActiveGuard {
         #[inline]
         fn enter() -> Self {
-            ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
-            Self
+            let fresh = !COUNTED_ACTIVE.with(|c| c.replace(true));
+            if fresh { ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed); }
+            Self(fresh)
         }
     }
     impl Drop for ActiveGuard {
         #[inline]
         fn drop(&mut self) {
-            ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
+            if self.0 {
+                ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
+                COUNTED_ACTIVE.with(|c| c.set(false));
+            }
         }
     }
 
@@ -332,10 +339,38 @@ mod par_pool {
     }
 
     struct ReservedGuard;
-    impl Drop for ReservedGuard { #[inline] fn drop(&mut self) { ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed); } }
+    impl ReservedGuard {
+        #[inline]
+        fn enter() -> Self {
+            COUNTED_ACTIVE.with(|c| c.set(true));
+            Self
+        }
+    }
+    impl Drop for ReservedGuard {
+        #[inline]
+        fn drop(&mut self) {
+            COUNTED_ACTIVE.with(|c| c.set(false));
+            ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
     struct PauseActiveGuard(bool);
-    impl PauseActiveGuard { #[inline] fn enter(a: bool) -> Self { if a { ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed); } Self(a) } }
-    impl Drop for PauseActiveGuard { #[inline] fn drop(&mut self) { if self.0 { ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed); } } }
+    impl PauseActiveGuard {
+        #[inline]
+        fn enter() -> Self {
+            let active = COUNTED_ACTIVE.with(|c| c.replace(false));
+            if active { ACTIVE_WORKERS.fetch_sub(1, Ordering::Relaxed); }
+            Self(active)
+        }
+    }
+    impl Drop for PauseActiveGuard {
+        #[inline]
+        fn drop(&mut self) {
+            if self.0 {
+                ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+                COUNTED_ACTIVE.with(|c| c.set(true));
+            }
+        }
+    }
     #[inline]
     fn reserve_sub_helpers(max_need: usize) -> usize {
         if max_need == 0 { return 0; }
@@ -443,10 +478,10 @@ mod par_pool {
         let batch = Arc::new(Batch { f, xs, slots, next: AtomicUsize::new(0), panic_msg: Mutex::new(None) });
         pool.dispatch_helpers(helpers, |_| {
             let (b, d) = (batch.clone(), done.clone());
-            Box::new(move || { let _g = HelperGuard(d); let _r = reserved_sub.then_some(ReservedGuard); let _a = (!reserved_sub).then(ActiveGuard::enter); run_loop(&b); })
+            Box::new(move || { let _g = HelperGuard(d); let _r = reserved_sub.then(ReservedGuard::enter); let _a = (!reserved_sub).then(ActiveGuard::enter); run_loop(&b); })
         });
         { let _a = (cur_depth == 0).then(ActiveGuard::enter); run_loop(&batch); }
-        { let _p = PauseActiveGuard::enter(cur_depth == 1); done.wait(); }
+        { let _p = PauseActiveGuard::enter(); done.wait(); }
         if let Some(msg) = batch.panic_msg.lock().unwrap().take() {
             panic!("{msg}");
         }
@@ -683,6 +718,13 @@ mod par_pool {
         let mut deques: Vec<VecDeque<A>> = (0..workers)
             .map(|_| VecDeque::with_capacity(64))
             .collect();
+        let mut seen_shards: Vec<FastSet<String>> = (0..SEEN_SHARDS)
+            .map(|_| FastSet::default())
+            .collect();
+        for k in seen {
+            let idx = seen_shard_idx(&k);
+            seen_shards[idx].insert(k);
+        }
         let mut total_queued = 0usize;
         if seeded_already {
             for (i, item) in seeds.into_iter().enumerate() {
@@ -693,7 +735,8 @@ mod par_pool {
             let mut idx = 0usize;
             for item in seeds {
                 let k = key_of(item.clone());
-                if seen.insert(k) {
+                let sh = seen_shard_idx(&k);
+                if seen_shards[sh].insert(k) {
                     deques[idx % workers].push_back(item);
                     total_queued += 1;
                     idx += 1;
@@ -704,13 +747,6 @@ mod par_pool {
             return Vec::new();
         }
         let helpers = workers.saturating_sub(1);
-        let mut seen_shards: Vec<FastSet<String>> = (0..SEEN_SHARDS)
-            .map(|_| FastSet::default())
-            .collect();
-        for k in seen {
-            let idx = seen_shard_idx(&k);
-            seen_shards[idx].insert(k);
-        }
         let done = Arc::new(HelperDone::new(helpers));
         let shared = Arc::new(ExploreShared {
             init,
@@ -756,248 +792,13 @@ mod par_pool {
         results
     }
 
-    pub fn dag_serial<A: Clone, B: Clone, F: Fn(A, Vec<B>) -> B>(
-        items: &[A],
-        deps: &[Vec<usize>],
-        dependents: &[Vec<usize>],
-        priorities: &[i64],
-        run: &F,
-    ) -> Vec<B> {
-        let n = items.len();
-        let mut in_degree = vec![0usize; n];
-        let mut ready = BinaryHeap::with_capacity(n);
-        for i in 0..n {
-            in_degree[i] = deps[i].len();
-            if in_degree[i] == 0 {
-                ready.push((priorities[i], Reverse(i)));
-            }
-        }
-        let mut slots: Vec<Option<B>> = (0..n).map(|_| None).collect();
-        while let Some((_, Reverse(i))) = ready.pop() {
-            let mut dep_vals = Vec::with_capacity(deps[i].len());
-            for &d in &deps[i] {
-                dep_vals.push(slots[d].as_ref().unwrap().clone());
-            }
-            slots[i] = Some(run(items[i].clone(), dep_vals));
-            for &u in &dependents[i] {
-                in_degree[u] -= 1;
-                if in_degree[u] == 0 {
-                    ready.push((priorities[u], Reverse(u)));
-                }
-            }
-        }
-        slots
-            .into_iter()
-            .map(|s| s.expect("parDag: graph had a cycle"))
-            .collect()
-    }
-
-    struct DagInner {
-        in_degree: Vec<usize>,
-        ready: BinaryHeap<(i64, Reverse<usize>)>,
-        in_flight: usize,
-        waiters: usize,
-        aborted: bool,
-        panic_msg: Option<String>,
-    }
-
-    struct DagShared<A, B, F> {
-        items: Vec<A>,
-        deps: Vec<Vec<usize>>,
-        dependents: Vec<Vec<usize>>,
-        priorities: Vec<i64>,
-        run: F,
-        slots: Vec<SlotCell<B>>,
-        inner: Mutex<DagInner>,
-        cond: Condvar,
-    }
-
-    fn dag_loop<A: Clone, B: Clone, F: Fn(A, Vec<B>) -> B>(shared: &DagShared<A, B, F>) {
-        let mut current = {
-            let mut g = shared.inner.lock().unwrap();
-            loop {
-                if let Some((_, Reverse(idx))) = if g.aborted { None } else { g.ready.pop() } {
-                    g.in_flight += 1;
-                    break Some(idx);
-                }
-                if g.aborted || g.in_flight == 0 {
-                    break None;
-                }
-                g.waiters += 1;
-                g = shared.cond.wait(g).unwrap();
-                g.waiters -= 1;
-            }
-        };
-        while let Some(idx) = current {
-            let res = {
-                let _active = ActiveGuard::enter();
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let ds = &shared.deps[idx];
-                    let mut dep_vals = Vec::with_capacity(ds.len());
-                    for &d in ds {
-                        let val = unsafe { (*shared.slots[d].0.get()).as_ref().unwrap().clone() };
-                        dep_vals.push(val);
-                    }
-                    (shared.run)(shared.items[idx].clone(), dep_vals)
-                }))
-            };
-            let ok = match res {
-                Ok(val) => {
-                    unsafe {
-                        *shared.slots[idx].0.get() = Some(val);
-                    }
-                    Ok(())
-                }
-                Err(payload) => Err(payload),
-            };
-            let mut wake_all = false;
-            let mut wake_n = 0usize;
-            current = {
-                let mut g = shared.inner.lock().unwrap();
-                g.in_flight -= 1;
-                match ok {
-                    Ok(()) => {
-                        let mut pushed = 0usize;
-                        for &u in &shared.dependents[idx] {
-                            g.in_degree[u] -= 1;
-                            if g.in_degree[u] == 0 {
-                                g.ready.push((shared.priorities[u], Reverse(u)));
-                                pushed += 1;
-                            }
-                        }
-                        if g.aborted {
-                            None
-                        } else if let Some((_, Reverse(next_idx))) = g.ready.pop() {
-                            g.in_flight += 1;
-                            let extra = pushed.saturating_sub(1);
-                            if extra > 0 && g.waiters > 0 {
-                                wake_n = extra.min(g.waiters);
-                            }
-                            Some(next_idx)
-                        } else if g.in_flight == 0 {
-                            wake_all = g.waiters > 0;
-                            None
-                        } else {
-                            loop {
-                                g.waiters += 1;
-                                g = shared.cond.wait(g).unwrap();
-                                g.waiters -= 1;
-                                if let Some((_, Reverse(next_idx))) =
-                                    if g.aborted { None } else { g.ready.pop() }
-                                {
-                                    g.in_flight += 1;
-                                    break Some(next_idx);
-                                }
-                                if g.aborted || g.in_flight == 0 {
-                                    break None;
-                                }
-                            }
-                        }
-                    }
-                    Err(payload) => {
-                        if g.panic_msg.is_none() {
-                            g.panic_msg = Some(panic_message(payload, "worker panicked"));
-                        }
-                        g.aborted = true;
-                        wake_all = true;
-                        None
-                    }
-                }
-            };
-            if wake_all {
-                shared.cond.notify_all();
-            } else if wake_n > 0 {
-                for _ in 0..wake_n {
-                    shared.cond.notify_one();
-                }
-            }
-        }
-    }
-
-    pub fn dag<A, B, F>(
-        max_workers: usize,
-        items: Vec<A>,
-        deps: Vec<Vec<usize>>,
-        priorities: Vec<i64>,
-        run: F,
-    ) -> Vec<B>
-    where
-        A: Clone + Send + Sync + 'static,
-        B: Clone + Send + Sync + 'static,
-        F: Fn(A, Vec<B>) -> B + Send + Sync + 'static,
-    {
-        let n = items.len();
-        let mut in_degree = vec![0usize; n];
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut ready = BinaryHeap::with_capacity(n);
-        for i in 0..n {
-            in_degree[i] = deps[i].len();
-            if in_degree[i] == 0 {
-                ready.push((priorities[i], Reverse(i)));
-            }
-            for &d in &deps[i] {
-                dependents[d].push(i);
-            }
-        }
-        let cur_depth = IN_POOL.with(|c| c.get());
-        if cur_depth >= 2 {
-            return dag_serial(&items, &deps, &dependents, &priorities, &run);
-        }
-        let pool = if cur_depth == 1 { sub_pool() } else { global_pool() };
-        let max_helpers = max_workers.min(n).min(pool.max_workers + 1).saturating_sub(1);
-        let (helpers, reserved_sub) = if cur_depth == 1 {
-            let take = reserve_sub_helpers(max_helpers);
-            if take == 0 { return dag_serial(&items, &deps, &dependents, &priorities, &run); }
-            (take, true)
-        } else { (max_helpers, false) };
-        let _depth_guard = PoolDepthGuard::enter(pool.worker_depth);
-        let slots: Vec<SlotCell<B>> = (0..n).map(|_| SlotCell(UnsafeCell::new(None))).collect();
-        let done = Arc::new(HelperDone::new(helpers));
-        let shared = Arc::new(DagShared {
-            items,
-            deps,
-            dependents,
-            priorities,
-            run,
-            slots,
-            inner: Mutex::new(DagInner {
-                in_degree,
-                ready,
-                in_flight: 0,
-                waiters: 0,
-                aborted: false,
-                panic_msg: None,
-            }),
-            cond: Condvar::new(),
-        });
-        pool.dispatch_helpers(helpers, |_| {
-            let s = shared.clone();
-            let d = done.clone();
-            Box::new(move || {
-                let _g = HelperGuard(d);
-                let _res = if reserved_sub { Some(ReservedGuard) } else { None };
-                dag_loop(&s);
-            })
-        });
-        dag_loop(&shared);
-        done.wait();
-        if let Some(msg) = shared.inner.lock().unwrap().panic_msg.take() {
-            panic!("{msg}");
-        }
-        shared
-            .slots
-            .iter()
-            .map(|c| unsafe { (*c.0.get()).take().expect("parDag: graph had a cycle") })
-            .collect()
-    }
-
     const NODE_PRIO_BASE: i64 = 1_000_000_000;
     const SIDE_PRIO_BASE: i64 = 700_000_000;
     const LEAF_PRIO_BASE: i64 = 300_000_000;
     const MAX_PENDING_SIDE_OWNERS: usize = 32;
     #[inline]
     fn leaf_prio(p: i64) -> i64 {
-        if p >= 200_000 { NODE_PRIO_BASE + (p / 2).clamp(0, 400_000_000) }
+        if p >= 80_000 { NODE_PRIO_BASE + (p / 2).clamp(0, 400_000_000) }
         else if p >= 25_000 { SIDE_PRIO_BASE + (p / 2).clamp(0, 200_000_000) }
         else { LEAF_PRIO_BASE + p.clamp(0, 99_999_999) }
     }
@@ -1155,7 +956,12 @@ mod par_pool {
                                 } else {
                                     if !side_weights.is_empty() { g.pending_side_owners += 1; }
                                     for (j, &w) in side_weights.iter().enumerate() {
-                                        g.ready_sides.push((SIDE_PRIO_BASE + w.saturating_mul(128).clamp(0, 400_000_000), Reverse((idx, j))));
+                                        let sp = if w >= 250 {
+                                            NODE_PRIO_BASE + w.saturating_mul(2048).clamp(0, 400_000_000)
+                                        } else {
+                                            SIDE_PRIO_BASE + w.saturating_mul(128).clamp(0, 400_000_000)
+                                        };
+                                        g.ready_sides.push((sp, Reverse((idx, j))));
                                     }
                                     let total_pushed = pushed_deps + side_weights.len();
                                     if let Some(next_work) = g.pop_next() {
@@ -1415,13 +1221,13 @@ mod par_pool {
             let d = done.clone();
             Box::new(move || {
                 let _g = HelperGuard(d);
-                let _res = if reserved_sub { Some(ReservedGuard) } else { None };
+                let _res = reserved_sub.then(ReservedGuard::enter);
                 dag_fork_loop(&s);
             })
         });
         dag_fork_loop(&shared);
         {
-            let _pause = PauseActiveGuard::enter(cur_depth == 1);
+            let _pause = PauseActiveGuard::enter();
             done.wait();
         }
         if let Some(msg) = shared.inner.lock().unwrap().panic_msg.take() {
@@ -1710,33 +1516,6 @@ where
         par_pool::FastSet::default(),
         false,
     )
-}
-
-pub fn parDag<A, B>(
-    items: Vec<A>,
-    deps: Vec<Vec<usize>>,
-    priorities: Vec<i64>,
-    run: impl Fn(A, Vec<B>) -> B + Send + Sync + 'static,
-) -> Vec<B>
-where
-    A: Clone + Send + Sync + 'static,
-    B: Clone + Send + Sync + 'static,
-{
-    let n = items.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let max_workers = jobs();
-    if n == 1 || max_workers <= 1 {
-        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for i in 0..n {
-            for &d in &deps[i] {
-                dependents[d].push(i);
-            }
-        }
-        return par_pool::dag_serial(&items, &deps, &dependents, &priorities, &run);
-    }
-    par_pool::dag(max_workers, items, deps, priorities, run)
 }
 
 pub fn parDagForkImpl<A, B, C, T>(

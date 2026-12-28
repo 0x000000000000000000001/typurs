@@ -180,7 +180,7 @@ impl<V: Clone> SharedMapInner<V> {
         match self {
             Self::Live(shards) => {
                 let frozen_shards: Box<[FastMap<V>; SHARDS]> = Box::new(std::array::from_fn(|i| {
-                    shards[i].map.read().unwrap().clone()
+                    std::mem::take(&mut *shards[i].map.write().unwrap())
                 }));
                 Self::Frozen {
                     shards: frozen_shards,

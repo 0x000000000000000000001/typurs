@@ -1024,7 +1024,7 @@ checkListStep hasInferredVar provisional useFork allowDefer deferSink namespaces
              Alias at name names annotation@{ ty } false ->
                let env = flow.env
                    lookup root = case Scope.findValue root env of
-                     Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- Map.lookup (queryKey root) env.defs
+                     Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- lookupDef (queryKey root) env.defs
                        , b.at == site -> Just shape
                      Just b | not (inferred b.ty) -> Just b.ty
                      _ -> Nothing
@@ -2142,7 +2142,7 @@ checkVarInitializer readEnv env at storage name target present value =
   -- A qualified default can alias a purely ambient type.
   -- Only an erased namespace lacks the root value entirely.
   Member _ _ _ | name == "default", Just path <- defaultName at value
-    , Map.member path env.defs ->
+    , memberDef path env.defs ->
       let read = check (readEnv { initializing = at }) Assignment at target value
       in plain (case read.errors of
         [{code: 2708}] -> ok TInfer
@@ -2351,7 +2351,7 @@ statementWithInitializerBody initializer incoming stmt =
               in if A.any conditional args then Map.insert name (AliasBody names body at env.level false) defs else defs
             _ -> defs
           lookup root = case Scope.findValue root env of
-            Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- Map.lookup (queryKey root) env.defs
+            Just b | not (A.null env.reads), Just (AliasBody _ shape site _ _) <- lookupDef (queryKey root) env.defs
               , b.at == site -> Just shape
             Just b | not (inferred b.ty) -> Just b.ty
             _ -> Nothing
@@ -4983,7 +4983,7 @@ returnUnion defs exits values =
   let -- A query and its underlying symbol can denote the same choice.
       choice ty = case ty of
         TQuery _ _ _ | key@(TUnique _ _) <- resolve defs ty -> key
-        TNamed _ name [] | Just (AliasBody [] _ _ _ _) <- Map.lookup name defs
+        TNamed _ name [] | Just (AliasBody [] _ _ _ _) <- lookupDef name defs
                          , key@(TUnique _ _) <- resolve defs ty -> key
         _ -> returnValue ty
       -- A freshly returned literal can be subsumed by a declared
@@ -5231,7 +5231,7 @@ narrowWithFacts facts aliasDepth env expr positive =
           else
             let rhsTy = resolve base.defs (evalOrFact base other).ty
                 isParam t = case t of
-                  TNamed _ n [] -> case Map.lookup n base.defs of
+                  TNamed _ n [] -> case lookupDef n base.defs of
                     Just (Parameter _) -> true
                     _ -> false
                   _ -> false
@@ -5886,12 +5886,12 @@ checkReceiver env use at target receiver inherited expr = case expr of
             if not spread || noContext then []
             else case resolvedContext of
               TIntersection ts | A.any (\t -> case t of
-                TNamed _ n [] -> case Map.lookup n env.defs of
+                TNamed _ n [] -> case lookupDef n env.defs of
                   Just (Parameter _) -> true
                   _ -> false
                 _ -> false) ts ->
                 let isParamPart = case _ of
-                      TNamed _ n [] -> case Map.lookup n env.defs of
+                      TNamed _ n [] -> case lookupDef n env.defs of
                         Just (Parameter _) -> true
                         _ -> false
                       _ -> false
@@ -7109,7 +7109,7 @@ dynamicImport env args =
   let result = case A.head args of
         Just (Literal pos text TString) ->
           let root = "import(" <> show (unquote text) <> ")"
-          in case Map.lookup (queryKey root) env.defs of
+          in case lookupDef (queryKey root) env.defs of
             Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) -> TAny
             Just _ -> TQuery pos root []
             Nothing -> TAny

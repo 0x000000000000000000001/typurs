@@ -269,7 +269,11 @@ publishScopeWith ambientGlobalNames valuesOnly keepPrivate directPeers body link
   in if A.length locals >= 2 || not (Map.isEmpty spaces) then withTypeMemo run else run unit
 
 publishScopeBody :: Names.Index Unit -> Boolean -> Boolean -> Boolean -> Array Stmt -> Boolean -> Maybe String -> Array Binding -> Set.Set String -> Array Binding -> Set.Set String -> String -> Array Exposed.Name -> Array Specifier -> Array Binding -> Array Binding -> Array Edge -> NamespaceTypes -> Publication
-publishScopeBody ambientGlobalNames valuesOnly keepPrivate directPeers body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces =
+publishScopeBody ambientGlobalNames valuesOnly keepPrivate directPeers body linked targetFile globals globalInterfaces enclosing queries file exports specs imports locals edges spaces
+  | A.null locals && A.null body && Map.isEmpty spaces && A.null specs && Set.isEmpty queries && A.null exports =
+      if A.null edges then { surface: emptySurface, errors: [] }
+      else publishStars emptySurface edges
+  | otherwise =
   let noQueries = Set.isEmpty queries
       noSpecs = A.null specs
       isPrivate b = CU.charAt 0 b.name == Just '#'
@@ -432,12 +436,12 @@ publishScopeBody ambientGlobalNames valuesOnly keepPrivate directPeers body link
       -- with their own writability, handled in namedOrigins.
       -- Preserve const-enum identity through aliases and export stars.
       -- Ordinary ambient enums have the same object type at runtime.
-      remember table member
-        | member.storage == "const-enum" =
-            if noSpecs && not (Map.member member.name exportedNames) then table
-            else Map.insert member.name ((newOrigin (file <> "#" <> member.name)) { constEnum = true }) table
-        | member.name /= "default" && Map.member member.name exportedNames && (member.storage == "const" || member.storage == "ambient") =
-            Map.insert member.name ((newOrigin (file <> "#" <> member.name)) { immutable = true }) table
+      rememberName table storage name
+        | storage == "const-enum" =
+            if noSpecs && not (Map.member name exportedNames) then table
+            else Map.insert name ((newOrigin (file <> "#" <> name)) { constEnum = true }) table
+        | name /= "default" && Map.member name exportedNames && (storage == "const" || storage == "ambient") =
+            Map.insert name ((newOrigin (file <> "#" <> name)) { immutable = true }) table
         | otherwise = table
       -- A direct export has a fixed type. A variable exposed by an
       -- export list or assignment instead retains its evolving origin.
@@ -446,7 +450,10 @@ publishScopeBody ambientGlobalNames valuesOnly keepPrivate directPeers body link
           | not noSpecs && Set.member name sources && not (Map.member name exportedNames)
           , Just kind <- Implicit.evolving storage value ->
               Map.insert name ((newOrigin (file <> "#" <> name)) { implicit = Just kind }) table
-        _ -> foldl remember table (Members.declared stmt)
+        Var _ storage name _ _ -> rememberName table storage name
+        Destructure storage _ _ _ | storage == "const" || storage == "ambient" ->
+          foldl (\t m -> rememberName t storage m.name) table (Members.declared stmt)
+        _ -> table
       initSpaces =
         if Map.isEmpty spaces then Map.empty
         else
@@ -552,7 +559,7 @@ mergedInterface defs key binding = case unit of
   where
   -- Preserve the boundary between the extends list and the interface's
   -- own fields. Full structural resolution can flatten the two together.
-  declared (TNamed _ name args) | Just (Types.AliasBody ps body _ _ true) <- Map.lookup name defs =
+  declared (TNamed _ name args) | Just (Types.AliasBody ps body _ _ true) <- Types.lookupDef name defs =
     Types.substitute (Types.instantiate ps (map _.ty args)) body
   declared ty = ty
   own (TObject fields) = A.any (Types.usesReceiver <<< _.ty) fields

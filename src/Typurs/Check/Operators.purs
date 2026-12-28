@@ -409,7 +409,7 @@ inherits allowUnion env parent seen (TNamed _ "ReturnType" [fn]) | not (A.elem "
 inherits allowUnion env parent seen ref@(TNamed _ key args) | not (A.elem key seen) =
   case classInstance env ref of
     Just actual -> derivedClass env actual.at parent
-    Nothing -> case Map.lookup key env.defs of
+    Nothing -> case lookupDef key env.defs of
       Just (Parameter bound) -> inherits allowUnion env parent (A.cons key seen) bound
       Just (AliasBody ps body _ _ _) ->
         inherits allowUnion env parent (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
@@ -626,7 +626,7 @@ memberFor writing env strict at obj root name =
         let res = if name /= "" && not privateId then \d t -> resolveMember d name t else resolve
             app = if name /= "" && not privateId then \d t -> apparentMember d name t else apparent
         in accessResolved depth ty (readReceiverWith app res defs ty)
-  classLabel owner = case Map.lookup owner defs of
+  classLabel owner = case lookupDef owner defs of
     Just (AliasBody params _ _ _ _) | not (A.null params) ->
       describeType (TNamed 0 owner (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) params))
     _ -> owner
@@ -634,7 +634,7 @@ memberFor writing env strict at obj root name =
   -- receiver. An intersection can inherit from any constituent. An
   -- interface inherits only via its bases, never by structural likeness.
   receiverBase seen ty@(TNamed _ key args)
-    | not (A.elem key seen) = case Map.lookup key defs of
+    | not (A.elem key seen) = case lookupDef key defs of
         Just (Parameter bound) -> receiverBase (A.cons key seen) bound
         Just (AliasBody ps body _ _ false) | Nothing <- classInstance env ty ->
           receiverBase (A.cons key seen) (if A.null ps then body else substitute (instantiate ps (map _.ty args)) body)
@@ -663,7 +663,7 @@ memberFor writing env strict at obj root name =
     case widen apparentType of
         TAny | privateId && env.cold.className == "" -> invalid (diagnostic at 18016 "Private identifiers are not allowed outside class bodies.")
         TAny | privateId && not (A.any (\m -> m.name == name) env.cold.privateNames) -> error unit
-        TAny | TNamed _ owner _ <- ty, Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) <- Map.lookup owner defs -> ok TAny
+        TAny | TNamed _ owner _ <- ty, Just (AliasBody _ (TNamed _ "@unresolved" _) _ _ _) <- lookupDef owner defs -> ok TAny
         TAny -> { ty: TAny, errors: namespaceClass env at obj { at: -1, numeric: false, kind: NamedKey, name, ty: TAny, optional: false } }
         -- Preserve an unresolved receiver across a property chain. A
         -- subsequent generic call only reports TS2347 for an actual any.
@@ -814,7 +814,7 @@ memberFor writing env strict at obj root name =
                    else y0
               expanded = union [y1, n0]
           in accessResolved (depth + 1) ty expanded
-        TNamed _ key [] | Just (Parameter TInfer) <- Map.lookup key defs -> error unit
+        TNamed _ key [] | Just (Parameter TInfer) <- lookupDef key defs -> error unit
         _ | TEnumMember _ _ _ base <- apparentType -> case Library.member base name of
           Just builtin -> ok builtin
           Nothing -> error unit
@@ -957,7 +957,7 @@ index env strict at receiver key obj ty = case widen (accessReceiver defs obj) o
   partition (TIntersection [k@(TNamed _ _ []), value]) = Just { k, value }
   partition (TIntersection [value, k@(TNamed _ _ [])]) = Just { k, value }
   partition _ = Nothing
-  parameter k@(TNamed _ name []) | Just (Parameter _) <- Map.lookup name defs = Just k
+  parameter k@(TNamed _ name []) | Just (Parameter _) <- lookupDef name defs = Just k
   parameter (TUnion parts) =
     let rows = A.mapMaybe partition parts
     in case A.head rows of
@@ -971,7 +971,7 @@ index env strict at receiver key obj ty = case widen (accessReceiver defs obj) o
   -- optionality from concrete source properties. Maps with an explicit
   -- optionality modifier (? or -?) can preserve correlated indexed reads.
   correlatedRead (TMapped {keys: TKeyOf _, optional: ""}) = Nothing
-  correlatedRead (TNamed _ name args) | Just (AliasBody ps body@(TMapped _) _ _ _) <- Map.lookup name defs =
+  correlatedRead (TNamed _ name args) | Just (AliasBody ps body@(TMapped _) _ _ _) <- lookupDef name defs =
     correlatedRead (substitute (instantiate ps (map _.ty args)) body)
   correlatedRead (TMapped m) | Mapped.preservesKeys m, Just k <- parameter ty
     , assignable defs (apparent defs k) (resolve defs m.keys) =

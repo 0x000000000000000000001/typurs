@@ -25,7 +25,7 @@ import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.Web as Web
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, fieldIndexOf, findFieldIndexed, inferred, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
-import Typurs.Memo (reuseMapKeyObserved, sameTypeRef)
+import Typurs.Memo (lookupDef, reuseMapKeyObserved, sameTypeRef)
 import Typurs.Modules (BindingIndex, Surface, Edge, Origin, bindingIndex, emptySurface, exposeAmbient, withLocals)
 import Typurs.Modules.Qualification as Qualification
 import Typurs.NameIndex as Names
@@ -119,7 +119,7 @@ materializeFragment defs parts name = case Map.lookup name parts of
         flattenI d = case _ of
           TIntersection ps | d < 16 -> A.concatMap (flattenI (d + 1)) ps
           TNamed _ n [] | d < 16 && CU.take 9 n == "#@global#"
-            , Just (AliasBody [] body _ _ true) <- Map.lookup n defs ->
+            , Just (AliasBody [] body _ _ true) <- lookupDef n defs ->
               flattenI (d + 1) body
           other -> [other]
         dedupArms xs = A.foldl (\acc x -> if A.any (sameType x) acc then acc else A.snoc acc x) [] xs
@@ -1215,12 +1215,12 @@ bindWith mbAmbSeed target pass checking strict file shared cursor (Namespace n) 
       -- token positions as locations in this augmentation.
       previous (TObject fields) = TObject (map (\f -> f { at = -1 }) fields)
       previous (TIntersection parts) = TIntersection (map previous parts)
-      previous t@(TNamed _ ref _) = case Map.lookup ref shared of
+      previous t@(TNamed _ ref _) = case lookupDef ref shared of
         Just (AliasBody _ obj@(TObject _) _ _ _) -> previous obj
         _ -> t
       previous t = t
-      prior qualified = case Map.lookup qualified shared of
-        Just (AliasBody _ (TNamed _ ref _) _ _ _) | CU.take 1 ref == "#" -> Map.lookup ref shared
+      prior qualified = case lookupDef qualified shared of
+        Just (AliasBody _ (TNamed _ ref _) _ _ _) | CU.take 1 ref == "#" -> lookupDef ref shared
         found -> found
       conflict b
         | Just owner <- target, b.typeOnly && b.isInterface

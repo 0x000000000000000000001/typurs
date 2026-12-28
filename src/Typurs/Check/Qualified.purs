@@ -9,8 +9,9 @@ import Data.Maybe (Maybe(..), fromMaybe, isJust)
 import Data.String (Pattern(..), split)
 import Data.String.CodeUnits as CU
 import Typurs.Check.Library as Library
-import Typurs.Check.Types (Definition(..), Definitions, apparent, namespaceTarget, diagnostic, fieldNamed, isNamed, isPublic, resolve)
+import Typurs.Check.Types (Definition(..), Definitions, apparent, namespaceTarget, diagnostic, fieldNamed, isNamed, isPublic, lookupDef, memberDef, resolve)
 import Typurs.ExportSuggestion as Suggestion
+import Typurs.Memo (lookupDagMembers)
 import Typurs.Syntax (Diagnostic, Type(..))
 
 -- Keep the source name and public value shape on the existing namespace
@@ -43,7 +44,13 @@ members defs owner =
         Just item | CU.take (CU.length prefix) item.key == prefix ->
           collect item.key (Cons { name: CU.drop (CU.length prefix) item.key, definition: item.value } acc)
         _ -> A.fromFoldable (List.reverse acc)
-  in collect prefix Nil
+      local = collect prefix Nil
+      dag = lookupDagMembers (\name definition -> { name, definition }) owner
+  in if A.null dag then local
+     else if A.null local then A.sortBy (\a b -> compare a.name b.name) dag
+     else
+       let extra = A.filter (\d -> not (A.any (\l -> l.name == d.name) local)) dag
+       in if A.null extra then local else A.sortBy (\a b -> compare a.name b.name) (local <> extra)
 
 -- Stop at the first missing segment. A value is legal at the end of an
 -- import assignment, but does not by itself denote a type.
@@ -69,7 +76,7 @@ missing defs at name =
               in visit (pos + 2) target current TInfer tail
             _, Just _ | not (A.null (members defs full)) -> descend unit
             Just { ty: TObject _ }, Just _ -> descend unit
-            _, Just { head: leaf } | Map.member full defs || label == "globalThis" && (Map.member ("#global#" <> key) defs || Library.owner key) ->
+            _, Just { head: leaf } | memberDef full defs || label == "globalThis" && (Map.member ("#global#" <> key) defs || Library.owner key) ->
               diagnostic (pos + 2) 2713 ("Cannot access '" <> key <> "." <> leaf <> "' because '" <> key <>
                 "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> key <> "' with '" <> key <> "[\"" <> leaf <> "\"]'?")
             _, _ -> case Suggestion.suggest key candidates of
@@ -88,7 +95,7 @@ missing defs at name =
   in case A.uncons (split (Pattern ".") name) of
     Just { head: root, tail } -> case namespace defs root of
       Just space -> visit (at + 2) root space.label space.value tail
-      Nothing | Just (AliasBody _ (TUnion ts) _ _ _) <- Map.lookup root defs
+      Nothing | Just (AliasBody _ (TUnion ts) _ _ _) <- lookupDef root defs
               , Just (TEnumMember _ _ _ _) <- A.head ts -> case A.uncons tail of
         Just { head: key, tail: rest } | Just member <- A.find (enumMember key) ts -> case A.uncons rest of
           Just { head: leaf } ->
@@ -99,7 +106,7 @@ missing defs at name =
                 "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> key <> "' with '" <> key <> "[\"" <> leaf <> "\"]'?")
           Nothing -> visit (at + 2) root root TInfer tail
         _ -> visit (at + 2) root root TInfer tail
-      Nothing | Map.member root defs -> case A.uncons tail of
+      Nothing | memberDef root defs -> case A.uncons tail of
         Just { head: leaf } | TObject fs <- apparent defs (TNamed at root []), isJust (fieldNamed leaf fs) ->
           diagnostic at 2713 ("Cannot access '" <> root <> "." <> leaf <> "' because '" <> root <>
             "' is a type, but not a namespace. Did you mean to retrieve the type of the property '" <> leaf <> "' in '" <> root <> "' with '" <> root <> "[\"" <> leaf <> "\"]'?")

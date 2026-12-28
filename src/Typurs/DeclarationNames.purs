@@ -72,7 +72,7 @@ expand context query name =
           ReadonlyKey -> closed f.ty
           _ -> false) fields
         _ -> false
-  in case Map.lookup (if query then queryKey name else name) context.shared of
+  in case Types.lookupDef (if query then queryKey name else name) context.shared of
     Just (AliasBody [] ty _ _ false) | closed ty -> Just ty
     _ -> Nothing
 
@@ -83,7 +83,7 @@ resolve context bound query name
   | not query, CU.take 8 name == "#global#" =
       let bare = CU.drop 8 name
       in if Set.member bare context.shadowed || A.elem bare bound then Nothing else Just bare
-  | query, Just (AliasBody _ (TMapped m) _ _ _) <- Map.lookup (queryKey name) context.shared
+  | query, Just (AliasBody _ (TMapped m) _ _ _) <- Types.lookupDef (queryKey name) context.shared
   , Types.includesSymbol context.shared (Types.resolve context.shared m.keys) = Nothing
   | otherwise =
   let matches file surface b = b.typeOnly /= query && symbol file surface b == name

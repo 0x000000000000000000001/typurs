@@ -506,9 +506,7 @@ distinctUnion types = case types of
         let add acc t = if A.any (\x -> sameTypeRef x t || sameType x t) acc then acc else A.snoc acc t
         in foldl add [] values
     | A.all isSimpleStrLit values =
-        let raws = map rawOfLit values
-        in if not (Names.hasDuplicate raws) then values
-           else Names.mergeByKey (\first _ -> first) raws values
+        Names.mergeByKey (\first _ -> first) (map rawOfLit values) values
     | otherwise =
         let mix h v = xor (h * 16777619) v
             shortHash = case _ of

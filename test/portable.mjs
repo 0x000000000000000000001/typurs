@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { main as checkScanner } from '../output/portable/ScannerTest/index.js';
 import * as scanner from '../output/portable/Typurs.Scanner/foreign.js';
 import { resolvePath } from '../output/portable/Typurs.Project/foreign.js';
-import { offsets, position } from '../output/portable/Typurs.NameIndex/foreign.js';
+import { offsets, position } from '../output/portable/Typurs.NameIndex/index.js';
 
 checkScanner();
 assert.equal(resolvePath('a')('../'), '');

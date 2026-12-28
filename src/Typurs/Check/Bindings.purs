@@ -441,7 +441,7 @@ identical defs depth seen left right
       TEnumMember a ka la ba, TEnumMember b kb lb bb ->
         let canon d name
               | d >= 8 = name
-              | otherwise = case Map.lookup name defs of
+              | otherwise = case lookupDef name defs of
                   Just (AliasBody [] (TNamed _ target []) _ _ _) | target /= name -> canon (d + 1) target
                   _ -> name
         in ka == kb && canon 0 a == canon 0 b && la == lb && same ba bb

@@ -462,7 +462,7 @@ queryCycle env at root ty = case walk false [] ty of
     Nothing -> aliases
     Just name -> A.cons (diagnostic at 2502 ("'" <> name <> "' is referenced directly or indirectly in its own type annotation.")) aliases
   where
-  follow path key alias = case Map.lookup key env.defs of
+  follow path key alias = case lookupDef key env.defs of
     Just (AliasBody [] body site level false)
       | level == env.level && not (A.elem key path) && A.length path < 64 ->
         case walk alias (A.cons key path) body of
@@ -473,7 +473,7 @@ queryCycle env at root ty = case walk false [] ty of
   -- arrays and tuples) are deferred. Instantiating another alias
   -- still demands its arguments. Ordinary variable annotations demand
   -- all these arguments before assigning the variable its type.
-  lazyArguments key = case Map.lookup key env.defs of
+  lazyArguments key = case lookupDef key env.defs of
     Just (AliasBody _ _ _ _ false) -> case findValue key env of
       Just b -> b.storage == "class" || b.storage == "ambient-class"
       _ -> false
@@ -482,7 +482,7 @@ queryCycle env at root ty = case walk false [] ty of
     TQuery _ key _ -> case root of
       Just name | name == key -> Just []
       Just _ -> follow path (queryKey key) false
-      Nothing | Just owner <- A.head path, Just (AliasBody _ _ site _ _) <- Map.lookup owner env.defs
+      Nothing | Just owner <- A.head path, Just (AliasBody _ _ site _ _) <- lookupDef owner env.defs
         , site > at && hasValue key env -> Just []
       _ -> Nothing
     TNamed _ key [] -> follow path key true
@@ -867,7 +867,7 @@ initialize env at name annotation checked =
                    , Just b <- findValue name env, b.at == at
                    , Just source <- findValue key env
                    , not (inferred source.ty), A.null checked.errors ->
-      let shape = case Map.lookup (queryKey key) env.defs of
+      let shape = case lookupDef (queryKey key) env.defs of
             Just (AliasBody _ t site _ _) | source.at == site -> t
             _ -> source.ty
           snapshot = captureQueries (const (Just shape)) annotation
@@ -976,11 +976,11 @@ lookupParent suggest env ambient at name = case A.uncons (split (Pattern ".") na
          , TObject fs <- resolve env.defs (read init).ty, Just field <- fieldNamed last fs ->
            checked { errors = namespaceClass env pos (Identifier at head) field <> checked.errors }
       _ -> checked)
-  _ | hasValue name env || Map.member (queryKey name) env.defs || Map.member ("@namespace#" <> name) env.defs -> Just (parent name)
+  _ | hasValue name env || memberDef (queryKey name) env.defs || Map.member ("@namespace#" <> name) env.defs -> Just (parent name)
   _ -> Nothing
   where
   parent key
-    | ambient && not (hasValue key env), Just (AliasBody _ ty _ _ _) <- Map.lookup (queryKey key) env.defs = ok ty
+    | ambient && not (hasValue key env), Just (AliasBody _ ty _ _ _) <- lookupDef (queryKey key) env.defs = ok ty
     | otherwise = lookupValue suggest env at key
 
 parentValue :: Context -> ClassDecl -> Type
@@ -1369,7 +1369,7 @@ bindAliases checkErrors statements scope =
             root = Qualified.namespace env.defs item.root
             base = findValue item.root env
             typeImport = case base of
-              Nothing -> Map.member (queryKey item.root) env.defs
+              Nothing -> memberDef (queryKey item.root) env.defs
               _ -> false
             asEnum = case base of
               Just b | TObject fields <- b.ty, Just _ <- enumName fields -> true
@@ -1703,7 +1703,7 @@ captureEnum env name at =
           in AliasBody (map (mapBound sub) ps) (sub body) pos level iface
         Parameter ty -> Parameter (close ty)
         _ -> d
-      retain from to defs = case Map.lookup from defs of
+      retain from to defs = case lookupDef from defs of
         Just prior -> Map.insert to prior defs
         Nothing -> defs
       outer = map definition env.defs
@@ -2124,19 +2124,19 @@ lookupValue suggest env at name = case findValue name env of
     "new.target" -> invalid (diagnostic at 17013 "Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.")
     "this" | env.fn > 0 -> invalid (diagnostic at 2683 "'this' implicitly has type 'any' because it does not have a type annotation.")
     "super" -> invalid (diagnostic at 2660 "'super' can only be referenced in members of derived classes or object literal expressions.")
-    _ | Just (AliasBody _ _ _ level _) <- Map.lookup ("@namespace#" <> name) env.defs, not (Map.member (queryKey name) env.defs) ->
+    _ | Just (AliasBody _ _ _ level _) <- Map.lookup ("@namespace#" <> name) env.defs, not (memberDef (queryKey name) env.defs) ->
       case level < 0, Library.global name of
         true, Just ty -> ok ty
         _, _ -> invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
-    _ | Map.member ("@namespace#" <> name) env.defs && not (Map.member (queryKey name) env.defs) ->
+    _ | Map.member ("@namespace#" <> name) env.defs && not (memberDef (queryKey name) env.defs) ->
       invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
     _ | Map.member ("@aliasType#" <> name) env.defs ->
       invalid (diagnostic at 2693 ("'" <> name <> "' only refers to a type, but is being used as a value here."))
-    _ | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- Map.lookup name env.defs, not (Map.member (queryKey name) env.defs) ->
+    _ | Just (AliasBody _ (TNamed _ "@namespace" _) _ _ _) <- lookupDef name env.defs, not (memberDef (queryKey name) env.defs) ->
       invalid (diagnostic at 2708 ("Cannot use namespace '" <> name <> "' as a value."))
     _ | Map.member ("@typeExport#" <> name) env.defs ->
       invalid (diagnostic at 1362 ("'" <> name <> "' cannot be used as a value because it was exported using 'export type'."))
-    _ | Map.member (queryKey name) env.defs ->
+    _ | memberDef (queryKey name) env.defs ->
       invalid (diagnostic at 1361 ("'" <> name <> "' cannot be used as a value because it was imported using 'import type'."))
     "arguments" | env.cold.className /= "" ->
       let owner = if A.head (split (Pattern "#") env.cold.className) == Just "" then "this.constructor" else env.cold.className
@@ -2402,7 +2402,7 @@ remember env path ty =
             _ -> t
       refresh (Fixed parent key) keys = refresh parent (A.cons key keys)
       refresh (Root name site) keys | Set.member name env.cold.queries
-        , Just (AliasBody ps t at level own) <- Map.lookup (queryKey name) env.defs
+        , Just (AliasBody ps t at level own) <- lookupDef (queryKey name) env.defs
         , site == at = Map.insert (queryKey name) (AliasBody ps (replace t keys) at level own) env.defs
       refresh _ _ = env.defs
   in if Set.isEmpty env.cold.queries then env { reads = reads }
