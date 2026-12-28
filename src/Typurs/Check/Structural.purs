@@ -22,7 +22,7 @@ import Typurs.Check.TypedArrays as TypedArrays
 import Typurs.Check.TypeModel
 import Typurs.Check.Template as Template
 import Typurs.Check.Web as Web
-import Typurs.Memo (lookupDefPeek, markAssumed, markAssumedAt, markNearLimit, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
+import Typurs.Memo (lookupDefPeek, markAssumed, markAssumedAt, markNearLimit, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameDefRef, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Parser.Enum (parseNumber)
 import Typurs.Syntax (Definition(..), Field, FieldKind(..), Param, TypeParam, Type(..), syntheticTuple)
@@ -1008,20 +1008,44 @@ type ObservedVariances =
   , deps :: Array String
   }
 
-sameObservedDefs :: forall r. Definitions -> Definitions -> { deps :: Array String | r } -> Boolean
-sameObservedDefs a b entry = A.all same entry.deps
+aliasDefPeek :: Definitions -> String -> Maybe Definition
+aliasDefPeek defs k = case lookupDefPeek k defs of
+  Just def@(AliasBody _ _ _ _ _) -> Just def
+  _ -> Nothing
+
+withObservedDefs :: forall a. (Definitions -> String -> { value :: a, deps :: Array String }) -> Definitions -> String -> { value :: a, deps :: Array String, defs :: Array (Maybe Definition) }
+withObservedDefs compute defs name =
+  let r = compute defs name
+  in { value: r.value, deps: r.deps, defs: map (aliasDefPeek defs) r.deps }
+
+sameObservedParams :: Array TypeParam -> Array TypeParam -> Boolean
+sameObservedParams ps1 ps2 =
+  let n = A.length ps1
+  in n == A.length ps2 && go 0 n
   where
-  aliasOf m k = case lookupDefPeek k m of
-    Just def@(AliasBody _ _ _ _ _) -> Just def
-    _ -> Nothing
-  sameDef (AliasBody ps1 b1 a1 l1 i1) (AliasBody ps2 b2 a2 l2 i2) =
-    a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && A.length ps1 == A.length ps2
-      && A.all identity (A.zipWith (\p1 p2 -> p1.name == p2.name && p1.modifier == p2.modifier) ps1 ps2)
-  sameDef _ _ = false
-  same k = case aliasOf a k, aliasOf b k of
-    Just x, Just y -> sameDef x y
-    Nothing, Nothing -> true
-    _, _ -> false
+  go i n
+    | i >= n = true
+    | otherwise = case A.index ps1 i, A.index ps2 i of
+        Just p1, Just p2 | p1.name == p2.name && p1.modifier == p2.modifier -> go (i + 1) n
+        _, _ -> false
+
+sameObservedDefs :: forall r. Definitions -> Definitions -> { deps :: Array String, defs :: Array (Maybe Definition) | r } -> Boolean
+sameObservedDefs _ b entry = go 0 (A.length entry.deps)
+  where
+  sameDef x y
+    | sameDefRef x y = true
+    | otherwise = case x, y of
+        AliasBody ps1 b1 a1 l1 i1, AliasBody ps2 b2 a2 l2 i2 ->
+          a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && sameObservedParams ps1 ps2
+        _, _ -> false
+  go i n
+    | i >= n = true
+    | otherwise = case A.index entry.deps i, A.index entry.defs i of
+        Just k, Just prev -> case prev, aliasDefPeek b k of
+          Just x, Just y | sameDef x y -> go (i + 1) n
+          Nothing, Nothing -> go (i + 1) n
+          _, _ -> false
+        _, _ -> false
 
 type ClassThisSummary =
   { plain :: Boolean
@@ -1036,7 +1060,7 @@ type ObservedClassThis =
 
 classThisSummary :: Resolver -> Definitions -> String -> Maybe ClassThisSummary
 classThisSummary rootRes defs y =
-  let res = reuseMapKeyObserved 3 defs y sameObservedDefs (computeClassThisSummary rootRes)
+  let res = reuseMapKeyObserved 3 defs y sameObservedDefs (withObservedDefs (computeClassThisSummary rootRes))
   in observeDefDeps defs res.deps res.value
 
 classBodyFields :: Type -> Maybe (Array Field)
@@ -1088,7 +1112,7 @@ computeClassThisSummary rootRes defs y = case lookupDef y defs of
 
 declaredVariances :: Resolver -> Definitions -> String -> Maybe DeclaredVarianceInfo
 declaredVariances rootRes defs x =
-  let res = reuseMapKeyObserved 2 defs x sameObservedDefs (computeDeclaredVariances rootRes)
+  let res = reuseMapKeyObserved 2 defs x sameObservedDefs (withObservedDefs (computeDeclaredVariances rootRes))
   in observeDefDeps defs res.deps res.value
 
 hasDataTarget :: Type -> String -> Boolean
@@ -2950,7 +2974,7 @@ type ObservedDeclHeadReceiver =
 
 declHeadReceiver :: Definitions -> String -> DeclHeadReceiver
 declHeadReceiver defs name =
-  let res = reuseMapKeyObserved 4 defs name sameObservedDefs computeDeclHeadReceiver
+  let res = reuseMapKeyObserved 4 defs name sameObservedDefs (withObservedDefs computeDeclHeadReceiver)
   in observeDefDeps defs res.deps res.value
 
 computeDeclHeadReceiver :: Definitions -> String -> ObservedDeclHeadReceiver
@@ -3233,7 +3257,7 @@ projectedPolarities :: Definitions -> String -> Maybe PolarityMap
 projectedPolarities defs x = case lookupDef "Pick" defs of
   Just (Parameter _) -> (computeProjectedPolarities defs x).value
   _ ->
-    let res = reuseMapKeyObserved 5 defs x sameObservedDefs computeProjectedPolarities
+    let res = reuseMapKeyObserved 5 defs x sameObservedDefs (withObservedDefs computeProjectedPolarities)
     in observeDefDeps defs res.deps res.value
 
 computeProjectedPolarities :: Definitions -> String -> ObservedPolarities
@@ -3422,15 +3446,37 @@ contradictory resolve defs groups =
             Nothing -> false
         | otherwise = A.any (matches f) st.special
       checkGroups filtered =
-        if not (A.any (A.any (maybeFinite <<< _.ty)) filtered) then false
-        else
-          let go st i = case A.index filtered i of
-                Nothing -> false
-                Just xs ->
-                  if A.any (overlapsWith st) xs then true
-                  else if i + 1 >= A.length filtered then false
-                  else go (foldl addField st xs) (i + 1)
-          in go { byName: Map.empty, special: [] } 0
+        let finitePerGroup = map (A.filter (maybeFinite <<< _.ty)) filtered
+            totalFinite = A.foldl (\n fs -> n + A.length fs) 0 finitePerGroup
+        in if totalFinite == 0 then false
+           else if totalFinite <= 8 then
+             let checkGroup i = case A.index finitePerGroup i of
+                   Nothing -> false
+                   Just finFs ->
+                     let hitsOther f = anyOther 0
+                           where
+                           anyOther j
+                             | j >= A.length filtered = false
+                             | j == i = anyOther (j + 1)
+                             | otherwise = case A.index filtered j of
+                                 Just otherFs -> A.any (matches f) otherFs || anyOther (j + 1)
+                                 Nothing -> false
+                     in A.any hitsOther finFs || checkGroup (i + 1)
+             in checkGroup 0
+           else
+             let finiteNames = A.foldl (\s fs -> A.foldl (\s' f -> if bySpelling f && not (privateField f) then Set.insert f.name s' else s') s fs) Set.empty finitePerGroup
+                 hasSpecialFinite = A.any (A.any (\f -> not (bySpelling f) || privateField f)) finitePerGroup
+                 keepForIdx f =
+                   if bySpelling f && not (privateField f) then Set.member f.name finiteNames
+                   else hasSpecialFinite
+                 go st i = case A.index filtered i of
+                   Nothing -> false
+                   Just xs ->
+                     let kept = A.filter keepForIdx xs
+                     in if A.any (overlapsWith st) kept then true
+                        else if i + 1 >= A.length filtered then false
+                        else go (foldl addField st kept) (i + 1)
+             in go { byName: Map.empty, special: [] } 0
       relevantGroup xs = A.filter (\f -> isNamed f && canConflict f.ty) xs
   in case groups of
     [g0, g1] ->
@@ -4529,7 +4575,8 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       -- Native collection methods are bivariant. Both mutable and
       -- readonly views preserve covariance in their stored types.
       TNamed _ x xs, TNamed _ y ys
-        | Iterators.compatible x y
+        | not (A.null xs) && not (A.null ys)
+          && Iterators.compatible x y
           && (Library.isLibrary src || not (memberDef x defs))
           && (Library.isLibrary dst || not (memberDef y defs)) ->
             let a = Iterators.channels x (map _.ty xs)
@@ -4540,10 +4587,10 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                             else check a.yielded b.yielded && check a.returned b.returned
             in outputsOk && (check a.input b.input || check b.input a.input)
       TNamed _ x xs, TNamed _ y ys
-        | Standard.collection x && (x == y || "Readonly" <> x == y)
+        | not (A.null xs) && A.length xs == A.length ys
+          && Standard.collection x && (x == y || "Readonly" <> x == y)
           && (Library.isLibrary src || not (memberDef x defs))
-          && (Library.isLibrary dst || not (memberDef y defs))
-          && A.length xs == A.length ys ->
+          && (Library.isLibrary dst || not (memberDef y defs)) ->
             allZip (\a b -> compareTypes projection resolve defs (depth + 1) path a.ty b.ty) xs ys
       -- Built-in Promise / PromiseLike are covariant in their single value argument.
       -- Check directly before alias/member expansion (avoiding 20k+ redundant expansions).
@@ -4741,7 +4788,7 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       -- `Required<({ [K in Exclude<D, keyof U>]: V } & U)>` partitions keys into
       -- `keyof U` (supplied by `Required<U>`) and `D \ keyof U` (supplied by the
       -- mapped branch). Verify each target property under both partitions.
-      _, _ | not (comparing projection), Just reqArg <- requiredArg defs src ->
+      _, _ | not (comparing projection), TNamed _ _ _ <- src, Just reqArg <- requiredArg defs src ->
         let checkRequiredPartition _ = case resolve defs reqArg of
               TIntersection parts | Just ys <- case resolve defs dst of
                   TObject fs -> Just fs
@@ -6056,6 +6103,30 @@ conditionalTargets defs (TConditional binder probe test yes no) =
     _ -> true
 conditionalTargets _ _ = Nothing
 
+fieldsVisibilityCompatible :: Field -> Field -> Boolean
+fieldsVisibilityCompatible expected f = case expected.kind of
+  ClassProperty owner "private-id" _ -> case f.kind of
+    ClassProperty other "private-id" _ -> owner == other
+    _ -> false
+  ClassProperty owner "private" _ -> case f.kind of
+    ClassProperty other "private" _ -> owner == other
+    _ -> false
+  ClassProperty owner "protected" _ -> case f.kind of
+    ClassProperty other access _ -> access /= "private" && owner == other
+    _ -> false
+  _ ->
+    if isConstruct expected && isConstruct f then
+      let access kind = case kind of
+            ClassConstructor info -> info.access
+            AbstractClass info _ -> info.access
+            _ -> "public"
+          allowed = case access expected.kind of
+            "private" -> true
+            "protected" -> access f.kind /= "private"
+            _ -> access f.kind == "public"
+      in allowed && (abstractConstructor expected || not (abstractConstructor f))
+    else isPublic expected && isPublic f
+
 containsIndexedType :: Type -> Type -> Boolean
 containsIndexedType needle = go
   where
@@ -6202,26 +6273,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
             in A.all compatible actual && properties pass srcOvl dstOvl names dstNames actual targets (i + 1) prior
           _ ->
             let expectedPlainPublic = isPlainPublicKind expected.kind
-                visibilitySlow f = case expected.kind, f.kind of
-                  ClassProperty owner "private-id" _, ClassProperty other "private-id" _ -> owner == other
-                  ClassProperty owner "private" _, ClassProperty other "private" _ -> owner == other
-                  ClassProperty owner "protected" _, ClassProperty other access _ | access /= "private" -> owner == other
-                  _, _ ->
-                    if isConstruct expected && isConstruct f then
-                      -- Constructor access is ordered by who may invoke the
-                      -- target. A public constructor may stand in for either
-                      -- restricted kind, while only a private target accepts all.
-                      let access kind = case kind of
-                            ClassConstructor info -> info.access
-                            AbstractClass info _ -> info.access
-                            _ -> "public"
-                          allowed = case access expected.kind of
-                            "private" -> true
-                            "protected" -> access f.kind /= "private"
-                            _ -> access f.kind == "public"
-                      in allowed && (abstractConstructor expected || not (abstractConstructor f))
-                    else isPublic expected && isPublic f
-                visibility f = (expectedPlainPublic && isPlainPublicKind f.kind) || visibilitySlow f
+                visibility f = (expectedPlainPublic && isPlainPublicKind f.kind) || fieldsVisibilityCompatible expected f
                 targetMode = methodTarget expected.kind
                 sameMethodField f = isNamed f && f.name == expected.name && case f.ty of
                   TFunction _ _ _ -> true
@@ -7108,11 +7160,21 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
                 TObject srcFs | not (A.null srcFs) && A.length srcFs <= 128 ->
                   let lists = A.mapMaybe partFields ts
                   in if A.length lists == A.length ts then
-                       let addPart acc fs =
-                             let partNames = Set.fromFoldable (A.mapMaybe (\f -> if isNamed f then Just f.name else Nothing) fs)
-                             in foldl (\m nm -> Map.insert nm (fromMaybe 0 (Map.lookup nm m) + 1) m) acc partNames
-                           counts = foldl addPart Map.empty lists
-                           hasDup = A.any (\f -> isNamed f && fromMaybe 0 (Map.lookup f.name counts) >= 2) srcFs
+                       let hasNameIn nm fs = go 0 (A.length fs)
+                             where
+                             go j n
+                               | j >= n = false
+                               | otherwise = case A.index fs j of
+                                   Just g | isNamed g && g.name == nm -> true
+                                   _ -> go (j + 1) n
+                           inTwoLists nm = goL 0 0 (A.length lists)
+                             where
+                             goL j seen n
+                               | j >= n = false
+                               | otherwise = case A.index lists j of
+                                   Just fs | hasNameIn nm fs -> if seen >= 1 then true else goL (j + 1) 1 n
+                                   _ -> goL (j + 1) seen n
+                           hasDup = A.any (\f -> isNamed f && inTwoLists f.name) srcFs
                        in if hasDup then Just (TObject (mergeFieldsAll (A.concat lists))) else Nothing
                      else Nothing
                 _ -> Nothing

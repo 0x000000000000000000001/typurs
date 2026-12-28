@@ -220,7 +220,7 @@ putValue env name binding =
   let hidden' = if not (Set.isEmpty env.hidden) && Set.member name env.hidden
                 then Set.delete name env.hidden
                 else env.hidden
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || (not (Map.isEmpty env.locals) && Map.member name env.locals)
+  in if env.level > 0 || binding.level > 0 || isSpecialValue name || binding.storage == "arguments" || binding.storage == "class-arguments" || (not (Map.isEmpty env.locals) && Map.member name env.locals)
      then env { locals = Map.insert name binding env.locals, hidden = hidden' }
      else env { values = Map.insert name binding env.values, hidden = hidden' }
 
@@ -397,7 +397,7 @@ put env name binding =
       hidden' = if not (Set.isEmpty env.hidden) && Set.member name env.hidden
                 then Set.delete name env.hidden
                 else env.hidden
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || (not (Map.isEmpty env.locals) && Map.member name env.locals)
+  in if env.level > 0 || binding.level > 0 || isSpecialValue name || binding.storage == "arguments" || binding.storage == "class-arguments" || (not (Map.isEmpty env.locals) && Map.member name env.locals)
      then env { locals = Map.insert name binding env.locals, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
      else env { values = Map.insert name binding env.values, hidden = hidden', localDefs = localDefs, defs = defs, cold = cold }
 
@@ -555,7 +555,7 @@ refined env name binding =
                 then Set.delete name env.hidden
                 else env.hidden
       narrowed' = if Set.member name env.narrowed then env.narrowed else Set.insert name env.narrowed
-  in if env.level > 0 || binding.level > 0 || isSpecialValue name || (not (Map.isEmpty env.locals) && Map.member name env.locals)
+  in if env.level > 0 || binding.level > 0 || isSpecialValue name || binding.storage == "arguments" || binding.storage == "class-arguments" || (not (Map.isEmpty env.locals) && Map.member name env.locals)
      then env { locals = Map.insert name binding env.locals, hidden = hidden', narrowed = narrowed', localDefs = localDefs, defs = defs, cold = cold }
      else env { values = Map.insert name binding env.values, hidden = hidden', narrowed = narrowed', localDefs = localDefs, defs = defs, cold = cold }
 
@@ -1087,35 +1087,63 @@ defineClassWithBase cb env cls assigned =
       defs0 = Map.insert cls.name entry env.defs
       classTagKey = "@class#" <> cls.name
       defs1 = if cls.name == "" || memberDef classTagKey defs0 then defs0 else Map.insert classTagKey StaticParameter defs0
-      baseEntry = case entry, ty, cb.baseParent of
-        AliasBody _ entryBody _ _ _, TObject _, TNamed _ bpName bpArgs
-          | not (isAny cb.base), Just subFields <- bodyObjectFieldsOf entryBody ->
-            let ifaceExtra = case priorIface of
-                  Nothing -> []
-                  Just p ->
-                    let flat (TIntersection ts) = A.concatMap flat ts
-                        flat t = [t]
-                        partFields = case _ of
-                          TObject fs -> Just fs
-                          TNamed _ n _ | unwrapBaseName env.defs 0 n == cb.bpOrigin -> Just []
-                          other -> fieldsOf env.defs other
-                    in case traverse partFields (flat p.old) of
-                      Just fss -> A.concat fss
-                      Nothing -> [{ at: -1, numeric: false, kind: IndexKey false TString, name: "", optional: false, ty: TAny }]
-                ownRaw = if A.null ifaceExtra then inst.own else inst.own <> ifaceExtra
-                ownKeys = traverse (\f -> map (\k -> { f, k }) (plainBaseFieldKey f)) ownRaw
-            in case lookupDef cb.bpOrigin env.defs, ownKeys of
-              Just (AliasBody _ bpBody _ _ _), Just keyed | Just bfs <- bodyObjectFieldsOf bpBody ->
-                let bSet = fieldSet bfs (A.length keyed)
-                    mkMarker item = { at: -1, numeric: false, kind: NamedKey, name: item.k, optional: hasField bSet item.f, ty: TVoid }
-                in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker keyed)]
-              _, _ -> cb.baseParent
-        _, _, _ -> cb.baseParent
       baseParams = case entry of
         AliasBody ps _ _ _ _ -> ps
         _ -> cls.params
-      defs = if cls.name == "" || inferred cb.baseParent then defs1
-             else Map.insert ("@base#" <> cls.name) (AliasBody baseParams baseEntry cls.at env.level false) defs1
+      baseKey = "@base#" <> cls.name
+      sameTypeArgs as bs = A.length as == A.length bs && go 0
+        where
+        n = A.length as
+        go i
+          | i >= n = true
+          | otherwise = case A.index as i, A.index bs i of
+              Just a, Just b -> sameTypeRef a.ty b.ty && go (i + 1)
+              _, _ -> false
+      canReuseBase =
+        if not (isNothing priorIface) || isAny cb.base then false
+        else case Map.lookup baseKey defs1, entry, ty, cb.baseParent of
+          Just (AliasBody prevPs (TIntersection [TNamed prevSubLen prevBp prevArgs, TSlot prevSlot _ _ _ TVoid, TObject prevMarkers]) prevAt prevLvl false)
+            , AliasBody _ entryBody _ _ _, TObject _, TNamed _ bpName bpArgs ->
+              prevAt == cls.at && prevLvl == env.level
+                && A.length prevPs == A.length baseParams
+                && bpName == prevBp && sameTypeArgs bpArgs prevArgs
+                && A.length inst.own == A.length prevMarkers
+                && (case bodyObjectFieldsOf entryBody of
+                      Just subFields -> A.length subFields == prevSubLen
+                      Nothing -> false)
+                && (case lookupDef cb.bpOrigin env.defs of
+                      Just (AliasBody _ bpBody _ _ _) -> case bodyObjectFieldsOf bpBody of
+                        Just bfs -> A.length bfs == prevSlot.at
+                        Nothing -> false
+                      _ -> false)
+          _, _, _, _ -> false
+      defs = if cls.name == "" || inferred cb.baseParent || canReuseBase then defs1
+             else
+               let baseEntry = case entry, ty, cb.baseParent of
+                     AliasBody _ entryBody _ _ _, TObject _, TNamed _ bpName bpArgs
+                       | not (isAny cb.base), Just subFields <- bodyObjectFieldsOf entryBody ->
+                         let ifaceExtra = case priorIface of
+                               Nothing -> []
+                               Just p ->
+                                 let flat (TIntersection ts) = A.concatMap flat ts
+                                     flat t = [t]
+                                     partFields = case _ of
+                                       TObject fs -> Just fs
+                                       TNamed _ n _ | unwrapBaseName env.defs 0 n == cb.bpOrigin -> Just []
+                                       other -> fieldsOf env.defs other
+                                 in case traverse partFields (flat p.old) of
+                                   Just fss -> A.concat fss
+                                   Nothing -> [{ at: -1, numeric: false, kind: IndexKey false TString, name: "", optional: false, ty: TAny }]
+                             ownRaw = if A.null ifaceExtra then inst.own else inst.own <> ifaceExtra
+                             ownKeys = traverse (\f -> map (\k -> { f, k }) (plainBaseFieldKey f)) ownRaw
+                         in case lookupDef cb.bpOrigin env.defs, ownKeys of
+                           Just (AliasBody _ bpBody _ _ _), Just keyed | Just bfs <- bodyObjectFieldsOf bpBody ->
+                             let bSet = fieldSet bfs (A.length keyed)
+                                 mkMarker item = { at: -1, numeric: false, kind: NamedKey, name: item.k, optional: hasField bSet item.f, ty: TVoid }
+                             in TIntersection [TNamed (A.length subFields) bpName bpArgs, TSlot { at: A.length bfs, start: 0 } "" false false TVoid, TObject (map mkMarker keyed)]
+                           _, _ -> cb.baseParent
+                     _, _, _ -> cb.baseParent
+               in Map.insert baseKey (AliasBody baseParams baseEntry cls.at env.level false) defs1
       localDefs = if env.level <= 0 then env.localDefs
                   else let s1 = Set.insert cls.name env.localDefs
                        in if cls.name == "" || inferred cb.baseParent then s1
@@ -1532,49 +1560,78 @@ captureParameters env params =
         restore table slot = Map.insert slot.saved (TNamed (-1) slot.name [])
           (Map.insert slot.name (TNamed (-1) slot.key []) table)
         hidden = foldl hide Map.empty slots
-        enter = substitute hidden
+        enter = renameCaptured hidden
         exit = substitute (foldl restore Map.empty slots)
-        onlyTypeParams = A.all (\slot -> case lookupDef slot.name env.defs of
+        onlyLocalScope = A.all (\slot -> case lookupDef slot.name env.defs of
           Just (Parameter _) -> true
           Just StaticParameter -> true
+          Just (AliasBody _ _ _ level _) -> level > 0
           _ -> false) slots
+        isAtomicNoSubst = case _ of
+          TString -> true
+          TNumber -> true
+          TBoolean -> true
+          TVoid -> true
+          TUndefined -> true
+          TNull -> true
+          TAny -> true
+          TUnknown -> true
+          TNever -> true
+          TSymbol -> true
+          TBigInt -> true
+          TInfer -> true
+          TLiteral _ _ -> true
+          TUnique _ _ -> true
+          TEnumMember _ _ _ _ -> true
+          TNonPrimitive -> true
+          TNonNullUnknown -> true
+          _ -> false
         isClassRuntimeBinding b =
           b.storage == "this" || b.storage == "super" || b.storage == "new.target" || b.storage == "computed-this"
         updateValue b =
-          if onlyTypeParams && b.level <= 0 && not (isClassRuntimeBinding b) then Nothing
+          if onlyLocalScope && b.level <= 0 && not (isClassRuntimeBinding b) then Nothing
           else if sameTypeRef b.ty b.declared then
-            let t' = enter b.ty
-            in if sameTypeRef t' b.ty then Nothing else Just (b { ty = t', declared = t' })
+            if isAtomicNoSubst b.ty then Nothing
+            else
+              let t' = enter b.ty
+              in if sameTypeRef t' b.ty then Nothing else Just (b { ty = t', declared = t' })
           else
-            let t1 = enter b.ty
-                t2 = enter b.declared
+            let t1 = if isAtomicNoSubst b.ty then b.ty else enter b.ty
+                t2 = if isAtomicNoSubst b.declared then b.declared else enter b.declared
             in if sameTypeRef t1 b.ty && sameTypeRef t2 b.declared then Nothing
                else Just (b { ty = t1, declared = t2 })
         thisQueryKey = queryKey "this"
         mapBoundsChanged sub ns =
-          let mapped = map (mapBound sub) ns
-              unchanged i
-                | i >= A.length ns = true
-                | otherwise = case A.index ns i, A.index mapped i of
-                    Just a, Just b -> sameTypeRef a.constraint b.constraint && sameTypeRef a.defaultType b.defaultType && unchanged (i + 1)
-                    _, _ -> false
-          in { mapped, changed: not (unchanged 0) }
+          if A.all (\n -> isAtomicNoSubst n.constraint && isAtomicNoSubst n.defaultType) ns
+          then { mapped: ns, changed: false }
+          else
+            let mapped = map (mapBound sub) ns
+                unchanged i
+                  | i >= A.length ns = true
+                  | otherwise = case A.index ns i, A.index mapped i of
+                      Just a, Just b -> sameTypeRef a.constraint b.constraint && sameTypeRef a.defaultType b.defaultType && unchanged (i + 1)
+                      _, _ -> false
+            in { mapped, changed: not (unchanged 0) }
         updateDefinition k d = case d of
           StaticParameter -> Nothing
           Parameter constraint ->
-            let c' = enter constraint
-            in if sameTypeRef c' constraint then Nothing else Just (Parameter c')
+            if isAtomicNoSubst constraint then Nothing
+            else
+              let c' = enter constraint
+              in if sameTypeRef c' constraint then Nothing else Just (Parameter c')
           AliasBody ns body pos level iface ->
-            if onlyTypeParams && level <= 0 && k /= thisQueryKey then Nothing
+            if onlyLocalScope && level <= 0 && k /= thisQueryKey then Nothing
             else if A.null ns then
-              let b' = enter body
-              in if sameTypeRef b' body then Nothing else Just (AliasBody ns b' pos level iface)
+              if isAtomicNoSubst body then Nothing
+              else
+                let b' = enter body
+                in if sameTypeRef b' body then Nothing else Just (AliasBody ns b' pos level iface)
             else if A.all (\slot -> A.any (\n -> n.name == slot.name) ns) slots then Nothing
             else
               let shadows = A.any (\n -> Map.member n.name hidden) ns
-                  outside = if shadows then substitute (foldl (\table n -> Map.delete n.name table) hidden ns) else enter
+                  outside = if shadows then renameCaptured (foldl (\table n -> Map.delete n.name table) hidden ns) else enter
                   nsRes = mapBoundsChanged outside ns
-                  b' = outside body
+                  b' = if isAtomicNoSubst body then body else outside body
               in if not nsRes.changed && sameTypeRef b' body then Nothing
                  else Just (AliasBody nsRes.mapped b' pos level iface)
         -- Reserve the new spelling for nested binders too. A private
@@ -1584,7 +1641,7 @@ captureParameters env params =
           in case lookupDef slot.name prior of
             Just original -> Map.insert slot.saved original reservedNames
             Nothing -> reservedNames
-        updatedDefs = if onlyTypeParams then
+        updatedDefs = if onlyLocalScope then
             let keys = Set.insert thisQueryKey env.localDefs
             in foldl (\m k -> case lookupDef k m of
                  Just d -> case updateDefinition k d of
@@ -1595,7 +1652,7 @@ captureParameters env params =
                  Just d' -> Map.insert k d' m
                  Nothing -> m) env.defs env.defs
         defs = foldl retain updatedDefs slots
-        updatedValues = if onlyTypeParams then env.values
+        updatedValues = if onlyLocalScope then env.values
           else foldlWithIndex (\k m b -> case updateValue b of
                  Just b' -> Map.insert k b' m
                  Nothing -> m) env.values env.values
@@ -1700,13 +1757,9 @@ hoistWithFlags skipInstance lazyClass env statements =
           && not (Set.member cls.name interfaceNames)
           && not (Set.member cls.name extendedEarlier)
       step acc stmt =
-        let nextScope = declare canLazyCls { env: acc.env, errors: acc.errors } stmt
-            hasInfVar = acc.hasInferredVar || case stmt of
-              Var _ "var" _ TInfer _ -> acc.env.level == acc.env.cold.fnLevel
-              Destructure "var" _ _ _ -> acc.env.level == acc.env.cold.fnLevel
-              _ | acc.env.level == acc.env.cold.fnLevel ->
-                foldVars (\seen _ _ ty -> seen || inferred ty) false stmt
-              _ -> false
+        let nextRes = declare canLazyCls { env: acc.env, errors: acc.errors } acc.hasInferredVar stmt
+            nextScope = nextRes.scope
+            hasInfVar = nextRes.hasInfVar
             hasNonIface = acc.hasLocalNonIface || case stmt of
               Alias _ _ _ _ false -> true
               Class _ -> true
@@ -1767,40 +1820,41 @@ hoistWithFlags skipInstance lazyClass env statements =
     Just old -> old.at == pos && isEnum old.storage
     _ -> false
 
-  declare canLazyCls scope stmt = case stmt of
+  declare canLazyCls scope hasInfVar stmt = case stmt of
     Alias at name names { at: annotation, ty: body } isInterface ->
       let define params ty = Map.insert name (AliasBody params ty at scope.env.level isInterface) scope.env.defs
           trackDef ctx = if ctx.level > 0 && not (Set.member name ctx.localDefs) then ctx { localDefs = Set.insert name ctx.localDefs } else ctx
           prior = Map.lookup name scope.env.defs
-      in case prior of
-        Just (AliasBody [] (TUnion previous) _ level false)
-          | scope.env.level > 0, level < scope.env.level, annotation == at
-          , Just (TEnumMember _ _ _ _) <- A.head previous ->
-              let outer = captureEnum scope.env name at
-                  entry = AliasBody names body at scope.env.level false
-              in scope { env = trackDef (outer { defs = Map.insert name entry outer.defs }) }
-        -- The synthetic enum alias and its annotation both point at the
-        -- name. Keep the first location for early reads and export it once.
-        Just (AliasBody [] (TUnion previous) pos level false)
-          | level == scope.env.level, annotation == at, TUnion current <- body
-          , enumAt scope.env pos name ->
-              let entry = AliasBody [] (TUnion (previous <> current)) pos level false
-              in scope { env = trackDef (scope.env { defs = Map.insert name entry scope.env.defs }) }
-        Just (AliasBody _ _ pos level _) | level == scope.env.level, annotation == at || enumAt scope.env pos name ->
-          scope { errors = scope.errors <> aliasConflict scope.env name pos at }
-        Just (AliasBody params old pos level canMerge) | level == scope.env.level ->
-          if isInterface && (canMerge || classAt scope.env pos name) then
-            let merged = mergeParameters scope.env.defs params names
-                errors = if merged.valid then scope.errors else scope.errors <> inconsistent name
-                issues = mergedFieldErrors (parameters scope.env.defs merged.params) old body
-                withClass = classAt scope.env pos name
-                -- Keep the first interface location for heritage errors. Each
-                -- index signature must survive merging for duplicate checks.
-                members = mergeInterface withClass old body
-                entry = AliasBody merged.params members (if withClass then at else pos) level true
-            in { errors: errors <> issues, env: trackDef (scope.env { defs = Map.insert name entry scope.env.defs }) }
-          else scope { errors = scope.errors <> [duplicate pos name, duplicate at name] }
-        _ -> scope { env = trackDef (scope.env { defs = define names (if isInterface then ownSignaturesFirst body else body) }) }
+          sc = case prior of
+            Just (AliasBody [] (TUnion previous) _ level false)
+              | scope.env.level > 0, level < scope.env.level, annotation == at
+              , Just (TEnumMember _ _ _ _) <- A.head previous ->
+                  let outer = captureEnum scope.env name at
+                      entry = AliasBody names body at scope.env.level false
+                  in scope { env = trackDef (outer { defs = Map.insert name entry outer.defs }) }
+            -- The synthetic enum alias and its annotation both point at the
+            -- name. Keep the first location for early reads and export it once.
+            Just (AliasBody [] (TUnion previous) pos level false)
+              | level == scope.env.level, annotation == at, TUnion current <- body
+              , enumAt scope.env pos name ->
+                  let entry = AliasBody [] (TUnion (previous <> current)) pos level false
+                  in scope { env = trackDef (scope.env { defs = Map.insert name entry scope.env.defs }) }
+            Just (AliasBody _ _ pos level _) | level == scope.env.level, annotation == at || enumAt scope.env pos name ->
+              scope { errors = scope.errors <> aliasConflict scope.env name pos at }
+            Just (AliasBody params old pos level canMerge) | level == scope.env.level ->
+              if isInterface && (canMerge || classAt scope.env pos name) then
+                let merged = mergeParameters scope.env.defs params names
+                    errors = if merged.valid then scope.errors else scope.errors <> inconsistent name
+                    issues = mergedFieldErrors (parameters scope.env.defs merged.params) old body
+                    withClass = classAt scope.env pos name
+                    -- Keep the first interface location for heritage errors. Each
+                    -- index signature must survive merging for duplicate checks.
+                    members = mergeInterface withClass old body
+                    entry = AliasBody merged.params members (if withClass then at else pos) level true
+                in { errors: errors <> issues, env: trackDef (scope.env { defs = Map.insert name entry scope.env.defs }) }
+              else scope { errors = scope.errors <> [duplicate pos name, duplicate at name] }
+            _ -> scope { env = trackDef (scope.env { defs = define names (if isInterface then ownSignaturesFirst body else body) }) }
+      in { scope: sc, hasInfVar }
     Class cls ->
       let storage = if cls.ambient then "ambient-class" else "class"
           clash = case Map.lookup cls.name scope.env.defs of
@@ -1815,27 +1869,32 @@ hoistWithFlags skipInstance lazyClass env statements =
                     Alias at key _ _ true | key == cls.name && at < cls.at -> Just (duplicate at key)
                     _ -> Nothing
               in if A.any (\d -> d.code == 2300) issues then issues <> A.mapMaybe merged statements else issues
-      in { errors: scope.errors <> clash
-         , env: if A.null clash then
-                  if canLazyCls cls scope.env then defineClassLazy scope.env cls
-                  else defineClassWith skipInstance scope.env cls cls.ambient
-                else if A.all (\d -> d.code == 2813 || d.code == 2814) clash then
-                  let defined = if canLazyCls cls scope.env then defineClassLazy scope.env cls
-                                else defineClassWith skipInstance scope.env cls cls.ambient
-                  in case findValue cls.name scope.env, findValue cls.name defined of
-                    Just old, Just cur ->
-                      let mergedTy = case cur.ty, Values.merge (TObject []) old.ty of
-                            TObject earlier, TObject calls -> TObject (earlier <> calls)
-                            _, _ -> Values.merge cur.ty old.ty
-                      in put defined cls.name (cur { ty = mergedTy, declared = mergedTy })
-                    _, _ -> defined
-                else scope.env }
-    Function at name names ps result spec _ -> case Map.lookup name overloads.groups of
-      Just signatures -> publish scope name at signatures
-      _ -> symbol scope at "function" name (provisional spec.signature names ps result) true
+          sc = { errors: scope.errors <> clash
+               , env: if A.null clash then
+                        if canLazyCls cls scope.env then defineClassLazy scope.env cls
+                        else defineClassWith skipInstance scope.env cls cls.ambient
+                      else if A.all (\d -> d.code == 2813 || d.code == 2814) clash then
+                        let defined = if canLazyCls cls scope.env then defineClassLazy scope.env cls
+                                      else defineClassWith skipInstance scope.env cls cls.ambient
+                        in case findValue cls.name scope.env, findValue cls.name defined of
+                          Just old, Just cur ->
+                            let mergedTy = case cur.ty, Values.merge (TObject []) old.ty of
+                                  TObject earlier, TObject calls -> TObject (earlier <> calls)
+                                  _, _ -> Values.merge cur.ty old.ty
+                            in put defined cls.name (cur { ty = mergedTy, declared = mergedTy })
+                          _, _ -> defined
+                      else scope.env }
+      in { scope: sc, hasInfVar }
+    Function at name names ps result spec _ ->
+      let sc = case Map.lookup name overloads.groups of
+            Just signatures -> publish scope name at signatures
+            _ -> symbol scope at "function" name (provisional spec.signature names ps result) true
+      in { scope: sc, hasInfVar }
     Destructure storage pattern _ _
-      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> scope
-      | otherwise -> foldl (\s b -> symbol s b.at storage b.name TInfer false) scope (bindings pattern)
+      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> { scope, hasInfVar }
+      | otherwise ->
+          { scope: foldl (\s b -> symbol s b.at storage b.name TInfer false) scope (bindings pattern)
+          , hasInfVar: hasInfVar || (storage == "var" && scope.env.level == scope.env.cold.fnLevel) }
     Var at storage name ty value
       -- Handle both ambient cases here. A fall-through pattern guard
       -- would retain the old persistent scope on every ordinary insertion.
@@ -1843,30 +1902,38 @@ hoistWithFlags skipInstance lazyClass env statements =
           Just old | old.level == scope.env.level, isEnum old.storage
                    , TObject earlier <- old.ty, TObject fields <- ty ->
             let merged = TObject (earlier <> fields)
-            in scope { env = put scope.env name (old { ty = merged, declared = merged, repeated = A.snoc old.repeated at }) }
-          _ | A.any (\d -> d.at == at && d.code == 2567) scope.errors -> scope
-          _ -> symbol scope at storage name ty true
+            in { scope: scope { env = put scope.env name (old { ty = merged, declared = merged, repeated = A.snoc old.repeated at }) }, hasInfVar }
+          _ | A.any (\d -> d.at == at && d.code == 2567) scope.errors -> { scope, hasInfVar }
+          _ -> { scope: symbol scope at storage name ty true, hasInfVar }
       | storage == "ambient-fn" -> case Map.lookup name overloads.groups of
-          Just signatures -> publish scope name at signatures
-          Nothing -> symbol scope at storage name ty true
-      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> scope
+          Just signatures -> { scope: publish scope name at signatures, hasInfVar }
+          Nothing -> { scope: symbol scope at storage name ty true, hasInfVar }
+      | storage == "var" && scope.env.level /= scope.env.cold.fnLevel -> { scope, hasInfVar }
       | TInfer <- ty, Just Implicit.Scalar <- Implicit.evolving storage value ->
           let ctx = scope.env
               initialized = case value of
                 Missing _ -> false
                 _ -> true
               implicit = Map.insert name { at, initialized } ctx.cold.implicit
-          in symbol (scope { env = ctx { cold = ctx.cold { implicit = implicit } } }) at storage name ty false
+          in { scope: symbol (scope { env = ctx { cold = ctx.cold { implicit = implicit } } }) at storage name ty false
+             , hasInfVar: hasInfVar || (storage == "var" && scope.env.level == scope.env.cold.fnLevel) }
       | storage == "const", TInfer <- ty, Arrow _ _ _ _ _ _ <- value ->
           let ctx = scope.env
               cold' = ctx.cold
                 { expandoCandidates = if ctx.fn > 0 then Set.insert name ctx.cold.expandoCandidates else ctx.cold.expandoCandidates
                 , expandoConstArrows = Set.insert at ctx.cold.expandoConstArrows }
-          in symbol (scope { env = ctx { cold = cold' } }) at storage name ty false
-      | fixedBinding scope.env storage ty value -> symbol scope at storage name ty true
-      | otherwise -> symbol scope at storage name ty (A.elem storage ["ambient", "ambient-let", "ambient-var"])
-    _ | scope.env.level == scope.env.cold.fnLevel -> foldVars (\s at name ty -> symbol s at "var" name ty false) scope stmt
-    _ -> scope
+          in { scope: symbol (scope { env = ctx { cold = cold' } }) at storage name ty false, hasInfVar }
+      | fixedBinding scope.env storage ty value ->
+          { scope: symbol scope at storage name ty true
+          , hasInfVar: hasInfVar || (storage == "var" && inferred ty && scope.env.level == scope.env.cold.fnLevel) }
+      | otherwise ->
+          { scope: symbol scope at storage name ty (A.elem storage ["ambient", "ambient-let", "ambient-var"])
+          , hasInfVar: hasInfVar || (storage == "var" && inferred ty && scope.env.level == scope.env.cold.fnLevel) }
+    _ | scope.env.level == scope.env.cold.fnLevel ->
+        foldVars (\acc at name ty ->
+          { scope: symbol acc.scope at "var" name ty false
+          , hasInfVar: acc.hasInfVar || inferred ty }) { scope, hasInfVar } stmt
+    _ -> { scope, hasInfVar }
 
   classAt ctx pos name = case findValue name ctx of
     Just old -> old.at == pos && (old.storage == "class" || old.storage == "ambient-class")
@@ -1887,7 +1954,9 @@ hoistWithFlags skipInstance lazyClass env statements =
     _ -> []
 
   symbol scope at storage name ty assigned =
-    case findValue name scope.env of
+    let prior = if scope.env.level > 0 then Map.lookup name scope.env.locals
+                else findValueIn scope.env.locals scope.env.values name
+    in case prior of
       Nothing -> register scope Nothing at storage name ty assigned
       prior@(Just old)
         | old.level == scope.env.level && functionScoped old.storage && functionScoped storage ->
@@ -3252,17 +3321,21 @@ narrowTruthyAt env positive d ty
 narrowDistribute :: Definitions -> (Type -> Type) -> Type -> Type
 narrowDistribute defs f t = go 0 t
   where
-  go d ty = case resolve defs ty of
+  go d ty = case narrowFastResolve defs ty of
     TUnion types | d < 8 ->
-      let next = map (go (d + 1)) types
-          n = A.length types
-          unchanged i
-            | i >= n = true
-            | otherwise = case A.index types i, A.index next i of
-                Just a, Just b -> (sameTypeRef a b || sameType a b) && unchanged (i + 1)
-                _, _ -> false
-      in if A.length next == n && unchanged 0
-         then ty else union next
+      let n = A.length types
+          loop i acc changed
+            | i >= n = if changed then union acc else ty
+            | otherwise = case A.index types i of
+                Just a ->
+                  let b = go (d + 1) a
+                  in if not changed && (sameTypeRef a b || sameType a b)
+                     then loop (i + 1) acc false
+                     else
+                       let base = if changed then acc else A.take i types
+                       in loop (i + 1) (A.snoc base b) true
+                Nothing -> if changed then union acc else ty
+      in loop 0 [] false
     TNamed _ name [] | Just (Parameter _) <- lookupDef name defs
       , TUnion choices <- apparent defs ty ->
         let parts = map f choices
@@ -3572,6 +3645,82 @@ narrowStructuralObjectBody defs d = case _ of
     _ -> false
   _ -> false
 
+narrowCheckAtom :: Definitions -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Boolean -> Type -> Type -> Type -> Boolean -> Type -> Maybe Type
+narrowCheckAtom defs hasPred keep narrowsAny noAddedMembers isNullishTarget targetIsPrimitive targetIsUnitLit targetIsDefiniteNonNullish targetIsAny target resolvedTarget orig isRaw atom =
+  let matchYes = Just (if keep then orig else TNever)
+      matchNo = Just (if keep then TNever else orig)
+      sameNamed = case atom, target of
+        TNamed _ x [], TNamed _ y [] -> x == y
+        _, _ -> false
+      checkNull isNull =
+        if targetIsDefiniteNonNullish then matchNo
+        else case target of
+          TNull -> if isNull then matchYes else matchNo
+          TUndefined -> if isNull then matchNo else matchYes
+          TUnion [TNull, TUndefined] -> matchYes
+          TUnion [TUndefined, TNull] -> matchYes
+          _ -> Nothing
+      checkPrim matchSame =
+        if noAddedMembers && isNullishTarget then matchNo
+        else if matchSame then matchYes
+        else if targetIsPrimitive then matchNo
+        else Nothing
+      checkNonPlainObj =
+        if noAddedMembers && isNullishTarget then matchNo
+        else if (not hasPred && targetIsUnitLit) || (noAddedMembers && targetIsPrimitive) then matchNo
+        else Nothing
+  in if isRaw && not targetIsAny && ((sameTypeRef orig target && not (isAny orig)) || sameNamed) then matchYes
+     else if not isRaw && not targetIsAny && not (isAny atom) && sameTypeRef atom resolvedTarget then matchYes
+     else case atom of
+       TAny -> Just (if isRaw && keep && narrowsAny then target else orig)
+       TInfer -> Just (if isRaw && keep && narrowsAny then target else orig)
+       TTupleOverflow -> Just (if isRaw && keep && narrowsAny then target else orig)
+       TNull -> checkNull true
+       TUndefined -> checkNull false
+       TString -> checkPrim (case target of
+         TString -> true
+         _ -> false)
+       TNumber -> checkPrim (case target of
+         TNumber -> true
+         _ -> false)
+       TBoolean -> checkPrim (case target of
+         TBoolean -> true
+         _ -> false)
+       TBigInt -> checkPrim (case target of
+         TBigInt -> true
+         _ -> false)
+       TSymbol -> checkPrim (case target of
+         TSymbol -> true
+         _ -> false)
+       TLiteral a base ->
+         if noAddedMembers && isNullishTarget then matchNo
+         else case target of
+           TLiteral b TString | noAddedMembers, TString <- base ->
+             if sameCooked a b then matchYes else matchNo
+           TLiteral b TBoolean | noAddedMembers, TBoolean <- base ->
+             if a == b then matchYes else matchNo
+           TString -> if sameType base TString then matchYes else matchNo
+           TNumber -> if sameType base TNumber then matchYes else matchNo
+           TBoolean -> if sameType base TBoolean then matchYes else matchNo
+           TBigInt -> if sameType base TBigInt then matchYes else matchNo
+           TSymbol -> matchNo
+           _ | noAddedMembers && targetIsUnitLit && disjointUnitLiteral atom target -> matchNo
+           _ -> Nothing
+       TObject _ ->
+         if noAddedMembers && isNullishTarget then matchNo
+         else if not hasPred && targetIsUnitLit then matchNo
+         else if not keep && noAddedMembers && (targetIsUnitLit || targetIsPrimitive) then Just orig
+         else Nothing
+       TArray _ -> checkNonPlainObj
+       TReadonlyArray _ -> checkNonPlainObj
+       TTuple _ _ -> checkNonPlainObj
+       TFunction _ _ _ -> checkNonPlainObj
+       _ ->
+         if noAddedMembers && targetIsUnitLit && isUnitLiteral atom && disjointUnitLiteral atom target then matchNo
+         else if noAddedMembers && isNullishTarget && definiteNonNullishAtom defs 0 atom then matchNo
+         else if isRaw && not keep && noAddedMembers && (targetIsUnitLit || targetIsPrimitive) && narrowStructuralObjectBody defs 0 atom then Just orig
+         else Nothing
+
 narrowRefineInSubject :: Expr -> Maybe Type -> Context -> Maybe (Tuple Int String) -> Maybe AccessPath -> Expr -> Boolean -> Type -> Context
 narrowRefineInSubject expr predicate ctx mbIdent mbPath subject keep target =
   let isGlobalObject = case _ of
@@ -3601,38 +3750,43 @@ narrowRefineInSubject expr predicate ctx mbIdent mbPath subject keep target =
         _, Binary _ _ _ (Unary _ "typeof" _) _, TUndefined -> true
         _, Binary _ _ _ _ (Unary _ "typeof" _), TUndefined -> true
         _, _, _ -> false
-      targetFieldsMaybe = case predicate of
-        Nothing -> Nothing
+      predicateCouldAddMembers = case predicate of
+        Nothing -> false
         Just _ -> case resolvedTarget of
-          TString -> Nothing
-          TNumber -> Nothing
-          TBoolean -> Nothing
-          TBigInt -> Nothing
-          TSymbol -> Nothing
-          TNull -> Nothing
-          TUndefined -> Nothing
-          TVoid -> Nothing
-          TNever -> Nothing
-          TLiteral _ _ -> Nothing
-          TArray _ -> Nothing
-          TReadonlyArray _ -> Nothing
-          TTuple _ _ -> Nothing
-          TFunction _ _ _ -> Nothing
-          _ -> fieldsOf ctx.defs target
-      addsMembers t = case targetFieldsMaybe of
-        Nothing -> Nothing
-        Just after -> case fieldsOf ctx.defs t of
-          Just before
-            | beforeSet <- fieldSet before (A.length after)
-            , A.null before || A.any (\f -> isNamed f && not (hasField beforeSet f)) after ->
-                if A.length after > A.length before
-                   && (let afterSet = fieldSet after (A.length before)
-                       in A.all (\f -> isNamed f && hasField afterSet f) before)
-                   && assignable ctx.defs target t
-                then Just target
-                else if not (A.null before) then Just (TIntersection [t, target])
-                else Nothing
-          _ -> Nothing
+          TString -> false
+          TNumber -> false
+          TBoolean -> false
+          TBigInt -> false
+          TSymbol -> false
+          TNull -> false
+          TUndefined -> false
+          TVoid -> false
+          TNever -> false
+          TUnknown -> false
+          TLiteral _ _ -> false
+          TArray _ -> false
+          TReadonlyArray _ -> false
+          TTuple _ _ -> false
+          TFunction _ _ _ -> false
+          TUnion [TNull, TUndefined] -> false
+          TUnion [TUndefined, TNull] -> false
+          _ -> true
+      addsMembers t =
+        if not predicateCouldAddMembers then Nothing
+        else case fieldsOf ctx.defs target of
+          Nothing -> Nothing
+          Just after -> case fieldsOf ctx.defs t of
+            Just before
+              | beforeSet <- fieldSet before (A.length after)
+              , A.null before || A.any (\f -> isNamed f && not (hasField beforeSet f)) after ->
+                  if A.length after > A.length before
+                     && (let afterSet = fieldSet after (A.length before)
+                         in A.all (\f -> isNamed f && hasField afterSet f) before)
+                     && assignable ctx.defs target t
+                  then Just target
+                  else if not (A.null before) then Just (TIntersection [t, target])
+                  else Nothing
+            _ -> Nothing
       isNullishTarget = case target of
         TNull -> true
         TUndefined -> true
@@ -3646,120 +3800,19 @@ narrowRefineInSubject expr predicate ctx mbIdent mbPath subject keep target =
         TBigInt -> true
         TSymbol -> true
         _ -> false
-      isStructuralObjectAtom = case _ of
-        TObject _ -> true
-        TArray _ -> true
-        TReadonlyArray _ -> true
-        TTuple _ _ -> true
-        TFunction _ _ _ -> true
-        _ -> false
-      isNonPlainObjectAtom = case _ of
-        TArray _ -> true
-        TReadonlyArray _ -> true
-        TTuple _ _ -> true
-        TFunction _ _ _ -> true
-        _ -> false
+      hasPred = isJust predicate
+      targetIsUnitLit = isUnitLiteral target
       targetIsDefiniteNonNullish = definiteNonNullishAtom ctx.defs 0 target
-      noAddedMembers = isNothing targetFieldsMaybe
+      targetIsAny = isAny resolvedTarget
+      noAddedMembers = not predicateCouldAddMembers
       refineDirect t =
-        let checkedFast
-              | sameTypeRef t target && not (isAny t) = Just (if keep then t else TNever)
-              | TNull <- t, targetIsDefiniteNonNullish = Just (if keep then TNever else t)
-              | TUndefined <- t, targetIsDefiniteNonNullish = Just (if keep then TNever else t)
-              | noAddedMembers, TLiteral a TString <- t, TLiteral b TString <- target =
-                  Just (if sameCooked a b then (if keep then t else TNever) else (if keep then TNever else t))
-              | noAddedMembers, TLiteral a TBoolean <- t, TLiteral b TBoolean <- target =
-                  Just (if a == b then (if keep then t else TNever) else (if keep then TNever else t))
-              | noAddedMembers, isUnitLiteral t, isUnitLiteral target, disjointUnitLiteral t target =
-                  Just (if keep then TNever else t)
-              | noAddedMembers, isNullishTarget, definiteNonNullishAtom ctx.defs 0 t =
-                  Just (if keep then TNever else t)
-              | TNull <- t, TNull <- target = Just (if keep then t else TNever)
-              | TUndefined <- t, TUndefined <- target = Just (if keep then t else TNever)
-              | TNull <- t, TUnion [TNull, TUndefined] <- target = Just (if keep then t else TNever)
-              | TNull <- t, TUnion [TUndefined, TNull] <- target = Just (if keep then t else TNever)
-              | TUndefined <- t, TUnion [TNull, TUndefined] <- target = Just (if keep then t else TNever)
-              | TUndefined <- t, TUnion [TUndefined, TNull] <- target = Just (if keep then t else TNever)
-              | TNull <- t, TUndefined <- target = Just (if keep then TNever else t)
-              | TUndefined <- t, TNull <- target = Just (if keep then TNever else t)
-              | Nothing <- predicate, isUnitLiteral target, isStructuralObjectAtom t =
-                  Just (if keep then TNever else t)
-              | Nothing <- predicate, targetIsPrimitive, isNonPlainObjectAtom t =
-                  Just (if keep then TNever else t)
-              | not keep, noAddedMembers, isUnitLiteral target, narrowStructuralObjectBody ctx.defs 0 t = Just t
-              | TString <- t, TString <- target = Just (if keep then t else TNever)
-              | TNumber <- t, TNumber <- target = Just (if keep then t else TNever)
-              | TBoolean <- t, TBoolean <- target = Just (if keep then t else TNever)
-              | TBigInt <- t, TBigInt <- target = Just (if keep then t else TNever)
-              | TSymbol <- t, TSymbol <- target = Just (if keep then t else TNever)
-              | targetIsPrimitive, TString <- t = Just (if keep then TNever else t)
-              | targetIsPrimitive, TNumber <- t = Just (if keep then TNever else t)
-              | targetIsPrimitive, TBoolean <- t = Just (if keep then TNever else t)
-              | targetIsPrimitive, TBigInt <- t = Just (if keep then TNever else t)
-              | targetIsPrimitive, TSymbol <- t = Just (if keep then TNever else t)
-              | not keep, noAddedMembers, targetIsPrimitive, narrowStructuralObjectBody ctx.defs 0 t = Just t
-              | TLiteral _ base <- t, TString <- target =
-                  Just (if sameType base TString then (if keep then t else TNever) else (if keep then TNever else t))
-              | TLiteral _ base <- t, TNumber <- target =
-                  Just (if sameType base TNumber then (if keep then t else TNever) else (if keep then TNever else t))
-              | TLiteral _ base <- t, TBoolean <- target =
-                  Just (if sameType base TBoolean then (if keep then t else TNever) else (if keep then TNever else t))
-              | TLiteral _ base <- t, TBigInt <- target =
-                  Just (if sameType base TBigInt then (if keep then t else TNever) else (if keep then TNever else t))
-              | TLiteral _ _ <- t, TSymbol <- target =
-                  Just (if keep then TNever else t)
-              | isAny t = Just (if keep && narrowsAny then target else t)
-              | otherwise = Nothing
-        in case checkedFast of
+        case narrowCheckAtom ctx.defs hasPred keep narrowsAny noAddedMembers isNullishTarget targetIsPrimitive targetIsUnitLit targetIsDefiniteNonNullish targetIsAny target resolvedTarget t true t of
           Just res -> res
           Nothing ->
             let rt = narrowFastResolve ctx.defs t
-                checkedRt
-                  | sameTypeRef rt t = Nothing
-                  | isAny rt = Just t
-                  | TNull <- rt, targetIsDefiniteNonNullish = Just (if keep then TNever else t)
-                  | TUndefined <- rt, targetIsDefiniteNonNullish = Just (if keep then TNever else t)
-                  | noAddedMembers, TLiteral a TString <- rt, TLiteral b TString <- target =
-                      Just (if sameCooked a b then (if keep then t else TNever) else (if keep then TNever else t))
-                  | noAddedMembers, TLiteral a TBoolean <- rt, TLiteral b TBoolean <- target =
-                      Just (if a == b then (if keep then t else TNever) else (if keep then TNever else t))
-                  | noAddedMembers, isUnitLiteral rt, isUnitLiteral target, disjointUnitLiteral rt target =
-                      Just (if keep then TNever else t)
-                  | noAddedMembers, isNullishTarget, definiteNonNullishAtom ctx.defs 0 rt =
-                      Just (if keep then TNever else t)
-                  | TNull <- rt, TNull <- target = Just (if keep then t else TNever)
-                  | TUndefined <- rt, TUndefined <- target = Just (if keep then t else TNever)
-                  | TNull <- rt, TUnion [TNull, TUndefined] <- target = Just (if keep then t else TNever)
-                  | TNull <- rt, TUnion [TUndefined, TNull] <- target = Just (if keep then t else TNever)
-                  | TUndefined <- rt, TUnion [TNull, TUndefined] <- target = Just (if keep then t else TNever)
-                  | TUndefined <- rt, TUnion [TUndefined, TNull] <- target = Just (if keep then t else TNever)
-                  | TNull <- rt, TUndefined <- target = Just (if keep then TNever else t)
-                  | TUndefined <- rt, TNull <- target = Just (if keep then TNever else t)
-                  | Nothing <- predicate, isUnitLiteral target, isStructuralObjectAtom rt =
-                      Just (if keep then TNever else t)
-                  | Nothing <- predicate, targetIsPrimitive, isNonPlainObjectAtom rt =
-                      Just (if keep then TNever else t)
-                  | TString <- rt, TString <- target = Just (if keep then t else TNever)
-                  | TNumber <- rt, TNumber <- target = Just (if keep then t else TNever)
-                  | TBoolean <- rt, TBoolean <- target = Just (if keep then t else TNever)
-                  | TBigInt <- rt, TBigInt <- target = Just (if keep then t else TNever)
-                  | TSymbol <- rt, TSymbol <- target = Just (if keep then t else TNever)
-                  | targetIsPrimitive, TString <- rt = Just (if keep then TNever else t)
-                  | targetIsPrimitive, TNumber <- rt = Just (if keep then TNever else t)
-                  | targetIsPrimitive, TBoolean <- rt = Just (if keep then TNever else t)
-                  | targetIsPrimitive, TBigInt <- rt = Just (if keep then TNever else t)
-                  | targetIsPrimitive, TSymbol <- rt = Just (if keep then TNever else t)
-                  | TLiteral _ base <- rt, TString <- target =
-                      Just (if sameType base TString then (if keep then t else TNever) else (if keep then TNever else t))
-                  | TLiteral _ base <- rt, TNumber <- target =
-                      Just (if sameType base TNumber then (if keep then t else TNever) else (if keep then TNever else t))
-                  | TLiteral _ base <- rt, TBoolean <- target =
-                      Just (if sameType base TBoolean then (if keep then t else TNever) else (if keep then TNever else t))
-                  | TLiteral _ base <- rt, TBigInt <- target =
-                      Just (if sameType base TBigInt then (if keep then t else TNever) else (if keep then TNever else t))
-                  | TLiteral _ _ <- rt, TSymbol <- target =
-                      Just (if keep then TNever else t)
-                  | otherwise = Nothing
+                checkedRt =
+                  if sameTypeRef rt t then Nothing
+                  else narrowCheckAtom ctx.defs hasPred keep narrowsAny noAddedMembers isNullishTarget targetIsPrimitive targetIsUnitLit targetIsDefiniteNonNullish targetIsAny target resolvedTarget t false rt
             in case checkedRt of
               Just res -> res
               Nothing -> case unit of
@@ -3799,7 +3852,7 @@ narrowRefineInSubject expr predicate ctx mbIdent mbPath subject keep target =
                   | TNamed (-2) "Object" [] <- target, Binary _ _ "instanceof" _ _ <- expr
                   , TObject [] <- rt ->
                       if keep then target else t
-                  | noAddedMembers, sameTypeRef rt resolvedTarget ->
+                  | sameTypeRef rt resolvedTarget && not targetIsAny ->
                       if keep then t else TNever
                   | TEnumMember _ _ { literal: Just raw } base <- target, Nothing <- predicate
                   , actual@(TLiteral _ _) <- rt, sameType actual (TLiteral raw base) ->

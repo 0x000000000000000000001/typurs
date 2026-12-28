@@ -2,7 +2,7 @@ module Typurs.Check.Types
   ( module Model, module DefExport, minimumArguments, resolve, resolveMember, resolveOwnMember, directMemberTarget, diagnosticType, inferencePattern, resolveTupleOperand, tupleTooLarge, resolveField, apparent, apparentMember, apparentOwnMember, includesSymbol, propertyField, isKeyOf, hasComputedObj ) where
 
 import Prelude
-import Typurs.Memo (ComparisonInput(..), lookupDefPeek, markAliasCheck, markNearLimit, reuseComparison, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameTypeRef)
+import Typurs.Memo (ComparisonInput(..), lookupDefPeek, markAliasCheck, markNearLimit, reuseComparison, reuseMapKeyObserved, reuseTypeFlag, reuseTypeValue, sameDefRef, sameTypeRef)
 import Typurs.NameIndex as Names
 import Typurs.Check.Iterators as Iterators
 import Data.Array as A
@@ -254,22 +254,17 @@ anyComputedField fs = go 0
   go i
     | i >= n = false
     | otherwise = case A.index fs i of
-        Just f -> case f.kind of
-          NamedKey -> go (i + 1)
-          ReadonlyKey -> go (i + 1)
-          MethodKey -> go (i + 1)
-          ClassProperty _ _ _ -> go (i + 1)
-          CallKey -> go (i + 1)
-          ConstructKey -> go (i + 1)
-          IndexKey _ _ -> go (i + 1)
-          ComputedKey _ (TUnique _ _) -> go (i + 1)
-          ComputedKey _ TSymbol -> go (i + 1)
-          ComputedKey _ _ -> true
-          ComputedMethod _ -> true
-          AccessorKey a -> case a.key of
-            TQuery _ _ _ -> true
-            _ -> go (i + 1)
-          _ -> go (i + 1)
+        Just f ->
+          let kind = f.kind
+          in case kind of
+               ComputedMethod _ -> true
+               ComputedKey _ (TUnique _ _) -> go (i + 1)
+               ComputedKey _ TSymbol -> go (i + 1)
+               ComputedKey _ _ -> true
+               AccessorKey a -> case a.key of
+                 TQuery _ _ _ -> true
+                 _ -> go (i + 1)
+               _ -> go (i + 1)
         Nothing -> false
 
 anyRestSlot :: Array Type -> Boolean
@@ -292,29 +287,125 @@ hasComputedObj :: Type -> Array Field -> Boolean
 hasComputedObj ty fs =
   not (A.null fs) && (if A.length fs <= 4 then anyComputedField fs else reuseTypeFlag 1 ty hasComputedFields)
 
-checkCircularAlias :: Definitions -> String -> { value :: Boolean, deps :: Array String }
-checkCircularAlias defs name = case lookupType defs name of
-  Just (AliasBody names body _ _ _) -> circularUnderObserved defs names name body
-  _ -> { value: false, deps: [name] }
+type CircularEntry = { value :: Boolean, deps :: Array String, defs :: Array (Maybe Definition) }
 
-sameCircularDeps :: Definitions -> Definitions -> { value :: Boolean, deps :: Array String } -> Boolean
-sameCircularDeps a b entry = A.all same entry.deps
+checkCircularAlias :: Definitions -> String -> CircularEntry
+checkCircularAlias defs name = case lookupType defs name of
+  Just (AliasBody names body _ _ _) ->
+    let r = circularUnderObserved defs names name body
+    in { value: r.value, deps: r.deps, defs: map (\k -> lookupDefPeek k defs) r.deps }
+  _ -> { value: false, deps: [name], defs: [lookupDefPeek name defs] }
+
+sameCircularParams :: Array TypeParam -> Array TypeParam -> Boolean
+sameCircularParams ps1 ps2 =
+  let n = A.length ps1
+  in n == A.length ps2 && go 0 n
   where
-  sameDef (AliasBody ps1 b1 a1 l1 i1) (AliasBody ps2 b2 a2 l2 i2) =
-    a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && A.length ps1 == A.length ps2
-      && A.all identity (A.zipWith (\p1 p2 -> p1.name == p2.name && p1.modifier == p2.modifier) ps1 ps2)
-  sameDef (Parameter _) (Parameter _) = true
-  sameDef StaticParameter StaticParameter = true
-  sameDef _ _ = false
-  same k = case lookupDefPeek k a, lookupDefPeek k b of
-    Just x, Just y -> sameDef x y
-    Nothing, Nothing -> true
-    _, _ -> false
+  go i n
+    | i >= n = true
+    | otherwise = case A.index ps1 i, A.index ps2 i of
+        Just p1, Just p2 | p1.name == p2.name && p1.modifier == p2.modifier -> go (i + 1) n
+        _, _ -> false
+
+sameCircularDeps :: Definitions -> Definitions -> CircularEntry -> Boolean
+sameCircularDeps _ b entry = go 0 (A.length entry.deps)
+  where
+  sameDef x y
+    | sameDefRef x y = true
+    | otherwise = case x, y of
+        AliasBody ps1 b1 a1 l1 i1, AliasBody ps2 b2 a2 l2 i2 ->
+          a1 == a2 && l1 == l2 && i1 == i2 && sameTypeRef b1 b2 && sameCircularParams ps1 ps2
+        Parameter _, Parameter _ -> true
+        StaticParameter, StaticParameter -> true
+        _, _ -> false
+  go i n
+    | i >= n = true
+    | otherwise = case A.index entry.deps i, A.index entry.defs i of
+        Just k, Just prev -> case prev, lookupDefPeek k b of
+          Just x, Just y | sameDef x y -> go (i + 1) n
+          Nothing, Nothing -> go (i + 1) n
+          _, _ -> false
+        _, _ -> false
 
 isCircularAlias :: Definitions -> String -> Boolean
 isCircularAlias defs name =
   let res = reuseMapKeyObserved 1 defs name sameCircularDeps checkCircularAlias
   in observeDefDeps defs res.deps res.value
+
+circFollows :: Type -> Boolean
+circFollows = case _ of
+  TNamed _ _ _ -> true
+  TKeyOf _ -> true
+  TIndexed _ _ _ -> true
+  TUnion _ -> true
+  TIntersection _ -> true
+  _ -> false
+
+hasCircFollowableArm :: Type -> Boolean
+hasCircFollowableArm = case _ of
+  TUnion ts -> anyCircFollows 0 (A.length ts) ts
+  TIntersection ts -> anyCircFollows 0 (A.length ts) ts
+  t -> circFollows t
+  where
+  anyCircFollows i n xs
+    | i >= n = false
+    | otherwise = case A.index xs i of
+        Just t -> circFollows t || anyCircFollows (i + 1) n xs
+        Nothing -> false
+
+hasLocalParamName :: Array TypeParam -> String -> Boolean
+hasLocalParamName ps nm = go 0 (A.length ps)
+  where
+  go i n
+    | i >= n = false
+    | otherwise = case A.index ps i of
+        Just p | p.name == nm -> true
+        _ -> go (i + 1) n
+
+-- Fast 0..2-hop cycle check using the already-fetched `AliasBody`.
+-- Returns 0 (definitely acyclic), 1 (definitely cyclic), or -1 (fall back).
+circWalkFast :: Definitions -> String -> Array TypeParam -> Int -> Type -> Int
+circWalkFast defs root locals d ty
+  | d <= 0 = -1
+  | otherwise = case ty of
+      TNamed _ nm _ ->
+        if not (A.null locals) && hasLocalParamName locals nm then 0
+        else if nm == root then 1
+        else if nm == "NoInfer" then -1
+        else case lookupDef nm defs of
+          Nothing -> 0
+          Just (Parameter _) -> 0
+          Just StaticParameter -> 0
+          Just (AliasBody ns2 b2 _ _ _)
+            | not (circFollows b2) -> 0
+            | A.null ns2 && d > 1 -> circWalkFast defs root [] (d - 1) b2
+            | otherwise -> -1
+      TUnion ts ->
+        if A.length ts >= 8 && not (reuseTypeFlag 20 ty hasCircFollowableArm) then 0
+        else circWalkFastArr defs root locals d 0 (A.length ts) ts
+      TIntersection ts ->
+        if A.length ts >= 8 && not (reuseTypeFlag 20 ty hasCircFollowableArm) then 0
+        else circWalkFastArr defs root locals d 0 (A.length ts) ts
+      TKeyOf _ -> -1
+      TIndexed _ _ _ -> -1
+      _ -> 0
+
+circWalkFastArr :: Definitions -> String -> Array TypeParam -> Int -> Int -> Int -> Array Type -> Int
+circWalkFastArr defs root locals d i n xs
+  | i >= n = 0
+  | otherwise = case A.index xs i of
+      Just t -> case circWalkFast defs root locals d t of
+        0 -> circWalkFastArr defs root locals d (i + 1) n xs
+        other -> other
+      Nothing -> 0
+
+isCircularAliasBody :: Definitions -> String -> Array TypeParam -> Type -> Boolean
+isCircularAliasBody defs root locals body
+  | not (circFollows body) = false
+  | otherwise = case circWalkFast defs root locals 2 body of
+      0 -> false
+      1 -> true
+      _ -> isCircularAlias defs root
 
 isResolvedUnionArm :: Type -> Boolean
 isResolvedUnionArm = case _ of
@@ -369,7 +460,7 @@ isResolvedLeaf ty = case ty of
   TEnumMember _ _ _ _ -> true
   TPredicate _ _ _ _ _ -> true
   TInference _ _ _ -> true
-  TObject fs -> A.null fs || (if A.length fs <= 8 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TTuple _ xs -> not (anyRestSlot xs)
   TUnion ts -> A.null ts || (if A.length ts <= 8 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
   _ -> false
@@ -464,7 +555,7 @@ directMemberTarget defs name ty = walk 0 ty
           Just (Parameter _) -> Just cur
           Just StaticParameter -> Just TAny
           Just (AliasBody [] body _ _ _) | not (isUnionBody body) && isResolvedLeaf body -> Just body
-          Just (AliasBody [] (TIntersection parts) _ _ true) | not (isCircularAlias defs key) ->
+          Just (AliasBody [] body@(TIntersection parts) _ _ true) | not (isCircularAliasBody defs key [] body) ->
             scanParts d parts
           _ -> Nothing
         TNamed at key args | d == 0 && at /= -2 && key /= "#outer#this" && not (A.null args)
@@ -476,9 +567,9 @@ directMemberTarget defs name ty = walk 0 ty
               , Just f <- readFieldObj obj name fs ->
                 let sub = instantiate ps (map _.ty args)
                 in Just (TObject [if Map.isEmpty sub then f else mapField (substitute sub) f])
-            Just (AliasBody ps (TIntersection parts) _ _ true)
+            Just (AliasBody ps body@(TIntersection parts) _ _ true)
               | A.length args == A.length ps
-              , not (isCircularAlias defs key)
+              , not (isCircularAliasBody defs key ps body)
               , not (A.any (hasIndexedArg 0 <<< _.ty) args) ->
                 case findSingleOwnObj parts of
                   Just obj@(TObject fs)
@@ -1275,8 +1366,8 @@ resolveUsing select matching initial active defs input = step select initial Map
           Just StaticParameter -> TAny
           Just (AliasBody names body _ _ isInterface) ->
             case body of
-              TUnion _ | isCircularAlias defs effectiveDef.key -> TAny
-              TIntersection _ | isCircularAlias defs effectiveDef.key -> TAny
+              TUnion _ | isCircularAliasBody defs effectiveDef.key names body -> TAny
+              TIntersection _ | isCircularAliasBody defs effectiveDef.key names body -> TAny
               _ | A.null names && isResolvedLeaf body -> selectBody shape body
               _ ->
                 let nextPath = A.cons name path
@@ -1530,7 +1621,7 @@ resolveUsing select matching initial active defs input = step select initial Map
                               | A.length targs <= A.length ps
                               , isNonNullishLeafBody body
                                   || (isIface && (case body of
-                                        TIntersection _ -> not (isCircularAlias defs nm)
+                                        TIntersection _ -> not (isCircularAliasBody defs nm ps body)
                                         _ -> false)) -> u
                             _ -> dropNullishResolved d u
                         _ -> dropNullishResolved d u

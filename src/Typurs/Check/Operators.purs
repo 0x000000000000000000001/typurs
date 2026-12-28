@@ -556,7 +556,7 @@ memberFor writing env strict at obj root name =
         Just binding <- findValue owner env, A.elem name (abstractNames binding.ty) ->
       invalid (diagnostic at 2513 ("Abstract method '" <> name <> "' in class '" <> owner <> "' cannot be accessed via super expression."))
     TUnion ts -> suggest (nullish ts)
-    TIntersection _ | impossible receiver -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
+    TIntersection _ | not (isDeclaredInterface workRoot) && impossible receiver -> invalid (diagnostic at 2339 ("Property '" <> name <> "' does not exist on type 'never'."))
     TUnknown ->
       let unknown = problem 18046 " is of type 'unknown'."
       in if privateId then unknown { errors = unknown.errors <> (access 0 TAny).errors } else unknown
@@ -601,6 +601,11 @@ memberFor writing env strict at obj root name =
   -- Conflicting discriminants reduce an intersection to never.
   -- A direct read fails, but a union drops impossible alternatives
   -- before checking the members shared by the remaining branches.
+  isDeclaredInterface = case _ of
+    TNamed _ n _ -> case lookupDef n defs of
+      Just (AliasBody _ _ _ _ true) -> true
+      _ -> false
+    _ -> false
   isPlainSinglePart = case _ of
     TObject _ -> true
     TNamed _ n [] -> case lookupDef n defs of
@@ -704,7 +709,11 @@ memberFor writing env strict at obj root name =
               memberFields = if useProj then \t -> fieldsOfMember defs name t else fieldsOf defs
               branch part =
                 let view = readReceiverWith app res defs part
-                in if impossible view then Nothing
+                    impCheck = case view of
+                      TNever -> true
+                      TIntersection _ -> not (isDeclaredInterface part) && impossible view
+                      _ -> false
+                in if impCheck then Nothing
                    else Just (if depth >= 64 then error unit else accessResolved (depth + 1) part view)
               results = A.mapMaybe branch ts
               errors = A.concatMap _.errors results

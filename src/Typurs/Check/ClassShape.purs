@@ -225,11 +225,13 @@ membersWithPrepared cls surface static protectedNames inherited =
       -- A constructor owns its prototype. Inheriting the base field
       -- hides the instance type synthesized by fieldNamed, including
       -- when a built-in or imported class supplied that field explicitly.
-      declared = fieldSet own (A.length inherited)
-      keep f = not (isConstruct f)
-        && not (static && (privateField f || f.name == "prototype" && isNamed f))
-        && not (hasField declared f)
-  in { own, all: if A.null inherited then own else own <> A.filter keep inherited }
+      all = if A.null inherited then own else
+        let declared = fieldSet own (A.length inherited)
+            keep f = not (isConstruct f)
+              && not (static && (privateField f || f.name == "prototype" && isNamed f))
+              && not (hasField declared f)
+        in own <> A.filter keep inherited
+  in { own, all }
 
 -- A value alias of a class has no corresponding type declaration. Its
 -- constructor's result identifies the instance type to inherit.

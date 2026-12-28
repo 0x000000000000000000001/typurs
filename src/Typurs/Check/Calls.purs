@@ -448,6 +448,16 @@ conditionalMap defs target =
        [one] -> Just one
        _ -> Nothing
 
+hasTypeParam :: Array TypeParam -> String -> Boolean
+hasTypeParam names target = go 0
+  where
+  n = A.length names
+  go i
+    | i >= n = false
+    | otherwise = case A.index names i of
+        Just p -> p.name == target || go (i + 1)
+        Nothing -> false
+
 conditionalOwner :: Definitions -> Array TypeParam -> Type -> Maybe { name :: String, plan :: ConditionalMap }
 conditionalOwner defs names ty = case ty of
   TNamed _ key args | not (A.null args), Just (AliasBody _ body _ _ _) <- lookupDef key defs ->
@@ -459,14 +469,14 @@ conditionalOwner defs names ty = case ty of
   _ -> Nothing
   where
   find _ = case conditionalMap defs ty of
-    Just plan | TNamed _ name [] <- plan.owner, A.any (\p -> p.name == name) names -> Just { name, plan }
+    Just plan | TNamed _ name [] <- plan.owner, hasTypeParam names name -> Just { name, plan }
     _ -> Nothing
 
 -- Infer the single free owner of a restricted domain. The other
 -- constituents still filter the instantiated map at applicability.
 inferenceDomain :: Array TypeParam -> Type -> Type
 inferenceDomain names t@(TIntersection parts) =
-  let free (TKeyOf (TNamed _ n [])) = A.any (\p -> p.name == n) names
+  let free (TKeyOf (TNamed _ n [])) = hasTypeParam names n
       free _ = false
   in case A.filter free parts of
     [one] -> one
@@ -476,7 +486,7 @@ inferenceDomain _ t = t
 -- Only an unwrapped parameter can capture the part of an
 -- intersection left over after matching its declared constituents.
 freeParameter :: Array TypeParam -> Type -> Boolean
-freeParameter names (TNamed _ key []) = A.any (\param -> param.name == key) names
+freeParameter names (TNamed _ key []) = hasTypeParam names key
 freeParameter _ _ = false
 
 -- A signature whose type parameters cannot be lifted (including
@@ -508,7 +518,7 @@ inferScopedWith forResult defs names projection locals = go
     else if A.length names == 1 then case A.head names of
       Just p -> mayReferTo (_ == p.name)
       Nothing -> const false
-    else mayReferTo (\n -> A.any (\p -> p.name == n) names)
+    else mayReferTo (hasTypeParam names)
   narrowBound name bound table =
     if inferred bound then table
     else
@@ -643,13 +653,13 @@ inferScopedWith forResult defs names projection locals = go
         -- A parameter behind the intrinsic still participates in
         -- contextual checking after the other candidates are collected.
         TNamed _ "NoInfer" [_], _ | Library.isLibrary pattern || isBuiltinDef defs "NoInfer" -> table
-        TNamed _ name [], _ | Nothing <- projection, A.any (\param -> param.name == name) names ->
+        TNamed _ name [], _ | Nothing <- projection, hasTypeParam names name ->
           capture contra name actual table
         TIndexed _ (TNamed _ base []) (TNamed _ key []), _
-          | Just k <- projection, key == k, A.any (\param -> param.name == base) names ->
+          | Just k <- projection, key == k, hasTypeParam names base ->
               capture contra base actual table
         TKeyOf (TNamed _ n []), _ | not contra, Nothing <- projection
-          , A.any (\param -> param.name == n) names
+          , hasTypeParam names n
           , Just bound <- keyOwner actual ->
             let previous = fromMaybe Nil (Map.lookup n table.keyOwners)
             in table { keyOwners = Map.insert n (Cons bound previous) table.keyOwners }
@@ -713,7 +723,7 @@ inferScopedWith forResult defs names projection locals = go
         -- a key parameter, collect keys from every argument independently
         -- and combine them before contextual checking.
         TNamed _ "Pick" [_, key], _ | not contra, Nothing <- projection
-          , isBuiltinDef defs "Pick", TNamed _ n [] <- key.ty, A.any (\p -> p.name == n) names
+          , isBuiltinDef defs "Pick", TNamed _ n [] <- key.ty, hasTypeParam names n
           , obj@(TObject _) <- resolve defs actual -> inferKeys n obj table
         -- Identity aliases can expose a naked inference variable.
         -- Its name belongs to the signature, not the caller's scope.
@@ -730,7 +740,7 @@ inferScopedWith forResult defs names projection locals = go
         TMapped m, _ | Nothing <- projection, inferred m.rename -> case inferenceDomain names m.keys, m.value of
           TKeyOf owner@(TNamed _ n []), TIndexed _ (TNamed _ base []) (TNamed _ key [])
             | n == base && key == m.name && not contra ->
-              if m.optional == "?" && A.any (\p -> p.name == n) names then
+              if m.optional == "?" && hasTypeParam names n then
                 let mergePartial old new = fromMaybe old (commonType defs [old, new])
                 in table { partialOutputs = Map.insertWith mergePartial n actual table.partialOutputs }
               else go contra (depth + 1) active owner actual table
@@ -798,7 +808,7 @@ inferScopedWith forResult defs names projection locals = go
                          else foldl fromResolved acc (map (resolve defs) nonNull)
                     _ -> structural contra (depth + 1) active pattern actual acc
               in fromResolved table (resolve defs actual)
-          TNamed _ n [], _ | not contra && A.any (\p -> p.name == n) names
+          TNamed _ n [], _ | not contra && hasTypeParam names n
             , obj@(TObject _) <- resolve defs actual ->
               inferKeys n obj table
           _, _ -> structural contra (depth + 1) active pattern actual table
@@ -823,7 +833,7 @@ inferScopedWith forResult defs names projection locals = go
                 _ -> actual
           in case contra, projection, candidate of
                true, Nothing, TNamed _ name []
-                 | not (A.elem name locals), A.any (\p -> p.name == name) names ->
+                 | not (A.elem name locals), hasTypeParam names name ->
                    if not (A.null locals) && (mayReferTo (\n -> A.elem n locals) stripped || mayReferTo (\n -> A.elem n locals) actual)
                    then table
                    else
@@ -1479,15 +1489,19 @@ inferScopedWith forResult defs names projection locals = go
 -- supplies positional arguments at calls and contextual assignments.
 expandRest :: Definitions -> Array Param -> Array Param
 expandRest defs ps = case A.last ps of
-  Just p | p.rest ->
-    let -- A barrier on the entire rest shape applies at each position.
-        expand wrap = restParameters wrap ps p
-    in case inferencePattern defs p.ty of
-      t@(TNamed at "NoInfer" [a]) | Library.isLibrary t || isBuiltinDef defs "NoInfer" ->
-        expand (\element -> TNamed at "NoInfer" [a { ty = element }]) (resolve defs a.ty)
-      TAny | Conditional.pending defs p.ty -> ps
-      TAny | TNamed _ n [] <- p.ty, not (memberDef n defs) && n /= "@unresolved" -> ps
-      ty -> expand identity ty
+  Just p | p.rest -> case p.ty of
+    TArray _ -> ps
+    TAny -> ps
+    TReadonlyArray t -> A.snoc (A.dropEnd 1 ps) (p { ty = TArray t })
+    _ ->
+      let -- A barrier on the entire rest shape applies at each position.
+          expand wrap = restParameters wrap ps p
+      in case inferencePattern defs p.ty of
+        t@(TNamed at "NoInfer" [a]) | Library.isLibrary t || isBuiltinDef defs "NoInfer" ->
+          expand (\element -> TNamed at "NoInfer" [a { ty = element }]) (resolve defs a.ty)
+        TAny | Conditional.pending defs p.ty -> ps
+        TAny | TNamed _ n [] <- p.ty, not (memberDef n defs) && n /= "@unresolved" -> ps
+        ty -> expand identity ty
   _ -> ps
 
 callParameters :: Definitions -> Array Param -> Array Param
@@ -3274,6 +3288,23 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
             hasSpreadArg = A.any (\a -> case a of
               Spread _ _ -> true
               _ -> false) args
+            mentionsFree ns =
+              if A.null ns then const false
+              else \ty' -> not (isClosedAtom ty') && mayReferTo (hasTypeParam ns) ty'
+            isClosedAtom = case _ of
+              TLiteral _ _ -> true
+              TString -> true
+              TNumber -> true
+              TBoolean -> true
+              TBigInt -> true
+              TSymbol -> true
+              TNull -> true
+              TUndefined -> true
+              TVoid -> true
+              TAny -> true
+              TUnknown -> true
+              TNever -> true
+              _ -> false
             knownStatus = case _ of
               TFunction ns ps _
                 | not (Map.isEmpty known) && not hasSpreadArg
@@ -3283,23 +3314,7 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                         _ -> 0
                       nPs = A.length ps - pOff
                       len = min nPs (A.length args)
-                      isClosedAtom = case _ of
-                        TLiteral _ _ -> true
-                        TString -> true
-                        TNumber -> true
-                        TBoolean -> true
-                        TBigInt -> true
-                        TSymbol -> true
-                        TNull -> true
-                        TUndefined -> true
-                        TVoid -> true
-                        TAny -> true
-                        TUnknown -> true
-                        TNever -> true
-                        _ -> false
-                      mentionsFree =
-                        if A.null ns then const false
-                        else \ty' -> not (isClosedAtom ty') && mayReferTo (\nm -> A.any (\tp -> tp.name == nm) ns) ty'
+                      mf = mentionsFree ns
                       loop k st checkedAll
                         | k >= len = { st, checkedAll }
                         | otherwise = case A.index ps (pOff + k), A.index args k of
@@ -3307,7 +3322,7 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                             Just p, Just arg
                               | not (Library.isPredicate p || Library.isEnumeration p) && p.at >= -1
                               , p.name /= "freezeTarget" && p.name /= "entries"
-                              , not (inferred p.ty) && not (mentionsFree p.ty)
+                              , not (inferred p.ty) && not (mf p.ty)
                               , Just kv <- Map.lookup (first arg) known ->
                                 let expected = optional p.optional p.ty
                                 in case kv.ty, expected of
@@ -3330,14 +3345,24 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                    else res
               Just value -> { ty: value.ty, errors: [] }
             trialSubKnownOk fn = applyCallCore (Just explicitIssues) true (A.any candidate) self expectedResult env checkSubKnownOk at fn explicit arguments
-            allKnownChecked = case _ of
+            knownOkForSub = case _ of
               TFunction [] ps _
-                | not (Map.isEmpty known) && not hasSpreadArg && A.length args <= A.length ps ->
-                  case A.head ps of
-                    Just p0 | p0.name == "this" -> false
-                    _ -> A.all (\p -> not p.rest && not (Library.isPredicate p || Library.isEnumeration p) && p.at >= -1
-                                      && p.name /= "freezeTarget" && p.name /= "entries" && not (inferred p.ty)) ps
+                | not (Map.isEmpty known) && not hasSpreadArg ->
+                  let pOff = case A.head ps of
+                        Just p0 | p0.name == "this" -> 1
+                        _ -> 0
+                      nArgs = A.length args
+                      goOk k
+                        | k >= nArgs = true
+                        | otherwise = case A.index ps (pOff + k) of
+                            Just p -> not p.rest && not (Library.isPredicate p || Library.isEnumeration p) && p.at >= -1
+                              && p.name /= "freezeTarget" && p.name /= "entries" && not (inferred p.ty) && goOk (k + 1)
+                            Nothing -> false
+                  in nArgs <= A.length ps - pOff && goOk 0
               _ -> false
+            noThisParam ps = case A.head ps of
+              Just p0 | p0.name == "this" -> false
+              _ -> true
             runSub i retries
               | i >= nRanked = { hit: Nothing, retries: A.reverse (A.fromFoldable retries) }
               | otherwise =
@@ -3347,11 +3372,12 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                     2 -> runSub (i + 1) retries
                     1 -> runSub (i + 1) (Cons i retries)
                     _ ->
-                      case fn of
-                        TFunction [] ps res | ks.checkedAll && A.null explicit && allKnownChecked fn && fixedArguments ps args ->
+                      let okSub = knownOkForSub fn
+                      in case fn of
+                        TFunction [] ps res | ks.checkedAll && A.null explicit && okSub && noThisParam ps && fixedArguments ps args ->
                           { hit: Just { ty: callResult defs res, errors: [] }, retries: [] }
                         _ ->
-                          let result = if allKnownChecked fn then trialSubKnownOk fn else trialSub fn
+                          let result = if okSub then trialSubKnownOk fn else trialSub fn
                           in case A.find candidate result.errors of
                             Nothing -> { hit: Just result, retries: [] }
                             Just _ ->
@@ -3991,8 +4017,8 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
       , TUnion parts <- resolve defs bound, Just signature <- sharedCall defs parts ->
       recurse signature
     TFunction [] ps result
-      | Just { init, last: p } <- A.unsnoc ps, p.rest, TNever <- resolve defs p.ty
-      , A.null explicit, not (A.any (\q -> q.name == "this") init) ->
+      | A.null explicit, Just p <- A.last ps, p.rest, TNever <- resolve defs p.ty
+      , init <- A.dropEnd 1 ps, not (A.any (\q -> q.name == "this") init) ->
           let prefixCount = A.length init
               prefixArgs = A.take prefixCount args
               restArgs = A.drop prefixCount args
@@ -4033,9 +4059,21 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
           let selected = enumerationCall defs expectedResult evaluate variable p result (A.head explicit) arg
           in selected { errors = typeIssues <> selected.errors }
     TFunction [] params result | A.null explicit && fixedArguments params args ->
-      let check p arg = (evaluate (optional p.optional p.ty) arg).errors
-          groups = A.zipWith check params args
-          errors = if A.all A.null groups then [] else callDiagnostics useSubtype params result args groups
+      let nArgs = A.length args
+          checkFixed i
+            | i >= nArgs = []
+            | otherwise = case A.index params i, A.index args i of
+                Just p, Just arg ->
+                  let errs = (evaluate (optional p.optional p.ty) arg).errors
+                  in if A.null errs then checkFixed (i + 1)
+                     else
+                       let prefix = A.replicate i []
+                           rest = A.mapWithIndex (\j a -> case A.index params (i + 1 + j) of
+                             Just q -> (evaluate (optional q.optional q.ty) a).errors
+                             Nothing -> []) (A.drop (i + 1) args)
+                       in callDiagnostics useSubtype params result args (prefix <> [errs] <> rest)
+                _, _ -> []
+          errors = checkFixed 0
       in { ty: if skipResult errors then TNever else callResult defs result, errors }
     TFunction names raw result ->
       let -- An explicit tuple argument fixes the shape of the rest
@@ -4044,15 +4082,16 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
             Just p | p.rest, not (A.null explicit), not wrong ->
               A.snoc (A.dropEnd 1 raw) (p { ty = substitute (instantiate names (map _.ty explicit)) p.ty })
             _ -> raw
-          hasRest = case A.last declared of
-            Just p -> p.rest
-            Nothing -> false
-          layout = case A.last declared of
-            Just p | p.rest -> Rest.layout defs (if generic then names else []) (runtimeParameters declared) (A.length args)
-            _ -> Nothing
+          restExpandable = case A.last declared of
+            Just p | p.rest -> Rest.couldExpandRest p.ty
+            _ -> false
+          restDefs = if generic && restExpandable then parameters defs names else defs
+          layout = if restExpandable
+            then Rest.layoutWith defs restDefs (if generic then names else []) (runtimeParameters declared) (A.length args)
+            else Nothing
           params = case layout of
             Just plan -> plan.params
-            Nothing -> callParameters (if generic && hasRest then parameters defs names else defs) declared
+            Nothing -> callParameters restDefs declared
           generic = not (A.null names) && A.null explicit
           lo = minimumArity names
           hi = A.length names
@@ -4600,8 +4639,19 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                           _ -> subOrAssignMismatch defs Assignment pos actual expected
                   _ | sameTypeRef r.ty target || isAny target || sameType target TUnknown -> r.errors
                   _ -> r.errors <> subOrAssignMismatch callDefs Argument (first arg) r.ty target
-          argGroups = A.mapWithIndex checkArg args
-          issues = if A.all A.null argGroups then [] else callDiagnostics useSubtype params result args argGroups
+          nArgs = A.length args
+          checkArgs i
+            | i >= nArgs = []
+            | otherwise = case A.index args i of
+                Just arg ->
+                  let errs = checkArg i arg
+                  in if A.null errs then checkArgs (i + 1)
+                     else
+                       let prefix = A.replicate i []
+                           rest = A.mapWithIndex (\j a -> checkArg (i + 1 + j) a) (A.drop (i + 1) args)
+                       in callDiagnostics useSubtype params result args (prefix <> [errs] <> rest)
+                Nothing -> []
+          issues = checkArgs 0
           errors = case layout of
             Just plan -> map (Rest.locate plan substitution args) issues
             Nothing -> issues

@@ -12,6 +12,7 @@ import Typurs.Check.Relation (assignable, fieldsOfMember)
 import Typurs.Check.FieldWrites (Writes)
 import Typurs.Check.Scope (findValue, Context, foldVars, isEnum)
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, first, inferred, queryKey, resolve, unquote)
+import Typurs.Memo (sameTypeRef)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (LiteralOrigin(..), ClassDecl, ClassMember, Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
 
@@ -523,13 +524,16 @@ inferFields cls analysis evaluate
                     known item = case Map.lookup item.at next.results of
                       Just prior -> prior.item
                       Nothing -> item
-                    refreshed = if A.null hardDeps && A.null softDeps then Nothing else Just (cls { members = map known cls.members })
+                    refreshed =
+                      if not next.changed || (A.null hardDeps && A.null softDeps) then Nothing
+                      else Just (cls { members = map known cls.members })
                     result = evaluate refreshed m
                     cycle = diagnostic at 7022 ("'" <> m.name <> "' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.")
                     entry = if Set.member at next.circular then
                         result { item = m { ty = TAny }, errors = A.cons cycle (A.filter (\d -> d.code /= 7008 || d.at /= at) result.errors) }
                       else result
-                in next { results = Map.insert at entry next.results }
+                    didChange = next.changed || not (sameTypeRef m.ty entry.item.ty) || m.bivariant /= entry.item.bivariant
+                in next { results = Map.insert at entry next.results, changed = didChange }
             | otherwise = state
-          final = foldl (visit [] []) { results: Map.empty, circular: Set.empty } (map _.at cls.members)
+          final = foldl (visit [] []) { results: Map.empty, circular: Set.empty, changed: false } (map _.at cls.members)
       in A.mapMaybe (\m -> Map.lookup m.at final.results) cls.members

@@ -53,28 +53,28 @@ fromPairs pairs =
      else
        let keys = map (\(Tuple name _) -> name) pairs
            vals = map (\(Tuple _ value) -> value) pairs
-       in if n <= 6 then SmallIndex keys vals
+       in if n <= 12 then SmallIndex keys vals
           else Index (offsets keys) vals
 
 fromArrays :: forall a. Array String -> Array a -> Index a
 fromArrays keys vals =
   let n = A.length keys
   in if n == 0 then Empty
-     else if n <= 6 then SmallIndex keys vals
+     else if n <= 12 then SmallIndex keys vals
      else Index (offsets keys) vals
 
 fromKeys :: Array String -> Index Unit
 fromKeys keys =
   let n = A.length keys
   in if n == 0 then Empty
-     else if n <= 6 then SmallKeys keys unit
+     else if n <= 12 then SmallKeys keys unit
      else KeyIndex (offsets keys) unit
 
 groupPairs :: forall a. Array String -> Array a -> Grouped a
 groupPairs keys vals =
   let n = A.length keys
   in if n == 0 then GroupedEmpty
-     else if n <= 6 then SmallGrouped keys vals
+     else if n <= 12 then SmallGrouped keys vals
      else
        let table = offsets keys
        in if uniqueCount table == n then GroupedUnique table vals
@@ -99,32 +99,58 @@ groupPairs keys vals =
 mergeByKey :: forall a. (a -> a -> a) -> Array String -> Array a -> Array a
 mergeByKey combine keys vals =
   let n = A.length vals
-      table = offsets keys
-  in if uniqueCount table == n then vals
-     else ST.run do
-       slotToOut <- STA.unsafeThaw (A.replicate n (-1))
-       out <- STA.new
-       ST.for 0 n \i -> case A.index keys i, A.index vals i of
-         Just k, Just v -> do
-           let slot = position table k
-           prev <- STA.peek slot slotToOut
-           case prev of
-             Just outIdx | outIdx >= 0 -> do
-               mbOld <- STA.peek outIdx out
+  in if n <= 1 then vals
+     else if n <= 12 then
+       if not (hasDuplicate keys) then vals
+       else ST.run do
+         outKeys <- STA.new
+         outVals <- STA.new
+         ST.for 0 n \i -> case A.index keys i, A.index vals i of
+           Just k, Just v -> do
+             curN <- STA.length outKeys
+             let findIdx j
+                   | j >= curN = pure (-1)
+                   | otherwise = do
+                       mbK <- STA.peek j outKeys
+                       if mbK == Just k then pure j else findIdx (j + 1)
+             found <- findIdx 0
+             if found >= 0 then do
+               mbOld <- STA.peek found outVals
                case mbOld of
-                 Just old -> void (STA.poke outIdx (combine old v) out)
+                 Just old -> void (STA.poke found (combine old v) outVals)
                  Nothing -> pure unit
-             _ -> do
-               nextLen <- STA.push v out
-               void (STA.poke slot (nextLen - 1) slotToOut)
-         _, _ -> pure unit
-       STA.unsafeFreeze out
+             else do
+               _ <- STA.push k outKeys
+               void (STA.push v outVals)
+           _, _ -> pure unit
+         STA.unsafeFreeze outVals
+     else
+       let table = offsets keys
+       in if uniqueCount table == n then vals
+          else ST.run do
+            slotToOut <- STA.unsafeThaw (A.replicate n (-1))
+            out <- STA.new
+            ST.for 0 n \i -> case A.index keys i, A.index vals i of
+              Just k, Just v -> do
+                let slot = position table k
+                prev <- STA.peek slot slotToOut
+                case prev of
+                  Just outIdx | outIdx >= 0 -> do
+                    mbOld <- STA.peek outIdx out
+                    case mbOld of
+                      Just old -> void (STA.poke outIdx (combine old v) out)
+                      Nothing -> pure unit
+                  _ -> do
+                    nextLen <- STA.push v out
+                    void (STA.poke slot (nextLen - 1) slotToOut)
+              _, _ -> pure unit
+            STA.unsafeFreeze out
 
 hasDuplicate :: Array String -> Boolean
 hasDuplicate keys =
   let n = A.length keys
   in if n <= 1 then false
-     else if n <= 8 then scanSmall 0
+     else if n <= 16 then scanSmall 0
      else uniqueCount (offsets keys) < n
   where
   n0 = A.length keys

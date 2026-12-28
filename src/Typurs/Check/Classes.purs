@@ -28,11 +28,11 @@ import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
 import Typurs.Check.Structural (disjointWeak, rebindObjectReceiverSite)
 import Typurs.Check.Scope (findValue, Context, Scope, Typed, bind, captureParameters, captureParametersLeave, classArguments, classInstance, classReference, closureScope, derivedClass, defineClass, defineClassWithBase, fixedArgument, nullish, parentValue, prepareClassBase, put)
-import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, indexSignatureErrors, hasNamedArityError)
+import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, typeErrorsNoSuggest, indexSignatureErrors, hasNamedArityError)
 import Typurs.Check.Types
 import Typurs.Memo (sameTypeRef)
 import Typurs.NameIndex as Names
-import Typurs.Syntax (Field, FieldKind(..), TypeArg, ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
+import Typurs.Syntax (Decorator, Field, FieldKind(..), Param, TypeArg, TypeParam, ClassDecl, ClassMember, Diagnostic, Expr(..), Stmt(..), Type(..))
 
 type Evaluate = Context -> Use -> Int -> Type -> Expr -> Typed
 
@@ -388,7 +388,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       validNamedArity checkThis table ty = not (hasNamedArityError checkThis table ty)
       stmtWeight stmts = goStmts 0 stmts
         where
-        cap = 64
+        cap = 4096
         goStmts a xs = A.foldl (\acc s -> if acc >= cap then cap else goStmt (acc + 1) s) a xs
         goStmt a = case _ of
           Var _ _ _ _ e -> goExpr a e
@@ -520,8 +520,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               if Shape.isConstructor m then fd.ctorDefs
               else if m.isStatic then fd.statDefs
               else fd.instDefs
-            computeAnnotation _ = keyErrors unit <> typeErrors annotationDefs0 m.ty
-            computeAnnotationIn fd = keyErrorsIn fd.defs <> typeErrors (annotationDefsFor fd) m.ty
+            checkTypeErrs = if env.cold.suppressSuggestions then typeErrorsNoSuggest else typeErrors
+            computeAnnotation _ = keyErrors unit <> checkTypeErrs annotationDefs0 m.ty
+            computeAnnotationIn fd = keyErrorsIn fd.defs <> checkTypeErrs (annotationDefsFor fd) m.ty
             uninitialized = case m.value of
               Missing _ -> true
               _ -> false
@@ -1032,7 +1033,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                            else Right (\_ -> methodInWith mDefs s t m)
                       else if isInferOnlyMethod s m then
                         Right (\_ ->
-                          let checked = methodInWith mDefs (s { cold = s.cold { inferOnly = true } }) t m
+                          let checked = methodInWith mDefs (s { cold = s.cold { inferOnly = true, suppressSuggestions = true } }) t m
                           in if hasInferTy checked.item.ty then methodInWith mDefs s t m
                              else { item: checked.item, errors: [], pending: [{ weight: 1 + stmtWeight mBody, run: runMethod }] })
                       else Right (\_ -> methodInWith mDefs s t m)
@@ -1393,7 +1394,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
        let tier1Run m =
              if isInferOnlyMethod scope m then
                let mDefs = memberDefs scope m.isStatic
-                   checked = methodInWith mDefs (scope { cold = scope.cold { inferOnly = true } }) typed m
+                   checked = methodInWith mDefs (scope { cold = scope.cold { inferOnly = true, suppressSuggestions = true } }) typed m
                in if hasInferTy checked.item.ty then method m
                   else { item: checked.item, errors: [], pending: [{ weight: 1, run: \_ -> [] }] }
              else method m
@@ -1797,6 +1798,232 @@ contract env cls inherited atBase target =
       invalid = if atBase then [] else implementsErrors env target
   in if A.null invalid then missing <> weak <> issues.errors else invalid
 
+data UpfRem = UpfSmall (Array String) | UpfLarge (Set.Set String)
+type UpfState = { remaining :: UpfRem, dyn :: Boolean }
+
+upfDone :: UpfState -> Boolean
+upfDone acc = acc.dyn || case acc.remaining of
+  UpfSmall xs -> A.null xs
+  UpfLarge s -> Set.isEmpty s
+
+upfMember :: String -> UpfRem -> Boolean
+upfMember nm = case _ of
+  UpfSmall xs -> go 0
+    where
+    n = A.length xs
+    go i
+      | i >= n = false
+      | otherwise = case A.index xs i of
+          Just x -> x == nm || go (i + 1)
+          Nothing -> false
+  UpfLarge s -> Set.member nm s
+
+upfMarkRead :: String -> UpfState -> UpfState
+upfMarkRead nm acc = case acc.remaining of
+  UpfSmall xs ->
+    let n = A.length xs
+        find i
+          | i >= n = -1
+          | otherwise = case A.index xs i of
+              Just x | x == nm -> i
+              _ -> find (i + 1)
+        idx = find 0
+    in if idx < 0 then acc
+       else acc { remaining = UpfSmall (fromMaybe xs (A.deleteAt idx xs)) }
+  UpfLarge s ->
+    if Set.member nm s then acc { remaining = UpfLarge (Set.delete nm s) } else acc
+
+upfFoldWhile :: forall a. (UpfState -> a -> UpfState) -> UpfState -> Array a -> UpfState
+upfFoldWhile f init xs = go 0 init
+  where
+  n = A.length xs
+  go i acc
+    | i >= n || upfDone acc = acc
+    | otherwise = case A.index xs i of
+        Just x -> go (i + 1) (f acc x)
+        Nothing -> acc
+
+upfIsThisOrClass :: String -> Expr -> Boolean
+upfIsThisOrClass clsName = case _ of
+  Identifier _ nm -> nm == "this" || (clsName /= "" && nm == clsName)
+  Optional inner -> upfIsThisOrClass clsName inner
+  Chain _ _ inner -> upfIsThisOrClass clsName inner
+  Cast _ inner _ -> upfIsThisOrClass clsName inner
+  Satisfies _ inner _ -> upfIsThisOrClass clsName inner
+  _ -> false
+
+upfWalkDecs :: String -> UpfState -> Array Decorator -> UpfState
+upfWalkDecs clsName acc ds
+  | A.null ds || upfDone acc = acc
+  | otherwise = upfFoldWhile (\a d -> upfFoldWhile (\b ta -> upfWalkType clsName b ta.ty) (upfWalkExpr clsName a d.value) d.typeArgs) acc ds
+
+upfWalkTypeParams :: String -> UpfState -> Array TypeParam -> UpfState
+upfWalkTypeParams clsName acc tps
+  | A.null tps || upfDone acc = acc
+  | otherwise = upfFoldWhile (\a tp -> upfWalkType clsName (upfWalkType clsName a tp.constraint) tp.defaultType) acc tps
+
+upfWalkParams :: String -> UpfState -> Array Param -> UpfState
+upfWalkParams clsName acc ps
+  | A.null ps || upfDone acc = acc
+  | otherwise = upfFoldWhile (\a p -> maybe (upfWalkType clsName a p.ty) (upfWalkPattern clsName (upfWalkType clsName a p.ty)) p.pattern) acc ps
+
+upfWalkClass :: String -> UpfState -> ClassDecl -> UpfState
+upfWalkClass clsName acc c
+  | upfDone acc = acc
+  | otherwise =
+      let a1 = upfWalkTypeParams clsName (upfWalkDecs clsName acc c.decorators) c.params
+          a2 = upfFoldWhile (upfWalkType clsName) (upfWalkType clsName (maybe a1 (upfWalkExpr clsName a1) c.baseExpression) c.parent) c.implements
+          a3 = upfFoldWhile (\a sb -> upfWalkStmts clsName a sb.body) a2 c.staticBlocks
+          walkMember a m
+            | upfDone a = a
+            | otherwise =
+                let b1 = upfWalkDecs clsName a m.decorators
+                    b2 = upfFoldWhile (\x pd -> upfWalkDecs clsName x pd.decorators) b1 m.paramDecorators
+                    b3 = upfWalkType clsName (upfWalkType clsName (upfWalkType clsName b2 m.indexKey) m.computed) m.ty
+                    b4 = maybe b3 (upfWalkExpr clsName b3) m.keyExpr
+                in upfWalkExpr clsName b4 m.value
+      in upfFoldWhile walkMember a3 c.members
+
+upfWalkStmts :: String -> UpfState -> Array Stmt -> UpfState
+upfWalkStmts clsName acc ss
+  | A.null ss || upfDone acc = acc
+  | otherwise = upfFoldWhile (upfWalkStmt clsName) acc ss
+
+upfWalkStmt :: String -> UpfState -> Stmt -> UpfState
+upfWalkStmt clsName acc s
+  | upfDone acc = acc
+  | otherwise = case s of
+      Var _ _ _ ty val -> upfWalkExpr clsName (upfWalkType clsName acc ty) val
+      Destructure _ pat ty val -> upfWalkExpr clsName (upfWalkType clsName (upfWalkPattern clsName acc pat) ty) val
+      Class c -> upfWalkClass clsName acc c
+      Function _ _ tps ps ret _ body -> upfWalkStmts clsName (upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret) body
+      ImportAlias _ -> acc
+      Alias _ _ tps arg _ -> upfWalkType clsName (upfWalkTypeParams clsName acc tps) arg.ty
+      Return _ e -> upfWalkExpr clsName acc e
+      Expression (Binary _ _ "=" (Member _ recv _) rhs) -> upfWalkExpr clsName (upfWalkExpr clsName acc recv) rhs
+      Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> upfWalkExpr clsName (upfWalkExpr clsName acc recv) rhs
+      Expression (Binary _ _ "=" lhs rhs) -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
+      Expression e -> upfWalkExpr clsName acc e
+      Block ss -> upfWalkStmts clsName acc ss
+      If c y n -> upfWalkStmts clsName (upfWalkStmts clsName (upfWalkExpr clsName acc c.expr) y) n
+      Loop init c step body -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkExpr clsName (upfWalkStmts clsName acc init) c.expr) step) body
+      ForEach _ _ _ target decls col body -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkStmts clsName (upfWalkPattern clsName acc target) decls) col) body
+      Switch e cs -> upfFoldWhile (\a cl -> upfWalkStmts clsName (upfWalkExpr clsName a cl.test) cl.body) (upfWalkExpr clsName acc e) cs
+      Try b mc f ->
+        let a1 = upfWalkStmts clsName acc b
+            a2 = maybe a1 (\c -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkType clsName a1 c.ty) c.init) c.body) mc
+        in upfWalkStmts clsName a2 f
+      Throw e -> upfWalkExpr clsName acc e
+      Labelled _ _ s1 -> upfWalkStmt clsName acc s1
+      Jump _ _ _ -> acc
+
+upfWalkPattern :: String -> UpfState -> Expr -> UpfState
+upfWalkPattern clsName acc e
+  | upfDone acc = acc
+  | otherwise = case e of
+      ObjectLit _ ps -> upfFoldWhile (\a p -> case p.value of
+        Spread _ _ -> upfWalkExpr clsName (a { dyn = true }) p.value
+        _ ->
+          let a0 = if p.name /= "" then upfMarkRead p.name a else a
+          in upfWalkPattern clsName (maybe a0 (upfWalkExpr clsName a0) p.keyExpr) p.value) acc ps
+      ArrayLit _ xs -> upfFoldWhile (upfWalkPattern clsName) acc xs
+      Binary _ _ "=" lhs rhs -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
+      Spread _ inner -> upfWalkPattern clsName acc inner
+      other -> upfWalkExpr clsName acc other
+
+upfWalkExpr :: String -> UpfState -> Expr -> UpfState
+upfWalkExpr clsName acc e
+  | upfDone acc = acc
+  | otherwise = case e of
+      Missing _ -> acc
+      Literal _ _ _ -> acc
+      Identifier _ nm -> if CU.take 1 nm == "#" then upfMarkRead nm acc else acc
+      Template _ t -> upfFoldWhile (upfWalkExpr clsName) acc t.values
+      ObjectLit _ ps -> upfFoldWhile (\a p -> upfWalkExpr clsName (maybe a (upfWalkExpr clsName a) p.keyExpr) p.value) acc ps
+      Spread _ inner ->
+        let a1 = upfWalkExpr clsName acc inner
+        in if upfIsThisOrClass clsName inner then a1 { dyn = true } else a1
+      ArrayLit _ xs -> upfFoldWhile (upfWalkExpr clsName) acc xs
+      Optional inner -> upfWalkExpr clsName acc inner
+      Chain _ _ inner -> upfWalkExpr clsName acc inner
+      Member _ recv prop -> upfMarkRead prop (upfWalkExpr clsName acc recv)
+      Index _ recv key ->
+        let a1 = upfWalkExpr clsName (upfWalkExpr clsName acc recv) key
+        in if upfDone a1 then a1 else case key of
+          Literal _ raw TString -> upfMarkRead (unquote raw) a1
+          Literal _ _ TNumber -> a1
+          _ -> if upfIsThisOrClass clsName recv then a1 { dyn = true } else a1
+      ClassExpr _ c -> upfWalkClass clsName acc c
+      New _ fn targs args -> upfFoldWhile (upfWalkExpr clsName) (upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc fn) targs) args
+      Call _ fn targs args -> upfFoldWhile (upfWalkExpr clsName) (upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc fn) targs) args
+      Unary _ _ inner -> upfWalkExpr clsName acc inner
+      Binary _ _ "=" lhs rhs -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
+      Binary _ _ _ l r -> upfWalkExpr clsName (upfWalkExpr clsName acc l) r
+      Conditional _ c y n -> upfWalkExpr clsName (upfWalkExpr clsName (upfWalkExpr clsName acc c) y) n
+      Arrow _ tps ps ret _ body -> upfWalkStmts clsName (upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret) body
+      Cast _ inner t -> upfWalkType clsName (upfWalkExpr clsName acc inner) t
+      Satisfies _ inner t -> upfWalkType clsName (upfWalkExpr clsName acc inner) t
+      Instantiation _ inner targs -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc inner) targs
+      _ -> acc
+
+upfAddStrKeys :: UpfState -> Type -> UpfState
+upfAddStrKeys a t
+  | upfDone a = a
+  | otherwise = case t of
+      TLiteral raw TString -> upfMarkRead (unquote raw) a
+      TUnion ts -> upfFoldWhile upfAddStrKeys a ts
+      _ -> a
+
+upfWalkType :: String -> UpfState -> Type -> UpfState
+upfWalkType clsName acc t
+  | upfDone acc = acc
+  | otherwise = case t of
+      TInfer -> acc
+      TString -> acc
+      TNumber -> acc
+      TBoolean -> acc
+      TVoid -> acc
+      TUndefined -> acc
+      TNull -> acc
+      TAny -> acc
+      TUnknown -> acc
+      TNever -> acc
+      TSymbol -> acc
+      TBigInt -> acc
+      TLiteral _ _ -> acc
+      TUnique _ _ -> acc
+      TEnumMember _ _ _ _ -> acc
+      TNonPrimitive -> acc
+      TNonNullUnknown -> acc
+      TTupleOverflow -> acc
+      TNamed _ _ [] -> acc
+      TNamed _ _ args -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) acc args
+      TQuery _ _ parts -> upfFoldWhile (flip upfMarkRead) acc parts
+      TIndexed _ owner key -> upfAddStrKeys (upfWalkType clsName (upfWalkType clsName acc owner) key) key
+      TArray inner -> upfWalkType clsName acc inner
+      TReadonlyArray inner -> upfWalkType clsName acc inner
+      TTuple _ ts -> upfFoldWhile (upfWalkType clsName) acc ts
+      TSlot _ _ _ _ inner -> upfWalkType clsName acc inner
+      TInstantiation inner args -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkType clsName acc inner) args
+      TKeyOf inner -> upfWalkType clsName acc inner
+      TConditional _ a b c d -> upfWalkType clsName (upfWalkType clsName (upfWalkType clsName (upfWalkType clsName acc a) b) c) d
+      TInference _ _ inner -> upfWalkType clsName acc inner
+      TMapped m -> upfWalkType clsName (upfWalkType clsName (upfWalkType clsName acc m.keys) m.rename) m.value
+      TUnion ts -> upfFoldWhile (upfWalkType clsName) acc ts
+      TIntersection ts -> upfFoldWhile (upfWalkType clsName) acc ts
+      TObject fs -> upfFoldWhile (\a f ->
+        let a1 = upfWalkType clsName a f.ty
+        in if upfDone a1 then a1 else case f.kind of
+          ComputedKey _ k -> upfWalkType clsName a1 k
+          ComputedMethod k -> upfWalkType clsName a1 k
+          IndexKey _ k -> upfWalkType clsName a1 k
+          AccessorKey ak -> upfWalkType clsName (upfWalkType clsName a1 ak.key) ak.write
+          ClassProperty _ _ info -> upfWalkType clsName a1 info.write
+          _ -> a1) acc fs
+      TPredicate _ _ _ _ inner -> upfWalkType clsName acc inner
+      TFunction tps ps ret -> upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret
+      TTemplate _ ps -> upfFoldWhile (\a p -> upfWalkType clsName a p.ty) acc ps
+
 unusedPrivateFieldErrors :: Boolean -> ClassDecl -> Array Diagnostic
 unusedPrivateFieldErrors noUnusedLocals cls
   | not noUnusedLocals || cls.ambient = []
@@ -1814,154 +2041,11 @@ unusedPrivateFieldErrors noUnusedLocals cls
           candidates = (foldl dedup { seen: Set.empty, list: [] } (A.filter isCandidate cls.members)).list
       in if A.null candidates then []
          else
-           let done acc = acc.dyn || Set.isEmpty acc.remaining
-               markRead nm acc =
-                 if Set.member nm acc.remaining
-                 then acc { remaining = Set.delete nm acc.remaining }
-                 else acc
-               foldWhile :: forall a. ({ remaining :: Set.Set String, dyn :: Boolean } -> a -> { remaining :: Set.Set String, dyn :: Boolean }) -> { remaining :: Set.Set String, dyn :: Boolean } -> Array a -> { remaining :: Set.Set String, dyn :: Boolean }
-               foldWhile f init xs = go 0 init
-                 where
-                 n = A.length xs
-                 go i acc
-                   | i >= n || done acc = acc
-                   | otherwise = case A.index xs i of
-                       Just x -> go (i + 1) (f acc x)
-                       Nothing -> acc
-               isThisOrClass = case _ of
-                 Identifier _ nm -> nm == "this" || (cls.name /= "" && nm == cls.name)
-                 Optional inner -> isThisOrClass inner
-                 Chain _ _ inner -> isThisOrClass inner
-                 Cast _ inner _ -> isThisOrClass inner
-                 Satisfies _ inner _ -> isThisOrClass inner
-                 _ -> false
-               walkDecs acc ds = foldWhile (\a d -> foldWhile (\b ta -> walkType b ta.ty) (walkExpr a d.value) d.typeArgs) acc ds
-               walkTypeParams acc tps = foldWhile (\a tp -> walkType (walkType a tp.constraint) tp.defaultType) acc tps
-               walkParams acc ps = foldWhile (\a p -> maybe (walkType a p.ty) (walkPattern (walkType a p.ty)) p.pattern) acc ps
-               walkClass acc c
-                 | done acc = acc
-                 | otherwise =
-                     let a1 = walkTypeParams (walkDecs acc c.decorators) c.params
-                         a2 = foldWhile walkType (walkType (maybe a1 (walkExpr a1) c.baseExpression) c.parent) c.implements
-                         a3 = foldWhile (\a sb -> walkStmts a sb.body) a2 c.staticBlocks
-                         walkMember a m
-                           | done a = a
-                           | otherwise =
-                               let b1 = walkDecs a m.decorators
-                                   b2 = foldWhile (\x pd -> walkDecs x pd.decorators) b1 m.paramDecorators
-                                   b3 = walkType (walkType (walkType b2 m.indexKey) m.computed) m.ty
-                                   b4 = maybe b3 (walkExpr b3) m.keyExpr
-                               in walkExpr b4 m.value
-                     in foldWhile walkMember a3 c.members
-               walkStmts acc ss = foldWhile walkStmt acc ss
-               walkStmt acc s
-                 | done acc = acc
-                 | otherwise = case s of
-                     Var _ _ _ ty val -> walkExpr (walkType acc ty) val
-                     Destructure _ pat ty val -> walkExpr (walkType (walkPattern acc pat) ty) val
-                     Class c -> walkClass acc c
-                     Function _ _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
-                     ImportAlias _ -> acc
-                     Alias _ _ tps arg _ -> walkType (walkTypeParams acc tps) arg.ty
-                     Return _ e -> walkExpr acc e
-                     Expression (Binary _ _ "=" (Member _ recv _) rhs) -> walkExpr (walkExpr acc recv) rhs
-                     Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> walkExpr (walkExpr acc recv) rhs
-                     Expression (Binary _ _ "=" lhs rhs) -> walkExpr (walkPattern acc lhs) rhs
-                     Expression e -> walkExpr acc e
-                     Block ss -> walkStmts acc ss
-                     If c y n -> walkStmts (walkStmts (walkExpr acc c.expr) y) n
-                     Loop init c step body -> walkStmts (walkExpr (walkExpr (walkStmts acc init) c.expr) step) body
-                     ForEach _ _ _ target decls col body -> walkStmts (walkExpr (walkStmts (walkPattern acc target) decls) col) body
-                     Switch e cs -> foldWhile (\a cl -> walkStmts (walkExpr a cl.test) cl.body) (walkExpr acc e) cs
-                     Try b mc f ->
-                       let a1 = walkStmts acc b
-                           a2 = maybe a1 (\c -> walkStmts (walkExpr (walkType a1 c.ty) c.init) c.body) mc
-                       in walkStmts a2 f
-                     Throw e -> walkExpr acc e
-                     Labelled _ _ s1 -> walkStmt acc s1
-                     Jump _ _ _ -> acc
-               walkPattern acc e
-                 | done acc = acc
-                 | otherwise = case e of
-                     ObjectLit _ ps -> foldWhile (\a p -> case p.value of
-                       Spread _ _ -> walkExpr (a { dyn = true }) p.value
-                       _ ->
-                         let a0 = if p.name /= "" then markRead p.name a else a
-                         in walkPattern (maybe a0 (walkExpr a0) p.keyExpr) p.value) acc ps
-                     ArrayLit _ xs -> foldWhile walkPattern acc xs
-                     Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
-                     Spread _ inner -> walkPattern acc inner
-                     other -> walkExpr acc other
-               walkExpr acc e
-                 | done acc = acc
-                 | otherwise = case e of
-                     Identifier _ nm -> if CU.take 1 nm == "#" then markRead nm acc else acc
-                     Template _ t -> foldWhile walkExpr acc t.values
-                     ObjectLit _ ps -> foldWhile (\a p -> walkExpr (maybe a (walkExpr a) p.keyExpr) p.value) acc ps
-                     Spread _ inner ->
-                       let a1 = walkExpr acc inner
-                       in if isThisOrClass inner then a1 { dyn = true } else a1
-                     ArrayLit _ xs -> foldWhile walkExpr acc xs
-                     Optional inner -> walkExpr acc inner
-                     Chain _ _ inner -> walkExpr acc inner
-                     Member _ recv prop -> markRead prop (walkExpr acc recv)
-                     Index _ recv key ->
-                       let a1 = walkExpr (walkExpr acc recv) key
-                       in if done a1 then a1 else case key of
-                         Literal _ raw TString -> markRead (unquote raw) a1
-                         Literal _ _ TNumber -> a1
-                         _ -> if isThisOrClass recv then a1 { dyn = true } else a1
-                     ClassExpr _ c -> walkClass acc c
-                     New _ fn targs args -> foldWhile walkExpr (foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
-                     Call _ fn targs args -> foldWhile walkExpr (foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc fn) targs) args
-                     Unary _ _ inner -> walkExpr acc inner
-                     Binary _ _ "=" lhs rhs -> walkExpr (walkPattern acc lhs) rhs
-                     Binary _ _ _ l r -> walkExpr (walkExpr acc l) r
-                     Conditional _ c y n -> walkExpr (walkExpr (walkExpr acc c) y) n
-                     Arrow _ tps ps ret _ body -> walkStmts (walkType (walkParams (walkTypeParams acc tps) ps) ret) body
-                     Cast _ inner t -> walkType (walkExpr acc inner) t
-                     Satisfies _ inner t -> walkType (walkExpr acc inner) t
-                     Instantiation _ inner targs -> foldWhile (\a ta -> walkType a ta.ty) (walkExpr acc inner) targs
-                     _ -> acc
-               addStrKeys a t
-                 | done a = a
-                 | otherwise = case t of
-                     TLiteral raw TString -> markRead (unquote raw) a
-                     TUnion ts -> foldWhile addStrKeys a ts
-                     _ -> a
-               walkType acc t
-                 | done acc = acc
-                 | otherwise = case t of
-                     TQuery _ _ parts -> foldWhile (flip markRead) acc parts
-                     TIndexed _ owner key -> addStrKeys (walkType (walkType acc owner) key) key
-                     TNamed _ _ args -> foldWhile (\a ta -> walkType a ta.ty) acc args
-                     TArray inner -> walkType acc inner
-                     TReadonlyArray inner -> walkType acc inner
-                     TTuple _ ts -> foldWhile walkType acc ts
-                     TSlot _ _ _ _ inner -> walkType acc inner
-                     TInstantiation inner args -> foldWhile (\a ta -> walkType a ta.ty) (walkType acc inner) args
-                     TKeyOf inner -> walkType acc inner
-                     TConditional _ a b c d -> walkType (walkType (walkType (walkType acc a) b) c) d
-                     TInference _ _ inner -> walkType acc inner
-                     TMapped m -> walkType (walkType (walkType acc m.keys) m.rename) m.value
-                     TUnion ts -> foldWhile walkType acc ts
-                     TIntersection ts -> foldWhile walkType acc ts
-                     TObject fs -> foldWhile (\a f ->
-                       let a1 = walkType a f.ty
-                       in if done a1 then a1 else case f.kind of
-                         ComputedKey _ k -> walkType a1 k
-                         ComputedMethod k -> walkType a1 k
-                         IndexKey _ k -> walkType a1 k
-                         AccessorKey ak -> walkType (walkType a1 ak.key) ak.write
-                         ClassProperty _ _ info -> walkType a1 info.write
-                         _ -> a1) acc fs
-                     TPredicate _ _ _ _ inner -> walkType acc inner
-                     TFunction tps ps ret -> walkType (walkParams (walkTypeParams acc tps) ps) ret
-                     TTemplate _ ps -> foldWhile (\a p -> walkType a p.ty) acc ps
-                     _ -> acc
-               info = walkClass { remaining: Set.fromFoldable (map _.name candidates), dyn: false } cls
-           in if info.dyn || Set.isEmpty info.remaining then []
+           let uniqueNames = A.nub (map _.name candidates)
+               initRem = if A.length uniqueNames <= 16 then UpfSmall uniqueNames else UpfLarge (Set.fromFoldable uniqueNames)
+               info = upfWalkClass cls.name { remaining: initRem, dyn: false } cls
+           in if upfDone info then []
               else A.mapMaybe (\m ->
-                if Set.member m.name info.remaining
+                if upfMember m.name info.remaining
                 then Just (diagnostic m.at 6133 ("'" <> m.name <> "' is declared but its value is never read."))
                 else Nothing) candidates

@@ -486,12 +486,29 @@ distinctUnion types = case types of
     where
     go Nil = false
     go (Cons x xs) = if sameTypeRef target x || sameType target x then true else go xs
+  isSimpleStrLit = case _ of
+    TLiteral raw TString ->
+      let len = CU.length raw
+      in len >= 2 && CU.charAt 0 raw == Just '"' && CU.charAt (len - 1) raw == Just '"' && not (hasBackslash 1 (len - 1) raw)
+    _ -> false
+  hasBackslash i lim s
+    | i >= lim = false
+    | otherwise = case CU.charAt i s of
+        Just '\\' -> true
+        _ -> hasBackslash (i + 1) lim s
+  rawOfLit = case _ of
+    TLiteral raw _ -> raw
+    _ -> ""
   distinctMany values
     | A.any anyType values = [TAny]
     | A.length values <= 1 = values
     | A.length values <= 4 =
         let add acc t = if A.any (\x -> sameTypeRef x t || sameType x t) acc then acc else A.snoc acc t
         in foldl add [] values
+    | A.all isSimpleStrLit values =
+        let raws = map rawOfLit values
+        in if not (Names.hasDuplicate raws) then values
+           else Names.mergeByKey (\first _ -> first) raws values
     | otherwise =
         let mix h v = xor (h * 16777619) v
             shortHash = case _ of
@@ -1231,144 +1248,255 @@ objectsDisjointByDiscs discsAreSrc discs otherObj otherFs = go 0
 
 sameType :: Type -> Type -> Boolean
 sameType a b | sameTypeRef a b = true
-sameType TUndefined TUndefined = true
-sameType TUndefined _ = false
-sameType _ TUndefined = false
-sameType (TUnion xs) (TUnion ys) = sameTypes xs ys
-sameType (TIntersection xs) (TIntersection ys) = sameTypes xs ys
-sameType (TUnion _) (TIntersection _) = false
-sameType (TIntersection _) (TUnion _) = false
-sameType (TUnion [x]) b = sameType x b
-sameType a (TUnion [y]) = sameType a y
-sameType (TIntersection [x]) b = sameType x b
-sameType a (TIntersection [y]) = sameType a y
-sameType TTupleOverflow b = sameType TAny b
-sameType a TTupleOverflow = sameType a TAny
-sameType TString TString = true
-sameType TNumber TNumber = true
-sameType TBoolean TBoolean = true
-sameType TBigInt TBigInt = true
-sameType TNull TNull = true
-sameType TVoid TVoid = true
-sameType TSymbol TSymbol = true
-sameType TUnknown TUnknown = true
-sameType TNever TNever = true
-sameType TNonPrimitive TNonPrimitive = true
-sameType TAny TAny = true
-sameType TInfer TInfer = true
-sameType TAny TInfer = true
-sameType TInfer TAny = true
-sameType (TUnique i a) (TUnique j b) = i == j && a == b
-sameType (TNamed _ a []) (TNamed _ b []) = a == b
-sameType (TNamed _ a [x]) (TNamed _ b [y]) = a == b && sameType x.ty y.ty
-sameType (TNamed _ a xs) (TNamed _ b ys) =
-  a == b && sameTypeArgs xs ys
-sameType (TArray a) (TArray b) = sameType a b
-sameType (TReadonlyArray a) (TReadonlyArray b) = sameType a b
-sameType (TTuple a xs) (TTuple b ys) = a.readonly == b.readonly && sameTypes xs ys
-sameType (TSlot _ a opt rest x) (TSlot _ b opt' rest' y) =
-  a == b && opt == opt' && rest == rest' && sameType x y
-sameType (TLiteral a TString) (TLiteral b TString) = sameCooked a b
-sameType (TLiteral a TNumber) (TLiteral b TNumber) = a == b || case parseNumber a, parseNumber b of
-  Just x, Just y -> x == y
-  _, _ -> false
-sameType (TEnumMember a1 k1 _ _) (TEnumMember a2 k2 _ _) = a1 == a2 && k1 == k2
-sameType (TIndexed _ a b) (TIndexed _ c d) = sameType a c && sameType b d
-sameType (TKeyOf a) (TKeyOf b) = sameType a b
-sameType (TQuery _ a ps) (TQuery _ b qs) = a == b && ps == qs
-sameType (TInstantiation a xs) (TInstantiation b ys) =
-  sameType a b && sameTypeArgs xs ys
-sameType (TInference _ a b) (TInference _ c d) =
-  a == c && inferred b == inferred d && (inferred b || sameType b d)
-sameType (TPredicate _ a _ x t1) (TPredicate _ b _ y t2) =
-  a == b && x == y && inferred t1 == inferred t2 && (inferred t1 || sameType t1 t2)
-sameType (TConditional _ a1 b1 c1 d1) (TConditional _ a2 b2 c2 d2) =
-  sameType a1 a2 && sameType b1 b2 && sameType c1 c2 && sameType d1 d2
-sameType (TMapped a) (TMapped b) =
-  a.readonly == b.readonly && a.name == b.name && a.optional == b.optional &&
-  sameType a.keys b.keys && inferred a.rename == inferred b.rename &&
-  (inferred a.rename || sameType a.rename b.rename) && sameType a.value b.value
-sameType (TFunction n1 p1 r1) (TFunction n2 p2 r2) =
-  sameTParamNames n1 n2 && sameParams p1 p2 && sameType r1 r2
-sameType (TObject []) (TObject []) = true
-sameType o1@(TObject xs) o2@(TObject ys) =
-  let hasTag fs = A.any isClassKey fs || isJust (enumName fs)
-      o1Tag = if A.length xs <= 4 then hasTag xs else reuseTypeFlag 9 o1 hasObjectTag
-      o2Tag = if A.length ys <= 4 then hasTag ys else reuseTypeFlag 9 o2 hasObjectTag
-      typeofName fs = case A.find isClassKey fs of
-        Just { ty: TFunction _ _ (TNamed _ nm _) } -> Just nm
-        _ -> enumName fs
-  in if not o1Tag && not o2Tag then
-       sameRenderedFields xs ys
-     else if o1Tag /= o2Tag then false
-     else case typeofName xs, typeofName ys of
-       Just n1, Just n2 -> n1 == n2
-       Just _, Nothing -> false
-       Nothing, Just _ -> false
-       Nothing, Nothing -> sameRenderedFields xs ys
-sameType TNonNullUnknown TNonNullUnknown = true
-sameType TNonNullUnknown (TObject []) = true
-sameType (TObject []) TNonNullUnknown = true
-sameType (TLiteral a k1) (TLiteral b k2) = case k1, k2 of
-  TString, TString -> sameCooked a b
-  TNumber, TNumber -> a == b || case parseNumber a, parseNumber b of
-    Just x, Just y -> x == y
-    _, _ -> false
-  _, _ -> a == b
-sameType (TTemplate h1 p1) (TTemplate h2 p2) =
-  h1 == h2 && sameTemplateParts p1 p2
-sameType (TQuery _ r []) (TObject fs) = case A.find isClassKey fs of
-  Just { ty: TFunction _ _ (TNamed _ nm _) } -> nm == r
-  _ -> enumName fs == Just r
-sameType (TObject fs) (TQuery _ r []) = case A.find isClassKey fs of
-  Just { ty: TFunction _ _ (TNamed _ nm _) } -> nm == r
-  _ -> enumName fs == Just r
-sameType a b =
-  let ta = disjointTag a
-      tb = disjointTag b
-  in if ta > 0 && tb > 0 && ta /= tb then false else render a == render b
+sameType a b = case a of
+  TUndefined -> case b of
+    TUndefined -> true
+    _ -> false
+  TUnion xs -> case b of
+    TUndefined -> false
+    TUnion ys -> sameTypes xs ys
+    TIntersection _ -> false
+    _ -> case xs of
+      [x] -> sameType x b
+      _ -> case b of
+        TTemplate _ _ -> render a == render b
+        _ -> false
+  TIntersection xs -> case b of
+    TUndefined -> false
+    TIntersection ys -> sameTypes xs ys
+    TUnion _ -> false
+    _ -> case xs of
+      [x] -> sameType x b
+      _ -> case b of
+        TTemplate _ _ -> render a == render b
+        _ -> false
+  TNamed _ na xs -> case b of
+    TNamed _ nb ys -> na == nb && case xs, ys of
+      [], [] -> true
+      [x], [y] -> sameType x.ty y.ty
+      _, _ -> sameTypeArgs xs ys
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TString -> case b of
+    TString -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TNumber -> case b of
+    TNumber -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TBoolean -> case b of
+    TBoolean -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TNull -> case b of
+    TNull -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TVoid -> case b of
+    TVoid -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TUnknown -> case b of
+    TUnknown -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TNever -> case b of
+    TNever -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TAny -> sameAnyLike b
+  TInfer -> sameAnyLike b
+  TTupleOverflow -> sameAnyLike b
+  TObject xs -> case b of
+    TObject ys ->
+      if A.null xs && A.null ys then true
+      else sameObjectPair a xs b ys
+    TNonNullUnknown -> A.null xs
+    TQuery _ r [] -> objectMatchesQuery xs r
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TFunction n1 p1 r1 -> case b of
+    TFunction n2 p2 r2 -> sameTParamNames n1 n2 && sameParams p1 p2 && sameType r1 r2
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TLiteral la k1 -> case b of
+    TLiteral lb k2 -> case k1, k2 of
+      TString, TString -> sameCooked la lb
+      TNumber, TNumber -> la == lb || case parseNumber la, parseNumber lb of
+        Just x, Just y -> x == y
+        _, _ -> false
+      _, _ -> la == lb
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TArray ia -> case b of
+    TArray ib -> sameType ia ib
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TReadonlyArray ia -> case b of
+    TReadonlyArray ib -> sameType ia ib
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TTuple ta xs -> case b of
+    TTuple tb ys -> ta.readonly == tb.readonly && sameTypes xs ys
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TEnumMember a1 k1 _ _ -> case b of
+    TEnumMember a2 k2 _ _ -> a1 == a2 && k1 == k2
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TSymbol -> case b of
+    TSymbol -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TBigInt -> case b of
+    TBigInt -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TNonPrimitive -> case b of
+    TNonPrimitive -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TNonNullUnknown -> case b of
+    TNonNullUnknown -> true
+    TObject [] -> true
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TUnique i u -> case b of
+    TUnique j v -> i == j && u == v
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TSlot _ la opt rest x -> case b of
+    TSlot _ lb opt' rest' y -> la == lb && opt == opt' && rest == rest' && sameType x y
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TIndexed _ o1 k1 -> case b of
+    TIndexed _ o2 k2 -> sameType o1 o2 && sameType k1 k2
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TKeyOf ia -> case b of
+    TKeyOf ib -> sameType ia ib
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TQuery _ r ps -> case b of
+    TQuery _ q qs -> r == q && ps == qs
+    TObject fs | A.null ps -> objectMatchesQuery fs r
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TInstantiation t1 xs -> case b of
+    TInstantiation t2 ys -> sameType t1 t2 && sameTypeArgs xs ys
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TInference _ n1 b1 -> case b of
+    TInference _ n2 b2 -> n1 == n2 && inferred b1 == inferred b2 && (inferred b1 || sameType b1 b2)
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TPredicate _ a1 _ x1 t1 -> case b of
+    TPredicate _ a2 _ x2 t2 -> a1 == a2 && x1 == x2 && inferred t1 == inferred t2 && (inferred t1 || sameType t1 t2)
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TConditional _ a1 b1 c1 d1 -> case b of
+    TConditional _ a2 b2 c2 d2 -> sameType a1 a2 && sameType b1 b2 && sameType c1 c2 && sameType d1 d2
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TMapped m1 -> case b of
+    TMapped m2 ->
+      m1.readonly == m2.readonly && m1.name == m2.name && m1.optional == m2.optional &&
+      sameType m1.keys m2.keys && inferred m1.rename == inferred m2.rename &&
+      (inferred m1.rename || sameType m1.rename m2.rename) && sameType m1.value m2.value
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    TTemplate _ _ -> render a == render b
+    _ -> false
+  TTemplate h1 p1 -> case b of
+    TUndefined -> false
+    TTemplate h2 p2 -> h1 == h2 && sameTemplateParts p1 p2
+    TUnion [y] -> sameType a y
+    TIntersection [y] -> sameType a y
+    _ -> render a == render b
   where
-  -- Unambiguous structural tags whose `formatType false` representations
-  -- can never collide across distinct tags.
-  disjointTag = case _ of
-    TString -> 1
-    TNumber -> 2
-    TBigInt -> 3
-    TBoolean -> 4
-    TNull -> 5
-    TUndefined -> 6
-    TVoid -> 7
-    TSymbol -> 8
-    TUnknown -> 9
-    TNever -> 10
-    TNonPrimitive -> 11
-    TArray _ -> 12
-    TReadonlyArray _ -> 13
-    TTuple _ _ -> 14
-    TFunction _ _ _ -> 15
-    TUnion _ -> 16
-    TIntersection _ -> 17
-    TConditional _ _ _ _ _ -> 18
-    TMapped _ -> 19
-    TUnique _ _ -> 20
-    TLiteral _ TString -> 21
-    TLiteral _ TNumber -> 22
-    TLiteral _ _ -> 25
-    TNamed _ _ _ -> 23
-    TObject _ -> 24
-    TNonNullUnknown -> 26
-    TInstantiation _ _ -> 27
-    TIndexed _ _ _ -> 28
-    TKeyOf _ -> 29
-    TInference _ _ _ -> 30
-    TPredicate _ _ _ _ _ -> 31
-    TSlot _ _ _ _ _ -> 32
-    TEnumMember _ _ _ _ -> 33
-    TQuery _ _ _ -> 34
-    TAny -> 35
-    TInfer -> 35
-    TTupleOverflow -> 35
-    _ -> 0
+  sameAnyLike = case _ of
+    TAny -> true
+    TInfer -> true
+    TTupleOverflow -> true
+    TUnion [y] -> sameType TAny y
+    TIntersection [y] -> sameType TAny y
+    TTemplate _ _ -> render TAny == render b
+    _ -> false
+  objectMatchesQuery fs r = case A.find isClassKey fs of
+    Just { ty: TFunction _ _ (TNamed _ nm _) } -> nm == r
+    _ -> enumName fs == Just r
+  sameObjectPair o1 xs o2 ys =
+    let hasTag fs = A.any isClassKey fs || isJust (enumName fs)
+        o1Tag = if A.length xs <= 4 then hasTag xs else reuseTypeFlag 9 o1 hasObjectTag
+        o2Tag = if A.length ys <= 4 then hasTag ys else reuseTypeFlag 9 o2 hasObjectTag
+        typeofName fs = case A.find isClassKey fs of
+          Just { ty: TFunction _ _ (TNamed _ nm _) } -> Just nm
+          _ -> enumName fs
+    in if not o1Tag && not o2Tag then
+         sameRenderedFields xs ys
+       else if o1Tag /= o2Tag then false
+       else case typeofName xs, typeofName ys of
+         Just n1, Just n2 -> n1 == n2
+         Just _, Nothing -> false
+         Nothing, Just _ -> false
+         Nothing, Nothing -> sameRenderedFields xs ys
 
 sameField :: Field -> Field -> Boolean
 sameField a b = case a.kind, b.kind of
@@ -1414,6 +1542,7 @@ isPlainPublicKind = case _ of
   NamedKey -> true
   ReadonlyKey -> true
   MethodKey -> true
+  ClassProperty _ "public" _ -> true
   CallKey -> true
   MergedCallKey _ -> true
   AccessorKey _ -> true
@@ -1421,6 +1550,10 @@ isPlainPublicKind = case _ of
   ComputedMethod _ -> true
   IndexKey _ _ -> true
   _ -> false
+
+hasOverloadedObj :: Type -> Boolean
+hasOverloadedObj (TObject fs) = hasOverloadedFields fs
+hasOverloadedObj _ = false
 
 hasOverloadedFields :: Array Field -> Boolean
 hasOverloadedFields fs =
@@ -1616,7 +1749,7 @@ findFieldIndexed mbIdx fields p = case mbIdx of
     _ -> false
 
 manyLookups :: Array Field -> Int -> Boolean
-manyLookups fields probes = probes * A.length fields >= 64
+manyLookups fields probes = A.length fields >= 14 && probes * A.length fields >= 128
 
 -- Single-pass ST-backed field merger preserving declaration order while
 -- mutating duplicate entries in place without intermediate lists or
@@ -2200,9 +2333,26 @@ keyType expand = go 0
     _ | f.numeric -> TLiteral f.name TNumber
     _ | isNamed f -> TLiteral (show f.name) TString
     _ -> TNever
+  isSimpleKeyField f = not f.numeric && case f.kind of
+    NamedKey -> true
+    ReadonlyKey -> true
+    MethodKey -> true
+    ClassProperty _ "public" _ -> true
+    _ -> false
+  allSimpleKeyFields fs = goS 0 (A.length fs)
+    where
+    goS i n
+      | i >= n = true
+      | otherwise = case A.index fs i of
+          Just f -> isSimpleKeyField f && goS (i + 1) n
+          Nothing -> true
   go depth owner
     | depth > 64 = TKeyOf owner
     | otherwise = case owner of
+        TObject [] -> TNever
+        TObject [f] -> key f
+        TObject fs | allSimpleKeyFields fs && not (if A.length fs <= 12 then hasOverloadedFields fs else reuseTypeFlag 21 owner hasOverloadedObj) ->
+          TUnion (map (\f -> TLiteral (show f.name) TString) fs)
         TObject fs -> union (map key fs)
         TIntersection parts -> union (map (go (depth + 1) <<< expand) parts)
         TUnion parts ->
@@ -2610,6 +2760,15 @@ substitute table ty
   | Map.size table == 1, Just { key, value } <- Map.findMin table =
       fromMaybe ty (replaceWithEnv (SubstSingle key value) ty)
   | otherwise = fromMaybe ty (replaceWithEnv (SubstMap (hasEnumPrefix table) table) ty)
+
+-- Fresh `#captured#...` targets can never collide with inner generic binders,
+-- so skip `hasGenericFn` and `wrapSubstFree` while keeping scoped memoization.
+renameCaptured :: Substitution -> Type -> Type
+renameCaptured table ty
+  | Map.isEmpty table || isAtomicNoSubst ty = ty
+  | Map.size table == 1, Just { key, value } <- Map.findMin table =
+      fromMaybe ty (replaceWithEnvNoCapture (SubstSingle key value) ty)
+  | otherwise = fromMaybe ty (replaceWithEnvNoCapture (SubstMap (hasEnumPrefix table) table) ty)
 
 materialize :: AliasArguments -> Type -> Type
 materialize env ty
@@ -3386,6 +3545,12 @@ replaceWithEnv env ty
   | isLargeCompound ty =
       let env' = if hasGenericFn ty then wrapSubstFree env else env
       in withTypeMemo (\_ -> replaceWithEnvLoop (-2) env' ty)
+  | otherwise = replaceWithEnvLoop 4 env ty
+
+replaceWithEnvNoCapture :: SubstEnv -> Type -> Maybe Type
+replaceWithEnvNoCapture SubstEmpty _ = Nothing
+replaceWithEnvNoCapture env ty
+  | isLargeCompound ty = withTypeMemo (\_ -> replaceWithEnvLoop (-2) env ty)
   | otherwise = replaceWithEnvLoop 4 env ty
 
 replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type

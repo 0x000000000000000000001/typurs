@@ -352,36 +352,42 @@ scopedBindingsStep provisional useFork allowDefer deferSink script initialDefs g
                           Nothing -> d) baseEnv.defs queries
           in baseEnv { defs = defs', cold = baseEnv.cold { ambientValues = vals } }
         _, _ -> baseEnv
-      loaded =
-        let addImp acc binding =
-              if binding.typeOnly then
-                acc { defs = Map.insert binding.name (AliasBody binding.params binding.ty 0 (-1) binding.isInterface) acc.defs }
-              else
-                let hasQueries = not (Set.isEmpty queries)
-                    closed = if not hasQueries then binding.ty else case binding.ty of
-                      TFunction _ _ _ | hasQueryType binding.ty -> captureQueries (const Nothing) binding.ty
-                      _ -> binding.ty
-                    mkEntry storage at lvl =
-                      let b = { at, ty: closed, declared: closed, repeated: [], storage, explicit: true, origin: binding.origin, arrayState: Scope.Ordinary, assigned: true, level: lvl, fn: 0 }
-                          hasQuery = hasQueries && Set.member binding.name queries && binding.name /= "default"
-                          defs' = if hasQuery then
-                                    let qEntry = AliasBody [] closed at lvl false
-                                        d1 = Map.insert (queryKey binding.name) qEntry acc.defs
-                                    in if storage == "umd" then Map.insert ("@umd#" <> binding.name) qEntry d1 else d1
-                                  else acc.defs
-                          isSpec = Scope.isSpecialValue binding.name || (not (Map.isEmpty acc.locals) && Map.member binding.name acc.locals)
-                      in if isSpec then acc { defs = defs', locals = Map.insert binding.name b acc.locals }
-                         else acc { defs = defs', values = Map.insert binding.name b acc.values }
-                in case Map.lookup binding.name globals.kinds of
-                     Just kind -> mkEntry kind 0 (-1)
-                     Nothing ->
-                       let storage = case outer of
-                             Just kinds -> fromMaybe "outer" (Map.lookup binding.name kinds)
-                             Nothing -> "import"
-                           at = if storage == "class" then Scope.classSite binding.ty else 0
-                       in mkEntry storage at level
-        in foldl addImp { defs: seededEnv.defs, values: seededEnv.values, locals: seededEnv.locals } inputs
-      initial = seededEnv { defs = loaded.defs, values = loaded.values, locals = loaded.locals }
+      hasQueries = not (Set.isEmpty queries)
+      closeBindingTy ty =
+        if not hasQueries then ty else case ty of
+          TFunction _ _ _ | hasQueryType ty -> captureQueries (const Nothing) ty
+          _ -> ty
+      bindingMeta binding = case Map.lookup binding.name globals.kinds of
+        Just kind -> { storage: kind, at: 0, lvl: -1 }
+        Nothing ->
+          let storage = case outer of
+                Just kinds -> fromMaybe "outer" (Map.lookup binding.name kinds)
+                Nothing -> "import"
+              at = if storage == "class" then Scope.classSite binding.ty else 0
+          in { storage, at, lvl: level }
+      addImpDef defs binding =
+        if binding.typeOnly then
+          Map.insert binding.name (AliasBody binding.params binding.ty 0 (-1) binding.isInterface) defs
+        else if hasQueries && Set.member binding.name queries && binding.name /= "default" then
+          let closed = closeBindingTy binding.ty
+              meta = bindingMeta binding
+              qEntry = AliasBody [] closed meta.at meta.lvl false
+              d1 = Map.insert (queryKey binding.name) qEntry defs
+          in if meta.storage == "umd" then Map.insert ("@umd#" <> binding.name) qEntry d1 else d1
+        else defs
+      mkValueBinding binding =
+        let closed = closeBindingTy binding.ty
+            meta = bindingMeta binding
+        in { at: meta.at, ty: closed, declared: closed, repeated: [], storage: meta.storage, explicit: true, origin: binding.origin, arrayState: Scope.Ordinary, assigned: true, level: meta.lvl, fn: 0 }
+      addImpVal vals binding =
+        if binding.typeOnly || Scope.isSpecialValue binding.name then vals
+        else Map.insert binding.name (mkValueBinding binding) vals
+      loadedDefs = foldl addImpDef seededEnv.defs inputs
+      loadedVals = foldl addImpVal seededEnv.values inputs
+      hasSpecialInput = A.any (\b -> not b.typeOnly && Scope.isSpecialValue b.name) inputs
+      loadedLocals = if not hasSpecialInput then seededEnv.locals
+        else foldl (\locs b -> if not b.typeOnly && Scope.isSpecialValue b.name then Map.insert b.name (mkValueBinding b) locs else locs) seededEnv.locals inputs
+      initial = seededEnv { defs = loadedDefs, values = loadedVals, locals = loadedLocals }
       lexical = case outer of
         Just _ -> bind initial 0 "namespace-this" "this" TAny true
         Nothing -> rootReceiver script initial
@@ -910,7 +916,7 @@ checkListStep hasInferredVar provisional useFork allowDefer deferSink namespaces
             _ -> visit allowCache flow stmt
       bodyWeight stmts = goStmts 0 stmts
         where
-        cap = 512
+        cap = 4096
         goStmts a xs = A.foldl (\acc s -> if acc >= cap then cap else goStmt (acc + 1) s) a xs
         goStmt a = case _ of
           Var _ _ _ _ e -> goExpr a e
@@ -1048,7 +1054,7 @@ checkListStep hasInferredVar provisional useFork allowDefer deferSink namespaces
                                               body = TNamed pos owner (map recover args)
                                           in if A.any conditional args then Map.insert name (AliasBody names body at e.level false) defs else defs
                                         _ -> defs
-                                  in parameterErrors e.defs names <> varianceErrors e.defs false name names ty <> cycle <> Scope.checkNames e validation (\scope -> typeErrors scope ty) }]
+                                  in parameterErrors e.defs names <> varianceErrors e.defs false name names ty <> cycle <> Scope.checkNames e validation (\scope -> typeErrorsIn e scope ty) }]
                     in { flow: flow { env = next }, pending: A.snoc acc.pending group, eager: acc.eager }
              Class cls ->
                let env = flow.env
@@ -1123,7 +1129,7 @@ checkListStep hasInferredVar provisional useFork allowDefer deferSink namespaces
                      group mbDefs =
                        let e = applyFinal mbDefs env
                        in [{ weight: max 2 (typeWeight declared)
-                           , run: \_ -> ambientErrors at name declared <> typeErrors e.defs declared }]
+                           , run: \_ -> ambientErrors at name declared <> typeErrorsIn e e.defs declared }]
                  in { flow, pending: A.snoc acc.pending group, eager: acc.eager }
              Function at name ns ps result spec body
                | not spec.overload
@@ -1414,7 +1420,8 @@ seedQueriesCore useFork env statements =
   if Set.isEmpty activeQueries && Set.isEmpty forward then CheckDone { env, initializers: Map.empty }
   else if Set.isEmpty activeQueries && Set.isEmpty captures then
     let seedOrder = forwardOrder forward statements
-        prov = foldl inferFunctionOnly env seedOrder
+        provEnv = env { cold = env.cold { inferOnly = true, suppressSuggestions = true } }
+        prov = foldl inferFunctionOnly provEnv seedOrder
         retain ctx name = case Scope.findValue name prov of
           Just binding | binding.storage == "function" -> Scope.putValue ctx name binding
           _ -> ctx
@@ -1462,13 +1469,24 @@ seedQueriesCore useFork env statements =
               Function _ nm _ _ TInfer _ _ | not (Set.member nm seedNames) -> Set.insert nm acc
               Destructure _ pat _ _ -> foldl (\a b -> if Set.member b.name seedNames then a else Set.insert b.name a) acc (bindings pat)
               _ -> acc) Set.empty prefix
+            otherVarNames = foldl (\acc s -> case s of
+              Var _ _ nm _ _ | not (Set.member nm seedNames) -> Set.insert nm acc
+              _ -> acc) Set.empty prefix
+            otherClassNames = foldl (\acc s -> case s of
+              Class cls | not (Set.member cls.name seedNames) -> Set.insert cls.name acc
+              _ -> acc) Set.empty prefix
             seedHasMissing = A.any (\s -> case s of
               Var _ _ _ _ (Missing _) -> true
               _ -> false) sourceSeedOrder
+            hasIfInPrefix = A.any (\s -> case s of
+              If _ _ _ -> true
+              _ -> false) prefix
             prefixWrites = assignments prefix
-            canSeedDirectly = Set.isEmpty forward && rootsCovered && orderedCleanly
-              && not analysis.hasQuery && not seedHasMissing
+            canSeedDirectly = Set.isEmpty forwardFns && rootsCovered && orderedCleanly
+              && not analysis.hasQuery && not seedHasMissing && not hasIfInPrefix
               && Set.isEmpty (Set.intersection analysis.transRefs otherCollectNames)
+              && Set.isEmpty (Set.intersection analysis.transRefs otherVarNames)
+              && Set.isEmpty (Set.intersection analysis.transRefs otherClassNames)
               && Set.isEmpty (Set.intersection seedNames prefixWrites)
             isPureDecl = case _ of
               Block [] -> true
@@ -1478,9 +1496,6 @@ seedQueriesCore useFork env statements =
               Function _ _ _ _ _ _ _ -> true
               Var _ "const" _ _ _ -> true
               _ -> false
-            otherVarNames = foldl (\acc s -> case s of
-              Var _ _ nm _ _ | not (Set.member nm seedNames) -> Set.insert nm acc
-              _ -> acc) Set.empty prefix
             allWrites _ = if i + 1 == A.length statements then prefixWrites else assignments statements
             canCacheBlock = canSeedDirectly
               && case env.cold.cycle, env.cold.generator of
@@ -1556,7 +1571,10 @@ seedQueriesCore useFork env statements =
                           next = statementWithInitializer (Just typed) (startFlow acc.scope []) stmt
                       in { scope: next.env, initializers: Map.insert v.at typed acc.initializers }
                     _ ->
-                      { scope: (statement (startFlow acc.scope []) stmt).env, initializers: acc.initializers }
+                      let sEnv = if canCacheBlock then acc.scope
+                                 else acc.scope { cold = acc.scope.cold { inferOnly = true, suppressSuggestions = true } }
+                          nextEnv = (statement (startFlow sEnv []) stmt).env
+                      in { scope: if canCacheBlock then nextEnv else nextEnv { cold = acc.scope.cold }, initializers: acc.initializers }
             isExitStmt = case _ of
               Return _ _ -> true
               Throw _ -> true
@@ -1680,8 +1698,9 @@ seedQueriesCore useFork env statements =
              let done =
                    if canSeedDirectly then foldl runSeeded { scope: env, initializers: Map.empty } sourceSeedOrder
                    else
-                     let collected = if Set.isEmpty activeQueries && Set.isEmpty captures then { scope: env, ran: Set.empty, cleanNames: Set.empty }
-                                     else foldl collect { scope: env, ran: Set.empty, cleanNames: Set.empty } prefix
+                     let provEnv = env { cold = env.cold { inferOnly = true, suppressSuggestions = true } }
+                         collected = if Set.isEmpty activeQueries && Set.isEmpty captures then { scope: provEnv, ran: Set.empty, cleanNames: Set.empty }
+                                     else foldl collect { scope: provEnv, ran: Set.empty, cleanNames: Set.empty } prefix
                          captured = collected.scope
                          allRan = A.all (\s -> case stmtAt s of
                            Just at -> Set.member at collected.ran
@@ -1901,7 +1920,8 @@ seedQueriesCore useFork env statements =
   captures =
     if constLaterInfo.lastIdx <= 0 || Map.isEmpty constLaterInfo.map then Set.empty
     else laterConstantsIn (Map.keys constLaterInfo.map) later (A.take constLaterInfo.lastIdx statements)
-  forward = if A.length statements < 2 then Set.empty else Set.union captures (forwardReferences statements)
+  forwardFns = if A.length statements < 2 then Set.empty else forwardReferences statements
+  forward = Set.union captures forwardFns
   queried = case _ of
     Var _ _ _ _ (Missing _) -> false
     Var _ _ name TInfer _ -> Set.member name activeQueries || Set.member name captures
@@ -2276,6 +2296,9 @@ tagAliasesChanged a b =
   else Map.size b.cold.tagAliases < Map.size a.cold.tagAliases
        || not (Map.size (intersectTagAliases a.cold.tagAliases b.cold.tagAliases) == Map.size a.cold.tagAliases)
 
+typeErrorsIn :: Context -> Definitions -> Type -> Array Diagnostic
+typeErrorsIn env defs ty = if env.cold.suppressSuggestions then typeErrorsNoSuggest defs ty else typeErrors defs ty
+
 statementWithInitializerBody :: Maybe Typed -> Flow -> Stmt -> Flow
 statementWithInitializerBody _ incoming (Expression (Binary at rightAt "," left right)) =
   statement (commaLeft incoming at rightAt left) (Expression right)
@@ -2295,7 +2318,8 @@ statementWithInitializerBody Nothing incoming stmt@(Var site _ _ ann value@(Bina
 statementWithInitializerBody _ incoming (If test@{ expr: Binary at rightAt "," left right } yes no) =
   statement (commaLeft incoming at rightAt left) (If (test { expr = right }) yes no)
 statementWithInitializerBody initializer incoming stmt =
-  let before = case incoming.writtenField of
+  let prevWritten = incoming.writtenField
+      before = case prevWritten of
         Just _ -> incoming { writtenField = Nothing }
         Nothing -> incoming
       env = before.env
@@ -2337,7 +2361,7 @@ statementWithInitializerBody initializer incoming stmt =
               in if sameTypeRef closed body then env
                  else env { defs = Map.insert name (AliasBody ps closed pos level false) env.defs }
             _ -> env
-      in flow { env = next, errors = appendArr flow.errors (parameterErrors env.defs names <> varianceErrors env.defs false name names ty <> cycle <> (if isTrivialValidType ty then [] else Scope.checkNames env validation (\scope -> typeErrors scope ty))) }
+      in flow { env = next, errors = appendArr flow.errors (parameterErrors env.defs names <> varianceErrors env.defs false name names ty <> cycle <> (if isTrivialValidType ty then [] else Scope.checkNames env validation (\scope -> typeErrorsIn env scope ty))) }
     Class cls ->
       let checked = declarationParameters env.defs cls.name cls.params
           result = checkClass check staticBlock env (cls { params = checked.params })
@@ -2386,7 +2410,7 @@ statementWithInitializerBody initializer incoming stmt =
             | storage == "ambient-fn" = ambientErrors at name annotation
             | inferred annotation = [Implicit.variable at name "any"]
             | otherwise = []
-          annErrs = if isTrivialValidType annotation then [] else Scope.checkNames env env.defs (\defs -> typeErrors defs annotation)
+          annErrs = if isTrivialValidType annotation then [] else Scope.checkNames env env.defs (\defs -> typeErrorsIn env defs annotation)
       in flow { errors = appendArr flow.errors (appendArr issues annErrs) }
     Destructure storage pattern annotation value ->
       let res = destructureWithSource check inferInputs env storage pattern annotation value
@@ -2402,7 +2426,89 @@ statementWithInitializerBody initializer incoming stmt =
                  _ -> false
       in flow { env = published, errors = appendArr flow.errors result.errors, writes = flow.writes || hasEmbeddedWrite }
     Var at storage name annotation value ->
-      let present = case value of
+      stmtVar initializer prevWritten flow at storage name annotation value
+    Function at name names ps result spec _ | spec.overload ->
+      if env.cold.inferOnly then flow
+      else
+        let declared = TFunction names ps result
+        in flow { errors = appendArr flow.errors (ambientErrors at name declared <> typeErrorsIn env env.defs declared) }
+    Function at name names ps result spec body ->
+      let info = spec.signature { dynamicThis = true }
+          outer = Scope.closureScope env (-1)
+      in case Scope.findValue name env of
+        Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
+          if env.cold.inferOnly then flow
+          else
+            let fn = signature Nothing Assignment true outer Nothing at info names ps result body TInfer
+                errors = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
+            in flow { errors = appendArr flow.errors (appendArr fn.errors errors) }
+        _ ->
+          let outerSig = if env.cold.inferOnly && Set.member name env.cold.expandoOwners
+                         then outer { cold = outer.cold { inferOnly = false } }
+                         else outer
+              fn = signature Nothing Assignment true outerSig (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
+              fnTy = captureFunctionQueries env at name fn.ty
+          in flow { env = bind env at "function" name fnTy true, errors = appendArr flow.errors fn.errors }
+    Return at value -> stmtReturn prevWritten flow at value
+    -- An export assignment can refer to an interface or type alias,
+    -- which the export resolver erases. Only runtime bindings are read.
+    Expression (Unary _ op (Identifier at name)) | op == "default" || op == "export=" ->
+      case Scope.findValue name env of
+        Just binding ->
+          let issues = accessErrors env at name binding true
+              -- An export assignment can precede a lexical declaration,
+              -- but still observes whether the value has been assigned.
+              reads = if op == "export=" then A.filter (\d -> d.code == 2454) issues else issues
+          in flow { errors = appendArr flow.errors reads }
+        Nothing -> flow
+    Expression (Binary _ _ "=" lhs rhs) | assignmentPattern lhs ->
+      let result = assignment check (\ctx -> writable ctx "=") env lhs rhs
+      in flow { env = forgetTarget (invalidateReads result.env rhs) lhs, errors = appendArr flow.errors result.result.errors, writes = true, writtenField = Nothing }
+    Expression value -> stmtExpression prevWritten flow value
+    Switch subject clauses -> checkSwitch flow subject clauses
+    Try attempt handler cleanup -> checkTry flow attempt handler cleanup
+    Block body -> stmtBlock flow stmt body
+    Throw value -> flow { errors = appendArr flow.errors (infer env value).errors, exits = true, unreachable = true }
+    Labelled at name nested ->
+      let repeated = case Map.lookup name env.cold.labels of
+            Just prior | prior.fn == env.fn -> [diagnostic at 1114 ("Duplicate label '" <> name <> "'.")]
+            _ -> []
+          target = { fn: env.fn, iteration: iteration nested }
+          local = env { cold = env.cold { labels = Map.insert name target env.cold.labels } }
+          result = statement (startFlow local repeated) nested
+          paths = joinPaths (normal result) (Map.lookup name result.breaks)
+      in flow { env = maybeProject env paths, errors = appendArr flow.errors result.errors, writes = flow.writes || result.writes
+              , yields = appendArr flow.yields result.yields, returns = appendArr flow.returns result.returns, exits = flow.exits || noPath paths
+              , unreachable = flow.unreachable || (result.unreachable && isNothing (Map.lookup name result.breaks))
+              , breaks = addBreaks flow (Map.delete name result.breaks)
+              , continues = addContinues flow (Map.delete name result.continues) }
+    Jump at stop label ->
+      let invalidJump = if stop then diagnostic at 1105 "A 'break' statement can only be used within an enclosing iteration or switch statement."
+                        else diagnostic at 1104 "A 'continue' statement can only be used within an enclosing iteration statement."
+          invalidLabel = if stop then diagnostic at 1116 "A 'break' statement can only jump to a label of an enclosing statement."
+                         else diagnostic at 1115 "A 'continue' statement can only jump to a label of an enclosing iteration statement."
+          issue | label == "" && env.fn == 0 = invalidJump
+                | env.fn == 0 || known = invalidLabel
+                | otherwise = diagnostic at 1107 "Jump target cannot cross function boundary."
+          known = case Map.lookup label env.cold.labels of
+            Just target -> target.fn == env.fn
+            Nothing -> false
+          valid = if label == "" then env.cold.loop == env.fn || (stop && env.cold.switchDepth == env.fn)
+                  else case Map.lookup label env.cold.labels of
+                    Just target -> target.fn == env.fn && (stop || target.iteration)
+                    Nothing -> false
+      in if not valid then flow { errors = A.snoc flow.errors issue }
+         else flow { exits = true, unreachable = true
+                   , breaks = if stop then addBreaks flow (Map.singleton label env) else flow.breaks
+                   , continues = if stop then flow.continues else addContinues flow (Map.singleton label env) }
+    Loop init cond step body -> stmtLoop flow init cond step body
+    ForEach mode at storage target declarations collection body -> stmtForEach flow stmt mode at storage target declarations collection body
+    If cond yes no -> stmtIf flow cond yes no
+
+stmtVar :: Maybe Typed -> Maybe WrittenField -> Flow -> Int -> String -> String -> Type -> Expr -> Flow
+stmtVar initializer prevWritten flow at storage name annotation value =
+      let env = flow.env
+          present = case value of
             Missing _ -> false
             _ -> true
           isBuiltinVal nm = case Scope.findValue nm env of
@@ -2412,7 +2518,7 @@ statementWithInitializerBody initializer incoming stmt =
             Call _ (Identifier _ "Symbol") _ _ -> isBuiltinVal "Symbol"
             Call _ (Member _ (Identifier _ "Symbol") "for") _ _ -> isBuiltinVal "Symbol"
             _ -> false
-          annotationIssues = if isTrivialValidType annotation then [] else Scope.checkNames env env.defs (\defs -> typeErrors defs annotation)
+          annotationIssues = if isTrivialValidType annotation then [] else Scope.checkNames env env.defs (\defs -> typeErrorsIn env defs annotation)
           -- A reference with invalid arity has no valid instantiation.
           -- Errors on nested arguments still leave the outer type intact.
           invalidReference = case annotation of
@@ -2437,7 +2543,7 @@ statementWithInitializerBody initializer incoming stmt =
             Just prechecked -> { checked: prechecked, rawTy: Nothing }
             Nothing ->
               let envForInit = if needsBlockMark then env { defs = Map.insert "@inBlock" (Parameter TNever) env.defs } else env
-                  readEnvForInit = case incoming.writtenField of
+                  readEnvForInit = case prevWritten of
                     Just field -> fieldRead envForInit field value
                     Nothing -> envForInit
               in checkVarInitializer readEnvForInit envForInit at storage name target present value
@@ -2570,30 +2676,11 @@ statementWithInitializerBody initializer incoming stmt =
               , writes = flow.writes || changed assigned || A.length cleared.reads /= A.length published.reads
                       || Map.size cleared.cold.tagAliases /= Map.size published.cold.tagAliases
                       || (storage == "var" && present && env.level /= env.cold.fnLevel) }
-    Function at name names ps result spec body | spec.overload ->
-      if env.cold.inferOnly then flow
-      else
-        let declared = TFunction names ps result
-        in flow { errors = appendArr flow.errors (ambientErrors at name declared <> typeErrors env.defs declared) }
-    Function at name names ps result spec body ->
-      let info = spec.signature { dynamicThis = true }
-          outer = Scope.closureScope env (-1)
-      in case Scope.findValue name env of
-        Just published | published.storage == "function", published.at /= at, A.elem at published.repeated ->
-          if env.cold.inferOnly then flow
-          else
-            let fn = signature Nothing Assignment true outer Nothing at info names ps result body TInfer
-                errors = Overloads.implementation (expandRest env.defs) env.defs at (A.cons published.at published.repeated) published.declared fn.ty
-            in flow { errors = appendArr flow.errors (appendArr fn.errors errors) }
-        _ ->
-          let outerSig = if env.cold.inferOnly && Set.member name env.cold.expandoOwners
-                         then outer { cold = outer.cold { inferOnly = false } }
-                         else outer
-              fn = signature Nothing Assignment true outerSig (Recursion.enter (Just {at, name}) Nothing) at info names ps result body TInfer
-              fnTy = captureFunctionQueries env at name fn.ty
-          in flow { env = bind env at "function" name fnTy true, errors = appendArr flow.errors fn.errors }
-    Return at value ->
-      let checked = case value of
+
+stmtReturn :: Maybe WrittenField -> Flow -> Int -> Expr -> Flow
+stmtReturn prevWritten flow at value =
+      let env = flow.env
+          checked = case value of
             Missing _ | Just g <- env.cold.generator, not g.explicit -> ok TVoid
             Missing _ | env.cold.constructorFn == env.fn -> ok TUndefined
             _ | env.cold.constructorFn == env.fn ->
@@ -2610,7 +2697,7 @@ statementWithInitializerBody initializer incoming stmt =
             _ | not (inferred env.cold.returnHint) -> inferReturn env env.cold.returnHint value
             -- Keep a selected predicate for a possible forwarding return.
             -- Other results use the ordinary boolean or void value below.
-            Call _ _ _ _ | inferred env.cold.result, Nothing <- env.cold.generator -> testValue (fieldReadOrEnv incoming.writtenField env value) value
+            Call _ _ _ _ | inferred env.cold.result, Nothing <- env.cold.generator -> testValue (fieldReadOrEnv prevWritten env value) value
             Conditional _ _ _ _ | not (inferred env.cold.result) ->
               let checkCond scope expr = case expr of
                     Conditional start cond yes no ->
@@ -2619,11 +2706,11 @@ statementWithInitializerBody initializer incoming stmt =
                           b = checkCond (branchResult start test scope cond false) no
                       in { ty: union [a.ty, b.ty], errors: test.errors <> a.errors <> b.errors }
                     other -> check scope Assignment (first other) env.cold.result other
-              in checkCond (fieldReadOrEnv incoming.writtenField env value) value
+              in checkCond (fieldReadOrEnv prevWritten env value) value
             ObjectLit _ _ | not (inferred env.cold.result) && not env.cold.explicitResult ->
-              let res = check (fieldReadOrEnv incoming.writtenField env value) Assignment (-1) env.cold.result value
+              let res = check (fieldReadOrEnv prevWritten env value) Assignment (-1) env.cold.result value
               in res { errors = map (\d -> if d.at < 0 then d { at = at } else d) res.errors }
-            _ -> check (fieldReadOrEnv incoming.writtenField env value) Assignment at env.cold.result value
+            _ -> check (fieldReadOrEnv prevWritten env value) Assignment at env.cold.result value
           recur = Recursion.returns (bindingAt env) env.cold.cycle value checked.ty
           keep = Scope.fixedArgument env value
             || (case value, recur.ty of
@@ -2635,27 +2722,16 @@ statementWithInitializerBody initializer incoming stmt =
             ObjectLit _ props -> { ty: recur.ty, keep, bare: false, fresh: not (A.any (isSpread <<< _.value) props) }
             _ -> { ty: recur.ty, keep, bare: false, fresh: false }
       in flow { errors = appendArr flow.errors (appendArr checked.errors recur.errors), returns = A.snoc flow.returns evidence, exits = true, unreachable = true }
-    -- An export assignment can refer to an interface or type alias,
-    -- which the export resolver erases. Only runtime bindings are read.
-    Expression (Unary _ op (Identifier at name)) | op == "default" || op == "export=" ->
-      case Scope.findValue name env of
-        Just binding ->
-          let issues = accessErrors env at name binding true
-              -- An export assignment can precede a lexical declaration,
-              -- but still observes whether the value has been assigned.
-              reads = if op == "export=" then A.filter (\d -> d.code == 2454) issues else issues
-          in flow { errors = appendArr flow.errors reads }
-        Nothing -> flow
-    Expression (Binary _ _ "=" lhs rhs) | assignmentPattern lhs ->
-      let result = assignment check (\ctx -> writable ctx "=") env lhs rhs
-      in flow { env = forgetTarget (invalidateReads result.env rhs) lhs, errors = appendArr flow.errors result.result.errors, writes = true, writtenField = Nothing }
-    Expression value ->
-      let checked = case value of
+
+stmtExpression :: Maybe WrittenField -> Flow -> Expr -> Flow
+stmtExpression prevWritten flow value =
+      let env = flow.env
+          checked = case value of
             Unary at op x | op == "yield" || op == "yield*" ->
               let suspended = (Generators.suspend check expression env TInfer true at op x).value
                   recur = Recursion.returns (bindingAt env) env.cold.cycle value suspended.ty
               in suspended { errors = appendArr suspended.errors recur.errors }
-            _ -> testValue (fieldReadOrEnv incoming.writtenField env value) value
+            _ -> testValue (fieldReadOrEnv prevWritten env value) value
           rhsUpdated = case value of
             Binary _ _ "=" (Identifier _ _) rhs -> conditionalWrites env rhs
             Binary _ _ op (Identifier _ _) rhs | logicalAssignment op ->
@@ -2737,10 +2813,11 @@ statementWithInitializerBody initializer incoming stmt =
               , exits = flow.exits || neverExits
               , errors = appendArr flow.errors (appendArr (Optional.discarded value checked.errors) fact.errors)
               , writes = flow.writes || writes || fact.writes || changed rhsUpdated || changed evolving || changedReads }
-    Switch subject clauses -> checkSwitch flow subject clauses
-    Try attempt handler cleanup -> checkTry flow attempt handler cleanup
-    Block body ->
-      let result = block (env { level = env.level + 1 }) body
+
+stmtBlock :: Flow -> Stmt -> Array Stmt -> Flow
+stmtBlock flow stmt body =
+      let env = flow.env
+          result = block (env { level = env.level + 1 }) body
           outside = Expando.merge (carryVars env result.env true stmt) result.env
           narrowedChanged = Set.size result.env.narrowed /= Set.size env.narrowed
             || A.length result.env.reads /= A.length env.reads
@@ -2754,41 +2831,11 @@ statementWithInitializerBody initializer incoming stmt =
               , breaks = addBreaks flow result.breaks
               , continues = addContinues flow result.continues
               , errors = appendArr flow.errors result.errors, yields = appendArr flow.yields result.yields, returns = appendArr flow.returns result.returns, exits = flow.exits || result.exits, unreachable = flow.unreachable || result.unreachable }
-    Throw value -> flow { errors = appendArr flow.errors (infer env value).errors, exits = true, unreachable = true }
-    Labelled at name nested ->
-      let repeated = case Map.lookup name env.cold.labels of
-            Just prior | prior.fn == env.fn -> [diagnostic at 1114 ("Duplicate label '" <> name <> "'.")]
-            _ -> []
-          target = { fn: env.fn, iteration: iteration nested }
-          local = env { cold = env.cold { labels = Map.insert name target env.cold.labels } }
-          result = statement (startFlow local repeated) nested
-          paths = joinPaths (normal result) (Map.lookup name result.breaks)
-      in flow { env = maybeProject env paths, errors = appendArr flow.errors result.errors, writes = flow.writes || result.writes
-              , yields = appendArr flow.yields result.yields, returns = appendArr flow.returns result.returns, exits = flow.exits || noPath paths
-              , unreachable = flow.unreachable || (result.unreachable && isNothing (Map.lookup name result.breaks))
-              , breaks = addBreaks flow (Map.delete name result.breaks)
-              , continues = addContinues flow (Map.delete name result.continues) }
-    Jump at stop label ->
-      let invalidJump = if stop then diagnostic at 1105 "A 'break' statement can only be used within an enclosing iteration or switch statement."
-                        else diagnostic at 1104 "A 'continue' statement can only be used within an enclosing iteration statement."
-          invalidLabel = if stop then diagnostic at 1116 "A 'break' statement can only jump to a label of an enclosing statement."
-                         else diagnostic at 1115 "A 'continue' statement can only jump to a label of an enclosing iteration statement."
-          issue | label == "" && env.fn == 0 = invalidJump
-                | env.fn == 0 || known = invalidLabel
-                | otherwise = diagnostic at 1107 "Jump target cannot cross function boundary."
-          known = case Map.lookup label env.cold.labels of
-            Just target -> target.fn == env.fn
-            Nothing -> false
-          valid = if label == "" then env.cold.loop == env.fn || (stop && env.cold.switchDepth == env.fn)
-                  else case Map.lookup label env.cold.labels of
-                    Just target -> target.fn == env.fn && (stop || target.iteration)
-                    Nothing -> false
-      in if not valid then flow { errors = A.snoc flow.errors issue }
-         else flow { exits = true, unreachable = true
-                   , breaks = if stop then addBreaks flow (Map.singleton label env) else flow.breaks
-                   , continues = if stop then flow.continues else addContinues flow (Map.singleton label env) }
-    Loop init { at, expr: testExpr } step body ->
-      let isDoWhile = case step of
+
+stmtLoop :: Flow -> Array Stmt -> { at :: Int, expr :: Expr } -> Expr -> Array Stmt -> Flow
+stmtLoop flow init { at, expr: testExpr } step body =
+      let env = flow.env
+          isDoWhile = case step of
             Missing pos | pos < 0 -> true
             _ -> false
           beforeTest = block (env { level = env.level + 1, cold = env.cold { loop = env.fn } }) init
@@ -3021,8 +3068,11 @@ statementWithInitializerBody initializer incoming stmt =
               , continues = addContinues flow (Map.delete "" checked.continues)
               , errors = appendArr flow.errors (head.errors <> test.errors <> update.errors <> checked.errors <> doTestFlow.errors <> cyclic)
               , yields = appendArr (appendArr flow.yields head.yields) checked.yields, returns = appendArr flow.returns checked.returns }
-    ForEach mode at storage target declarations collection body ->
-      let inner = env { level = env.level + 1, cold = env.cold { loop = env.fn } }
+
+stmtForEach :: Flow -> Stmt -> { ofValues :: Boolean, async :: Boolean, collectionAt :: Int } -> Int -> String -> Expr -> Array Stmt -> Expr -> Array Stmt -> Flow
+stmtForEach flow stmt mode at storage target declarations collection body =
+      let env = flow.env
+          inner = env { level = env.level + 1, cold = env.cold { loop = env.fn } }
           decl = Iteration.head check (\ctx -> writable ctx "=") inner mode at storage target declarations collection
           iterated = invalidateReads decl.env collection
           before0 = if storage == "" then forgetTarget iterated target else iterated
@@ -3067,10 +3117,13 @@ statementWithInitializerBody initializer incoming stmt =
               , continues = addContinues flow (Map.delete "" checked.continues)
               , errors = appendArr flow.errors (appendArr decl.errors checked.errors)
               , yields = appendArr flow.yields checked.yields, returns = appendArr flow.returns checked.returns }
-    If { at, expr: original } yes no ->
+
+stmtIf :: Flow -> { at :: Int, expr :: Expr } -> Array Stmt -> Array Stmt -> Flow
+stmtIf flow { at, expr: original } yes no =
       -- Check the property against the actual assignment result. The
       -- subsequent guard applies to the receiver's declared binding.
-      let initGuard = case original of
+      let env = flow.env
+          initGuard = case original of
             Unary uAt "!" inner@(Call _ _ _ _) ->
               let rawInner = testValue env inner
                   val = Conditions.test env (uAt + 1) inner (rawInner { ty = returnValue rawInner.ty })
@@ -3345,7 +3398,8 @@ loopBody initial scope condition step body =
 -- A for-of/in target is assigned afresh on each iteration.
 loopEntry :: Context -> Array String -> Array Stmt -> Context
 loopEntry env fresh body =
-  let compoundOp op = A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]
+  let envNoSuggest = env { cold = env.cold { suppressSuggestions = true } }
+      compoundOp op = A.elem op ["+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]
       isLiteralTy t = case resolve env.defs t of
         TLiteral _ _ -> true
         _ -> false
@@ -3358,7 +3412,7 @@ loopEntry env fresh body =
                 _ -> false
           in go targetPath
         staysInTarget rhs =
-          let r = infer env rhs
+          let r = infer envNoSuggest rhs
           in not (isAny r.ty) && not (inferred r.ty) && assignable env.defs r.ty targetTy
         checkWrite lhs isCompound rhs = case Scope.accessPath env lhs of
           Just wp | wp == targetPath -> isCompound || staysInTarget rhs
@@ -3411,7 +3465,7 @@ loopEntry env fresh body =
       onlyCompoundWrites v targetTy stmts = A.all checkStmt stmts
         where
         staysInTarget rhs =
-          let r = infer env rhs
+          let r = infer envNoSuggest rhs
           in not (isAny r.ty) && not (inferred r.ty) && assignable env.defs r.ty targetTy
         checkExpr = case _ of
           Binary _ _ op (Identifier _ n) rhs | n == v && (op == "=" || compoundOp op || logicalAssignment op) ->
@@ -3998,7 +4052,7 @@ checkTry flow attempt handler cleanup =
 
 catchBlock :: Context -> CatchClause -> Flow
 catchBlock env h =
-  let invalidType = typeErrors env.defs h.ty
+  let invalidType = typeErrorsIn env env.defs h.ty
       binding = case resolve env.defs h.ty of
         TInfer -> ok (if env.cold.useUnknownInCatchVariables then TUnknown else TAny)
         TUnknown -> ok TUnknown
@@ -4668,7 +4722,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
         | not p.rest =
             if isTrivialValidType p.ty then []
             else Scope.annotationCycle locals.env p.at p.name p.ty <>
-                 Scope.checkNames locals.env localCtorParamDefs (\scope -> typeErrors scope p.ty)
+                 Scope.checkNames locals.env localCtorParamDefs (\scope -> typeErrorsIn locals.env scope p.ty)
         | otherwise =
             let position = if i + 1 < A.length ps then [diagnostic p.at 1014 "A rest parameter must be last in a parameter list."] else []
                 opt = if p.optional then [diagnostic (p.at + 2) 1047 "A rest parameter cannot be optional."] else []
@@ -4690,7 +4744,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
                   TAny -> []
                   t | not p.optional && (collection 0 t || deferredBound defs p.ty (TReadonlyArray TAny)) -> []
                   _ -> [diagnostic p.at 2370 "A rest parameter must be of an array type."]
-                restTypeErrs = if isTrivialValidType p.ty then [] else typeErrors defs p.ty
+                restTypeErrs = if isTrivialValidType p.ty then [] else typeErrorsIn locals.env defs p.ty
             in position <> array <> opt <> restTypeErrs
       -- A later write, including one in a closure or another parameter
       -- initializer, breaks the relationship between parameter bindings.
@@ -4698,7 +4752,7 @@ signature assigned use explicitResult parent cycle origin spec typeParams raw re
       sanitizeParamTy paramTy =
         if isTrivialValidType paramTy || not (hasUnknownNamed ctorParamDefs paramTy) then paramTy
         else
-          let errs = Scope.checkNames inner ctorParamDefs (\sc -> typeErrors sc paramTy)
+          let errs = Scope.checkNames inner ctorParamDefs (\sc -> typeErrorsNoSuggest sc paramTy)
               unresolved pos = A.any (\d -> d.at == pos && d.code == 2304) errs
               clean = case _ of
                 TNamed pos _ _ | unresolved pos -> TAny
@@ -7262,7 +7316,7 @@ expressionWith owner env context expr = case expr of
       in { ty: Ops.unary env.defs op value.ty, errors: appendArr value.errors errors }
     Instantiation _ operand targs ->
       let value = infer env operand
-          typeIssues = A.concatMap (typeErrors env.defs <<< _.ty) targs
+          typeIssues = A.concatMap (typeErrorsIn env env.defs <<< _.ty) targs
           specialized = checkInstantiation env.defs (resolve env.defs value.ty) targs
           issues = if A.null value.errors then appendArr typeIssues specialized.errors else appendArr value.errors typeIssues
       in { ty: specialized.ty, errors: issues }
@@ -7385,7 +7439,7 @@ expressionWith owner env context expr = case expr of
             Just b | b.fn > 0 && not (inferred b.ty) -> Just b.ty
             _ -> Nothing
           ty = if env.fn == 0 || Set.isEmpty env.cold.queries then rawTy else captureQueries lookupLocal rawTy
-          targetErrors = if isTrivialValidType rawTy then [] else typeErrors env.defs rawTy
+          targetErrors = if isTrivialValidType rawTy then [] else typeErrorsIn env env.defs rawTy
           invalidRef = case rawTy of
             TNamed pos _ _ -> A.any (\d -> d.at == pos && A.elem d.code [2314, 2315, 2707]) targetErrors
             _ -> false
@@ -7404,7 +7458,7 @@ expressionWith owner env context expr = case expr of
             _, _ -> []
           mismatchErrors = if A.null arrayExcess then unrelated else arrayExcess
       in { ty: targetTy, errors: appendArr result.errors (appendArr targetErrors mismatchErrors) }
-    Satisfies at value ty -> prependErrors (if isTrivialValidType ty then [] else typeErrors env.defs ty) (check env Satisfaction at ty value)
+    Satisfies at value ty -> prependErrors (if isTrivialValidType ty then [] else typeErrorsIn env env.defs ty) (check env Satisfaction at ty value)
     ObjectLit _ _ -> infer env expr
     ArrayLit _ _ -> infer env expr
     Arrow _ _ _ _ _ _ -> infer env expr

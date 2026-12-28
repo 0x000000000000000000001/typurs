@@ -13,7 +13,7 @@ import Typurs.Check.Spread (isSpread, copiedFields, deferredSpread, withoutUndef
 import Typurs.Check.Generators as Generators
 import Typurs.Check.Operators as Ops
 import Typurs.Check.Types
-import Typurs.Check.Validation (typeErrors, indexedErrors)
+import Typurs.Check.Validation (typeErrors, typeErrorsNoSuggest, indexedErrors)
 import Typurs.Pattern (bindings)
 import Typurs.Syntax (syntheticTuple, Diagnostic, Property, Expr(..), FieldKind(..), Type(..))
 
@@ -135,7 +135,8 @@ destructureWithSource check inferSource env storage pattern annotation value =
       sourceErrors = if nullishAnnotation
                      then A.filter (\d -> not (d.code == 2322 && d.at == at)) source.errors
                      else source.errors
-      initial = { env: seededEnv, errors: typeErrors env.defs annotation <> sourceErrors }
+      annErrors = if env.cold.suppressSuggestions then typeErrorsNoSuggest env.defs annotation else typeErrors env.defs annotation
+      initial = { env: seededEnv, errors: annErrors <> sourceErrors }
       bind ctx (Identifier pos name) ty =
         let actual = if storage == "const" || storage == "ambient" || storage == "parameter" then ty else widen ty
         in variable ctx pos storage name actual true

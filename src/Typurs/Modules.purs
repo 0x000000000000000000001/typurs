@@ -38,7 +38,7 @@ directBindingIndex = Direct
 
 bindingIndex :: Int -> Array Binding -> BindingIndex
 bindingIndex count bindings
-  | count <= 8 || A.length bindings <= 8 = Direct bindings
+  | count <= 12 || A.length bindings <= 12 = Direct bindings
   | otherwise = Indexed (Names.groupPairs (map _.name bindings) bindings)
 
 lookupBindings :: BindingIndex -> String -> Array Binding

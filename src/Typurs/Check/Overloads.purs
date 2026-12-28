@@ -45,33 +45,35 @@ group entries =
 -- adjacency in source order independently of that grouping.
 collect :: Array Stmt -> { groups :: Map.Map String Group, errors :: Array Diagnostic }
 collect body =
-  let signature (Function _ name _ _ _ spec _) | spec.overload = Just name
-      signature _ = Nothing
-      candidates = A.mapMaybe signature body
-      names = Set.fromFoldable candidates
-      missing at name next = case next of
-        Just (Function pos n _ _ _ spec _)
-          | n == name -> []
-          | not spec.overload -> [diagnostic pos 2389 ("Function implementation name must be '" <> name <> "'.")]
-        Just (Var _ "ambient-fn" n _ _) | n == name -> []
-        _ -> [diagnostic at 2391 "Function implementation is missing or not immediately following the declaration."]
-      step stmt state =
-        let add name entry problems =
-              { next: Just stmt, entries: Map.insertWith (flip (<>)) name [entry] state.entries
-              , errors: problems <> state.errors }
-        in case stmt of
-          Function at name ns ps ret spec _ | Set.member name names ->
-            let defaults = A.mapMaybe (\p -> case p.pattern of
-                  Just (Binary _ _ "=" _ _) -> Just (diagnostic p.at 2371 "A parameter initializer is only allowed in a function or constructor implementation.")
-                  _ -> Nothing) ps
-                problems = if spec.overload then defaults <> missing at name state.next else []
-                visible = if spec.overload then Just (TFunction ns ps ret) else Nothing
-            in add name {at, ambient: false, exported: spec.exported, signature: visible} problems
-          Var at "ambient-fn" name ty _ | Set.member name names ->
-            add name {at, ambient: true, exported: false, signature: Just ty} []
-          _ -> state { next = Just stmt }
-  in if A.null candidates then { groups: Map.empty, errors: [] } else
-       let result = foldr step {next: Nothing, entries: Map.empty, errors: []} body
+  let isOverload (Function _ _ _ _ _ spec _) = spec.overload
+      isOverload _ = false
+  in if not (A.any isOverload body) then { groups: Map.empty, errors: [] } else
+       let signature (Function _ name _ _ _ spec _) | spec.overload = Just name
+           signature _ = Nothing
+           candidates = A.mapMaybe signature body
+           names = Set.fromFoldable candidates
+           missing at name next = case next of
+             Just (Function pos n _ _ _ spec _)
+               | n == name -> []
+               | not spec.overload -> [diagnostic pos 2389 ("Function implementation name must be '" <> name <> "'.")]
+             Just (Var _ "ambient-fn" n _ _) | n == name -> []
+             _ -> [diagnostic at 2391 "Function implementation is missing or not immediately following the declaration."]
+           step stmt state =
+             let add name entry problems =
+                   { next: Just stmt, entries: Map.insertWith (flip (<>)) name [entry] state.entries
+                   , errors: problems <> state.errors }
+             in case stmt of
+               Function at name ns ps ret spec _ | Set.member name names ->
+                 let defaults = A.mapMaybe (\p -> case p.pattern of
+                       Just (Binary _ _ "=" _ _) -> Just (diagnostic p.at 2371 "A parameter initializer is only allowed in a function or constructor implementation.")
+                       _ -> Nothing) ps
+                     problems = if spec.overload then defaults <> missing at name state.next else []
+                     visible = if spec.overload then Just (TFunction ns ps ret) else Nothing
+                 in add name {at, ambient: false, exported: spec.exported, signature: visible} problems
+               Var at "ambient-fn" name ty _ | Set.member name names ->
+                 add name {at, ambient: true, exported: false, signature: Just ty} []
+               _ -> state { next = Just stmt }
+           result = foldr step {next: Nothing, entries: Map.empty, errors: []} body
        in { groups: map group result.entries, errors: result.errors }
 
 -- The implementation is checked against every public signature after
