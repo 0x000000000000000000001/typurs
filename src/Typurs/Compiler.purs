@@ -955,14 +955,16 @@ discoverReachable opts initialLookup libDir owner files = do
     else traverseEffect prepSeed rawFrontier
   -- parExplore pops LIFO from the shared stack. Place package-entry targets
   -- last so they pop first and launch deep external subgraphs immediately.
-  let keyOf = case _ of
+  let seedPathIdx = Names.fromKeys (map _.path initialSeeds)
+      keyOf = case _ of
         ExploreFile f -> f.path
         ExploreDepChunk c -> c.chunkKey
         ExploreRefChunk c -> c.chunkKey
       toWork t = ExploreFile { path: t.depPath, file: t.nextFile, external: t.nextExternal }
       targetsToWork ts =
-        let rels = A.mapMaybe (\t -> if t.pkgEntry then Nothing else Just (toWork t)) ts
-            pkgs = A.mapMaybe (\t -> if t.pkgEntry then Just (toWork t) else Nothing) ts
+        let fresh = A.filter (\t -> not (Names.member t.depPath seedPathIdx)) ts
+            rels = A.mapMaybe (\t -> if t.pkgEntry then Nothing else Just (toWork t)) fresh
+            pkgs = A.mapMaybe (\t -> if t.pkgEntry then Just (toWork t) else Nothing) fresh
         in A.reverse rels <> A.reverse pkgs
       nextOf = case _ of
         RawFile r chunks ->
@@ -3642,15 +3644,17 @@ mkDagRunner env =
                 Nothing -> false
               evictKeepHere =
                 if evictFinal && opts.noEmit && not c.trackDelta && A.length readySeg >= 2 && A.all (\comp -> A.length comp <= 16 && A.all isPlainTail comp) tailComps then
-                  let readyKeys = Set.fromFoldable (A.concat readySeg)
+                  let inReady =
+                        if A.null rawRest then \k -> Names.member k sccOwner
+                        else let rk = Set.fromFoldable (A.concat readySeg) in \k -> Set.member k rk
                       regKeep = foldl (\s vs -> foldl (\s2 vk ->
                         let fk = case CU.lastIndexOf (Pattern "#") vk of
                               Just idx -> CU.take idx vk
                               Nothing -> vk
-                        in if Set.member fk readyKeys then Set.insert fk s2 else s2) s (Map.keys vs)) Set.empty (Map.values c.registry)
+                        in if inReady fk then Set.insert fk s2 else s2) s (Map.keys vs)) Set.empty (Map.values c.registry)
                       closeTail List.Nil seen = seen
                       closeTail (List.Cons cur qs) seen =
-                        let ds = A.filter (\d -> Set.member d readyKeys && not (Set.member d seen)) (planDepsOf cur)
+                        let ds = A.filter (\d -> inReady d && not (Set.member d seen)) (planDepsOf cur)
                             seen' = A.foldl (flip Set.insert) seen ds
                             qs' = A.foldl (flip List.Cons) qs ds
                         in closeTail qs' seen'
@@ -3908,8 +3912,12 @@ preparePhaseC preDirs opts inputFiles = do
                  narrowStream s =
                    if S.hasEscaped s then Nothing
                    else
-                     let idx = Names.fromKeys tracked.names
+                     let nTracked = A.length tracked.names
+                         idx = if nTracked <= 4 then Names.fromKeys [] else Names.fromKeys tracked.names
                          limit = S.count s
+                         matchTracked i =
+                           if nTracked <= 4 then A.find (\cand -> S.isToken s i cand) tracked.names
+                           else let nm = S.lexeme s i in if Names.member nm idx then Just nm else Nothing
                          addSub root prop qm =
                            let sub = case Map.lookup root qm of
                                  Just (Demand.SubMembers m) -> Demand.SubMembers (Map.insert prop Demand.AllMembers m)
@@ -3921,14 +3929,15 @@ preparePhaseC preDirs opts inputFiles = do
                            | otherwise =
                                let t = S.tokenTag s i
                                in if t == 1 || t == 10 then
-                                    let nm = S.lexeme s i
-                                    in if not (Names.member nm idx) || Set.member i tracked.declAts
-                                          || (i > 0 && S.isToken s (i - 1) ".")
-                                       then go (i + 1) bare qual
-                                       else if i + 2 < limit && (S.isToken s (i + 1) "." || S.isToken s (i + 1) "?.")
-                                            && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10)
-                                       then go (i + 3) bare (addSub nm (S.lexeme s (i + 2)) qual)
-                                       else go (i + 1) (Set.insert nm bare) qual
+                                    case matchTracked i of
+                                      Nothing -> go (i + 1) bare qual
+                                      Just nm ->
+                                        if Set.member i tracked.declAts || (i > 0 && S.isToken s (i - 1) ".")
+                                        then go (i + 1) bare qual
+                                        else if i + 2 < limit && (S.isToken s (i + 1) "." || S.isToken s (i + 1) "?.")
+                                             && (let t2 = S.tokenTag s (i + 2) in t2 == 1 || t2 == 10)
+                                        then go (i + 3) bare (addSub nm (S.lexeme s (i + 2)) qual)
+                                        else go (i + 1) (Set.insert nm bare) qual
                                   else go (i + 1) bare qual
                      in go 0 Set.empty Map.empty
              in case discParsed k of
@@ -4069,7 +4078,8 @@ preparePhaseC preDirs opts inputFiles = do
                    parts <- parTraverse (\chunk -> pure (A.mapMaybe scanKey chunk)) (mkChunks 0 List.Nil)
                    pure (A.concat parts)
           runScansAndTrace = do
-            Tuple ps pn <- parBoth runPreScans runPreNarrow
+            ps <- runPreScans
+            pn <- runPreNarrow
             tracePhase ("preScans (lazyAmb=" <> show (A.length lazyAmbNodes) <> ",narrow=" <> show (A.length narrowCands) <> ")")
             let narrowSourceKeyCached k edges = case Names.lookup k pn of
                   Just res -> res
@@ -5936,13 +5946,28 @@ preparePhaseC preDirs opts inputFiles = do
           Tuple combinedSccs mbPreDagPlan = case bgRes.preCombined of
             Just pre | pre.count == A.length combinedKeys && A.all (\k -> Set.member k pre.expectedKeys) combinedKeys ->
               Tuple pre.sccs (Just pre.dagPlan)
-            Just pre | A.length combinedKeys < pre.count && A.all (\k -> Set.member k pre.expectedKeys) combinedKeys ->
-              let splitComp comp =
-                    let kept = A.filter (\k -> Names.member k combinedIdx) comp
-                    in { kept, intact: A.null kept || A.length kept == A.length comp }
-                  checked = map splitComp pre.sccs
-              in if A.all _.intact checked
-                 then Tuple (A.mapMaybe (\x -> if A.null x.kept then Nothing else Just x.kept) checked) Nothing
+            Just pre ->
+              let extra = A.filter (\k -> not (Set.member k pre.expectedKeys)) combinedKeys
+              in if A.null extra then
+                   let splitComp comp =
+                         let kept = A.filter (\k -> Names.member k combinedIdx) comp
+                         in { kept, intact: A.null kept || A.length kept == A.length comp }
+                       checked = map splitComp pre.sccs
+                   in if A.all _.intact checked
+                      then Tuple (A.mapMaybe (\x -> if A.null x.kept then Nothing else Just x.kept) checked) Nothing
+                      else Tuple (Graph.stronglyConnected combinedKeys combinedDepsOf) Nothing
+                 else if A.length extra <= 16 then
+                   let extraSet = Set.fromFoldable extra
+                       hasDepIntoExtra = A.any (\k -> A.any (\d -> Set.member d extraSet) (combinedDepsOf k)) combinedKeys
+                   in if hasDepIntoExtra then Tuple (Graph.stronglyConnected combinedKeys combinedDepsOf) Nothing
+                      else
+                        let splitComp comp =
+                              let kept = A.filter (\k -> Names.member k combinedIdx) comp
+                              in { kept, intact: A.null kept || A.length kept == A.length comp }
+                            checked = map splitComp pre.sccs
+                        in if A.all _.intact checked
+                           then Tuple (A.mapMaybe (\x -> if A.null x.kept then Nothing else Just x.kept) checked <> map (\k -> [k]) extra) Nothing
+                           else Tuple (Graph.stronglyConnected combinedKeys combinedDepsOf) Nothing
                  else Tuple (Graph.stronglyConnected combinedKeys combinedDepsOf) Nothing
             _ -> Tuple (Graph.stronglyConnected combinedKeys combinedDepsOf) Nothing
       tracePhase ("unified B+C (" <> show (A.length pendingExt) <> " ext + " <> show (A.length pendingRoots) <> " roots, sccs=" <> show (A.length combinedSccs) <> ", pre=" <> (case mbPreDagPlan of

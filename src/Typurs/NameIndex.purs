@@ -97,12 +97,12 @@ offsets keys =
   in { keys, slots: arr, mask, unique }
 
 position :: Offsets -> String -> Int
-position tbl target = go ((hashStr target) .&. tbl.mask)
+position { keys, slots, mask } target = go ((hashStr target) .&. mask)
   where
-  go s = case A.index tbl.slots s of
+  go s = case A.index slots s of
     Just idx | idx >= 0 ->
-      if A.index tbl.keys idx == Just target then idx
-      else go ((s + 1) .&. tbl.mask)
+      if A.index keys idx == Just target then idx
+      else go ((s + 1) .&. mask)
     _ -> -1
 
 uniqueCount :: Offsets -> Int

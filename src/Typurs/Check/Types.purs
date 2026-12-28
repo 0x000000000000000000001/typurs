@@ -951,7 +951,7 @@ evalConditionalStatic defs flags path ty =
       expand t = expandNamed matching (depth + 1) path defs t
       match t = expandNamed true (depth + 1) path defs t
       prepare = Structural.distributedSubject project resolveInner defs
-  in Conditional.reduce defs { expand, match, finish: expand, compatible, objects, prepare } Nothing ty
+  in Conditional.reduce defs expand match expand compatible objects prepare Nothing ty
 
 -- A cache miss recomputes the target from its key. Neither the expanded
 -- object nor a closure over the current substitution escapes the check.
@@ -1008,7 +1008,7 @@ resolveUsing select matching initial active defs input = step select initial Map
                             else r
                 in if argHasThis then restore bound else bound
             _ -> expand t
-    in Conditional.reduce defs { expand, match, finish, compatible, objects, prepare } original ty
+    in Conditional.reduce defs expand match finish compatible objects prepare original ty
   -- A distributive binder is local to the alias. An argument supplied
   -- for a different parameter can refer to an outer type parameter
   -- with the same spelling. Rename the local binder before substituting
@@ -1314,13 +1314,17 @@ resolveUsing select matching initial active defs input = step select initial Map
               in applyRo (materialize env t.ty)
             _, _
               | Standard.typeArity name > 0 ->
-                  withGlobalAugment env name args (Standard.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args))
+                  let mArgs = if Map.isEmpty env then map _.ty args else map (materialize env <<< _.ty) args
+                  in withGlobalAugment env name args (Standard.applicationWith (includeHelpers unit) (includeDispose unit) name mArgs)
               | Web.generic name ->
-                  withGlobalAugment env name args (Web.application name (map (materialize env <<< _.ty) args))
+                  let mArgs = if Map.isEmpty env then map _.ty args else map (materialize env <<< _.ty) args
+                  in withGlobalAugment env name args (Web.application name mArgs)
               | TypedArrays.generic name ->
-                  withGlobalAugment env name args (TypedArrays.instanceType name (map (materialize env <<< _.ty) args))
+                  let mArgs = if Map.isEmpty env then map _.ty args else map (materialize env <<< _.ty) args
+                  in withGlobalAugment env name args (TypedArrays.instanceType name mArgs)
               | Iterators.generic name ->
-                  withGlobalAugment env name args (Iterators.applicationWith (includeHelpers unit) (includeDispose unit) name (map (materialize env <<< _.ty) args))
+                  let mArgs = if Map.isEmpty env then map _.ty args else map (materialize env <<< _.ty) args
+                  in withGlobalAugment env name args (Iterators.applicationWith (includeHelpers unit) (includeDispose unit) name mArgs)
               | Async.recognized name -> materialize env ty
               | name == "ImportMeta"
               , Just (AliasBody _ extension _ _ _) <- lookupDef "@global#ImportMeta" defs ->

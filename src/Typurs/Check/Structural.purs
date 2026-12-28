@@ -3766,6 +3766,10 @@ resolvedBody projection resolve defs depth path mode src dst =
         _ -> case target of
           TMapped m -> mappedOptional m.optional false
           _ -> false
+      isGenericIndexCandidate = case _ of
+        TObject [{ kind: IndexKey _ _ }] -> true
+        TMapped m | TNamed _ _ [] <- m.keys -> true
+        _ -> false
   in case raw, target of
     TObject [], _ | not (subtyping projection) && partial unit -> true
     TNonPrimitive, _ | not (subtyping projection) && partial unit -> true
@@ -3824,13 +3828,13 @@ resolvedBody projection resolve defs depth path mode src dst =
             v1 = substitute (Map.singleton m1.name key) m1.value
             v2 = substitute (Map.singleton m2.name key) m2.value
         in compareTypes projection resolve inner (depth + 1) path v1 v2
-    _, _ | Just expected <- Mapped.genericIndex defs (resolve defs) target ->
+    _, _ | isGenericIndexCandidate target, Just expected <- Mapped.genericIndex defs (resolve defs) target ->
       mappedTarget expected
-    _, TObject fields | A.all index fields && A.any (isStringIndex resolve defs) fields
+    _, TObject fields | not (A.null fields) && isGenericIndexCandidate raw && A.all index fields && A.any (isStringIndex resolve defs) fields
       , Just source <- Mapped.genericIndex defs (resolve defs) raw ->
         A.all (\f -> compareTypes projection resolve defs depth path
           (optional source.optional source.value) f.ty) fields
-    _, TObject fields | A.all index fields && A.any (isStringIndex resolve defs) fields
+    _, TObject fields | not (A.null fields) && A.all index fields && A.any (isStringIndex resolve defs) fields
       , Just value <- Mapped.indexTemplate defs (resolve defs) src ->
         A.all (\f -> compareTypes projection resolve defs depth path value f.ty) fields
     _, _ | sequenceTarget, Just sequence <- Mapped.sequenceBound defs (resolve defs) src ->
@@ -5024,7 +5028,7 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
           Nothing -> if onPath pair path then true
            else
              let seen = A.cons pair path
-                 check = compareTypes projection resolve defs (depth + 1) seen
+                 check a b = compareTypes projection resolve defs (depth + 1) seen a b
                  forwardingAlias = case _ of
                    TNamed _ _ _ -> true
                    _ -> false
@@ -6367,7 +6371,7 @@ relateWith requireOpt projection resolve defs depth path mode src dst =
       properties pass srcOvl dstOvl names dstNames actual targets i prior = case A.index targets i of
         Nothing -> true
         Just expected
-          | (pass == 1 && not (isDataField expected)) || (pass == 2 && isDataField expected) ->
+          | pass /= 0 && (pass == 1) /= isDataField expected ->
               properties pass srcOvl dstOvl names dstNames actual targets (i + 1) prior
         Just expected -> case expected.kind of
           ClassProperty _ "private-id" { isStatic: true } ->

@@ -386,56 +386,65 @@ resolveImport cache opts mode parent name =
         Just path -> pure (Just { path, configured })
         Nothing -> try targets (i + 1)
 
+isFolderSpecifier :: String -> Boolean
+isFolderSpecifier specifier =
+  specifier == "" || specifier == "." || specifier == ".."
+    || U.takeRight 1 specifier == "/"
+    || U.takeRight 2 specifier == "/."
+    || U.takeRight 3 specifier == "/.."
+
 resolveFile :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
 resolveFile cache opts mode parent specifier = do
-  let key = Lookup.request mode (IO.relativeTo parent ".") specifier
+  let pkg = isPackage specifier
+      relPath = if pkg then "" else relativePath parent specifier
+      folder = if pkg then false else isFolderSpecifier specifier
+      key = if pkg
+            then Lookup.request mode (IO.relativeTo parent ".") specifier
+            else Lookup.request mode (if folder then "#dir" else "#rel") relPath
   hit <- beginShared cache.files key
   case hit of
     Just value -> pure value
     Nothing -> do
-      val <- resolveUncached cache opts mode parent specifier
+      val <- if pkg
+             then resolvePackageUncached cache opts mode parent specifier
+             else resolveRelativeUncached cache opts mode folder relPath
       finishShared cache.files key val
 
-resolveUncached :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
-resolveUncached cache opts mode parent specifier
-  | isPackage specifier = do
-      start <- containingDirectory cache parent
-      nearest <- scope cache start
-      case nearest of
-        Nothing -> packagesAt cache opts.resolveJsonModule mode start specifier
-        Just dir -> do
-          raw <- Lookup.rawPackage cache dir
-          let internal = U.take 1 specifier == "#"
-          case raw of
-            ParsedPackage r | internal ->
-              if isJust r.importsAt then do
-                info <- Lookup.packageInfo cache mode dir specifier
-                mappedTargets cache opts mode dir info.imports
-              else pure Nothing
-            ParsedPackage r | isJust r.exportsAt -> do
-              let parts = split (Pattern "/") specifier
-                  size = if U.take 1 specifier == "@" then 2 else 1
-                  name = joinWith "/" (A.take size parts)
-              if name /= r.name then packagesAt cache opts.resolveJsonModule mode start specifier
-              else do
-                let path = joinWith "/" (A.drop size parts)
-                info <- Lookup.packageInfo cache mode dir path
-                case info.exports of
-                  Just targets -> mappedTargets cache opts mode dir targets
-                  Nothing -> packagesAt cache opts.resolveJsonModule mode start specifier
-            _ -> if internal then pure Nothing else packagesAt cache opts.resolveJsonModule mode start specifier
-  | otherwise = do
-      let path = relativePath parent specifier
-          -- Normalization discards a trailing slash or dot. Keep that
-          -- distinction until after choosing file or directory probes.
-          folder = case A.last (split (Pattern "/") specifier) of
-            Just name -> name == "" || name == "." || name == ".."
-            _ -> false
-          probe typed
-            | not folder = local cache opts.resolveJsonModule mode typed path
-            | mode == NodeImport = pure Nothing
-            | otherwise = Lookup.packageInfo cache mode path "" >>= directory cache opts.resolveJsonModule typed path
-      file <- probe true
-      case file of
-        Just _ -> pure file
-        Nothing -> probe false
+resolveRelativeUncached :: Lookup.Cache -> Options -> Mode -> Boolean -> String -> Effect (Maybe String)
+resolveRelativeUncached cache opts mode folder path = do
+  let probe typed
+        | not folder = local cache opts.resolveJsonModule mode typed path
+        | mode == NodeImport = pure Nothing
+        | otherwise = Lookup.packageInfo cache mode path "" >>= directory cache opts.resolveJsonModule typed path
+  file <- probe true
+  case file of
+    Just _ -> pure file
+    Nothing -> probe false
+
+resolvePackageUncached :: Lookup.Cache -> Options -> Mode -> String -> String -> Effect (Maybe String)
+resolvePackageUncached cache opts mode parent specifier = do
+  start <- containingDirectory cache parent
+  nearest <- scope cache start
+  case nearest of
+    Nothing -> packagesAt cache opts.resolveJsonModule mode start specifier
+    Just dir -> do
+      raw <- Lookup.rawPackage cache dir
+      let internal = U.take 1 specifier == "#"
+      case raw of
+        ParsedPackage r | internal ->
+          if isJust r.importsAt then do
+            info <- Lookup.packageInfo cache mode dir specifier
+            mappedTargets cache opts mode dir info.imports
+          else pure Nothing
+        ParsedPackage r | isJust r.exportsAt -> do
+          let parts = split (Pattern "/") specifier
+              size = if U.take 1 specifier == "@" then 2 else 1
+              name = joinWith "/" (A.take size parts)
+          if name /= r.name then packagesAt cache opts.resolveJsonModule mode start specifier
+          else do
+            let path = joinWith "/" (A.drop size parts)
+            info <- Lookup.packageInfo cache mode dir path
+            case info.exports of
+              Just targets -> mappedTargets cache opts mode dir targets
+              Nothing -> packagesAt cache opts.resolveJsonModule mode start specifier
+        _ -> if internal then pure Nothing else packagesAt cache opts.resolveJsonModule mode start specifier

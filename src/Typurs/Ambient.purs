@@ -318,13 +318,124 @@ reopenedDefinitions slot attrs registry = case Map.lookup slot registry of
             else (collectVariantsWithUpdates matching).updatedDefs
   _ -> []
 
+type SiblingPublicIndex =
+  { bindings :: Array Binding
+  , typeMulti :: Map.Map String (Array (Tuple String Binding))
+  , valMulti :: Map.Map String (Array (Tuple String Binding))
+  , hasCanons :: Boolean
+  }
+
+siblingEnumOwner :: Type -> Maybe String
+siblingEnumOwner = case _ of
+  TEnumMember owner _ _ _ -> Just owner
+  TUnion ts -> case A.head ts of
+    Just (TEnumMember owner _ _ _) -> Just owner
+    _ -> Nothing
+  _ -> Nothing
+
+mergeSiblingBinding :: Binding -> Binding -> { binding :: Binding, canon :: Maybe String }
+mergeSiblingBinding prev b
+  | b.typeOnly && b.isInterface && prev.isInterface && map _.name b.params == map _.name prev.params =
+      let nextTy = case prev.ty of
+            TIntersection ps -> TIntersection (A.snoc ps b.ty)
+            _ -> TIntersection [prev.ty, b.ty]
+      in { binding: b { ty = nextTy }, canon: Nothing }
+  | b.typeOnly && not b.isInterface && A.null b.params && A.null prev.params
+    && isEnumBody prev.ty && isEnumBody b.ty
+    , Just canon <- siblingEnumOwner prev.ty =
+      { binding: b { ty = collectEnumMembers canon [prev.ty, b.ty] }, canon: Just canon }
+  | not b.typeOnly = { binding: b { ty = Values.merge prev.ty b.ty }, canon: Nothing }
+  | otherwise = { binding: b, canon: Nothing }
+
+buildSiblingPublicIndex :: String -> Registry -> SiblingPublicIndex
+buildSiblingPublicIndex modName registry = case Map.lookup modName registry of
+  Nothing -> { bindings: [], typeMulti: Map.empty, valMulti: Map.empty, hasCanons: false }
+  Just variants ->
+    let ordered = A.sortWith (\t -> case t of Tuple _ v -> v.order) (Map.toUnfoldable variants :: Array (Tuple String Variant))
+        pushEntry k b m = Map.alter (Just <<< case _ of
+          Nothing -> List.Cons (Tuple k b) List.Nil
+          Just xs -> List.Cons (Tuple k b) xs) b.name m
+        step k acc b =
+          if b.typeOnly then case Map.lookup b.name acc.types of
+            Nothing -> acc
+              { order = List.Cons { typeOnly: true, name: b.name } acc.order
+              , types = Map.insert b.name b acc.types
+              , typeEntries = pushEntry k b acc.typeEntries
+              }
+            Just prev ->
+              let merged = mergeSiblingBinding prev b
+                  canons' = case merged.canon of
+                    Just c -> Map.insert b.name c acc.enumCanons
+                    Nothing -> acc.enumCanons
+              in acc
+                { types = Map.insert b.name merged.binding acc.types
+                , typeEntries = pushEntry k b acc.typeEntries
+                , enumCanons = canons'
+                }
+          else case Map.lookup b.name acc.vals of
+            Nothing -> acc
+              { order = List.Cons { typeOnly: false, name: b.name } acc.order
+              , vals = Map.insert b.name b acc.vals
+              , valEntries = pushEntry k b acc.valEntries
+              }
+            Just prev ->
+              let merged = mergeSiblingBinding prev b
+              in acc
+                { vals = Map.insert b.name merged.binding acc.vals
+                , valEntries = pushEntry k b acc.valEntries
+                }
+        built = foldl (\st (Tuple k v) -> foldl (step k) st v.surface.public)
+          { order: List.Nil, types: Map.empty, vals: Map.empty, typeEntries: Map.empty, valEntries: Map.empty, enumCanons: Map.empty } ordered
+        hasCanons = not (Map.isEmpty built.enumCanons)
+        finalize b = if not hasCanons || b.typeOnly then b else case Map.lookup b.name built.enumCanons of
+          Just canon -> b { ty = reownEnumMembers canon b.ty }
+          Nothing -> b
+        bindings = A.mapMaybe (\k -> map finalize (Map.lookup k.name (if k.typeOnly then built.types else built.vals))) (A.fromFoldable (List.reverse built.order))
+        keepMulti m = foldlWithIndex (\nm acc xs -> case xs of
+          List.Cons _ (List.Cons _ _) -> Map.insert nm (A.fromFoldable (List.reverse xs)) acc
+          _ -> acc) Map.empty m
+    in { bindings, typeMulti: keepMulti built.typeEntries, valMulti: keepMulti built.valEntries, hasCanons }
+
 siblingPublic :: String -> String -> Registry -> Array Binding
 siblingPublic excludeId modName registry = case Map.lookup modName registry of
   Nothing -> []
   Just variants ->
-    if excludeId == "" || not (Map.member excludeId variants) then
-      reuseMapKeyObserved 7 registry modName (\r1 r2 _ -> sameSlot sameSurfacePtr modName r1 r2) (\r m -> siblingPublicUncached "" m r)
-    else siblingPublicUncached excludeId modName registry
+    let full = reuseMapKeyObserved 7 registry modName (\r1 r2 _ -> sameSlot sameSurfacePtr modName r1 r2) (\r m -> buildSiblingPublicIndex m r)
+    in if excludeId == "" then full.bindings
+       else case Map.lookup excludeId variants of
+         Nothing -> full.bindings
+         Just excluded ->
+           if full.hasCanons || A.null excluded.surface.public then
+             if A.null excluded.surface.public then full.bindings
+             else siblingPublicUncached excludeId modName registry
+           else
+             let exSplit = foldl (\st b ->
+                   if b.typeOnly then st { types = Set.insert b.name st.types }
+                   else st { vals = Set.insert b.name st.vals }) { types: Set.empty, vals: Set.empty } excluded.surface.public
+                 firstMoved multiMap nameSet = any (\nm -> case Map.lookup nm multiMap of
+                   Just entries -> case A.head entries of
+                     Just (Tuple k _) -> k == excludeId
+                     Nothing -> false
+                   Nothing -> false) (Set.toUnfoldable nameSet :: Array String)
+             in if firstMoved full.typeMulti exSplit.types || firstMoved full.valMulti exSplit.vals then
+                  siblingPublicUncached excludeId modName registry
+                else
+                  let remerge entries =
+                        let kept = A.mapMaybe (\(Tuple k b) -> if k == excludeId then Nothing else Just b) entries
+                        in case A.uncons kept of
+                          Nothing -> Nothing
+                          Just { head, tail } -> Just (foldl (\prev b -> (mergeSiblingBinding prev b).binding) head tail)
+                  in A.mapMaybe (\b ->
+                       if b.typeOnly then
+                         if not (Set.member b.name exSplit.types) then Just b
+                         else case Map.lookup b.name full.typeMulti of
+                           Nothing -> Nothing
+                           Just entries -> remerge entries
+                       else
+                         if not (Set.member b.name exSplit.vals) then Just b
+                         else case Map.lookup b.name full.valMulti of
+                           Nothing -> Nothing
+                           Just entries -> remerge entries) full.bindings
 
 siblingPublicUncached :: String -> String -> Registry -> Array Binding
 siblingPublicUncached excludeId modName registry = case Map.lookup modName registry of
@@ -336,29 +447,11 @@ siblingPublicUncached excludeId modName registry = case Map.lookup modName regis
        [] -> []
        [only] | not (hasDupBinding only.surface.public) -> only.surface.public
        _ ->
-         let enumOwner = case _ of
-               TEnumMember owner _ _ _ -> Just owner
-               TUnion ts -> case A.head ts of
-                 Just (TEnumMember owner _ _ _) -> Just owner
-                 _ -> Nothing
-               _ -> Nothing
-             mergeOne prev b
-               | b.typeOnly && b.isInterface && prev.isInterface && map _.name b.params == map _.name prev.params =
-                   let nextTy = case prev.ty of
-                         TIntersection ps -> TIntersection (A.snoc ps b.ty)
-                         _ -> TIntersection [prev.ty, b.ty]
-                   in { binding: b { ty = nextTy }, canon: Nothing }
-               | b.typeOnly && not b.isInterface && A.null b.params && A.null prev.params
-                 && isEnumBody prev.ty && isEnumBody b.ty
-                 , Just canon <- enumOwner prev.ty =
-                   { binding: b { ty = collectEnumMembers canon [prev.ty, b.ty] }, canon: Just canon }
-               | not b.typeOnly = { binding: b { ty = Values.merge prev.ty b.ty }, canon: Nothing }
-               | otherwise = { binding: b, canon: Nothing }
-             step acc b =
+         let step acc b =
                if b.typeOnly then case Map.lookup b.name acc.types of
                  Nothing -> acc { order = List.Cons { typeOnly: true, name: b.name } acc.order, types = Map.insert b.name b acc.types }
                  Just prev ->
-                   let merged = mergeOne prev b
+                   let merged = mergeSiblingBinding prev b
                        canons' = case merged.canon of
                          Just c -> Map.insert b.name c acc.enumCanons
                          Nothing -> acc.enumCanons
@@ -366,7 +459,7 @@ siblingPublicUncached excludeId modName registry = case Map.lookup modName regis
                else case Map.lookup b.name acc.vals of
                  Nothing -> acc { order = List.Cons { typeOnly: false, name: b.name } acc.order, vals = Map.insert b.name b acc.vals }
                  Just prev ->
-                   let merged = mergeOne prev b
+                   let merged = mergeSiblingBinding prev b
                    in acc { vals = Map.insert b.name merged.binding acc.vals }
              built = foldl (\st v -> foldl step st v.surface.public) { order: List.Nil, types: Map.empty, vals: Map.empty, enumCanons: Map.empty } others
              hasCanons = not (Map.isEmpty built.enumCanons)

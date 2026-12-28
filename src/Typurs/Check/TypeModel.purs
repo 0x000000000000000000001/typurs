@@ -337,15 +337,17 @@ lookupType :: Definitions -> String -> Maybe Definition
 lookupType defs name = case lookupDef name defs of
   Nothing | CU.contains (Pattern ".") name ->
     let parts = split (Pattern ".") name
-        follow owner i = case A.index parts i of
-          Just key ->
-            let path = owner <> "." <> key
-            in if i + 1 == A.length parts then lookupDef path defs
-               else follow (fromMaybe path (namespaceTarget defs path)) (i + 1)
-          Nothing -> Nothing
-    in case A.head parts of
-      Just root -> follow root 1
-      Nothing -> Nothing
+    in if A.length parts <= 2 then Nothing
+       else
+         let follow owner i = case A.index parts i of
+               Just key ->
+                 let path = owner <> "." <> key
+                 in if i + 1 == A.length parts then lookupDef path defs
+                    else follow (fromMaybe path (namespaceTarget defs path)) (i + 1)
+               Nothing -> Nothing
+         in case A.head parts of
+           Just root -> follow root 1
+           Nothing -> Nothing
   direct -> direct
 
 buildEnumMemberIndex :: Type -> Names.Index Type
@@ -3703,40 +3705,47 @@ replaceWithEnvNode :: Int -> SubstEnv -> Type -> Maybe Type
 replaceWithEnvNode _ SubstEmpty _ = Nothing
 replaceWithEnvNode mode env ty = case ty of
   TNamed at name args ->
-    let finishSubst = case _ of
-          -- A lexical rename can target a generic alias. Its arguments
-          -- still belong to the surrounding substitution.
-          Just (TNamed _ owner []) | not (A.null args) ->
+    let -- A lexical rename can target a generic alias. Its arguments
+        -- still belong to the surrounding substitution.
+        finishHit = case _ of
+          TNamed _ owner [] | not (A.null args) ->
             Just (TNamed at owner (fromMaybe args (rewriteEnvArgs mode env args)))
-          Just result -> Just result
-          Nothing | A.null args -> Nothing
-          Nothing -> map (TNamed at name) (rewriteEnvArgs mode env args)
+          result -> Just result
+        finishMiss =
+          if A.null args then Nothing
+          else map (TNamed at name) (rewriteEnvArgs mode env args)
     in case env of
-      SubstMap _ table -> finishSubst (Map.lookup name table)
-      SubstFree _ (SubstMap _ table) -> finishSubst (Map.lookup name table)
-      SubstSingle k v -> finishSubst (if name == k then Just v else Nothing)
-      SubstFree _ (SubstSingle k v) -> finishSubst (if name == k then Just v else Nothing)
-      SubstAlias aMap -> finishSubst (case Map.lookup name aMap of
-        Just (AliasArgument t parent _) -> Just (materialize parent t)
-        Nothing -> Nothing)
-      SubstFree _ (SubstAlias aMap) -> finishSubst (case Map.lookup name aMap of
-        Just (AliasArgument t parent _) -> Just (materialize parent t)
-        Nothing -> Nothing)
+      SubstMap _ table -> case Map.lookup name table of
+        Just result -> finishHit result
+        Nothing -> finishMiss
+      SubstFree _ (SubstMap _ table) -> case Map.lookup name table of
+        Just result -> finishHit result
+        Nothing -> finishMiss
+      SubstSingle k v ->
+        if name == k then finishHit v else finishMiss
+      SubstFree _ (SubstSingle k v) ->
+        if name == k then finishHit v else finishMiss
+      SubstAlias aMap -> case Map.lookup name aMap of
+        Just (AliasArgument t parent _) -> finishHit (materialize parent t)
+        Nothing -> finishMiss
+      SubstFree _ (SubstAlias aMap) -> case Map.lookup name aMap of
+        Just (AliasArgument t parent _) -> finishHit (materialize parent t)
+        Nothing -> finishMiss
       SubstErase s ->
         if Set.member name s then Just TAny
-        else if A.null args then Nothing
-        else map (TNamed at name) (rewriteEnvArgs mode env args)
+        else finishMiss
       SubstInline k params body ->
         if name == k then
           let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs mode env args)
           in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
-        else if A.null args then Nothing
-        else map (TNamed at name) (rewriteEnvArgs mode env args)
+        else finishMiss
       _ -> case lookupInline env name of
         Just { params, body } ->
           let args' = if A.null args then args else fromMaybe args (rewriteEnvArgs mode env args)
           in Just (if A.null params then body else substitute (instantiate params (map _.ty args')) body)
-        Nothing -> finishSubst (lookupSubst env name)
+        Nothing -> case lookupSubst env name of
+          Just result -> finishHit result
+          Nothing -> finishMiss
   TEnumMember owner key info base ->
     if not (canMatchEnumSubst env) then Nothing
     else case lookupSubst env (enumCaptureKey owner) of

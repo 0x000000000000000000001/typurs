@@ -291,17 +291,18 @@ reference _ _ _ fallback = fallback
 
 -- A relation needs the expanded result. A diagnostic needs the name
 -- selected by the same test, before the branch loses its declaration.
-type Reduction =
-  { expand :: Type -> Type
-  , match :: Type -> Type
-  , finish :: Type -> Type
-  , compatible :: Type -> Type -> Boolean
-  , objects :: Type -> Type -> Type -> Boolean
-  , prepare :: Type -> Type -> Type
-  }
-
-reduce :: Definitions -> Reduction -> Maybe Type -> Type -> Type
-reduce defs { expand, match, finish, compatible, objects, prepare } raw = case _ of
+reduce
+  :: Definitions
+  -> (Type -> Type)
+  -> (Type -> Type)
+  -> (Type -> Type)
+  -> (Type -> Type -> Boolean)
+  -> (Type -> Type -> Type -> Boolean)
+  -> (Type -> Type -> Type)
+  -> Maybe Type
+  -> Type
+  -> Type
+reduce defs expand match finish compatible objects prepare raw = case _ of
   original@(TConditional binder test pattern yes no) ->
     let value = if isGlobalThisQuery defs test then test else expand test
         distribute = binder /= ""
