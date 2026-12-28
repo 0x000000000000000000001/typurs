@@ -1075,6 +1075,10 @@ type ClassBase =
   , isMixin :: Boolean
   , baseParent :: Type
   , inherited :: Array Field
+  , reboundInherited :: Array Field
+  , protectedNames :: Set.Set String
+  , staticInherited :: Array Field
+  , staticProtectedNames :: Set.Set String
   , parentSites :: Array Int
   , bpOrigin :: String
   }
@@ -1110,24 +1114,24 @@ prepareClassBase env cls =
       inherited = case base of
         TAny -> Shape.dynamicFields
         _ -> fromMaybe [] (fieldsOf env.defs baseParent)
+      reboundInherited = Shape.rebindInheritedFields cls inherited
+      protectedNames = Shape.collectProtectedNames reboundInherited
+      staticInherited = Shape.extractStaticInherited base
+      staticProtectedNames = Shape.collectProtectedNames staticInherited
       parentSites = case baseParent of
         TIntersection parts -> A.mapMaybe (classReference env) parts
         other -> A.fromFoldable (classReference env other)
       bpOrigin = case baseParent of
         TNamed _ bpName _ -> unwrapBaseName env.defs 0 bpName
         _ -> ""
-  in { base, isMixin, baseParent, inherited, parentSites, bpOrigin }
+  in { base, isMixin, baseParent, inherited, reboundInherited, protectedNames, staticInherited, staticProtectedNames, parentSites, bpOrigin }
 
 defineClassWithBase :: ClassBase -> Context -> ClassDecl -> Boolean -> Context
 defineClassWithBase cb env cls assigned =
   let surface = Shape.surfaceMembers cls
-      reboundInherited = Shape.rebindInheritedFields cls cb.inherited
-      protectedNames = Shape.collectProtectedNames reboundInherited
-      inst = Shape.instanceTypeWithPrepared env.defs cls surface cb.baseParent protectedNames reboundInherited
+      inst = Shape.instanceTypeWithPrepared env.defs cls surface cb.baseParent cb.protectedNames cb.reboundInherited
       ty = inst.ty
-      staticInherited = Shape.extractStaticInherited cb.base
-      staticProtectedNames = Shape.collectProtectedNames staticInherited
-      own = Shape.classValueWithPrepared cls surface cb.base staticProtectedNames staticInherited
+      own = Shape.classValueWithPrepared cls surface cb.base cb.staticProtectedNames cb.staticInherited
       value = case findValue cls.name env of
         Just prior | prior.level == env.level -> case prior.storage, prior.ty of
           "function", _ | cls.ambient -> Values.merge prior.ty constructor
@@ -1639,6 +1643,13 @@ captureParameters env params =
           Just StaticParameter -> true
           Just (AliasBody _ _ _ level _) -> level > 0
           _ -> false) slots
+        onlyModuleScope = onlyLocalScope || A.all (\slot ->
+          CU.take 8 slot.name /= "#global#" && not (memberDef ("#global#" <> slot.name) env.defs) &&
+          case lookupDef slot.name env.defs of
+            Just (Parameter _) -> true
+            Just StaticParameter -> true
+            Just (AliasBody _ _ _ level _) -> level >= 0
+            _ -> false) slots
         isAtomicNoSubst = case _ of
           TString -> true
           TNumber -> true
@@ -1660,18 +1671,6 @@ captureParameters env params =
           _ -> false
         isClassRuntimeBinding b =
           b.storage == "this" || b.storage == "super" || b.storage == "new.target" || b.storage == "computed-this"
-        updateValue b =
-          if onlyLocalScope && b.level <= 0 && not (isClassRuntimeBinding b) then Nothing
-          else if sameTypeRef b.ty b.declared then
-            if isAtomicNoSubst b.ty then Nothing
-            else
-              let t' = enter b.ty
-              in if sameTypeRef t' b.ty then Nothing else Just (b { ty = t', declared = t' })
-          else
-            let t1 = if isAtomicNoSubst b.ty then b.ty else enter b.ty
-                t2 = if isAtomicNoSubst b.declared then b.declared else enter b.declared
-            in if sameTypeRef t1 b.ty && sameTypeRef t2 b.declared then Nothing
-               else Just (b { ty = t1, declared = t2 })
         thisQueryKey = queryKey "this"
         mapBoundsChanged sub ns =
           if A.all (\n -> isAtomicNoSubst n.constraint && isAtomicNoSubst n.defaultType) ns
@@ -1684,28 +1683,6 @@ captureParameters env params =
                       Just a, Just b -> sameTypeRef a.constraint b.constraint && sameTypeRef a.defaultType b.defaultType && unchanged (i + 1)
                       _, _ -> false
             in { mapped, changed: not (unchanged 0) }
-        updateDefinition k d = case d of
-          StaticParameter -> Nothing
-          Parameter constraint ->
-            if isAtomicNoSubst constraint then Nothing
-            else
-              let c' = enter constraint
-              in if sameTypeRef c' constraint then Nothing else Just (Parameter c')
-          AliasBody ns body pos level iface ->
-            if onlyLocalScope && level <= 0 && k /= thisQueryKey then Nothing
-            else if A.null ns then
-              if isAtomicNoSubst body then Nothing
-              else
-                let b' = enter body
-                in if sameTypeRef b' body then Nothing else Just (AliasBody ns b' pos level iface)
-            else if A.all (\slot -> A.any (\n -> n.name == slot.name) ns) slots then Nothing
-            else
-              let shadows = A.any (\n -> Map.member n.name hidden) ns
-                  outside = if shadows then renameCaptured (foldl (\table n -> Map.delete n.name table) hidden ns) else enter
-                  nsRes = mapBoundsChanged outside ns
-                  b' = if isAtomicNoSubst body then body else outside body
-              in if not nsRes.changed && sameTypeRef b' body then Nothing
-                 else Just (AliasBody nsRes.mapped b' pos level iface)
         -- Reserve the new spelling for nested binders too. A private
         -- prefix keeps the original spelling visible in diagnostics.
         retain prior slot =
@@ -1713,24 +1690,63 @@ captureParameters env params =
           in case lookupDef slot.name prior of
             Just original -> Map.insert slot.saved original reservedNames
             Nothing -> reservedNames
-        updatedDefs = if onlyLocalScope then
-            let keys = Set.insert thisQueryKey env.localDefs
-            in foldl (\m k -> case lookupDef k m of
-                 Just d -> case updateDefinition k d of
-                   Just d' -> Map.insert k d' m
-                   Nothing -> m
-                 Nothing -> m) env.defs keys
-          else foldlWithIndex (\k m d -> case updateDefinition k d of
-                 Just d' -> Map.insert k d' m
-                 Nothing -> m) env.defs env.defs
-        defs = foldl retain updatedDefs slots
-        updatedValues = if onlyLocalScope then env.values
-          else foldlWithIndex (\k m b -> case updateValue b of
-                 Just b' -> Map.insert k b' m
-                 Nothing -> m) env.values env.values
-        updatedLocals = foldlWithIndex (\k m b -> case updateValue b of
-                 Just b' -> Map.insert k b' m
-                 Nothing -> m) env.locals env.locals
+        batched = renameCapturedBatch hidden \enterFast ->
+          let updateValue b =
+                if (onlyLocalScope && b.level <= 0 || onlyModuleScope && b.level < 0) && not (isClassRuntimeBinding b) then Nothing
+                else if sameTypeRef b.ty b.declared then
+                  if isAtomicNoSubst b.ty then Nothing
+                  else
+                    let t' = enterFast b.ty
+                    in if sameTypeRef t' b.ty then Nothing else Just (b { ty = t', declared = t' })
+                else
+                  let t1 = if isAtomicNoSubst b.ty then b.ty else enterFast b.ty
+                      t2 = if isAtomicNoSubst b.declared then b.declared else enterFast b.declared
+                  in if sameTypeRef t1 b.ty && sameTypeRef t2 b.declared then Nothing
+                     else Just (b { ty = t1, declared = t2 })
+              updateDefinition k d = case d of
+                StaticParameter -> Nothing
+                Parameter constraint ->
+                  if isAtomicNoSubst constraint then Nothing
+                  else
+                    let c' = enterFast constraint
+                    in if sameTypeRef c' constraint then Nothing else Just (Parameter c')
+                AliasBody ns body pos level iface ->
+                  if onlyLocalScope && level <= 0 && k /= thisQueryKey then Nothing
+                  else if onlyModuleScope && level < 0 && k /= thisQueryKey && CU.take 8 k /= "#global#" then Nothing
+                  else if A.null ns then
+                    if isAtomicNoSubst body then Nothing
+                    else
+                      let b' = enterFast body
+                      in if sameTypeRef b' body then Nothing else Just (AliasBody ns b' pos level iface)
+                  else if A.all (\slot -> A.any (\n -> n.name == slot.name) ns) slots then Nothing
+                  else
+                    let shadows = A.any (\n -> Map.member n.name hidden) ns
+                        outside = if shadows then renameCaptured (foldl (\table n -> Map.delete n.name table) hidden ns) else enterFast
+                        nsRes = mapBoundsChanged outside ns
+                        b' = if isAtomicNoSubst body then body else outside body
+                    in if not nsRes.changed && sameTypeRef b' body then Nothing
+                       else Just (AliasBody nsRes.mapped b' pos level iface)
+              uDefs = if onlyLocalScope then
+                  let keys = Set.insert thisQueryKey env.localDefs
+                  in foldl (\m k -> case lookupDef k m of
+                       Just d -> case updateDefinition k d of
+                         Just d' -> Map.insert k d' m
+                         Nothing -> m
+                       Nothing -> m) env.defs keys
+                else foldlWithIndex (\k m d -> case updateDefinition k d of
+                       Just d' -> Map.insert k d' m
+                       Nothing -> m) env.defs env.defs
+              uValues = if onlyLocalScope then env.values
+                else foldlWithIndex (\k m b -> case updateValue b of
+                       Just b' -> Map.insert k b' m
+                       Nothing -> m) env.values env.values
+              uLocals = foldlWithIndex (\k m b -> case updateValue b of
+                     Just b' -> Map.insert k b' m
+                     Nothing -> m) env.locals env.locals
+          in { defs: uDefs, values: uValues, locals: uLocals }
+        defs = foldl retain batched.defs slots
+        updatedValues = batched.values
+        updatedLocals = batched.locals
         nextLocalDefs = foldl (\s slot -> Set.insert slot.saved s) env.localDefs slots
         rename p = case A.find (\slot -> slot.name == p.name) slots of
           Just slot -> (mapBound exit p) { name = slot.key }

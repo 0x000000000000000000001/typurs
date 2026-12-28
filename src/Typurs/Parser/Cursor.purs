@@ -86,6 +86,7 @@ type ColdHistory =
   , globals :: List Int
   , exportedVars :: Map.Map String Int
   , invalidImports :: List Dependency
+  , thisTypes :: Int
   }
 
 type History =
@@ -123,6 +124,7 @@ initial signatureInitializer keep declarationFile reservedAngles allowDefer s = 
       , enumOwner: { scope: -1, parent: -1 }, enumGroups: Map.empty, enums: Nil
       , retryEnums: false, queries: Set.empty, namespacePath: ""
       , members: Nil, globals: Nil, exportedVars: Map.empty, invalidImports: Nil
+      , thisTypes: 0
       }
   , declarationFile, allowAwait: true, allowYield: false, inClass: false, namespaceDepth: 0
   , hasAliases: false, hasConstEnums: false
@@ -159,6 +161,10 @@ addTypeMember root member c@(Cursor s i d keep f h)
 addQuery :: String -> Cursor -> Cursor
 addQuery root (Cursor s i d keep f h) =
   Cursor s i d keep f (h { cold = h.cold { queries = Set.insert root h.cold.queries } })
+
+addThisType :: Cursor -> Cursor
+addThisType (Cursor s i d keep f h) =
+  Cursor s i d keep f (h { cold = h.cold { thisTypes = h.cold.thisTypes + 1 } })
 
 -- Ordinary functions and class bodies delimit new.target. Return the
 -- previous marker so only lexical arrows propagate uses outwards.

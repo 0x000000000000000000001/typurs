@@ -26,7 +26,7 @@ import Typurs.Check.Collection as Collection
 import Typurs.Check.Library as Library
 import Typurs.Check.Heritage (extendsErrors, implementsErrors)
 import Typurs.Check.Relation (Use(..), assignable, assignableMember, fieldsOf)
-import Typurs.Check.Structural (disjointWeak, rebindObjectReceiverSite)
+import Typurs.Check.Structural (disjointWeak, isWeakTarget, rebindObjectReceiverSite)
 import Typurs.Check.Scope (findValue, Context, Scope, Typed, bind, captureParameters, captureParametersLeave, classArguments, classInstance, classReference, closureScope, derivedClass, defineClass, defineClassWithBase, fixedArgument, nullish, parentValue, prepareClassBase, put)
 import Typurs.Check.Validation (ambientReferenceErrors, KeyContext(..), computedKeyErrors, complexKeyErrors, typeErrors, typeErrorsNoSuggest, indexSignatureErrors, hasNamedArityError)
 import Typurs.Check.Types
@@ -129,6 +129,7 @@ type ClassFinalDefs =
   , sStatDefs :: Definitions
   , completed :: Context
   , contractDefs :: Definitions
+  , sameBaseDefs :: Boolean
   }
 
 type ClassPending = { weight :: Int, run :: ClassFinalDefs -> Array Diagnostic }
@@ -233,14 +234,16 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         _, TNull -> true
         _, _ -> false
       memberDefs current static =
-        let scoped = if static then foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
+        let scoped = if static then
+                       if A.null cls.params then current.defs
+                       else foldl (\table p -> Map.insert p.name StaticParameter table) current.defs cls.params
                      else Map.insert "this" (Parameter self) (parameters current.defs cls.params)
-            thisVal = if static then Shape.classValue cls base else self
         in if Set.member "this" current.cold.queries
-           then Map.insert (queryKey "this") (AliasBody [] thisVal cls.at current.level false) scoped
+           then Map.insert (queryKey "this") (AliasBody [] (if static then Shape.classValue cls base else self) cls.at current.level false) scoped
            else scoped
+      hasStaticMember = A.any _.isStatic cls.members
       instDefs0 = memberDefs env false
-      statDefs0 = memberDefs env true
+      statDefs0 = if hasStaticMember then memberDefs env true else env.defs
       ctorDefs0 = if Map.member "this" defs || Set.member "this" env.cold.queries then Map.delete "this" instDefs0 else defs
       clsLocalDefs =
         let withParams = foldl (\s p -> Set.insert p.name s) env.localDefs cls.params
@@ -291,7 +294,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               _ | m.isStatic -> Shape.classValue decl base
               _ | usesReceiver m.ty -> TNamed m.at "this" []
               _ | not m.method && not (Shape.isConstructor m) && inferred m.ty -> TNamed m.at "this" []
-              _ | Arrow _ _ _ output _ stmts <- m.value, usesReceiver output || A.any stmtUsesReceiver stmts -> TNamed m.at "this" []
+              _ | cls.hasThisType, Arrow _ _ _ output _ stmts <- m.value, usesReceiver output || A.any stmtUsesReceiver stmts -> TNamed m.at "this" []
               _ | Shape.isConstructor m && A.any receiverField decl.members -> TNamed m.at "this" []
               -- Keep the class and its arguments for ordinary checking.
               -- A declaration must still distinguish this polymorphic
@@ -333,7 +336,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         in case p.pattern of
           Nothing -> state { env = bind state.env p.at "parameter" p.name ty true }
           Just pattern -> destructure check evaluate state.env "parameter" pattern ty (Missing p.at)
-      memberFlags = scanMembers 0 (A.length cls.members) { hasInfInst: false, hasUninitInfInst: false, nonMethodCount: 0, hasUninitField: false, hasInferredInitField: false }
+      memberFlags = scanMembers 0 (A.length cls.members) { hasInfInst: false, hasUninitInfInst: false, nonMethodCount: 0, hasUninitField: false, hasInferredInitField: false, hasAnyUnannotatedField: false }
         where
         scanMembers i n acc
           | i >= n = acc
@@ -354,6 +357,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                     , nonMethodCount: if isNonParam then acc.nonMethodCount + 1 else acc.nonMethodCount
                     , hasUninitField: acc.hasUninitField || (isNonParam && isMissing)
                     , hasInferredInitField: acc.hasInferredInitField || (isInf && not isMissing)
+                    , hasAnyUnannotatedField: acc.hasAnyUnannotatedField || (inferred f.indexKey && isInf)
                     }
       ctorScope = case ctor of
         Just m@{value: Arrow _ _ ps _ _ _}
@@ -371,11 +375,17 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       initializationClass current = case current.parent of
         TNamed at _ _ | nullBase -> current { parent = TNamed at "null" [] }
         _ -> current
+      inheritedAbstractSet =
+        if not (inferred base) && not (isAny base) && isNothing cls.baseExpression && not nullBase && A.null cls.params then
+          Just (foldl (\s f -> case f.kind of
+            ClassProperty _ _ info | info.abstract && not info.method -> Set.insert f.name s
+            _ -> s) Set.empty classBase.inherited)
+        else Nothing
       hasUninitField = memberFlags.hasUninitField
       hasInferredInitField = memberFlags.hasInferredInitField
-      deferInitAnalysis = defer && isNothing expression && not provisional && not hasUninitField && memberFlags.nonMethodCount <= 1 && Map.isEmpty writes
+      deferInitAnalysis = defer && isNothing expression && not provisional && not hasUninitField && not memberFlags.hasAnyUnannotatedField && Map.isEmpty writes
       analysis = if (provisional && not hasInferredInitField && Map.isEmpty writes) || deferInitAnalysis then { pending: Set.empty, dependencies: Map.empty, softDependencies: Map.empty, errors: [] }
-                 else Init.analyze env (Map.insert "this" (Parameter self) defs) (initializationClass cls) ctor body writes
+                 else Init.analyzeWith inheritedAbstractSet env (Map.insert "this" (Parameter self) defs) (initializationClass cls) ctor body writes
       -- The first property declaration determines the symbol's type for
       -- implicit-any and definite assignment. Keep each subsequent type
       -- intact for declaration compatibility diagnostics.
@@ -569,7 +579,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                             , pending: [{ weight: 1 + stmtWeight mBody
                                         , run: \fd ->
                                             let local = case updated of
-                                                  Just current -> context (defineClassWithBase classBase fd.env current true) current m
+                                                  Just u -> contextWith (if m.isStatic then fd.sStatDefs else fd.sInstDefs) fd.sEnv u.decl m
                                                   Nothing -> contextWith (if m.isStatic then fd.statDefs else fd.instDefs) fd.env cls m
                                                 depth = if m.isStatic then local.fn else local.fn + 1
                                                 scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
@@ -584,7 +594,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                let thunk = { weight: 1 + exprWeight m.value + sigWeight m.ty / 2
                            , run: \fd ->
                                let local = case updated of
-                                     Just current -> context (defineClassWithBase classBase fd.env current true) current m
+                                     Just u -> contextWith (if m.isStatic then fd.sStatDefs else fd.sInstDefs) fd.sEnv u.decl m
                                      Nothing -> contextWith (if m.isStatic then fd.statDefs else fd.instDefs) fd.env cls m
                                    depth = if m.isStatic then local.fn else local.fn + 1
                                    scope = local { fn = depth, cold = local.cold { propertyFn = depth } }
@@ -665,7 +675,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                         | m.isStatic && m.name == "prototype" && m.access /= "private-id" = TAny
                         | otherwise = Writes.infer source writes m
                       source local value = case updated of
-                        Just current -> evaluateWrite (context (defineClassWithBase classBase local current true) current m) value
+                        Just u -> evaluateWrite (context (defineClassWithBase classBase local u.decl true) u.decl m) value
                         Nothing -> evaluateWrite local value
                       implicitType = case ty of
                         TInfer -> "any"
@@ -692,7 +702,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   in { item: m { ty = actual }, errors: if provisional then [] else annotation <> issues <> missing, pending: [] }
                 else
                   let local = case updated of
-                        Just current -> context (defineClassWithBase classBase env current true) current m
+                        Just u -> context u.ctx u.decl m
                         Nothing -> contextEnv m
                       -- Every property starts its own flow container. Only
                       -- instance fields defer lexical reads until construction.
@@ -751,7 +761,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                             Just { recv, prop } -> case recv of
                               Identifier _ "this" ->
                                 let membersNow = case updated of
-                                      Just current -> current.members
+                                      Just u -> u.decl.members
                                       Nothing -> cls.members
                                 in A.any (\f -> f.name == prop && f.isStatic == m.isStatic && ((f.method && f.accessor == "") || f.bivariant)) membersNow
                                    || case findValue "this" scope >>= (\b -> fieldsOf scope.defs b.ty) >>= readField prop of
@@ -770,23 +780,26 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         Just at ->
           let add prior = Just (A.cons at (fromMaybe [] prior))
           in analysis { dependencies = Map.alter add at analysis.dependencies }
-      fields = Init.inferFields cls dependencies field
+      fields = Init.inferFieldsCached cls dependencies (\d -> defineClassWithBase classBase env d true) field
       typed = cls { members = map _.item fields }
       -- Instance methods can run after flow refinements have expired.
       -- Keep the class, its fields, and narrowed outer const / unmodified let bindings.
       captured = if env.level == 0 then env else closureScope env cls.at
       paramsShadowOuter = not (A.null cls.params) && A.any (\p -> Map.member p.name outerEnv.defs) cls.params
       reuseOuterTyped = not provisional && env.level == 0 && isNothing expression && not paramsShadowOuter
-      outerTyped = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv typed true) else Nothing
-      definedScope = if provisional then captured
-                     else case outerTyped of
-                       Just baseC -> if A.null cls.params then baseC else (captureParameters baseC cls.params).env
-                       Nothing -> defineClass captured typed true
-      scope = case expression of
-        Just { binding: Just var }
-          | var.name /= cls.name, Just classVal <- findValue cls.name definedScope ->
-            bind definedScope var.at var.storage var.name classVal.ty false
-        _ -> definedScope
+      mkInitialScope _ =
+        let ot = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv typed true) else Nothing
+            ds = if provisional then captured
+                 else case ot of
+                   Just baseC -> if A.null cls.params then baseC else (captureParameters baseC cls.params).env
+                   Nothing -> defineClass captured typed true
+            sc = case expression of
+              Just { binding: Just var }
+                | var.name /= cls.name, Just classVal <- findValue cls.name ds ->
+                  bind ds var.at var.storage var.name classVal.ty false
+              _ -> ds
+        in { outerTyped: ot, scope: sc }
+      canDeferOuterTyped = reuseOuterTyped && defer && Map.member cls.name outerEnv.defs
       -- Accessors share a type when only one side has an annotation.
       -- Two explicit annotations may legitimately differ.
       counterpart kind m = A.find (\s -> s.accessor == kind && s.name == m.name && s.isStatic == m.isStatic
@@ -799,32 +812,18 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
         "set", Arrow at names ps _ spec setterStatements ->
           Arrow at names ps TInfer spec setterStatements
         _, _ -> m.value
-      contextual m = case m.accessor, m.ty of
+      contextualIn mDefs s t m = case m.accessor, m.ty of
         "set", TFunction _ [p] _ | inferred p.ty ->
           case counterpart "get" m of
-            Just getter -> case (evaluate getter TInfer).ty of
+            Just getter -> case (check (contextWith mDefs s t getter) Assignment getter.at TInfer (getterBody getter)).ty of
               TFunction _ _ result -> TFunction [] [p { ty = result }] TVoid
               _ -> TInfer
             Nothing -> TInfer
         _, _ -> TInfer
-      evaluate m target = check (context scope typed m) Assignment m.at target (getterBody m)
       -- An illegal body on an ambient method is still type-checked.
       hasBody m = case m.value of
         Arrow _ _ _ _ _ _ -> true
         _ -> false
-      method m = if m.method && not m.abstract && hasBody m then
-          let target = contextual m
-              checked = evaluate m target
-              implicit = case m.accessor, m.ty of
-                "set", TFunction _ [p] _ | inferred p.ty && inferred target ->
-                  [diagnostic m.at 7032 ("Property '" <> m.name <> "' implicitly has type 'any', because its set accessor lacks a parameter type annotation.")]
-                _, _ -> []
-              relocate d
-                | Shape.isConstructor m && A.elem d.code [7006, 7019, 1015, 2322]
-                , Just prop <- A.find (\f -> f.parameter >= 0 && f.at == d.at) typed.members = d { at = prop.parameter }
-                | otherwise = d
-          in { item: m { ty = checked.ty }, errors: map relocate checked.errors <> implicit <> accessorErrors m, pending: [] }
-        else { item: m, errors: accessorErrors m, pending: [] }
       elideInferTy = case _ of
         TInfer -> TAny
         TFunction ns ps ret -> TFunction ns (map (\p -> p { ty = elideInferTy p.ty }) ps) (elideInferTy ret)
@@ -956,7 +955,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                    && A.all simpleParam ps && hasDeferrableInnerFn mBody
                _ -> false
       methodInWith mDefs s t m = if m.method && not m.abstract && hasBody m then
-          let target = contextual m
+          let target = contextualIn mDefs s t m
               checked = check (contextWith mDefs s t m) Assignment m.at target (getterBody m)
               implicit = case m.accessor, m.ty of
                 "set", TFunction _ [p] _ | inferred p.ty && inferred target ->
@@ -968,6 +967,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 | otherwise = d
           in { item: m { ty = checked.ty }, errors: map relocate checked.errors <> implicit <> accessorErrors m, pending: [] }
         else { item: m, errors: accessorErrors m, pending: [] }
+      hasDefaultPattern p = case p.pattern of
+        Just (Binary _ _ "=" _ _) -> true
+        _ -> false
       classifyMethod s sInstDefs sStatDefs t m
         | provisional && m.method && not m.abstract && hasBody m =
             if not (Set.isEmpty sigKeys) && m.accessor == "" && not (Shape.isConstructor m) && Set.member (overloadKey m) sigKeys then
@@ -989,10 +991,16 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                             else result
                 in if canDeferMethod then
                      let mDefs = if m.isStatic then sStatDefs else sInstDefs
-                         knownTy = if A.null ns then TFunction [] (publicParams ps) retTy
-                                   else captureParametersLeave (s { defs = mDefs }) ns ns (publicParams ps) retTy
-                         elided = if hasInferTy knownTy then elideInferTy knownTy else knownTy
-                         kept = if sameType m.ty elided then m.ty else elided
+                         reuseDeclared = not voidRet && not canDeferSet && not (Shape.isConstructor m) && A.null ns && not (A.any hasDefaultPattern ps) && case m.ty of
+                           TFunction [] _ _ -> true
+                           _ -> false
+                         kept = if reuseDeclared then
+                                  if A.any (hasInferTy <<< _.ty) ps then elideInferTy m.ty else m.ty
+                                else
+                                  let knownTy = if A.null ns then TFunction [] (publicParams ps) retTy
+                                                else captureParametersLeave (s { defs = mDefs }) ns ns (publicParams ps) retTy
+                                      elided = if hasInferTy knownTy then elideInferTy knownTy else knownTy
+                                  in if sameType m.ty elided then m.ty else elided
                      in Left { item: m { ty = kept }, errors: [], pending: [] }
                    else if needsRetScan && bodyHasValRet then
                      let mDefs = if m.isStatic then sStatDefs else sInstDefs
@@ -1020,11 +1028,6 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                          && not spec.async && returnsFinalThis mBody
                          && A.all (\p -> p.name /= "this") ps
                          && (A.null ns || A.all (\p -> not (A.any (\cp -> cp.name == p.name) cls.params)) ns)
-                       thisRetTy =
-                         if usesReceiver m.ty || A.any stmtUsesReceiver mBody then TNamed m.at "this" []
-                         else case self of
-                           TNamed _ name args -> TNamed Shape.receiverSite name args
-                           _ -> self
                        canDeferSet = m.accessor == "set" && A.null ns && inferred result && case ps of
                          [p] -> not (inferred p.ty) && not p.optional && not p.rest && isNothing p.pattern && not (Defaults.defaulted p)
                            && not (hasInferTy p.ty) && validNamedArity true mDefs p.ty
@@ -1034,28 +1037,40 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                            && (voidRet || thisRet || (not (hasInferTy result) && validNamedArity true (if A.null ns then mDefs else parameters mDefs ns) result)))
                          || canDeferSet
                          || (Shape.isConstructor m && not spec.async && not (hasValueReturn mBody)))
-                       retTy = if Shape.isConstructor m || canDeferSet then TVoid
-                               else if voidRet then (if spec.async then Async.promise TVoid else TVoid)
-                               else if thisRet then thisRetTy
-                               else result
                    in if canDeferMethod then
-                        let knownTy = if A.null ns then TFunction [] (publicParams ps) retTy
-                                      else captureParametersLeave (s { defs = mDefs }) ns ns (publicParams ps) retTy
-                        in if not (hasInferTy knownTy) then
-                             let kept = if sameType m.ty knownTy then m.ty else knownTy
-                             in Left { item: m { ty = kept }, errors: []
-                                     , pending: [{ weight: 1 + stmtWeight mBody + sigWeight knownTy / 2, run: runMethod }] }
-                           else Right (\_ -> methodInWith mDefs s t m)
+                        let reuseDeclared = not voidRet && not thisRet && not canDeferSet && not (Shape.isConstructor m)
+                              && A.null ns && not (A.any hasDefaultPattern ps)
+                              && case m.ty of
+                                   TFunction [] _ _ -> true
+                                   _ -> false
+                        in if reuseDeclared && not (A.any (hasInferTy <<< _.ty) ps) then
+                             Left { item: m, errors: []
+                                  , pending: [{ weight: 1 + stmtWeight mBody + sigWeight m.ty / 2, run: runMethod }] }
+                           else
+                             let retTy = if Shape.isConstructor m || canDeferSet then TVoid
+                                         else if voidRet then (if spec.async then Async.promise TVoid else TVoid)
+                                         else if thisRet then
+                                           if usesReceiver m.ty || (cls.hasThisType && A.any stmtUsesReceiver mBody) then TNamed m.at "this" []
+                                           else selfReceiver
+                                         else result
+                                 knownTy = if A.null ns then TFunction [] (publicParams ps) retTy
+                                           else captureParametersLeave (s { defs = mDefs }) ns ns (publicParams ps) retTy
+                             in if not (hasInferTy knownTy) then
+                                  let kept = if sameType m.ty knownTy then m.ty else knownTy
+                                  in Left { item: m { ty = kept }, errors: []
+                                          , pending: [{ weight: 1 + stmtWeight mBody + sigWeight knownTy / 2, run: runMethod }] }
+                                else Right (\sR sInstR sStatR -> methodInWith (if m.isStatic then sStatR else sInstR) sR t m)
                       else if isInferOnlyMethod s m then
-                        Right (\_ ->
-                          let checked = methodInWith mDefs (s { cold = s.cold { inferOnly = true, suppressSuggestions = true } }) t m
-                          in if hasInferTy checked.item.ty then methodInWith mDefs s t m
+                        Right (\sR sInstR sStatR ->
+                          let mDefsR = if m.isStatic then sStatR else sInstR
+                              checked = methodInWith mDefsR (sR { cold = sR.cold { inferOnly = true, suppressSuggestions = true } }) t m
+                          in if hasInferTy checked.item.ty then methodInWith mDefsR sR t m
                              else { item: checked.item, errors: [], pending: [{ weight: 1 + stmtWeight mBody, run: runMethod }] })
-                      else Right (\_ -> methodInWith mDefs s t m)
-                 _ -> Right (\_ -> methodInWith mDefs s t m)
-        | m.method && not m.abstract && hasBody m = Right (\_ -> methodInWith (if m.isStatic then sStatDefs else sInstDefs) s t m)
+                      else Right (\sR sInstR sStatR -> methodInWith (if m.isStatic then sStatR else sInstR) sR t m)
+                 _ -> Right (\sR sInstR sStatR -> methodInWith (if m.isStatic then sStatR else sInstR) sR t m)
+        | m.method && not m.abstract && hasBody m = Right (\sR sInstR sStatR -> methodInWith (if m.isStatic then sStatR else sInstR) sR t m)
         | otherwise = Left (methodInWith (if m.isStatic then sStatDefs else sInstDefs) s t m)
-      finalizeMethods fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped methods =
+      finalizeMethods fieldsUsed allMethDeferred mbSUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped methods =
         let final = cls { members = map _.item methods }
             derived = final { parent = classBase.baseParent }
             -- A self-referential property can depend on the inferred result
@@ -1101,8 +1116,13 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   inherited = if circular then [] else fromMaybe [] parentFields
                   statics = fieldsOf defs' base
                   staticsArr = fromMaybe [] statics
+                  parentUnchanged = case derived.parent of
+                    TNamed _ pname _ -> case Map.lookup pname outerEnv.defs, Map.lookup pname defs' of
+                      Just (AliasBody _ b1 _ _ _), Just (AliasBody _ b2 _ _ _) -> sameTypeRef b1 b2
+                      _, _ -> false
+                    _ -> false
                   contractParent =
-                    if not circular && sameTypeRef derived.parent cls.parent && Map.size contractDefs' == Map.size defs' then parentFields
+                    if not circular && sameTypeRef derived.parent cls.parent && not (usesReceiver derived.parent) && fd.sameBaseDefs && (not (A.null cls.params) || isAny base || parentUnchanged) then parentFields
                     else fieldsOf contractDefs' derived.parent
                   validate = contract (outerEnv' { defs = contractDefs' }) derived (fromMaybe [] contractParent)
                   instanceErrors = (if inferred cls.parent then [] else validate true derived.parent) <>
@@ -1174,21 +1194,25 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                   indexErrors = indices defs' false inherited <> indices env'.defs true staticsArr
                   -- A newly inferred type can make a constructor read unsafe. Run
                   -- definite-assignment checks with the completed member types.
-                  initResult = if deferInitAnalysis then Init.analyze env' (Map.insert "this" (Parameter self) defs') (initializationClass cls) ctor body writes else analysis
+                  initResult = if deferInitAnalysis then Init.analyzeWith inheritedAbstractSet env' (Map.insert "this" (Parameter self) defs') (initializationClass cls) ctor body writes else analysis
                   initialization = if Map.isEmpty writes then initResult.errors
-                                   else (Init.analyze env' defs' (initializationClass typed) ctor body Map.empty).errors
+                                   else (Init.analyzeWith inheritedAbstractSet env' defs' (initializationClass typed) ctor body Map.empty).errors
               in classMemberErrors defs' final <> extendsErrors outerEnv' cls <> instanceErrors <> staticErrors <>
                  inheritedErrors (not (isNothing expression)) defs' derived base parentFields statics <> overrideErrors env'.cold.useDefineForClassFields defs' derived inherited initResult.pending <> indexErrors <> initialization <>
                  unusedPrivateFieldErrors env'.cold.noUnusedLocals cls
             validateClass fd =
               validateClassPre fd <> Overloads.validate fd.defs final <> validateClassPost fd
-            buildFinalDefs mbDefs = case mbDefs of
+            buildFinalDefs mbDefs =
+              let sUseEff = case mbSUse of
+                    Just sc -> sc
+                    Nothing -> if A.null cls.params then completed else (captureParameters completed cls.params).env
+              in case mbDefs of
               Just fDefs | canApplyFinal fDefs ->
                 let defs' = if A.null cls.params then fDefs else parameters fDefs cls.params
                     instBase = Map.insert "this" (Parameter self) defs'
                     hasThisQ = Set.member "this" env.cold.queries
                     instDefs' = if hasThisQ then Map.insert (queryKey "this") (AliasBody [] self cls.at env.level false) instBase else instBase
-                    statDefs' = memberDefs (env { defs = fDefs }) true
+                    statDefs' = if hasStaticMember then memberDefs (env { defs = fDefs }) true else fDefs
                     ctorDefs' = if hasThisQ || Map.member "this" defs' then Map.delete "this" instDefs' else defs'
                 in { outerEnv: outerEnv { defs = fDefs }
                    , env: env { defs = fDefs }
@@ -1196,25 +1220,33 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                    , instDefs: instDefs'
                    , statDefs: statDefs'
                    , ctorDefs: ctorDefs'
-                   , sEnv: sUse { defs = fDefs }
+                   , sEnv: sUseEff { defs = fDefs }
                    , sInstDefs: instDefs'
                    , sStatDefs: statDefs'
                    , completed: completed { defs = fDefs }
                    , contractDefs: instBase
+                   , sameBaseDefs: true
                    }
               _ ->
-                { outerEnv
-                , env
-                , defs
-                , instDefs: instDefs0
-                , statDefs: statDefs0
-                , ctorDefs: ctorDefs0
-                , sEnv: sUse
-                , sInstDefs: sInstDefs0
-                , sStatDefs: sStatDefs0
-                , completed
-                , contractDefs: Map.insert "this" (Parameter self) (parameters completed.defs cls.params)
-                }
+                let sInstEff = case mbSUse of
+                      Just _ -> sInstDefs0
+                      Nothing -> memberDefs sUseEff false
+                    sStatEff = case mbSUse of
+                      Just _ -> sStatDefs0
+                      Nothing -> if hasStaticMember then memberDefs sUseEff true else sUseEff.defs
+                in { outerEnv
+                   , env
+                   , defs
+                   , instDefs: instDefs0
+                   , statDefs: statDefs0
+                   , ctorDefs: ctorDefs0
+                   , sEnv: sUseEff
+                   , sInstDefs: sInstEff
+                   , sStatDefs: sStatEff
+                   , completed
+                   , contractDefs: Map.insert "this" (Parameter self) (parameters completed.defs cls.params)
+                   , sameBaseDefs: false
+                   }
             duplicateClass = isNothing expression && case findValue cls.name outerEnv of
               Just prior | prior.level == outerEnv.level && prior.at /= cls.at
                 && (prior.storage == "class" || prior.storage == "ambient-class") -> true
@@ -1272,9 +1304,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 , allDeferred: classAllDeferred }
            else
              { errors: validateClass (buildFinalDefs Nothing) <> syncErrors, env: if duplicateClass then outerEnv else completed, pending: \_ -> [], allDeferred: false }
-      finishWithPass1 fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1 =
+      finishWithPass1 fieldsUsed allMethDeferred mbSUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1 =
         if provisional || not (A.any unfinishedMethod pass1) then
-          CheckDone (finalizeMethods fieldsUsed allMethDeferred sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1)
+          CheckDone (finalizeMethods fieldsUsed allMethDeferred mbSUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped pass1)
         else
           let seed entry = if not (unfinishedMethod entry) then entry.item else case entry.item.ty of
                 TFunction ns ps _ -> entry.item { ty = TFunction ns ps TAny }
@@ -1283,8 +1315,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
               scope2 = defineClass captured resolved1 true
               recheckOne entry =
                 let m = entry.item
-                    target = contextual m
-                    checked = check (context scope2 resolved1 m) Assignment m.at target (getterBody m)
+                    mDefs2 = memberDefs scope2 m.isStatic
+                    target = contextualIn mDefs2 scope2 resolved1 m
+                    checked = check (contextWith mDefs2 scope2 resolved1 m) Assignment m.at target (getterBody m)
                     ty = if hasInferTy checked.ty then elideInferTy checked.ty else checked.ty
                 in entry { item = m { ty = ty }, errors = checked.errors <> accessorErrors m }
               recheckTagged = map (\entry -> if unfinishedMethod entry then Right (\_ -> recheckOne entry) else Left entry) pass1
@@ -1299,131 +1332,159 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                     Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
                     Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
           in if useFork && A.length recheckThunks >= 2 then
-               CheckFork recheckThunks (\results -> CheckDone (finalizeMethods fieldsUsed false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (mergeRecheck results)))
+               CheckFork recheckThunks (\results -> CheckDone (finalizeMethods fieldsUsed false mbSUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (mergeRecheck results)))
              else
-               CheckDone (finalizeMethods fieldsUsed false sUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (map (\entry -> if unfinishedMethod entry then recheckOne entry else entry) pass1))
+               CheckDone (finalizeMethods fieldsUsed false mbSUse sInstDefs0 sStatDefs0 baseTyped baseOuterTyped (map (\entry -> if unfinishedMethod entry then recheckOne entry else entry) pass1))
       methodWeight m = case m.value of
         Arrow _ _ _ _ _ mBody -> 1 + stmtWeight mBody
         _ -> 1
-      runAfterGetters getterPass0 =
-        let buildScope baseTyped =
-              let outerT = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv baseTyped true) else Nothing
-                  defined = case outerT of
-                    Just baseC -> if A.null cls.params then baseC else (captureParameters baseC cls.params).env
-                    Nothing -> defineClass captured baseTyped true
-                  sc = case expression of
-                    Just { binding: Just var }
-                      | var.name /= cls.name, Just classVal <- findValue cls.name defined ->
-                        bind defined var.at var.storage var.name classVal.ty false
-                    _ -> defined
-              in { outerTyped: outerT, scope: sc }
-            after1 = if A.null getterPass0 then { typed: typed, outerTyped, scope, entries: getterPass0, done: Set.empty }
-                     else
-                       let t1 = cls { members = map _.item getterPass0 }
-                           b1 = buildScope t1
-                           done1 = foldl (\s m -> if isTier1 m then Set.insert m.at s else s) Set.empty typed.members
-                       in { typed: t1, outerTyped: b1.outerTyped, scope: b1.scope, entries: getterPass0, done: done1 }
-            -- Run topological waves (up to 4 hops) for chained unannotated
-            -- methods/getters so each wave sees previously inferred return types.
-            runWaves remaining state =
-              if remaining <= 0 || A.null state.entries then state
-              else
-                let pendingPool = foldl (\s m ->
-                      if unannotatedMethod m && not (Set.member m.at state.done) then Set.insert m.name s else s) Set.empty state.typed.members
-                    ready m = unannotatedMethod m && not (Set.member m.at state.done) && not (callsOtherUnannotatedIn pendingPool m)
-                in let readySet = foldl (\s m -> if ready m then Set.insert m.at s else s) Set.empty state.typed.members
-                   in if Set.isEmpty readySet then state
+      runAfterGetters mbInit getterPass0 =
+        let runPass1 fieldsUsed mbSUse sInstDefs sStatDefs typed1 outerTyped1 classified =
+              let hasAnyRight = A.any (case _ of
+                    Right _ -> true
+                    Left _ -> false) classified
+              in if not hasAnyRight then
+                   let pass1 = map (case _ of
+                         Left entry -> entry
+                         Right _ -> { item: { at: 0, start: 0, name: "", literalName: false, computed: TInfer, keyExpr: Nothing, indexKey: TInfer, numeric: false, access: "public", isStatic: false, abstract: false, override: false, declared: false, readonly: false, optional: false, definite: false, accessor: "", method: false, constructor: false, bivariant: false, parameter: -1, ty: TInfer, value: Missing 0, decorators: [], paramDecorators: [] }, errors: [], pending: [] }) classified
+                   in finishWithPass1 fieldsUsed true mbSUse sInstDefs sStatDefs typed1 outerTyped1 pass1
+                 else
+                   let resolved = case mbSUse of
+                         Just sc -> { scope: sc, outerTyped: outerTyped1, sInst: sInstDefs, sStat: sStatDefs }
+                         Nothing ->
+                           let init = mkInitialScope unit
+                               si = memberDefs init.scope false
+                               ss = if hasStaticMember then memberDefs init.scope true else init.scope.defs
+                           in { scope: init.scope, outerTyped: init.outerTyped, sInst: si, sStat: ss }
+                   in if not useFork then
+                        let pass1 = map (case _ of
+                              Left entry -> entry
+                              Right f -> f resolved.scope resolved.sInst resolved.sStat) classified
+                        in finishWithPass1 fieldsUsed false (Just resolved.scope) resolved.sInst resolved.sStat typed1 resolved.outerTyped pass1
                       else
-                        let sInst = memberDefs state.scope false
-                            sStat = memberDefs state.scope true
-                            runOne m g =
-                              if Set.member m.at readySet then methodInWith (if m.isStatic then sStat else sInst) state.scope state.typed m
-                              else g
-                            nextEntries = A.zipWith runOne state.typed.members state.entries
-                            nextDone = Set.union state.done readySet
-                            tNext = cls { members = map _.item nextEntries }
-                            bNext = buildScope tNext
-                        in runWaves (remaining - 1) { typed: tNext, outerTyped: bNext.outerTyped, scope: bNext.scope, entries: nextEntries, done: nextDone }
-            afterWaves = if not hasTier1b || A.null after1.entries then after1 else runWaves 4 after1
-            -- Re-infer any unannotated fields that previously emitted TS7008
-            -- because their initializer or constructor write called an
-            -- unannotated method whose return type is now resolved.
-            repaired =
-              if not hasField7008 || A.null afterWaves.entries then
-                { pre: afterWaves, fieldsUsed: fields }
-              else
-                let repairOne fItem gEntry =
-                      if fieldNeedsRepair fItem then
-                        let rawM = fromMaybe fItem.item (A.find (\m -> m.at == fItem.item.at) cls.members)
-                            re = field (Just afterWaves.typed) rawM
-                        in { f: re, g: gEntry { item = re.item } }
-                      else { f: fItem, g: gEntry }
-                    pairs = A.zipWith repairOne fields afterWaves.entries
-                    fields' = map _.f pairs
-                    entries' = map _.g pairs
-                    tRep = cls { members = map _.item entries' }
-                    bRep = buildScope tRep
-                in { pre: { typed: tRep, outerTyped: bRep.outerTyped, scope: bRep.scope, entries: entries', done: afterWaves.done }
-                   , fieldsUsed: fields' }
-            finalPre = repaired.pre
-            fieldsUsed = repaired.fieldsUsed
-            getterPass = finalPre.entries
-            typed1 = finalPre.typed
-            outerTyped1 = finalPre.outerTyped
-            scope1 = finalPre.scope
-            sUse = if A.null getterPass then scope else scope1
-            sInstDefs = memberDefs sUse false
-            sStatDefs = memberDefs sUse true
-            isPreDone m = Set.member m.at finalPre.done
-            classified = if A.null getterPass then map (classifyMethod scope sInstDefs sStatDefs typed) typed.members
-                         else A.zipWith (\m g ->
-                           if isPreDone m then
-                             if not (A.null g.pending) then
-                               let w = methodWeight m
-                                   runMethod fd = (methodInWith (if m.isStatic then fd.sStatDefs else fd.sInstDefs) fd.sEnv typed1 m).errors
-                               in Left (g { pending = [{ weight: w, run: runMethod }] })
-                             else Left g
-                           else classifyMethod scope1 sInstDefs sStatDefs typed1 m) typed1.members getterPass
-        in if not useFork then
-             let runClassified c = case c of
-                   Left entry -> entry
-                   Right f -> f unit
-                 hasAnyRight = A.any (case _ of
-                   Right _ -> true
-                   Left _ -> false) classified
-             in finishWithPass1 fieldsUsed (not hasAnyRight) sUse sInstDefs sStatDefs typed1 outerTyped1 (map runClassified classified)
+                        let forkPairs = A.zipWith (\m c -> case c of
+                              Right f -> Just { w: methodWeight m, f: \_ -> f resolved.scope resolved.sInst resolved.sStat }
+                              Left _ -> Nothing) typed1.members classified
+                            forkItems = A.mapMaybe identity forkPairs
+                            totalForkWeight = foldl (\acc it -> acc + it.w) 0 forkItems
+                            forkThunks = map _.f forkItems
+                            mergeBack results = (foldl step { idx: 0, out: [] } classified).out
+                              where
+                              step acc = case _ of
+                                Left entry -> acc { out = A.snoc acc.out entry }
+                                Right f -> case A.index results acc.idx of
+                                  Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
+                                  Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f resolved.scope resolved.sInst resolved.sStat) }
+                        in if A.length forkThunks >= 2 && totalForkWeight >= 8 then
+                             CheckFork forkThunks (\results -> finishWithPass1 fieldsUsed false (Just resolved.scope) resolved.sInst resolved.sStat typed1 resolved.outerTyped (mergeBack results))
+                           else
+                             let pass1 = map (case _ of
+                                   Left entry -> entry
+                                   Right f -> f resolved.scope resolved.sInst resolved.sStat) classified
+                             in finishWithPass1 fieldsUsed false (Just resolved.scope) resolved.sInst resolved.sStat typed1 resolved.outerTyped pass1
+        in if A.null getterPass0 then
+             case mbInit of
+               Nothing ->
+                 let classified = map (classifyMethod env instDefs0 statDefs0 typed) typed.members
+                 in runPass1 fields Nothing instDefs0 statDefs0 typed Nothing classified
+               Just init ->
+                 let sInstDefs = memberDefs init.scope false
+                     sStatDefs = if hasStaticMember then memberDefs init.scope true else init.scope.defs
+                     classified = map (classifyMethod init.scope sInstDefs sStatDefs typed) typed.members
+                 in runPass1 fields (Just init.scope) sInstDefs sStatDefs typed init.outerTyped classified
            else
-             let forkPairs = A.zipWith (\m c -> case c of
-                   Right f -> Just { w: methodWeight m, f }
-                   Left _ -> Nothing) typed1.members classified
-                 forkItems = A.mapMaybe identity forkPairs
-                 totalForkWeight = foldl (\acc it -> acc + it.w) 0 forkItems
-                 forkThunks = map _.f forkItems
-                 mergeBack results = (foldl step { idx: 0, out: [] } classified).out
-                   where
-                   step acc = case _ of
-                     Left entry -> acc { out = A.snoc acc.out entry }
-                     Right f -> case A.index results acc.idx of
-                       Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
-                       Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
-             in if A.length forkThunks >= 2 && totalForkWeight >= 8 then
-                  CheckFork forkThunks (\results -> finishWithPass1 fieldsUsed false sUse sInstDefs sStatDefs typed1 outerTyped1 (mergeBack results))
-                else
-                  let pass1 = map (case _ of
-                        Left entry -> entry
-                        Right f -> f unit) classified
-                  in finishWithPass1 fieldsUsed (A.null forkThunks) sUse sInstDefs sStatDefs typed1 outerTyped1 pass1
-  in if not runTier1 then runAfterGetters []
+             let buildScope baseTyped =
+                   let outerT = if reuseOuterTyped then Just (defineClassWithBase classBase outerEnv baseTyped true) else Nothing
+                       defined = case outerT of
+                         Just baseC -> if A.null cls.params then baseC else (captureParameters baseC cls.params).env
+                         Nothing -> defineClass captured baseTyped true
+                       sc = case expression of
+                         Just { binding: Just var }
+                           | var.name /= cls.name, Just classVal <- findValue cls.name defined ->
+                             bind defined var.at var.storage var.name classVal.ty false
+                         _ -> defined
+                   in { outerTyped: outerT, scope: sc }
+                 t1 = cls { members = map _.item getterPass0 }
+                 b1 = buildScope t1
+                 done1 = foldl (\s m -> if isTier1 m then Set.insert m.at s else s) Set.empty typed.members
+                 after1 = { typed: t1, outerTyped: b1.outerTyped, scope: b1.scope, entries: getterPass0, done: done1 }
+                 -- Run topological waves (up to 4 hops) for chained unannotated
+                 -- methods/getters so each wave sees previously inferred return types.
+                 runWaves remaining state =
+                   if remaining <= 0 || A.null state.entries then state
+                   else
+                     let pendingPool = foldl (\s m ->
+                           if unannotatedMethod m && not (Set.member m.at state.done) then Set.insert m.name s else s) Set.empty state.typed.members
+                         ready m = unannotatedMethod m && not (Set.member m.at state.done) && not (callsOtherUnannotatedIn pendingPool m)
+                     in let readySet = foldl (\s m -> if ready m then Set.insert m.at s else s) Set.empty state.typed.members
+                        in if Set.isEmpty readySet then state
+                           else
+                             let sInst = memberDefs state.scope false
+                                 sStat = if hasStaticMember then memberDefs state.scope true else state.scope.defs
+                                 runOne m g =
+                                   if Set.member m.at readySet then methodInWith (if m.isStatic then sStat else sInst) state.scope state.typed m
+                                   else g
+                                 nextEntries = A.zipWith runOne state.typed.members state.entries
+                                 nextDone = Set.union state.done readySet
+                                 tNext = cls { members = map _.item nextEntries }
+                                 bNext = buildScope tNext
+                             in runWaves (remaining - 1) { typed: tNext, outerTyped: bNext.outerTyped, scope: bNext.scope, entries: nextEntries, done: nextDone }
+                 afterWaves = if not hasTier1b || A.null after1.entries then after1 else runWaves 4 after1
+                 -- Re-infer any unannotated fields that previously emitted TS7008
+                 -- because their initializer or constructor write called an
+                 -- unannotated method whose return type is now resolved.
+                 repaired =
+                   if not hasField7008 || A.null afterWaves.entries then
+                     { pre: afterWaves, fieldsUsed: fields }
+                   else
+                     let repairedEntry = Just { decl: afterWaves.typed, ctx: defineClassWithBase classBase env afterWaves.typed true }
+                         repairOne fItem gEntry =
+                           if fieldNeedsRepair fItem then
+                             let rawM = fromMaybe fItem.item (A.find (\m -> m.at == fItem.item.at) cls.members)
+                                 re = field repairedEntry rawM
+                             in { f: re, g: gEntry { item = re.item } }
+                           else { f: fItem, g: gEntry }
+                         pairs = A.zipWith repairOne fields afterWaves.entries
+                         fields' = map _.f pairs
+                         entries' = map _.g pairs
+                         tRep = cls { members = map _.item entries' }
+                         bRep = buildScope tRep
+                     in { pre: { typed: tRep, outerTyped: bRep.outerTyped, scope: bRep.scope, entries: entries', done: afterWaves.done }
+                        , fieldsUsed: fields' }
+                 finalPre = repaired.pre
+                 fieldsUsed = repaired.fieldsUsed
+                 getterPass = finalPre.entries
+                 typed1 = finalPre.typed
+                 outerTyped1 = finalPre.outerTyped
+                 scope1 = finalPre.scope
+                 sInstDefs = memberDefs scope1 false
+                 sStatDefs = if hasStaticMember then memberDefs scope1 true else scope1.defs
+                 isPreDone m = Set.member m.at finalPre.done
+                 classified = A.zipWith (\m g ->
+                   if isPreDone m then
+                     if not (A.null g.pending) then
+                       let w = methodWeight m
+                           runMethod fd = (methodInWith (if m.isStatic then fd.sStatDefs else fd.sInstDefs) fd.sEnv typed1 m).errors
+                       in Left (g { pending = [{ weight: w, run: runMethod }] })
+                     else Left g
+                   else classifyMethod scope1 sInstDefs sStatDefs typed1 m) typed1.members getterPass
+             in runPass1 fieldsUsed (Just scope1) sInstDefs sStatDefs typed1 outerTyped1 classified
+  in if not runTier1 then
+       runAfterGetters (if canDeferOuterTyped then Nothing else Just (mkInitialScope unit)) []
      else
-       let tier1Run m =
-             if isInferOnlyMethod scope m then
-               let mDefs = memberDefs scope m.isStatic
-                   checked = methodInWith mDefs (scope { cold = scope.cold { inferOnly = true, suppressSuggestions = true } }) typed m
-               in if hasInferTy checked.item.ty then method m
-                  else { item: checked.item, errors: [], pending: [{ weight: 1, run: \_ -> [] }] }
-             else method m
+       let init = mkInitialScope unit
+           tScope = init.scope
+           tInst = memberDefs tScope false
+           tStat = if hasStaticMember then memberDefs tScope true else tScope.defs
+           tier1Run m =
+             let mDefs = if m.isStatic then tStat else tInst
+             in if isInferOnlyMethod tScope m then
+                  let checked = methodInWith mDefs (tScope { cold = tScope.cold { inferOnly = true, suppressSuggestions = true } }) typed m
+                  in if hasInferTy checked.item.ty then methodInWith mDefs tScope typed m
+                     else { item: checked.item, errors: [], pending: [{ weight: 1, run: \_ -> [] }] }
+                else methodInWith mDefs tScope typed m
        in if not useFork then
-            runAfterGetters (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
+            runAfterGetters (Just init) (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
           else
             let tier1Classified = map (\m -> if isTier1 m then Right (\_ -> tier1Run m) else Left { item: m, errors: [], pending: [] }) typed.members
                 tier1Pairs = A.zipWith (\m c -> case c of
@@ -1440,9 +1501,9 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                       Just entry -> { idx: acc.idx + 1, out: A.snoc acc.out entry }
                       Nothing -> { idx: acc.idx + 1, out: A.snoc acc.out (f unit) }
             in if A.length tier1Thunks >= 2 && tier1Weight >= 8 then
-                 CheckFork tier1Thunks (\results -> runAfterGetters (mergeGetters results))
+                 CheckFork tier1Thunks (\results -> runAfterGetters (Just init) (mergeGetters results))
                else
-                 runAfterGetters (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
+                 runAfterGetters (Just init) (map (\m -> if isTier1 m then tier1Run m else { item: m, errors: [], pending: [] }) typed.members)
 
 -- Only the immediate superclass supplies inherited obligations. A subclass
 -- may implement some now and pass the rest to a further subclass if abstract.
@@ -1686,12 +1747,17 @@ contract env cls inherited atBase target =
         Just _ -> A.mapMaybe prototype members
         Nothing -> if atBase && sameTypeRef target cls.parent then inherited else fromMaybe [] (fieldsOf defs target)
       overloadedRequired =
-        let go acc f
-              | isNamed f, TFunction _ _ _ <- f.ty =
-                  if Set.member f.name acc.seen then acc { dup = Set.insert f.name acc.dup }
-                  else acc { seen = Set.insert f.name acc.seen }
-              | otherwise = acc
-        in (foldl go { seen: Set.empty, dup: Set.empty } requiredFields).dup
+        if atBase && A.null cls.members then Set.empty
+        else
+          let go acc f
+                | isNamed f, TFunction _ _ _ <- f.ty =
+                    if Set.member f.name acc.seen then acc { dup = Set.insert f.name acc.dup }
+                    else acc { seen = Set.insert f.name acc.seen }
+                | otherwise = acc
+          in (foldl go { seen: Set.empty, dup: Set.empty } requiredFields).dup
+      providedByName =
+        if atBase || A.length providedFields < 16 || A.length requiredFields < 4 then Map.empty
+        else foldl (\acc f -> if isNamed f then Map.insertWith (<>) f.name [f] acc else acc) Map.empty providedFields
       instanceMember m = not m.isStatic && m.access /= "private-id"
       getterNames = foldl (\s o -> if instanceMember o && o.accessor == "get" then Set.insert o.name s else s) Set.empty cls.members
       namedMember m = instanceMember m && inferred m.indexKey
@@ -1746,7 +1812,8 @@ contract env cls inherited atBase target =
               || (isNamed expected && case expected.ty of
                     TFunction _ _ _ -> Set.member expected.name overloadedRequired
                     _ -> false)
-            accepts ty = assignableMember defs ty expected
+            accepts ty = sameTypeRef ty expected.ty
+              || assignableMember defs ty expected
               || (isOverloaded && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))
               || case ty, expected.ty, expected.kind of
               TFunction [] ps ret, TFunction [] [rest] result, MethodKey
@@ -1782,11 +1849,16 @@ contract env cls inherited atBase target =
                 let isOverloadedTarget = isNamed expected && case expected.ty of
                       TFunction _ _ _ -> Set.member expected.name overloadedRequired
                       _ -> false
-                    acceptsInherited ty = assignableMember defs ty expected
+                    acceptsInherited ty = sameTypeRef ty expected.ty
+                      || assignableMember defs ty expected
                       || (isOverloadedTarget && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))
-                    directOk = A.any (\f -> sameField expected f && not f.optional && visible f expected && acceptsInherited f.ty) providedFields
-                    mergedOk = isNamed expected && case readField expected.name providedFields of
-                      Just f -> not f.optional && visible f expected && acceptsInherited f.ty
+                    candidates =
+                      if isNamed expected && not (Map.isEmpty providedByName) then
+                        fromMaybe [] (Map.lookup expected.name providedByName)
+                      else providedFields
+                    directOk = A.any (\f -> sameField expected f && not f.optional && visible f expected && acceptsInherited f.ty) candidates
+                    mergedOk = isNamed expected && case readField expected.name candidates of
+                      Just f -> not f.optional && not (sameField expected f) && visible f expected && acceptsInherited f.ty
                       Nothing -> false
                 in if directOk || mergedOk then acc else acc { missing = true }
           _ -> acc
@@ -1816,7 +1888,7 @@ contract env cls inherited atBase target =
                 [classError (describeType target)]
             Nothing -> [diagnostic cls.at 2420 ("Class '" <> cls.name <> "' incorrectly implements interface '" <> describeType target <> "'.")]
         else []
-      weak = if not atBase && A.null missing && A.null issues.errors then
+      weak = if not atBase && A.null missing && A.null issues.errors && isWeakTarget resolved then
           case resolved of
             TObject ys | disjointWeak (TObject (Shape.members cls false inherited)) ys ->
               [diagnostic cls.at 2559 ("Type '" <> cls.name <> "' has no properties in common with type '" <> describeType target <> "'.")]
@@ -1879,118 +1951,232 @@ upfIsThisOrClass clsName = case _ of
   Satisfies _ inner _ -> upfIsThisOrClass clsName inner
   _ -> false
 
-upfWalkDecs :: String -> UpfState -> Array Decorator -> UpfState
-upfWalkDecs clsName acc ds
+upfWalkDecs :: Boolean -> String -> UpfState -> Array Decorator -> UpfState
+upfWalkDecs hasPriv clsName acc ds
   | A.null ds || upfDone acc = acc
-  | otherwise = upfFoldWhile (\a d -> upfFoldWhile (\b ta -> upfWalkType clsName b ta.ty) (upfWalkExpr clsName a d.value) d.typeArgs) acc ds
+  | otherwise = go 0 acc
+    where
+    n = A.length ds
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index ds i of
+          Just d -> go (i + 1) (upfWalkTypeArgs hasPriv clsName (upfWalkExpr hasPriv clsName a d.value) d.typeArgs)
+          Nothing -> a
 
-upfWalkTypeParams :: String -> UpfState -> Array TypeParam -> UpfState
-upfWalkTypeParams clsName acc tps
+upfWalkTypeParams :: Boolean -> String -> UpfState -> Array TypeParam -> UpfState
+upfWalkTypeParams hasPriv clsName acc tps
   | A.null tps || upfDone acc = acc
-  | otherwise = upfFoldWhile (\a tp -> upfWalkType clsName (upfWalkType clsName a tp.constraint) tp.defaultType) acc tps
+  | otherwise = go 0 acc
+    where
+    n = A.length tps
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index tps i of
+          Just tp -> go (i + 1) (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName a tp.constraint) tp.defaultType)
+          Nothing -> a
 
-upfWalkParams :: String -> UpfState -> Array Param -> UpfState
-upfWalkParams clsName acc ps
+upfWalkParams :: Boolean -> String -> UpfState -> Array Param -> UpfState
+upfWalkParams hasPriv clsName acc ps
   | A.null ps || upfDone acc = acc
-  | otherwise = upfFoldWhile (\a p -> maybe (upfWalkType clsName a p.ty) (upfWalkPattern clsName (upfWalkType clsName a p.ty)) p.pattern) acc ps
+  | otherwise = go 0 acc
+    where
+    n = A.length ps
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index ps i of
+          Just p ->
+            let a1 = upfWalkType hasPriv clsName a p.ty
+                a2 = case p.pattern of
+                  Just pat -> upfWalkPattern hasPriv clsName a1 pat
+                  Nothing -> a1
+            in go (i + 1) a2
+          Nothing -> a
 
-upfWalkClass :: String -> UpfState -> ClassDecl -> UpfState
-upfWalkClass clsName acc c
+upfWalkTypeArgs :: Boolean -> String -> UpfState -> Array TypeArg -> UpfState
+upfWalkTypeArgs hasPriv clsName acc tas
+  | A.null tas || upfDone acc = acc
+  | otherwise = go 0 acc
+    where
+    n = A.length tas
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index tas i of
+          Just ta -> go (i + 1) (upfWalkType hasPriv clsName a ta.ty)
+          Nothing -> a
+
+upfWalkTypes :: Boolean -> String -> UpfState -> Array Type -> UpfState
+upfWalkTypes hasPriv clsName acc ts
+  | A.null ts || upfDone acc = acc
+  | otherwise = go 0 acc
+    where
+    n = A.length ts
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index ts i of
+          Just ty -> go (i + 1) (upfWalkType hasPriv clsName a ty)
+          Nothing -> a
+
+upfWalkExprs :: Boolean -> String -> UpfState -> Array Expr -> UpfState
+upfWalkExprs hasPriv clsName acc xs
+  | A.null xs || upfDone acc = acc
+  | otherwise = go 0 acc
+    where
+    n = A.length xs
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index xs i of
+          Just x -> go (i + 1) (upfWalkExpr hasPriv clsName a x)
+          Nothing -> a
+
+upfWalkClass :: Boolean -> String -> UpfState -> ClassDecl -> UpfState
+upfWalkClass hasPriv clsName acc c
   | upfDone acc = acc
   | otherwise =
-      let a1 = upfWalkTypeParams clsName (upfWalkDecs clsName acc c.decorators) c.params
-          a2 = upfFoldWhile (upfWalkType clsName) (upfWalkType clsName (maybe a1 (upfWalkExpr clsName a1) c.baseExpression) c.parent) c.implements
-          a3 = upfFoldWhile (\a sb -> upfWalkStmts clsName a sb.body) a2 c.staticBlocks
-          walkMember a m
-            | upfDone a = a
-            | otherwise =
-                let b1 = upfWalkDecs clsName a m.decorators
-                    b2 = upfFoldWhile (\x pd -> upfWalkDecs clsName x pd.decorators) b1 m.paramDecorators
-                    b3 = upfWalkType clsName (upfWalkType clsName (upfWalkType clsName b2 m.indexKey) m.computed) m.ty
-                    b4 = maybe b3 (upfWalkExpr clsName b3) m.keyExpr
-                in upfWalkExpr clsName b4 m.value
-      in upfFoldWhile walkMember a3 c.members
+      let a1 = upfWalkTypeParams hasPriv clsName (upfWalkDecs hasPriv clsName acc c.decorators) c.params
+          a2 = upfWalkTypes hasPriv clsName (upfWalkType hasPriv clsName (maybe a1 (upfWalkExpr hasPriv clsName a1) c.baseExpression) c.parent) c.implements
+          a3 = goStatic 0 a2
+            where
+            ns = A.length c.staticBlocks
+            goStatic i a
+              | i >= ns || upfDone a = a
+              | otherwise = case A.index c.staticBlocks i of
+                  Just sb -> goStatic (i + 1) (upfWalkStmts hasPriv clsName a sb.body)
+                  Nothing -> a
+          nm = A.length c.members
+          goMember i a
+            | i >= nm || upfDone a = a
+            | otherwise = case A.index c.members i of
+                Just m ->
+                  let b1 = upfWalkDecs hasPriv clsName a m.decorators
+                      b2 = goPDec 0 b1
+                        where
+                        npd = A.length m.paramDecorators
+                        goPDec j x
+                          | j >= npd || upfDone x = x
+                          | otherwise = case A.index m.paramDecorators j of
+                              Just pd -> goPDec (j + 1) (upfWalkDecs hasPriv clsName x pd.decorators)
+                              Nothing -> x
+                      b3 = upfWalkType hasPriv clsName (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName b2 m.indexKey) m.computed) m.ty
+                      b4 = maybe b3 (upfWalkExpr hasPriv clsName b3) m.keyExpr
+                  in goMember (i + 1) (upfWalkExpr hasPriv clsName b4 m.value)
+                Nothing -> a
+      in goMember 0 a3
 
-upfWalkStmts :: String -> UpfState -> Array Stmt -> UpfState
-upfWalkStmts clsName acc ss
+upfWalkStmts :: Boolean -> String -> UpfState -> Array Stmt -> UpfState
+upfWalkStmts hasPriv clsName acc ss
   | A.null ss || upfDone acc = acc
-  | otherwise = upfFoldWhile (upfWalkStmt clsName) acc ss
+  | otherwise = go 0 acc
+    where
+    n = A.length ss
+    go i a
+      | i >= n || upfDone a = a
+      | otherwise = case A.index ss i of
+          Just s -> go (i + 1) (upfWalkStmt hasPriv clsName a s)
+          Nothing -> a
 
-upfWalkStmt :: String -> UpfState -> Stmt -> UpfState
-upfWalkStmt clsName acc s
+upfWalkStmt :: Boolean -> String -> UpfState -> Stmt -> UpfState
+upfWalkStmt hasPriv clsName acc s
   | upfDone acc = acc
   | otherwise = case s of
-      Var _ _ _ ty val -> upfWalkExpr clsName (upfWalkType clsName acc ty) val
-      Destructure _ pat ty val -> upfWalkExpr clsName (upfWalkType clsName (upfWalkPattern clsName acc pat) ty) val
-      Class c -> upfWalkClass clsName acc c
-      Function _ _ tps ps ret _ body -> upfWalkStmts clsName (upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret) body
+      Var _ _ _ ty val -> upfWalkExpr hasPriv clsName (upfWalkType hasPriv clsName acc ty) val
+      Destructure _ pat ty val -> upfWalkExpr hasPriv clsName (upfWalkType hasPriv clsName (upfWalkPattern hasPriv clsName acc pat) ty) val
+      Class c -> upfWalkClass hasPriv clsName acc c
+      Function _ _ tps ps ret _ body -> upfWalkStmts hasPriv clsName (upfWalkType hasPriv clsName (upfWalkParams hasPriv clsName (upfWalkTypeParams hasPriv clsName acc tps) ps) ret) body
       ImportAlias _ -> acc
-      Alias _ _ tps arg _ -> upfWalkType clsName (upfWalkTypeParams clsName acc tps) arg.ty
-      Return _ e -> upfWalkExpr clsName acc e
-      Expression (Binary _ _ "=" (Member _ recv _) rhs) -> upfWalkExpr clsName (upfWalkExpr clsName acc recv) rhs
-      Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> upfWalkExpr clsName (upfWalkExpr clsName acc recv) rhs
-      Expression (Binary _ _ "=" lhs rhs) -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
-      Expression e -> upfWalkExpr clsName acc e
-      Block ss -> upfWalkStmts clsName acc ss
-      If c y n -> upfWalkStmts clsName (upfWalkStmts clsName (upfWalkExpr clsName acc c.expr) y) n
-      Loop init c step body -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkExpr clsName (upfWalkStmts clsName acc init) c.expr) step) body
-      ForEach _ _ _ target decls col body -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkStmts clsName (upfWalkPattern clsName acc target) decls) col) body
-      Switch e cs -> upfFoldWhile (\a cl -> upfWalkStmts clsName (upfWalkExpr clsName a cl.test) cl.body) (upfWalkExpr clsName acc e) cs
+      Alias _ _ tps arg _ -> upfWalkType hasPriv clsName (upfWalkTypeParams hasPriv clsName acc tps) arg.ty
+      Return _ e -> upfWalkExpr hasPriv clsName acc e
+      Expression (Binary _ _ "=" (Member _ recv _) rhs) -> upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName acc recv) rhs
+      Expression (Binary _ _ "=" (Index _ recv (Literal _ _ TString)) rhs) -> upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName acc recv) rhs
+      Expression (Binary _ _ "=" lhs rhs) -> upfWalkExpr hasPriv clsName (upfWalkPattern hasPriv clsName acc lhs) rhs
+      Expression e -> upfWalkExpr hasPriv clsName acc e
+      Block ss -> upfWalkStmts hasPriv clsName acc ss
+      If c y n -> upfWalkStmts hasPriv clsName (upfWalkStmts hasPriv clsName (upfWalkExpr hasPriv clsName acc c.expr) y) n
+      Loop init c step body -> upfWalkStmts hasPriv clsName (upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName (upfWalkStmts hasPriv clsName acc init) c.expr) step) body
+      ForEach _ _ _ target decls col body -> upfWalkStmts hasPriv clsName (upfWalkExpr hasPriv clsName (upfWalkStmts hasPriv clsName (upfWalkPattern hasPriv clsName acc target) decls) col) body
+      Switch e cs -> go 0 (upfWalkExpr hasPriv clsName acc e)
+        where
+        n = A.length cs
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index cs i of
+              Just cl -> go (i + 1) (upfWalkStmts hasPriv clsName (upfWalkExpr hasPriv clsName a cl.test) cl.body)
+              Nothing -> a
       Try b mc f ->
-        let a1 = upfWalkStmts clsName acc b
-            a2 = maybe a1 (\c -> upfWalkStmts clsName (upfWalkExpr clsName (upfWalkType clsName a1 c.ty) c.init) c.body) mc
-        in upfWalkStmts clsName a2 f
-      Throw e -> upfWalkExpr clsName acc e
-      Labelled _ _ s1 -> upfWalkStmt clsName acc s1
+        let a1 = upfWalkStmts hasPriv clsName acc b
+            a2 = maybe a1 (\c -> upfWalkStmts hasPriv clsName (upfWalkExpr hasPriv clsName (upfWalkType hasPriv clsName a1 c.ty) c.init) c.body) mc
+        in upfWalkStmts hasPriv clsName a2 f
+      Throw e -> upfWalkExpr hasPriv clsName acc e
+      Labelled _ _ s1 -> upfWalkStmt hasPriv clsName acc s1
       Jump _ _ _ -> acc
 
-upfWalkPattern :: String -> UpfState -> Expr -> UpfState
-upfWalkPattern clsName acc e
+upfWalkPattern :: Boolean -> String -> UpfState -> Expr -> UpfState
+upfWalkPattern hasPriv clsName acc e
   | upfDone acc = acc
   | otherwise = case e of
-      ObjectLit _ ps -> upfFoldWhile (\a p -> case p.value of
-        Spread _ _ -> upfWalkExpr clsName (a { dyn = true }) p.value
-        _ ->
-          let a0 = if p.name /= "" then upfMarkRead p.name a else a
-          in upfWalkPattern clsName (maybe a0 (upfWalkExpr clsName a0) p.keyExpr) p.value) acc ps
-      ArrayLit _ xs -> upfFoldWhile (upfWalkPattern clsName) acc xs
-      Binary _ _ "=" lhs rhs -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
-      Spread _ inner -> upfWalkPattern clsName acc inner
-      other -> upfWalkExpr clsName acc other
+      ObjectLit _ ps -> go 0 acc
+        where
+        n = A.length ps
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index ps i of
+              Just p -> case p.value of
+                Spread _ _ -> go (i + 1) (upfWalkExpr hasPriv clsName (a { dyn = true }) p.value)
+                _ ->
+                  let a0 = if p.name /= "" then upfMarkRead p.name a else a
+                  in go (i + 1) (upfWalkPattern hasPriv clsName (maybe a0 (upfWalkExpr hasPriv clsName a0) p.keyExpr) p.value)
+              Nothing -> a
+      ArrayLit _ xs -> go 0 acc
+        where
+        n = A.length xs
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index xs i of
+              Just x -> go (i + 1) (upfWalkPattern hasPriv clsName a x)
+              Nothing -> a
+      Binary _ _ "=" lhs rhs -> upfWalkExpr hasPriv clsName (upfWalkPattern hasPriv clsName acc lhs) rhs
+      Spread _ inner -> upfWalkPattern hasPriv clsName acc inner
+      other -> upfWalkExpr hasPriv clsName acc other
 
-upfWalkExpr :: String -> UpfState -> Expr -> UpfState
-upfWalkExpr clsName acc e
+upfWalkExpr :: Boolean -> String -> UpfState -> Expr -> UpfState
+upfWalkExpr hasPriv clsName acc e
   | upfDone acc = acc
   | otherwise = case e of
       Missing _ -> acc
       Literal _ _ _ -> acc
-      Identifier _ nm -> if CU.take 1 nm == "#" then upfMarkRead nm acc else acc
-      Template _ t -> upfFoldWhile (upfWalkExpr clsName) acc t.values
-      ObjectLit _ ps -> upfFoldWhile (\a p -> upfWalkExpr clsName (maybe a (upfWalkExpr clsName a) p.keyExpr) p.value) acc ps
+      Identifier _ nm -> if hasPriv && CU.take 1 nm == "#" then upfMarkRead nm acc else acc
+      Template _ t -> upfWalkExprs hasPriv clsName acc t.values
+      ObjectLit _ ps -> go 0 acc
+        where
+        n = A.length ps
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index ps i of
+              Just p -> go (i + 1) (upfWalkExpr hasPriv clsName (maybe a (upfWalkExpr hasPriv clsName a) p.keyExpr) p.value)
+              Nothing -> a
       Spread _ inner ->
-        let a1 = upfWalkExpr clsName acc inner
+        let a1 = upfWalkExpr hasPriv clsName acc inner
         in if upfIsThisOrClass clsName inner then a1 { dyn = true } else a1
-      ArrayLit _ xs -> upfFoldWhile (upfWalkExpr clsName) acc xs
-      Optional inner -> upfWalkExpr clsName acc inner
-      Chain _ _ inner -> upfWalkExpr clsName acc inner
-      Member _ recv prop -> upfMarkRead prop (upfWalkExpr clsName acc recv)
+      ArrayLit _ xs -> upfWalkExprs hasPriv clsName acc xs
+      Optional inner -> upfWalkExpr hasPriv clsName acc inner
+      Chain _ _ inner -> upfWalkExpr hasPriv clsName acc inner
+      Member _ recv prop -> upfMarkRead prop (upfWalkExpr hasPriv clsName acc recv)
       Index _ recv key ->
-        let a1 = upfWalkExpr clsName (upfWalkExpr clsName acc recv) key
+        let a1 = upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName acc recv) key
         in if upfDone a1 then a1 else case key of
           Literal _ raw TString -> upfMarkRead (unquote raw) a1
           Literal _ _ TNumber -> a1
           _ -> if upfIsThisOrClass clsName recv then a1 { dyn = true } else a1
-      ClassExpr _ c -> upfWalkClass clsName acc c
-      New _ fn targs args -> upfFoldWhile (upfWalkExpr clsName) (upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc fn) targs) args
-      Call _ fn targs args -> upfFoldWhile (upfWalkExpr clsName) (upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc fn) targs) args
-      Unary _ _ inner -> upfWalkExpr clsName acc inner
-      Binary _ _ "=" lhs rhs -> upfWalkExpr clsName (upfWalkPattern clsName acc lhs) rhs
-      Binary _ _ _ l r -> upfWalkExpr clsName (upfWalkExpr clsName acc l) r
-      Conditional _ c y n -> upfWalkExpr clsName (upfWalkExpr clsName (upfWalkExpr clsName acc c) y) n
-      Arrow _ tps ps ret _ body -> upfWalkStmts clsName (upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret) body
-      Cast _ inner t -> upfWalkType clsName (upfWalkExpr clsName acc inner) t
-      Satisfies _ inner t -> upfWalkType clsName (upfWalkExpr clsName acc inner) t
-      Instantiation _ inner targs -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkExpr clsName acc inner) targs
+      ClassExpr _ c -> upfWalkClass hasPriv clsName acc c
+      New _ fn targs args -> upfWalkExprs hasPriv clsName (upfWalkTypeArgs hasPriv clsName (upfWalkExpr hasPriv clsName acc fn) targs) args
+      Call _ fn targs args -> upfWalkExprs hasPriv clsName (upfWalkTypeArgs hasPriv clsName (upfWalkExpr hasPriv clsName acc fn) targs) args
+      Unary _ _ inner -> upfWalkExpr hasPriv clsName acc inner
+      Binary _ _ "=" lhs rhs -> upfWalkExpr hasPriv clsName (upfWalkPattern hasPriv clsName acc lhs) rhs
+      Binary _ _ _ l r -> upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName acc l) r
+      Conditional _ c y n -> upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName (upfWalkExpr hasPriv clsName acc c) y) n
+      Arrow _ tps ps ret _ body -> upfWalkStmts hasPriv clsName (upfWalkType hasPriv clsName (upfWalkParams hasPriv clsName (upfWalkTypeParams hasPriv clsName acc tps) ps) ret) body
+      Cast _ inner t -> upfWalkType hasPriv clsName (upfWalkExpr hasPriv clsName acc inner) t
+      Satisfies _ inner t -> upfWalkType hasPriv clsName (upfWalkExpr hasPriv clsName acc inner) t
+      Instantiation _ inner targs -> upfWalkTypeArgs hasPriv clsName (upfWalkExpr hasPriv clsName acc inner) targs
       _ -> acc
 
 upfAddStrKeys :: UpfState -> Type -> UpfState
@@ -1998,11 +2184,18 @@ upfAddStrKeys a t
   | upfDone a = a
   | otherwise = case t of
       TLiteral raw TString -> upfMarkRead (unquote raw) a
-      TUnion ts -> upfFoldWhile upfAddStrKeys a ts
+      TUnion ts -> go 0 a
+        where
+        n = A.length ts
+        go i acc
+          | i >= n || upfDone acc = acc
+          | otherwise = case A.index ts i of
+              Just x -> go (i + 1) (upfAddStrKeys acc x)
+              Nothing -> acc
       _ -> a
 
-upfWalkType :: String -> UpfState -> Type -> UpfState
-upfWalkType clsName acc t
+upfWalkType :: Boolean -> String -> UpfState -> Type -> UpfState
+upfWalkType hasPriv clsName acc t
   | upfDone acc = acc
   | otherwise = case t of
       TInfer -> acc
@@ -2024,32 +2217,54 @@ upfWalkType clsName acc t
       TNonNullUnknown -> acc
       TTupleOverflow -> acc
       TNamed _ _ [] -> acc
-      TNamed _ _ args -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) acc args
-      TQuery _ _ parts -> upfFoldWhile (flip upfMarkRead) acc parts
-      TIndexed _ owner key -> upfAddStrKeys (upfWalkType clsName (upfWalkType clsName acc owner) key) key
-      TArray inner -> upfWalkType clsName acc inner
-      TReadonlyArray inner -> upfWalkType clsName acc inner
-      TTuple _ ts -> upfFoldWhile (upfWalkType clsName) acc ts
-      TSlot _ _ _ _ inner -> upfWalkType clsName acc inner
-      TInstantiation inner args -> upfFoldWhile (\a ta -> upfWalkType clsName a ta.ty) (upfWalkType clsName acc inner) args
-      TKeyOf inner -> upfWalkType clsName acc inner
-      TConditional _ a b c d -> upfWalkType clsName (upfWalkType clsName (upfWalkType clsName (upfWalkType clsName acc a) b) c) d
-      TInference _ _ inner -> upfWalkType clsName acc inner
-      TMapped m -> upfWalkType clsName (upfWalkType clsName (upfWalkType clsName acc m.keys) m.rename) m.value
-      TUnion ts -> upfFoldWhile (upfWalkType clsName) acc ts
-      TIntersection ts -> upfFoldWhile (upfWalkType clsName) acc ts
-      TObject fs -> upfFoldWhile (\a f ->
-        let a1 = upfWalkType clsName a f.ty
-        in if upfDone a1 then a1 else case f.kind of
-          ComputedKey _ k -> upfWalkType clsName a1 k
-          ComputedMethod k -> upfWalkType clsName a1 k
-          IndexKey _ k -> upfWalkType clsName a1 k
-          AccessorKey ak -> upfWalkType clsName (upfWalkType clsName a1 ak.key) ak.write
-          ClassProperty _ _ info -> upfWalkType clsName a1 info.write
-          _ -> a1) acc fs
-      TPredicate _ _ _ _ inner -> upfWalkType clsName acc inner
-      TFunction tps ps ret -> upfWalkType clsName (upfWalkParams clsName (upfWalkTypeParams clsName acc tps) ps) ret
-      TTemplate _ ps -> upfFoldWhile (\a p -> upfWalkType clsName a p.ty) acc ps
+      TNamed _ _ args -> upfWalkTypeArgs hasPriv clsName acc args
+      TQuery _ _ parts -> go 0 acc
+        where
+        n = A.length parts
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index parts i of
+              Just part -> go (i + 1) (upfMarkRead part a)
+              Nothing -> a
+      TIndexed _ owner key -> upfAddStrKeys (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName acc owner) key) key
+      TArray inner -> upfWalkType hasPriv clsName acc inner
+      TReadonlyArray inner -> upfWalkType hasPriv clsName acc inner
+      TTuple _ ts -> upfWalkTypes hasPriv clsName acc ts
+      TSlot _ _ _ _ inner -> upfWalkType hasPriv clsName acc inner
+      TInstantiation inner args -> upfWalkTypeArgs hasPriv clsName (upfWalkType hasPriv clsName acc inner) args
+      TKeyOf inner -> upfWalkType hasPriv clsName acc inner
+      TConditional _ a b c d -> upfWalkType hasPriv clsName (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName acc a) b) c) d
+      TInference _ _ inner -> upfWalkType hasPriv clsName acc inner
+      TMapped m -> upfWalkType hasPriv clsName (upfWalkType hasPriv clsName (upfWalkType hasPriv clsName acc m.keys) m.rename) m.value
+      TUnion ts -> upfWalkTypes hasPriv clsName acc ts
+      TIntersection ts -> upfWalkTypes hasPriv clsName acc ts
+      TObject fs -> go 0 acc
+        where
+        n = A.length fs
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index fs i of
+              Just f ->
+                let a1 = upfWalkType hasPriv clsName a f.ty
+                    a2 = if upfDone a1 then a1 else case f.kind of
+                      ComputedKey _ k -> upfWalkType hasPriv clsName a1 k
+                      ComputedMethod k -> upfWalkType hasPriv clsName a1 k
+                      IndexKey _ k -> upfWalkType hasPriv clsName a1 k
+                      AccessorKey ak -> upfWalkType hasPriv clsName (upfWalkType hasPriv clsName a1 ak.key) ak.write
+                      ClassProperty _ _ info -> upfWalkType hasPriv clsName a1 info.write
+                      _ -> a1
+                in go (i + 1) a2
+              Nothing -> a
+      TPredicate _ _ _ _ inner -> upfWalkType hasPriv clsName acc inner
+      TFunction tps ps ret -> upfWalkType hasPriv clsName (upfWalkParams hasPriv clsName (upfWalkTypeParams hasPriv clsName acc tps) ps) ret
+      TTemplate _ ps -> go 0 acc
+        where
+        n = A.length ps
+        go i a
+          | i >= n || upfDone a = a
+          | otherwise = case A.index ps i of
+              Just p -> go (i + 1) (upfWalkType hasPriv clsName a p.ty)
+              Nothing -> a
 
 unusedPrivateFieldErrors :: Boolean -> ClassDecl -> Array Diagnostic
 unusedPrivateFieldErrors noUnusedLocals cls
@@ -2069,8 +2284,9 @@ unusedPrivateFieldErrors noUnusedLocals cls
       in if A.null candidates then []
          else
            let uniqueNames = A.nub (map _.name candidates)
+               hasPriv = A.any (\m -> m.access == "private-id") candidates
                initRem = if A.length uniqueNames <= 16 then UpfSmall uniqueNames else UpfLarge (Set.fromFoldable uniqueNames)
-               info = upfWalkClass cls.name { remaining: initRem, dyn: false } cls
+               info = upfWalkClass hasPriv cls.name { remaining: initRem, dyn: false } cls
            in if upfDone info then []
               else A.mapMaybe (\m ->
                 if upfMember m.name info.remaining

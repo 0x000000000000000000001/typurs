@@ -46,6 +46,7 @@ parseClass block expression base decoratorList asValue ambient start head =
       generics = declarationParameters true true afterName
       heritageStart = erase afterName generics.rest
       bases = clauses false base heritageStart
+      thisTypesBefore = (history bases.rest).cold.thisTypes
       body = members block expression decoratorList ambient abstract bases.node.derived (expect "{" bases.rest)
       decl =
         { at: if anonymous then index head else index id
@@ -53,6 +54,7 @@ parseClass block expression base decoratorList asValue ambient start head =
         , params: generics.node
         , decorators: [], parent: bases.node.ty, baseExpression: bases.node.value, implements: bases.node.contracts
         , members: body.node.members, staticBlocks: body.node.blocks, ambient, abstract
+        , hasThisType: (history body.rest).cold.thisTypes > thisTypesBefore
         }
       after = if ambient then eraseDeclaration start body.rest else Properties.declareFields (index bases.rest) body.node.members body.rest
   in done decl (endTargetScope bases.rest (mark false after))

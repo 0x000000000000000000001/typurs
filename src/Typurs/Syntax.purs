@@ -173,7 +173,7 @@ type Decorator = { at :: Int, name :: String, value :: Expr, typeArgs :: Array T
 type ClassDecl =
   { at :: Int, name :: String, params :: Array TypeParam, parent :: Type
   , decorators :: Array Decorator, baseExpression :: Maybe Expr, staticBlocks :: Array { at :: Int, body :: Array Stmt }
-  , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean, abstract :: Boolean
+  , implements :: Array Type, members :: Array ClassMember, ambient :: Boolean, abstract :: Boolean, hasThisType :: Boolean
   }
 
 type ParamDecorator = { index :: Int, decorators :: Array Decorator }

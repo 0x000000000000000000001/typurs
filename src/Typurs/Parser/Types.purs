@@ -375,7 +375,7 @@ primaryWith allowCond c
           "false" -> arrays (TLiteral "false" TBoolean) (nextKeyword c)
           "null" -> arrays TNull (nextKeyword c)
           "void" -> arrays TVoid (nextKeyword c)
-          "this" -> arrays (TNamed (index c) "this" []) (nextKeyword c)
+          "this" -> arrays (TNamed (index c) "this" []) (nextKeyword (addThisType c))
           _ -> primaryIdentRef tok c
         6 -> case S.tokenText (stream c) (index c) of
           "{" ->

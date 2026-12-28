@@ -1402,10 +1402,35 @@ resolveUsing select matching initial active defs input = step select initial Map
                       TConditional _ _ _ _ _ -> false
                       _ | hasObjectPart body -> false
                       _ -> not (A.null names) && depth < 32
+                    isAtomicAliasArg e = case _ of
+                      TString -> true
+                      TNumber -> true
+                      TBoolean -> true
+                      TVoid -> true
+                      TUndefined -> true
+                      TNull -> true
+                      TAny -> true
+                      TUnknown -> true
+                      TNever -> true
+                      TSymbol -> true
+                      TBigInt -> true
+                      TInfer -> true
+                      TLiteral _ _ -> true
+                      TEnumMember _ _ _ _ -> true
+                      TUnique _ _ -> true
+                      TObject _ -> true
+                      TArray _ -> true
+                      TReadonlyArray _ -> true
+                      TFunction _ _ _ -> true
+                      TNonPrimitive -> true
+                      TNonNullUnknown -> true
+                      TNamed _ nm [] -> Map.isEmpty e || not (Map.member nm e)
+                      _ -> false
+                    allAtomicArgs = A.length args >= A.length names && A.all (\a -> isAtomicAliasArg env a.ty) args
                     evalEnv =
-                      if strictBody then A.foldl (shareArg nextPath) boundEnv names
-                      else if not (A.null names) && depth < 32 then A.foldl (simplifyIdxArg nextPath) boundEnv names
-                      else boundEnv
+                      if allAtomicArgs || A.null names || depth >= 32 then boundEnv
+                      else if strictBody then A.foldl (shareArg nextPath) boundEnv names
+                      else A.foldl (simplifyIdxArg nextPath) boundEnv names
                     isConcreteOwner e = case _ of
                       TObject _ -> true
                       TNamed _ n [] | Just (AliasArgument inner parent _) <- Map.lookup n e -> isConcreteOwner parent inner

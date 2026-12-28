@@ -1,4 +1,4 @@
-module Typurs.Check.Structural (SignatureMode(..), apparentWith, apparentWithUsing, conditionalUpper, readBound, unfoldForward, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, subtypeWith, comparableWith, assignableMemberWith, intersectWith, intersectFor, intersectionGroups, mergeFieldsAll, disjointWeak, inferSignature, indexCoverage, hasReceiverSite, rebindReceiverSite, rebindObjectReceiverSite) where
+module Typurs.Check.Structural (SignatureMode(..), apparentWith, apparentWithUsing, conditionalUpper, readBound, unfoldForward, viableProduct, conditionalTargets, distributedSubject, assignableUsing, assignableConditional, evalConditionalCore, assignableWith, assignableWithCustom, subtypeWith, comparableWith, assignableMemberWith, intersectWith, intersectFor, intersectionGroups, mergeFieldsAll, disjointWeak, isWeakTarget, inferSignature, indexCoverage, hasReceiverSite, rebindReceiverSite, rebindObjectReceiverSite) where
 
 import Prelude
 import Typurs.Check.Iterators as Iterators
@@ -3660,12 +3660,22 @@ resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target
             (TUnion (preferInstance resolve defs src arms))
         _ -> covered && ((sameTypeRef expanded target && sameRefTrue expanded) || relateWith reqOpt projection resolve defs depth path viaMethod expanded target)
 
+isStringIndex :: Resolver -> Definitions -> Field -> Boolean
+isStringIndex resolve defs f = case f.kind of
+  IndexKey _ k -> indexAccepts (resolve defs k) TString
+  _ -> false
+
 resolvedBody :: Comparison
 resolvedBody projection resolve defs depth path mode src dst =
-  let repeated = growingReceiver path src dst
+  let repeated = not (A.null path) && growingReceiver path src dst
       target =
         if resolvedHasArgThis dst then resolveProtectedWith resolve defs repeated dst
-        else instantiateReceiver resolve defs (resolvedOwner repeated dst) (resolve defs dst)
+        else
+          let rd = resolve defs dst
+          in case rd of
+            TObject _ | objUsesRec rd -> instantiateReceiver resolve defs (resolvedOwner repeated dst) rd
+            TIntersection _ -> instantiateReceiver resolve defs (resolvedOwner repeated dst) rd
+            _ -> rd
       viaMethod = case target of
         TFunction _ _ _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
         TIntersection _ | mode == Strict && projectedMethod resolve defs depth dst -> Method
@@ -3694,9 +3704,6 @@ resolvedBody projection resolve defs depth path mode src dst =
       index f = case f.kind of
         IndexKey _ _ -> true
         _ -> false
-      stringIndex f = case f.kind of
-        IndexKey _ k -> indexAccepts (resolve defs k) TString
-        _ -> false
       -- Mapped types with an unresolved key require coverage in the
       -- opposite direction to their values. A finite constraint can also
       -- be witnessed by individually declared properties of the source.
@@ -3718,7 +3725,7 @@ resolvedBody projection resolve defs depth path mode src dst =
                 Just value -> check value expected.value
                 Nothing -> false
             TObject fs -> A.any (\f -> case f.kind of
-              IndexKey _ key | not (stringIndex f), check expected.keys key -> check f.ty expected.value
+              IndexKey _ key | not (isStringIndex resolve defs f), check expected.keys key -> check f.ty expected.value
               _ -> false) fs
             _ -> resolvedOrdinary projection resolve defs depth path viaMethod src dst raw target repeated
       -- A write through a finite generic key must satisfy every
@@ -3770,9 +3777,9 @@ resolvedBody projection resolve defs depth path mode src dst =
       , Just (Parameter bound) <- lookupDef pName defs ->
         let bound' = if inferred bound then TUnknown else apparentWith resolve defs bound
             isUnsealedObject = inferred bound || sameType bound' TUnknown || sameType bound' TNonPrimitive || case resolve defs bound' of
-              TObject fs -> not (A.any stringIndex fs)
+              TObject fs -> not (A.any (isStringIndex resolve defs) fs)
               TIntersection _ -> case intersectFor resolve defs Nothing [bound'] of
-                TObject fs -> not (A.any stringIndex fs)
+                TObject fs -> not (A.any (isStringIndex resolve defs) fs)
                 _ -> true
               _ -> false
             kParam = m.name
@@ -3819,11 +3826,11 @@ resolvedBody projection resolve defs depth path mode src dst =
         in compareTypes projection resolve inner (depth + 1) path v1 v2
     _, _ | Just expected <- Mapped.genericIndex defs (resolve defs) target ->
       mappedTarget expected
-    _, TObject fields | A.all index fields && A.any stringIndex fields
+    _, TObject fields | A.all index fields && A.any (isStringIndex resolve defs) fields
       , Just source <- Mapped.genericIndex defs (resolve defs) raw ->
         A.all (\f -> compareTypes projection resolve defs depth path
           (optional source.optional source.value) f.ty) fields
-    _, TObject fields | A.all index fields && A.any stringIndex fields
+    _, TObject fields | A.all index fields && A.any (isStringIndex resolve defs) fields
       , Just value <- Mapped.indexTemplate defs (resolve defs) src ->
         A.all (\f -> compareTypes projection resolve defs depth path value f.ty) fields
     _, _ | sequenceTarget, Just sequence <- Mapped.sequenceBound defs (resolve defs) src ->
@@ -3864,9 +3871,9 @@ resolvedBody projection resolve defs depth path mode src dst =
         let bound' = if inferred bound then TUnknown else apparentWith resolve defs bound
             reduced = if inferred bound then TMapped m else resolve defs (substitute (Map.singleton pName bound') (TMapped m))
             isUnsealedObject = inferred bound || sameType bound' TUnknown || sameType bound' TNonPrimitive || case resolve defs bound' of
-              TObject fs -> not (A.any stringIndex fs)
+              TObject fs -> not (A.any (isStringIndex resolve defs) fs)
               TIntersection _ -> case intersectFor resolve defs Nothing [bound'] of
-                TObject fs -> not (A.any stringIndex fs)
+                TObject fs -> not (A.any (isStringIndex resolve defs) fs)
                 _ -> true
               _ -> false
             sameParamOverlap _ = case src of
@@ -4358,7 +4365,9 @@ compareAs projection resolve defs depth path mode src dst
   | depth < 62 && trivialTrue src dst = true
   | depth < 40 && not (comparing projection) && trivialFalse src dst = false
   | depth <= 48 && (cacheableType src || cacheableType dst) =
-      let effMode = normalizeMode defs mode dst
+      let effMode = case mode of
+            Strict -> Strict
+            _ -> normalizeMode defs mode dst
           modeBits = case effMode of
             Strict -> 0
             Method -> 256
@@ -4390,7 +4399,11 @@ compareAs projection resolve defs depth path mode src dst
                      Comparable -> 1024
                      _ -> 0
                in reuseDefSubRelation defs (projBits + modeBits + depth) src dst resolve path evalSubPathRelation
-  | otherwise = compareAsCore projection resolve defs depth path (normalizeMode defs mode dst) src dst
+  | otherwise =
+      let effMode = case mode of
+            Strict -> Strict
+            _ -> normalizeMode defs mode dst
+      in compareAsCore projection resolve defs depth path effMode src dst
 
 hasAnyIndexedLiteralWalk :: Int -> Type -> Boolean
 hasAnyIndexedLiteralWalk d _ | d >= 4 = false
@@ -4496,6 +4509,123 @@ mappedForParam defs = go 0
                 in go (depth + 1) (if Map.isEmpty sub then body else substitute sub body)
               _ -> Nothing
         _ -> Nothing
+
+requiredArgWith :: Definitions -> Maybe Definition -> String -> Array { at :: Int, ty :: Type } -> Maybe Type
+requiredArgWith defs dx name args
+  | name == "Required", [arg] <- args, isBuiltinDef defs "Required" = Just arg.ty
+  | Just (AliasBody ps body@(TNamed _ _ _) _ _ false) <- dx
+  , A.length args <= A.length ps && A.length args >= minimumArity ps =
+      let sub = instantiate ps (map _.ty args)
+      in requiredArg defs (if Map.isEmpty sub then body else substitute sub body)
+  | otherwise = Nothing
+
+mappedForParamWith :: Definitions -> Maybe Definition -> String -> Array { at :: Int, ty :: Type } -> Maybe { param :: String, keys :: Type, value :: Type }
+mappedForParamWith defs dx name args
+  | name == "Record", [k, v] <- args, isBuiltinDef defs "Record" =
+      Just { param: "", keys: k.ty, value: v.ty }
+  | Just (AliasBody ps body _ _ false) <- dx
+  , A.length args <= A.length ps && A.length args >= minimumArity ps =
+      case body of
+        TMapped m | inferred m.rename && not (mappedOptional m.optional false) ->
+          let sub = instantiate ps (map _.ty args)
+              keys' = if Map.isEmpty sub then m.keys else substitute sub m.keys
+              val' = if Map.isEmpty sub then m.value else substitute (Map.delete m.name sub) m.value
+          in Just { param: m.name, keys: keys', value: val' }
+        TNamed _ _ _ ->
+          let sub = instantiate ps (map _.ty args)
+          in mappedForParam defs (if Map.isEmpty sub then body else substitute sub body)
+        _ -> Nothing
+  | otherwise = Nothing
+
+checkRequiredPartitionTarget :: RelationMode -> Resolver -> Definitions -> Int -> RelationPath -> SignatureMode -> Type -> Type -> Type -> Boolean
+checkRequiredPartitionTarget projection resolve defs depth path mode src dst reqArg =
+  let checkRequiredPartition _ = case resolve defs reqArg of
+        TIntersection parts | Just ys <- case resolve defs dst of
+            TObject fs -> Just fs
+            TIntersection ds -> case intersectWith resolve defs ds of
+              TObject fs -> Just fs
+              _ -> Nothing
+            _ -> Nothing
+          , not (A.null ys) ->
+            let excludeDomain kTy = case kTy of
+                  TNamed _ "Exclude" [d, ex] | isBuiltinDef defs "Exclude" -> Just { dom: d.ty, excl: ex.ty }
+                  TConditional "@element" d ex TNever (TNamed _ "@element" []) -> Just { dom: d, excl: ex }
+                  _ -> Nothing
+                findMapPart p = case resolve defs p of
+                  TMapped m | inferred m.rename, Just ex <- excludeDomain m.keys -> Just { m, dom: ex.dom, excl: ex.excl }
+                  _ -> Nothing
+                stripUndef ty = case resolve defs ty of
+                  TUndefined -> TNever
+                  TUnion ts -> union (map stripUndef ts)
+                  other -> other
+            in case A.findMap findMapPart parts of
+              Just mp ->
+                let otherParts = A.filter (\p -> case findMapPart p of
+                      Just _ -> false
+                      Nothing -> true) parts
+                    checkField f
+                      | not (isNamed f) = false
+                      | otherwise =
+                        let kf = TLiteral (show f.name) TString
+                            expected = optional f.optional f.ty
+                            inDom = compareTypes Direct resolve defs (depth + 1) path kf mp.dom
+                            mappedVal = stripUndef (substitute (Map.singleton mp.m.name kf) mp.m.value)
+                            mappedOk = compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) mappedVal expected
+                            otherOk u =
+                              let uApp = apparentWith resolve defs u
+                              in case uApp of
+                                TObject ufs -> case fieldNamed f.name ufs of
+                                  Just uf ->
+                                    let uVal = stripUndef uf.ty
+                                    in compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) uVal expected
+                                  Nothing -> case resolve defs u of
+                                    TObject _ -> true
+                                    _ -> false
+                                _ -> case project (resolve defs) uApp kf of
+                                  Just ut -> compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) (stripUndef ut) expected
+                                  Nothing -> false
+                            definiteInExcl = case resolve defs mp.excl of
+                              TLiteral raw TString -> unquote raw == f.name
+                              TUnion ks -> A.any (\k -> case resolve defs k of
+                                TLiteral raw TString -> unquote raw == f.name
+                                _ -> false) ks
+                              TKeyOf u -> case apparentWith resolve defs u of
+                                TObject ufs -> case fieldNamed f.name ufs of
+                                  Just uf -> not uf.optional
+                                  Nothing -> false
+                                _ -> false
+                              _ -> false
+                            inExcl = definiteInExcl || case mp.excl of
+                              TKeyOf _ -> true
+                              _ -> compareTypes Direct resolve defs (depth + 1) path kf mp.excl
+                            hasInOther = A.any (\u -> case apparentWith resolve defs u of
+                              TObject ufs -> not (isNothing (fieldNamed f.name ufs))
+                              _ -> false) otherParts
+                            fromOther = not (A.null otherParts) && A.all otherOk otherParts
+                        in if definiteInExcl then
+                             fromOther && hasInOther
+                           else if inExcl then
+                             (not inDom || mappedOk) && fromOther && (inDom || hasInOther)
+                           else inDom && mappedOk
+                in A.all checkField ys
+              Nothing -> false
+        _ -> false
+  in checkRequiredPartition unit || resolved projection resolve defs (depth + 1) path mode src dst
+
+checkMappedParamTarget :: RelationMode -> Resolver -> Definitions -> Int -> RelationPath -> SignatureMode -> Type -> Type -> { param :: String, keys :: Type, value :: Type } -> Boolean
+checkMappedParamTarget projection resolve defs depth path mode src dst m =
+  let checkKey =
+        let okDirect = compareAs projection resolve defs (depth + 1) path mode (TKeyOf dst) m.keys
+            okComp = comparing projection &&
+                     compareAs projection resolve defs (depth + 1) path mode m.keys (TKeyOf dst)
+        in okDirect || okComp
+      checkVal =
+        let pName = "#mp" <> show depth
+            defs' = Map.insert pName (Parameter m.keys) defs
+            val = if m.param == "" then m.value
+                  else substitute (Map.singleton m.param (TNamed (-1) pName [])) m.value
+        in compareAs projection resolve defs' (depth + 1) path mode val (TIndexed (-1) dst (TNamed (-1) pName []))
+  in (checkKey && checkVal) || resolved projection resolve defs (depth + 1) path mode src dst
 
 requiredArg :: Definitions -> Type -> Maybe Type
 requiredArg defs = go 0
@@ -4876,120 +5006,28 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
       -- A self-referential static signature can mention its own constructor.
       -- Compare identical queries before expanding their members recursively.
       TQuery _ x px, TQuery _ y py | x == y && px == py -> true
-      -- `Required<({ [K in Exclude<D, keyof U>]: V } & U)>` partitions keys into
-      -- `keyof U` (supplied by `Required<U>`) and `D \ keyof U` (supplied by the
-      -- mapped branch). Verify each target property under both partitions.
-      _, _ | not (comparing projection), TNamed _ _ _ <- src, Just reqArg <- requiredArg defs src ->
-        let checkRequiredPartition _ = case resolve defs reqArg of
-              TIntersection parts | Just ys <- case resolve defs dst of
-                  TObject fs -> Just fs
-                  TIntersection ds -> case intersectWith resolve defs ds of
-                    TObject fs -> Just fs
-                    _ -> Nothing
-                  _ -> Nothing
-                , not (A.null ys) ->
-                  let excludeDomain kTy = case kTy of
-                        TNamed _ "Exclude" [d, ex] | isBuiltinDef defs "Exclude" -> Just { dom: d.ty, excl: ex.ty }
-                        TConditional "@element" d ex TNever (TNamed _ "@element" []) -> Just { dom: d, excl: ex }
-                        _ -> Nothing
-                      findMapPart p = case resolve defs p of
-                        TMapped m | inferred m.rename, Just ex <- excludeDomain m.keys -> Just { m, dom: ex.dom, excl: ex.excl }
-                        _ -> Nothing
-                      stripUndef ty = case resolve defs ty of
-                        TUndefined -> TNever
-                        TUnion ts -> union (map stripUndef ts)
-                        other -> other
-                  in case A.findMap findMapPart parts of
-                    Just mp ->
-                      let otherParts = A.filter (\p -> case findMapPart p of
-                            Just _ -> false
-                            Nothing -> true) parts
-                          checkField f
-                            | not (isNamed f) = false
-                            | otherwise =
-                              let kf = TLiteral (show f.name) TString
-                                  expected = optional f.optional f.ty
-                                  inDom = compareTypes Direct resolve defs (depth + 1) path kf mp.dom
-                                  mappedVal = stripUndef (substitute (Map.singleton mp.m.name kf) mp.m.value)
-                                  mappedOk = compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) mappedVal expected
-                                  -- Check whether `kf` can be excluded into an other part `u`.
-                                  otherOk u =
-                                    let uApp = apparentWith resolve defs u
-                                    in case uApp of
-                                      TObject ufs -> case fieldNamed f.name ufs of
-                                        Just uf ->
-                                          let uVal = stripUndef uf.ty
-                                          in compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) uVal expected
-                                        Nothing -> case resolve defs u of
-                                          TObject _ -> true
-                                          _ -> false
-                                      _ -> case project (resolve defs) uApp kf of
-                                        Just ut -> compareAs Direct resolve defs (depth + 1) path (methodTarget f.kind) (stripUndef ut) expected
-                                        Nothing -> false
-                                  definiteInExcl = case resolve defs mp.excl of
-                                    TLiteral raw TString -> unquote raw == f.name
-                                    TUnion ks -> A.any (\k -> case resolve defs k of
-                                      TLiteral raw TString -> unquote raw == f.name
-                                      _ -> false) ks
-                                    TKeyOf u -> case apparentWith resolve defs u of
-                                      TObject ufs -> case fieldNamed f.name ufs of
-                                        Just uf -> not uf.optional
-                                        Nothing -> false
-                                      _ -> false
-                                    _ -> false
-                                  inExcl = definiteInExcl || case mp.excl of
-                                    TKeyOf _ -> true
-                                    _ -> compareTypes Direct resolve defs (depth + 1) path kf mp.excl
-                                  hasInOther = A.any (\u -> case apparentWith resolve defs u of
-                                    TObject ufs -> not (isNothing (fieldNamed f.name ufs))
-                                    _ -> false) otherParts
-                                  fromOther = not (A.null otherParts) && A.all otherOk otherParts
-                              in if definiteInExcl then
-                                   fromOther && hasInOther
-                                 else if inExcl then
-                                   (not inDom || mappedOk) && fromOther && (inDom || hasInOther)
-                                 else inDom && mappedOk
-                      in A.all checkField ys
-                    Nothing -> false
-              _ -> false
-        in checkRequiredPartition unit || resolved projection resolve defs (depth + 1) path mode src dst
-      -- A mapped type `{ [P in K]: V }` (or built-in `Record<K, V>`) without key
-      -- remapping or added optionality is related to a type parameter `T` when
-      -- `keyof T` is related to `K` and `V` is related to `T[P]`.
-      _, TNamed _ target []
-        | (case src of
-             TMapped _ -> true
-             TNamed _ _ _ -> true
-             _ -> false)
-        , Just (Parameter _) <- lookupDef target defs
-        , Just m <- mappedForParam defs src ->
-        let checkKey =
-              let okDirect = compareAs projection resolve defs (depth + 1) path mode (TKeyOf dst) m.keys
-                  okComp = comparing projection &&
-                           compareAs projection resolve defs (depth + 1) path mode m.keys (TKeyOf dst)
-              in okDirect || okComp
-            checkVal =
-              let pName = "#mp" <> show depth
-                  defs' = Map.insert pName (Parameter m.keys) defs
-                  val = if m.param == "" then m.value
-                        else substitute (Map.singleton m.param (TNamed (-1) pName [])) m.value
-              in compareAs projection resolve defs' (depth + 1) path mode val (TIndexed (-1) dst (TNamed (-1) pName []))
-        in (checkKey && checkVal) || resolved projection resolve defs (depth + 1) path mode src dst
-      TNamed _ "Awaited" [arg], _
-        | isBuiltinDef defs "Awaited"
-        , TNamed _ pn [] <- arg.ty, Just (Parameter _) <- lookupDef pn defs
-        , compareAs projection resolve defs (depth + 1) path mode arg.ty dst -> true
       TNamed _ x as, TNamed _ y bs ->
-        let pair = Compared depth src dst
-        in if onPath pair path then true
+        let dx = lookupDef x defs
+            dy = if x == y then dx else lookupDef y defs
+            fastSpecial = case unit of
+              _ | not (comparing projection), Just reqArg <- requiredArgWith defs dx x as ->
+                  Just (checkRequiredPartitionTarget projection resolve defs depth path mode src dst reqArg)
+                | A.null bs, Just (Parameter _) <- dy, Just m <- mappedForParamWith defs dx x as ->
+                  Just (checkMappedParamTarget projection resolve defs depth path mode src dst m)
+                | x == "Awaited", [arg] <- as, isBuiltinDef defs "Awaited"
+                , TNamed _ pn [] <- arg.ty, Just (Parameter _) <- lookupDef pn defs
+                , compareAs projection resolve defs (depth + 1) path mode arg.ty dst -> Just true
+                | otherwise -> Nothing
+            pair = Compared depth src dst
+        in case fastSpecial of
+          Just res -> res
+          Nothing -> if onPath pair path then true
            else
              let seen = A.cons pair path
                  check = compareTypes projection resolve defs (depth + 1) seen
                  forwardingAlias = case _ of
                    TNamed _ _ _ -> true
                    _ -> false
-                 dx = lookupDef x defs
-                 dy = if x == y then dx else lookupDef y defs
                  mayUnfold = case _ of
                    Just (AliasBody _ (TNamed tAt _ _) _ level isIface) -> tAt /= -2 && (not isIface || level < 0)
                    _ -> false
@@ -5401,6 +5439,16 @@ compareAsBody projection resolve defs depth path mode src dst = case src, dst of
                             Just s', Nothing -> compareAs projection resolve defs (depth + 1) seen mode s' dst
                             Nothing, Just d' -> compareAs projection resolve defs (depth + 1) seen mode src d'
                             Nothing, Nothing -> baseDelegatedSame unit || stepResolved unit))
+      _, _ | not (comparing projection), TNamed _ _ _ <- src, Just reqArg <- requiredArg defs src ->
+        checkRequiredPartitionTarget projection resolve defs depth path mode src dst reqArg
+      TMapped _, TNamed _ target []
+        | Just (Parameter _) <- lookupDef target defs
+        , Just m <- mappedForParam defs src ->
+        checkMappedParamTarget projection resolve defs depth path mode src dst m
+      TNamed _ "Awaited" [arg], _
+        | isBuiltinDef defs "Awaited"
+        , TNamed _ pn [] <- arg.ty, Just (Parameter _) <- lookupDef pn defs
+        , compareAs projection resolve defs (depth + 1) path mode arg.ty dst -> true
       -- Intersecting inherited fields can produce several instantiations
       -- of the same interface. Record the intersection pair on the path so
       -- polymorphic 'this' members terminate coinductively, and keep a witness
@@ -5774,6 +5822,11 @@ disjointWeakObj source dst fields =
            TSymbol -> primitive TSymbol
            TUnique _ _ -> primitive TSymbol
            _ -> false
+
+isWeakTarget :: Type -> Boolean
+isWeakTarget ty = case ty of
+  TObject fs -> not (A.null fs) && (if A.length fs >= 8 then reuseTypeFlag 19 ty isAllOptionalWeakObj else A.all isOptionalWeakProperty fs)
+  _ -> false
 
 disjointWeak :: Type -> Array Field -> Boolean
 disjointWeak source fields = if A.null fields || not (A.all isOptionalWeakProperty fields) then false else

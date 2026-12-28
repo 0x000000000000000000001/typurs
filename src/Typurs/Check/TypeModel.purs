@@ -2818,6 +2818,19 @@ renameCaptured table ty
       fromMaybe ty (replaceWithEnvNoCapture (SubstSingle key value) ty)
   | otherwise = fromMaybe ty (replaceWithEnvNoCapture (SubstMap (hasEnumPrefix table) table) ty)
 
+renameCapturedBatch :: forall a. Substitution -> ((Type -> Type) -> a) -> a
+renameCapturedBatch table k
+  | Map.isEmpty table = k identity
+  | otherwise =
+      let env = case Map.size table == 1, Map.findMin table of
+            true, Just { key, value } -> SubstSingle key value
+            _, _ -> SubstMap (hasEnumPrefix table) table
+          apply ty
+            | isAtomicNoSubst ty = ty
+            | isLargeCompound ty = fromMaybe ty (replaceWithEnvNode (-2) env ty)
+            | otherwise = fromMaybe ty (replaceWithEnvLoop 4 env ty)
+      in withTypeMemo (\_ -> k apply)
+
 materialize :: AliasArguments -> Type -> Type
 materialize env ty
   | Map.isEmpty env = ty

@@ -59,43 +59,105 @@ implementsErrors env ty = case ty of
     | not (known env.defs ty) -> [ diagnostic at 2422 "A class can only implement an object type or intersection of object types with statically known members." ]
   _ -> typeErrors env.defs ty
 
+bodyMentionsThis :: Type -> Boolean
+bodyMentionsThis = case _ of
+  TNamed _ "this" _ -> true
+  TNamed _ _ [] -> false
+  TNamed _ _ args -> A.any (bodyMentionsThis <<< _.ty) args
+  TInstantiation target args -> bodyMentionsThis target || A.any (bodyMentionsThis <<< _.ty) args
+  TConditional _ probe test yes no -> bodyMentionsThis probe || bodyMentionsThis test || bodyMentionsThis yes || bodyMentionsThis no
+  TInference _ _ bound -> bodyMentionsThis bound
+  TMapped m -> bodyMentionsThis m.keys || bodyMentionsThis m.rename || bodyMentionsThis m.value
+  TTemplate _ ps -> A.any (bodyMentionsThis <<< _.ty) ps
+  TKeyOf owner -> bodyMentionsThis owner
+  TIndexed _ owner key -> bodyMentionsThis owner || bodyMentionsThis key
+  TUnion ts -> A.any bodyMentionsThis ts
+  TIntersection ts -> A.any bodyMentionsThis ts
+  TTuple _ ts -> A.any bodyMentionsThis ts
+  TSlot _ _ _ _ t -> bodyMentionsThis t
+  TArray t -> bodyMentionsThis t
+  TReadonlyArray t -> bodyMentionsThis t
+  TPredicate _ _ _ _ t -> bodyMentionsThis t
+  TFunction ns ps ret ->
+    bodyMentionsThis ret || A.any (bodyMentionsThis <<< _.ty) ps
+      || A.any (\p -> bodyMentionsThis p.constraint || bodyMentionsThis p.defaultType) ns
+  TObject fs -> A.any fieldThis fs
+  _ -> false
+  where
+  fieldThis f = bodyMentionsThis f.ty || case f.kind of
+    IndexKey _ k -> bodyMentionsThis k
+    ComputedKey _ k -> bodyMentionsThis k
+    ComputedMethod k -> bodyMentionsThis k
+    AccessorKey a -> bodyMentionsThis a.key || bodyMentionsThis a.write
+    ClassProperty _ _ info -> bodyMentionsThis info.write
+    _ -> false
+
 interfaceErrors :: Context -> Int -> String -> Type -> Array Diagnostic
 interfaceErrors env at name body
   | circular env.defs name body = [ diagnostic at 2310 ("Type '" <> name <> "' recursively references itself as a base type.") ]
-  | otherwise = local body <> case lookupDef name defs of
-      Just (AliasBody _ merged first _ true) | first == at -> checkMerged merged
-      _ -> []
+  | otherwise =
+      let localErrs = local body
+          mergedErrs = case lookupDef name env.defs of
+            Just (AliasBody _ merged first _ true) | first == at -> checkMerged merged
+            _ -> []
+      in if A.null localErrs then mergedErrs else if A.null mergedErrs then localErrs else localErrs <> mergedErrs
   where
   -- The implicit instance parameter is scoped to the interface's own
   -- members, including index signatures and methods with type parameters.
-  defs = case lookupDef name env.defs of
+  withThisDefs _ = case lookupDef name env.defs of
     Just (AliasBody ps _ _ _ _) ->
       let self = TNamed at name (map (\p -> { at: p.at, ty: TNamed p.at p.name [] }) ps)
       in Map.insert "this" (Parameter self) env.defs
     _ -> env.defs
+  hasThisQ = Set.member "this" env.cold.queries
+  localDefs = if hasThisQ || bodyMentionsThis body then withThisDefs unit else env.defs
+  localMany ts = go 0 []
+    where
+    n = A.length ts
+    go i acc
+      | i >= n = acc
+      | otherwise = case A.index ts i of
+          Nothing -> acc
+          Just t ->
+            let errs = local t
+            in go (i + 1) (if A.null errs then acc else if A.null acc then errs else acc <> errs)
   local = case _ of
-    TObject fs -> objectMemberErrors defs InterfaceKey fs
-    TIntersection ts -> A.concatMap local ts
+    TObject fs -> objectMemberErrors localDefs InterfaceKey fs
+    TIntersection ts -> localMany ts
     base@(TNamed pos key _)
       | primitive key -> [ diagnostic pos 2840 ("An interface cannot extend a primitive type like '" <> key <> "'. It can only extend other named object types.") ]
       | A.elem key ["null", "true", "false"] -> [ diagnostic pos 2499 "An interface can only extend an identifier/qualified-name with optional type arguments." ]
-      | memberDef ("@namespace#" <> key) defs && not (memberDef key defs) && not (A.elem key Library.typeNames) && not (memberDef ("#global#" <> key) defs) -> typeErrors defs base
+      | memberDef ("@namespace#" <> key) localDefs && not (memberDef key localDefs) && not (A.elem key Library.typeNames) && not (memberDef ("#global#" <> key) localDefs) -> typeErrors localDefs base
       | valueOnly env key -> [ asType pos key ]
-      | not (known defs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
+      | not (known localDefs base) -> [ diagnostic pos 2312 "An interface can only extend an object type or intersection of object types with statically known members." ]
     base -> typeErrors env.defs base
 
   -- A reopened interface can introduce more parents or override a member
   -- inherited by an earlier declaration. Evaluate all parents together.
   parts (TIntersection ts) = A.concatMap parts ts
   parts ty = [ty]
+  isIndexField f = case f.kind of
+    IndexKey _ _ -> true
+    _ -> false
+  hasAnyIndexField = A.any (case _ of
+    TObject fs -> A.any isIndexField fs
+    _ -> false)
   checkMerged merged =
-    let normalizeReceiverTy = case _ of
+    let all = case merged of
+          TIntersection _ -> parts merged
+          _ -> [merged]
+        hasBase = A.any (case _ of
+          TNamed _ _ _ -> true
+          _ -> false) all
+    in if not hasBase && not (hasAnyIndexField all) then []
+       else
+    let defs = if hasBase || hasThisQ || bodyMentionsThis merged then withThisDefs unit else env.defs
+        normalizeReceiverTy = case _ of
           TFunction ns ps (TNamed site _ _) | site == receiverSite -> TFunction ns ps (TNamed (-1) "this" [])
           TIntersection ts -> TIntersection (map normalizeReceiverTy ts)
           TNamed site _ _ | site == receiverSite -> TNamed (-1) "this" []
           other -> other
         normalizeThisField f = f { ty = normalizeReceiverTy f.ty }
-        all = parts merged
         allOwn = A.concatMap (case _ of
           TObject fs -> map (normalizeThisField <<< resolveField (resolve defs)) fs
           _ -> []) all
@@ -105,7 +167,7 @@ interfaceErrors env at name body
         own = A.filter (\f -> case inheritedFrom f of
           Just _ -> false
           Nothing -> true) allOwn
-        interfaceBases = A.filter (case _ of
+        interfaceBases = if not hasBase then [] else A.filter (case _ of
           TNamed _ _ _ -> true
           _ -> false) all
         classOwners = if A.null interfaceBases then []
@@ -138,7 +200,7 @@ interfaceErrors env at name body
           ClassProperty _ acc _ | acc /= "private-id" -> Just f.name
           AccessorKey a | inferred a.key -> Just f.name
           _ -> Nothing
-        ownByName = if A.length own < 16 then Map.empty
+        ownByName = if not hasBase || A.length own < 16 then Map.empty
                     else A.foldl (\m f -> case simpleNameKey f of
                       Just k -> Map.insertWith (<>) k [f] m
                       Nothing -> m) Map.empty own
@@ -196,7 +258,8 @@ interfaceErrors env at name body
                       in acc { inherited = A.snoc acc.inherited entry, inheritedByName = byName' }
               next = foldl compareField (state { bad = false }) fields
           in next { owner = state.owner + 1, errors = if next.bad && not fromClass then A.snoc next.errors (invalid base) else next.errors }
-        result = foldl add { owner: 0, inherited: [], inheritedByName: Map.empty, bad: false, errors: [] } bases
+        result = if not hasBase then { owner: 0, inherited: [], inheritedByName: Map.empty, bad: false, errors: [] }
+                 else foldl add { owner: 0, inherited: [], inheritedByName: Map.empty, bad: false, errors: [] } bases
         inherited = map (\v -> { owners: v.owners, field: v.field }) result.inherited
         -- A redeclared property is one symbol for index compatibility.
         indexed = case merged of
