@@ -38,16 +38,17 @@ export const markDefFoundMaybe = _defs => _k => _v => out => out;
 export const markDefPeekMissing = _defs => _k => out => out;
 export const markDefPeekFound = _defs => _k => _v => out => out;
 export const lookupDefImpl = defs => k => miss => miss(defs)(k);
+export const isObservingDefs = _tag => false;
 export const observeDefKeyImpl = defs => k => miss => out => miss(defs)(k)(out);
 export const lookupDefPeekImpl = defs => k => miss => miss(defs)(k);
 export const memberDefImpl = defs => k => miss => miss(defs)(k);
-export const reuseResolutionImpl = _x => defs => input => _hash => _eq => _mm => _mp => _sd => resolve =>
+export const reuseResolutionImpl = _x => defs => input => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
   resolve(defs)(input);
-export const reuseMemberResolutionImpl = _x => _site => defs => name => input => _hash => _eq => _mm => _mp => _sd => resolve =>
+export const reuseMemberResolutionImpl = _x => _site => defs => name => input => _hash => _eq => _veq => _mm => _mp => _sd => resolve =>
   resolve(defs)(name)(input);
-export const reuseStepImpl = _x => _site => defs => flags => path => input => _hash => _eq => _mm => _mp => _sd => compute =>
+export const reuseStepImpl = _x => _site => defs => flags => path => input => _hash => _eq => _veq => _mm => _mp => _sd => compute =>
   compute(defs)(flags)(path)(input);
-export const reuseExpansionImpl = _x => defs => _tag => input => _m => _d => _p => _ty => _hash => _same => _mm => _mp => _sd => compute =>
+export const reuseExpansionImpl = _x => defs => _tag => input => _m => _d => _p => _ty => _hash => _same => _veq => _mm => _mp => _sd => compute =>
   compute(defs)(input);
 export const reuseComparisonImpl = _site => defs => subject => input => _m => _d => _p => _ty => _hs => _es => _hc => _same => compare =>
   compare(defs)(subject)(input);

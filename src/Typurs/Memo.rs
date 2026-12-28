@@ -27,56 +27,49 @@ impl Hasher for FxHasher {
 }
 
 type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
-type DynRc = Rc<dyn Any + 'static>;
-struct InlineVTable { type_id: std::any::TypeId, clone_fn: unsafe fn(*const u8, *mut u8), drop_fn: unsafe fn(*mut u8) }
+type DynRc = Rc<Box<dyn Any + 'static>>;
+struct BoxedMarker;
+struct InlineVTable { type_id: std::any::TypeId, is_boxed: bool, clone_fn: unsafe fn(*const u8, *mut u8), drop_fn: unsafe fn(*mut u8) }
 
 // Stores any T: Clone + 'static up to WORDS * 8 bytes (align <= 8) inline with
-// zero heap allocation; falls back to Rc<dyn Any> only for larger types.
-enum InlineAny<const WORDS: usize> {
-    Inline { buf: std::mem::MaybeUninit<[u64; WORDS]>, vtable: &'static InlineVTable },
-    Boxed(DynRc),
-}
+// zero heap allocation; falls back to Rc<Box<dyn Any>> only for larger types.
+struct InlineAny<const WORDS: usize> { buf: std::mem::MaybeUninit<[u64; WORDS]>, vtable: &'static InlineVTable }
 unsafe impl<const WORDS: usize> Send for InlineAny<WORDS> {}
 unsafe impl<const WORDS: usize> Sync for InlineAny<WORDS> {}
 
 impl<const WORDS: usize> InlineAny<WORDS> {
     #[inline(always)] fn new<T: Clone + 'static>(val: T) -> Self {
+        unsafe fn clone_t<U: Clone>(s: *const u8, d: *mut u8) { std::ptr::write(d as *mut U, (&*(s as *const U)).clone()); }
+        unsafe fn drop_t<U>(p: *mut u8) { std::ptr::drop_in_place(p as *mut U); }
+        let mut buf = std::mem::MaybeUninit::<[u64; WORDS]>::uninit();
         if std::mem::size_of::<T>() <= WORDS * 8 && std::mem::align_of::<T>() <= 8 {
-            unsafe fn clone_t<T: Clone>(s: *const u8, d: *mut u8) { std::ptr::write(d as *mut T, (&*(s as *const T)).clone()); }
-            unsafe fn drop_t<T>(p: *mut u8) { std::ptr::drop_in_place(p as *mut T); }
-            let vtable = const { &InlineVTable { type_id: std::any::TypeId::of::<T>(), clone_fn: clone_t::<T>, drop_fn: drop_t::<T> } };
-            let mut buf = std::mem::MaybeUninit::<[u64; WORDS]>::uninit();
+            let vtable = const { &InlineVTable { type_id: std::any::TypeId::of::<T>(), is_boxed: false, clone_fn: clone_t::<T>, drop_fn: drop_t::<T> } };
             unsafe { std::ptr::write(buf.as_mut_ptr() as *mut T, val); }
-            Self::Inline { buf, vtable }
-        } else { Self::Boxed(Rc::new(val)) }
-    }
-    #[inline(always)] fn is_inline(&self) -> bool { matches!(self, Self::Inline { .. }) }
-    #[inline(always)] fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        match self {
-            Self::Inline { buf, vtable } => (vtable.type_id == std::any::TypeId::of::<T>()).then(|| unsafe { &*(buf.as_ptr() as *const T) }),
-            Self::Boxed(rc) => rc.downcast_ref::<T>(),
+            Self { buf, vtable }
+        } else {
+            let vtable = const { &InlineVTable { type_id: std::any::TypeId::of::<BoxedMarker>(), is_boxed: true, clone_fn: clone_t::<DynRc>, drop_fn: drop_t::<DynRc> } };
+            unsafe { std::ptr::write(buf.as_mut_ptr() as *mut DynRc, Rc::new(Box::new(val))); }
+            Self { buf, vtable }
         }
+    }
+    #[inline(always)] fn is_inline(&self) -> bool { !self.vtable.is_boxed }
+    #[inline(always)] fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        if self.vtable.type_id == std::any::TypeId::of::<T>() { Some(unsafe { &*(self.buf.as_ptr() as *const T) }) }
+        else if self.vtable.is_boxed { unsafe { (**(&*(self.buf.as_ptr() as *const DynRc))).downcast_ref::<T>() } }
+        else { None }
     }
 }
 impl<const WORDS: usize> Clone for InlineAny<WORDS> {
-    #[inline(always)] fn clone(&self) -> Self {
-        match self {
-            Self::Inline { buf, vtable } => {
-                let mut out = std::mem::MaybeUninit::<[u64; WORDS]>::uninit();
-                unsafe { (vtable.clone_fn)(buf.as_ptr() as *const u8, out.as_mut_ptr() as *mut u8); }
-                Self::Inline { buf: out, vtable }
-            }
-            Self::Boxed(rc) => Self::Boxed(rc.clone()),
-        }
-    }
+    #[inline(always)] fn clone(&self) -> Self { let mut out = std::mem::MaybeUninit::<[u64; WORDS]>::uninit(); unsafe { (self.vtable.clone_fn)(self.buf.as_ptr() as *const u8, out.as_mut_ptr() as *mut u8); } Self { buf: out, vtable: self.vtable } }
 }
 impl<const WORDS: usize> Drop for InlineAny<WORDS> {
-    #[inline(always)] fn drop(&mut self) { if let Self::Inline { buf, vtable } = self { unsafe { (vtable.drop_fn)(buf.as_mut_ptr() as *mut u8); } } }
+    #[inline(always)] fn drop(&mut self) { unsafe { (self.vtable.drop_fn)(self.buf.as_mut_ptr() as *mut u8); } }
 }
 
 type DynVal = InlineAny<3>;
 #[inline(always)] fn deref_addr<T: Deref>(p: &T) -> usize { (&**p) as *const T::Target as *const () as usize }
-#[derive(Clone)] struct Stored { addr: usize, val: InlineAny<2> }
+#[derive(Clone)] struct Stored { addr: usize, val: InlineAny<1> }
+#[inline(always)] fn clear_map<K, V>(m: &mut FastMap<K, V>) { if !m.is_empty() { m.clear(); } }
 impl Stored {
     #[inline(always)] fn new<T: Deref + Clone + 'static>(p: T) -> Self { Self { addr: deref_addr(&p), val: InlineAny::new(p) } }
     #[inline(always)] fn get<T: Clone + 'static>(&self) -> T { self.val.downcast_ref::<T>().expect("memo type match").clone() }
@@ -183,7 +176,7 @@ mod context_obs {
 
     const MAX_TOUCHED: usize = 128;
     const MAX_DEF_DEPS: usize = 32;
-    const INTERN_MASK: usize = 2047;
+    const INTERN_MASK: usize = 8191;
     pub const MAX_DEPTH_SHIFT: u8 = 24;
     pub type DefDep = (u64, Rc<str>, Option<Stored>);
     pub type SharedDefDep = (u64, Arc<str>, Option<Stored>);
@@ -316,6 +309,10 @@ mod context_obs {
                     Rc::make_mut(self.def_deps.as_mut().unwrap()).extend_from_slice(orc);
                     return;
                 }
+                Some(src) if orc.len() == 1 && self.def_origin == o_orig && (self.def_bloom_lo & other.def_bloom_lo) != 0 && (self.def_bloom_hi & other.def_bloom_hi) != 0 => {
+                    let (h, name, _) = &orc[0];
+                    if src.last().is_some_and(|(th, tn, _)| *th == *h && (Rc::ptr_eq(tn, name) || tn.as_ref() == name.as_ref())) { return; }
+                }
                 _ => {}
             }
             if self.def_origin != o_orig { self.def_origin = 0; }
@@ -370,26 +367,33 @@ mod context_obs {
         }
     }
 
+    #[inline(always)] fn lookup_dc_slot<'a>(dc: &'a super::memo_store::DefLookupCache, cur_epoch: usize, defs_ptr: usize, h: u64, name: &str) -> Option<&'a super::memo_store::DefCacheSlot> {
+        if dc.epoch != cur_epoch { return None; }
+        let sl = dc.slots.as_deref()?[super::memo_store::DefLookupCache::slot_idx(defs_ptr, h)].as_ref()?;
+        (sl.defs_ptr == defs_ptr && sl.hash == h && sl.name.as_ref() == name).then_some(sl)
+    }
+
     fn validate_def_slice<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static, S: AsRef<str>>(
         cur_epoch: usize, defs_ptr: usize, deps: &[(u64, S, Option<Stored>)], defs: &D, mm: &impl Fn(&D, &str) -> bool, mp: &impl Fn(&D, &str, &V) -> bool, sd: &impl Fn(&V, &V) -> bool,
     ) -> bool {
-        for (h, name_s, mb_val) in deps.iter() {
-            let name = name_s.as_ref();
-            match mb_val {
-                None => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None) {
-                    super::memo_store::DefPeek::Missing => {}
-                    super::memo_store::DefPeek::PresentDiff(_) | super::memo_store::DefPeek::PresentSame => return false,
-                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { return false; } }
-                },
-                Some(sv) => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, Some(sv.addr)) {
-                    super::memo_store::DefPeek::PresentSame => {}
-                    super::memo_store::DefPeek::Missing => return false,
-                    super::memo_store::DefPeek::PresentDiff(actual) => { if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { return false; } }
-                    super::memo_store::DefPeek::Miss => { if !mp(defs, name, sv.get_ref::<V>()) { return false; } }
-                },
+        super::memo_store::with_tls(|tls| {
+            let mut dc_opt = Some(tls.def_cache.borrow());
+            for (h, name_s, mb_val) in deps.iter() {
+                let name = name_s.as_ref();
+                let dc = dc_opt.get_or_insert_with(|| tls.def_cache.borrow());
+                match (mb_val, lookup_dc_slot(dc, cur_epoch, defs_ptr, *h, name)) {
+                    (None, Some(sl)) => if sl.def_val.is_some() { return false; },
+                    (None, None) => { dc_opt = None; if !mm(defs, name) { return false; } }
+                    (Some(sv), Some(sl)) => match &sl.def_val {
+                        None => return false,
+                        Some(actual) if actual.addr == sv.addr => {}
+                        Some(actual) => if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { return false; }
+                    }
+                    (Some(sv), None) => { dc_opt = None; if !mp(defs, name, sv.get_ref::<V>()) { return false; } }
+                }
             }
-        }
-        true
+            true
+        })
     }
 
     pub fn reconcile_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(
@@ -399,30 +403,33 @@ mod context_obs {
         if obs.def_deps.is_none() || obs.def_origin == defs_ptr { return true; }
         let Some(rc) = obs.def_deps.as_mut() else { return true; };
         let vec = Rc::make_mut(rc);
-        for (h, name, mb_val) in vec.iter_mut() {
-            match mb_val {
-                None => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None) {
-                    super::memo_store::DefPeek::Missing => {}
-                    super::memo_store::DefPeek::PresentDiff(_) | super::memo_store::DefPeek::PresentSame => { obs.mark_def_overflow(); return false; }
-                    super::memo_store::DefPeek::Miss => { if !mm(defs, name) { obs.mark_def_overflow(); return false; } }
-                },
-                Some(sv) => match super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, Some(sv.addr)) {
-                    super::memo_store::DefPeek::PresentSame => {}
-                    super::memo_store::DefPeek::Missing => { *mb_val = None; }
-                    super::memo_store::DefPeek::PresentDiff(actual) => {
-                        if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { obs.mark_def_overflow(); return false; }
+        let ok = super::memo_store::with_tls(|tls| {
+            let mut dc_opt = Some(tls.def_cache.borrow());
+            for (h, name, mb_val) in vec.iter_mut() {
+                let dc = dc_opt.get_or_insert_with(|| tls.def_cache.borrow());
+                let mut clear_val = false;
+                match (mb_val.as_ref(), lookup_dc_slot(dc, cur_epoch, defs_ptr, *h, name)) {
+                    (None, Some(sl)) => if sl.def_val.is_some() { return false; },
+                    (None, None) => { dc_opt = None; if !mm(defs, name) { return false; } }
+                    (Some(sv), Some(sl)) => match &sl.def_val {
+                        None => clear_val = true,
+                        Some(actual) if actual.addr == sv.addr => {}
+                        Some(actual) => if !sd(actual.get_ref::<V>(), sv.get_ref::<V>()) { return false; }
                     }
-                    super::memo_store::DefPeek::Miss => {
+                    (Some(sv), None) => {
+                        dc_opt = None;
                         if !mp(defs, name, sv.get_ref::<V>()) {
-                            if matches!(super::memo_store::def_cache_peek(cur_epoch, defs_ptr, *h, name, None), super::memo_store::DefPeek::Missing) { *mb_val = None; }
-                            else { obs.mark_def_overflow(); return false; }
+                            let dc2 = dc_opt.get_or_insert_with(|| tls.def_cache.borrow());
+                            if lookup_dc_slot(dc2, cur_epoch, defs_ptr, *h, name).is_some_and(|sl| sl.def_val.is_none()) { clear_val = true; }
+                            else { return false; }
                         }
                     }
-                },
+                }
+                if clear_val { *mb_val = None; }
             }
-        }
-        obs.def_origin = defs_ptr;
-        true
+            true
+        });
+        if ok { obs.def_origin = defs_ptr; true } else { obs.mark_def_overflow(); false }
     }
 
     pub fn validate_defs<D: std::ops::Deref + Clone + 'static, V: std::ops::Deref + Clone + 'static>(
@@ -449,7 +456,7 @@ mod context_obs {
     }
     #[inline] pub fn intern_in_ctx(ctx: &mut Ctx, h: u64, name: &str) -> Rc<str> { intern_str(&mut ctx.str_intern, h, name) }
     #[inline] pub fn record_def(defs_ptr: usize, name: &str, val: Option<Stored>) {
-        super::memo_store::with_active_ctx(|ctx| {
+        super::memo_store::with_active_def_ctx(|ctx| {
             let need_o = ctx.obs.last().is_some_and(|t| !t.def_overflow);
             let need_r = ctx.res_obs.last().is_some_and(|t| !t.def_overflow);
             if !need_o && !need_r { return; }
@@ -465,7 +472,13 @@ mod context_obs {
     }
     pub type AssumedCache = super::FastMap<(usize, usize, u64, u64), (super::Stored, super::Stored, Vec<String>, bool, usize, usize)>;
     pub struct Ctx { pub obs: Vec<Obs>, pub res_obs: Vec<Obs>, pub assumed: Vec<(usize, usize)>, pub assumed_cache: Option<AssumedCache>, pub str_intern: Option<Box<[Option<(u64, Rc<str>)>]>> }
-    impl Ctx { pub const fn new() -> Self { Self { obs: Vec::new(), res_obs: Vec::new(), assumed: Vec::new(), assumed_cache: None, str_intern: None } } }
+    impl Ctx {
+        pub const fn new() -> Self { Self { obs: Vec::new(), res_obs: Vec::new(), assumed: Vec::new(), assumed_cache: None, str_intern: None } }
+        #[inline(always)] pub fn flags(&self) -> u8 {
+            if self.obs.is_empty() && self.res_obs.is_empty() { return 0; }
+            if self.obs.last().is_some_and(|t| !t.def_overflow) || self.res_obs.last().is_some_and(|t| !t.def_overflow) { 3 } else { 2 }
+        }
+    }
     pub struct ResFrame { active: bool }
     impl ResFrame {
         #[inline] pub fn push() -> Self { super::memo_store::with_ctx(push_res_ctx); Self { active: true } }
@@ -523,7 +536,7 @@ mod context_obs {
     }
     #[inline] pub fn propagate_shifted_ctx_retag(ctx: &mut Ctx, obs: &Obs, added_shift: u8, retag_origin: Option<usize>) {
         if (ctx.obs.is_empty() && ctx.res_obs.is_empty()) || (added_shift == 0 && obs.is_trivial()) { return; }
-        if let Some(top) = ctx.obs.last_mut() { top.merge_from_shifted_retag(obs, added_shift, retag_origin); }
+        if let Some(top) = ctx.obs.last_mut() { if !(top.def_overflow && top.hit_path && top.near_limit) { top.merge_from_shifted_retag(obs, added_shift, retag_origin); } }
         if let Some(rtop) = ctx.res_obs.last_mut() { rtop.merge_from_shifted_retag(obs, added_shift, retag_origin); }
     }
     #[inline] pub fn propagate_shifted_ctx(ctx: &mut Ctx, obs: &Obs, added_shift: u8) { propagate_shifted_ctx_retag(ctx, obs, added_shift, None); }
@@ -570,7 +583,7 @@ mod context_obs {
 }
 
 mod memo_store {
-    use super::{context_obs, deref_addr, hash_str_bytes, push_bounded_x, DynVal, FastMap, InlineAny, Stored};
+    use super::{clear_map, context_obs, deref_addr, hash_str_bytes, push_bounded_x, DynVal, FastMap, InlineAny, Stored};
     use std::cell::{Cell, RefCell};
     use std::ops::Deref;
     use std::rc::Rc;
@@ -645,7 +658,6 @@ mod memo_store {
     pub struct ScopedEntry { pub src: Stored, pub dst: Stored, pub path: Vec<String>, pub obs: context_obs::Obs, pub value: bool }
     pub struct MapKeyObsEntry { pub ptrs: Vec<(usize, Stored)>, pub value: DynVal }
     pub struct DefCacheSlot { pub defs_ptr: usize, pub hash: u64, pub name: Rc<str>, pub def_val: Option<Stored>, pub maybe_val: Option<InlineAny<2>> }
-    pub enum DefPeek { Miss, Missing, PresentSame, PresentDiff(Stored) }
     #[derive(Default)]
     pub struct DefLookupCache { pub epoch: usize, pub live_defs: Vec<(usize, Stored)>, pub slots: Option<Box<[Option<DefCacheSlot>]>>, pub dirty: Vec<u16>, pub nothing_val: Option<InlineAny<2>> }
     impl DefLookupCache {
@@ -708,13 +720,13 @@ mod memo_store {
         #[inline] pub fn put_mres_ptr(&mut self, idx: usize, entry: MemResPtrEntry) { let s = self.mres_ptr.get_or_insert_with(|| (0..=MRES_PTR_MASK).map(|_| None).collect::<Vec<_>>().into_boxed_slice()); if s[idx].is_none() { self.mres_ptr_dirty.push(idx as u16); } s[idx] = Some(entry); }
         #[inline] pub fn put_rel_fast(&mut self, idx: usize, entry: RelFastEntry) { let s = self.rel_fast.get_or_insert_with(|| (0..=REL_FAST_MASK).map(|_| None).collect::<Vec<_>>().into_boxed_slice()); if s[idx].is_none() { self.rel_fast_dirty.push(idx as u16); } s[idx] = Some(entry); }
         pub fn trim_per_defs(&mut self) {
-            self.live_defs.clear();
-            if let Some(s) = &mut self.res_ptr { for i in self.res_ptr_dirty.drain(..) { s[i as usize] = None; } } else { self.res_ptr_dirty.clear(); }
-            if let Some(s) = &mut self.mres_ptr { for i in self.mres_ptr_dirty.drain(..) { s[i as usize] = None; } } else { self.mres_ptr_dirty.clear(); }
-            if let Some(s) = &mut self.rel_fast { for i in self.rel_fast_dirty.drain(..) { s[i as usize] = None; } } else { self.rel_fast_dirty.clear(); }
-            self.resolutions.clear(); self.member_resolutions.clear(); self.comparisons.clear();
-            self.expansions.clear(); self.steps.clear(); self.shared_ctx_free.clear(); self.shared_named_ctx.clear();
-            self.rel_map.clear(); self.rel_ctx_free.clear(); self.rel_named_ctx.clear(); self.scoped_map.clear(); self.map_key_obs[0].clear();
+            if !self.live_defs.is_empty() { self.live_defs.clear(); }
+            if !self.res_ptr_dirty.is_empty() { if let Some(s) = &mut self.res_ptr { for i in self.res_ptr_dirty.drain(..) { s[i as usize] = None; } } else { self.res_ptr_dirty.clear(); } }
+            if !self.mres_ptr_dirty.is_empty() { if let Some(s) = &mut self.mres_ptr { for i in self.mres_ptr_dirty.drain(..) { s[i as usize] = None; } } else { self.mres_ptr_dirty.clear(); } }
+            if !self.rel_fast_dirty.is_empty() { if let Some(s) = &mut self.rel_fast { for i in self.rel_fast_dirty.drain(..) { s[i as usize] = None; } } else { self.rel_fast_dirty.clear(); } }
+            clear_map(&mut self.resolutions); clear_map(&mut self.member_resolutions); clear_map(&mut self.comparisons);
+            clear_map(&mut self.expansions); clear_map(&mut self.steps); clear_map(&mut self.shared_ctx_free); clear_map(&mut self.shared_named_ctx);
+            clear_map(&mut self.rel_map); clear_map(&mut self.rel_ctx_free); clear_map(&mut self.rel_named_ctx); clear_map(&mut self.scoped_map); clear_map(&mut self.map_key_obs[0]);
             if self.mko_has_extra_ptrs { self.mko_has_extra_ptrs = false; for m in &mut self.map_key_obs[1..] { for b in m.values_mut() { for e in b.iter_mut() { e.ptrs.truncate(1); } } } }
         }
         fn clear_all(&mut self) {
@@ -739,7 +751,7 @@ mod memo_store {
     }
 
     pub struct ScopedFrame { pub map: FastMap<usize, (Stored, DynVal)> }
-    pub struct TlsState { pub active_depth: Cell<usize>, pub memo: RefCell<Option<Box<ThreadMemo>>>, pub overlay: RefCell<Option<Rc<ThreadMemo>>>, pub snap_pool: RefCell<Option<ThreadMemo>>, pub ctx: RefCell<context_obs::Ctx>, pub step_hashes: RefCell<Option<StepHashCache>>, pub def_cache: RefCell<DefLookupCache>, pub scoped_stack: RefCell<Vec<ScopedFrame>>, pub scoped_pool: RefCell<Vec<ScopedFrame>> }
+    pub struct TlsState { pub obs_flags: Cell<u8>, pub has_overlay: Cell<bool>, pub memo: RefCell<Option<Box<ThreadMemo>>>, pub overlay: RefCell<Option<Rc<ThreadMemo>>>, pub snap_pool: RefCell<Option<ThreadMemo>>, pub ctx: RefCell<context_obs::Ctx>, pub step_hashes: RefCell<Option<StepHashCache>>, pub def_cache: RefCell<DefLookupCache>, pub scoped_stack: RefCell<Vec<ScopedFrame>>, pub scoped_pool: RefCell<Vec<ScopedFrame>> }
     struct TlsDropGuard(*mut TlsState);
     impl Drop for TlsDropGuard { fn drop(&mut self) { if !self.0.is_null() { let _ = TLS_PTR.try_with(|c| c.set(std::ptr::null_mut())); unsafe { drop(Box::from_raw(self.0)); } } } }
     thread_local! {
@@ -747,13 +759,13 @@ mod memo_store {
         static TLS_DROP: Cell<TlsDropGuard> = const { Cell::new(TlsDropGuard(std::ptr::null_mut())) };
     }
     #[cold] #[inline(never)] fn init_tls_ptr() -> *mut TlsState {
-        let p = Box::into_raw(Box::new(TlsState { active_depth: Cell::new(0), memo: RefCell::new(None), overlay: RefCell::new(None), snap_pool: RefCell::new(None), ctx: RefCell::new(context_obs::Ctx::new()), step_hashes: RefCell::new(None), def_cache: RefCell::new(DefLookupCache::new()), scoped_stack: RefCell::new(Vec::new()), scoped_pool: RefCell::new(Vec::new()) }));
+        let p = Box::into_raw(Box::new(TlsState { obs_flags: Cell::new(0), has_overlay: Cell::new(false), memo: RefCell::new(None), overlay: RefCell::new(None), snap_pool: RefCell::new(None), ctx: RefCell::new(context_obs::Ctx::new()), step_hashes: RefCell::new(None), def_cache: RefCell::new(DefLookupCache::new()), scoped_stack: RefCell::new(Vec::new()), scoped_pool: RefCell::new(Vec::new()) }));
         let _ = TLS_PTR.try_with(|c| c.set(p)); let _ = TLS_DROP.try_with(|g| g.set(TlsDropGuard(p))); p
     }
     #[inline(always)] pub fn with_tls<R>(f: impl FnOnce(&TlsState) -> R) -> R { let p = TLS_PTR.with(|c| c.get()); f(unsafe { &*(if p.is_null() { init_tls_ptr() } else { p }) }) }
     pub struct OverlayGuard { prev: Option<Rc<ThreadMemo>> }
-    impl OverlayGuard { #[inline] pub fn enter(snap: Rc<ThreadMemo>) -> Self { Self { prev: with_tls(|tls| tls.overlay.borrow_mut().replace(snap)) } } }
-    impl Drop for OverlayGuard { #[inline] fn drop(&mut self) { let prev = self.prev.take(); with_tls(|tls| { *tls.overlay.borrow_mut() = prev; }); } }
+    impl OverlayGuard { #[inline] pub fn enter(snap: Rc<ThreadMemo>) -> Self { Self { prev: with_tls(|tls| { tls.has_overlay.set(true); tls.overlay.borrow_mut().replace(snap) }) } } }
+    impl Drop for OverlayGuard { #[inline] fn drop(&mut self) { let prev = self.prev.take(); with_tls(|tls| { tls.has_overlay.set(prev.is_some()); *tls.overlay.borrow_mut() = prev; }); } }
 
     pub fn recycle_snapshot(mut s: ThreadMemo) {
         let _ = TLS_PTR.try_with(|c| {
@@ -789,8 +801,9 @@ mod memo_store {
     }
 
     #[inline(always)] pub fn cur_epoch() -> usize { EPOCH.load(Ordering::Relaxed) }
-    #[inline(always)] pub fn with_ctx<R>(f: impl FnOnce(&mut context_obs::Ctx) -> R) -> R { with_tls(|tls| { let mut ctx = tls.ctx.borrow_mut(); let out = f(&mut ctx); tls.active_depth.set(ctx.obs.len() + ctx.res_obs.len()); out }) }
-    #[inline(always)] pub fn with_active_ctx(f: impl FnOnce(&mut context_obs::Ctx)) { with_tls(|tls| { if tls.active_depth.get() == 0 { return; } f(&mut tls.ctx.borrow_mut()); }); }
+    #[inline(always)] pub fn with_ctx<R>(f: impl FnOnce(&mut context_obs::Ctx) -> R) -> R { with_tls(|tls| { let mut ctx = tls.ctx.borrow_mut(); let out = f(&mut ctx); tls.obs_flags.set(ctx.flags()); out }) }
+    #[inline(always)] pub fn with_active_ctx(f: impl FnOnce(&mut context_obs::Ctx)) { with_tls(|tls| { if tls.obs_flags.get() == 0 { return; } let mut ctx = tls.ctx.borrow_mut(); f(&mut ctx); tls.obs_flags.set(ctx.flags()); }); }
+    #[inline(always)] pub fn with_active_def_ctx(f: impl FnOnce(&mut context_obs::Ctx)) { with_tls(|tls| { if (tls.obs_flags.get() & 1) == 0 { return; } let mut ctx = tls.ctx.borrow_mut(); f(&mut ctx); tls.obs_flags.set(ctx.flags()); }); }
 
     #[inline]
     pub fn def_cache_get_maybe<M: Clone + 'static>(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str, record: bool) -> Option<M> {
@@ -800,8 +813,10 @@ mod memo_store {
             let slot = dc.slots.as_deref()?[idx].as_ref()?;
             if slot.defs_ptr != defs_ptr || slot.hash != h || slot.name.as_ref() != name { return None; }
             let mv = slot.maybe_val.as_ref()?.downcast_ref::<M>()?;
-            if record && tls.active_depth.get() > 0 {
-                context_obs::record_def_cached(&mut tls.ctx.borrow_mut(), defs_ptr, h, &slot.name, slot.def_val.as_ref());
+            if record && (tls.obs_flags.get() & 1) != 0 {
+                let mut ctx = tls.ctx.borrow_mut();
+                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+                tls.obs_flags.set(ctx.flags());
             }
             Some(mv.clone())
         })
@@ -814,26 +829,12 @@ mod memo_store {
             if dc.epoch != cur_epoch { return None; }
             let slot = dc.slots.as_deref()?[idx].as_ref()?;
             if slot.defs_ptr != defs_ptr || slot.hash != h || slot.name.as_ref() != name { return None; }
-            if tls.active_depth.get() > 0 {
-                context_obs::record_def_cached(&mut tls.ctx.borrow_mut(), defs_ptr, h, &slot.name, slot.def_val.as_ref());
+            if (tls.obs_flags.get() & 1) != 0 {
+                let mut ctx = tls.ctx.borrow_mut();
+                context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+                tls.obs_flags.set(ctx.flags());
             }
             Some(slot.def_val.is_some())
-        })
-    }
-
-    #[inline]
-    pub fn def_cache_peek(cur_epoch: usize, defs_ptr: usize, h: u64, name: &str, expected_addr: Option<usize>) -> DefPeek {
-        let idx = DefLookupCache::slot_idx(defs_ptr, h);
-        with_tls(|tls| {
-            let dc = tls.def_cache.borrow();
-            if dc.epoch != cur_epoch { return DefPeek::Miss; }
-            let Some(slot) = dc.slots.as_deref().and_then(|s| s[idx].as_ref()) else { return DefPeek::Miss; };
-            if slot.defs_ptr != defs_ptr || slot.hash != h || slot.name.as_ref() != name { return DefPeek::Miss; }
-            match (&slot.def_val, expected_addr) {
-                (None, _) => DefPeek::Missing,
-                (Some(sv), Some(addr)) if sv.addr == addr => DefPeek::PresentSame,
-                (Some(sv), _) => DefPeek::PresentDiff(sv.clone()),
-            }
         })
     }
 
@@ -842,12 +843,12 @@ mod memo_store {
         let (defs_ptr, h) = (deref_addr(defs), hash_str_bytes(name));
         let idx = DefLookupCache::slot_idx(defs_ptr, h);
         with_tls(|tls| {
-            let active = record_obs && tls.active_depth.get() > 0;
+            let active = record_obs && (tls.obs_flags.get() & 1) != 0;
             let mut dc_b = tls.def_cache.borrow_mut();
             let dc = &mut *dc_b;
             if dc.epoch != cur_epoch { dc.clear(); dc.epoch = cur_epoch; }
             if !dc.live_defs.last().is_some_and(|(p, _)| *p == defs_ptr) && !dc.live_defs.iter().rev().any(|(p, _)| *p == defs_ptr) {
-                if dc.live_defs.len() >= 512 { dc.clear_in_place(); }
+                if dc.live_defs.len() >= 2048 { dc.clear_in_place(); }
                 dc.live_defs.push((defs_ptr, Stored::new(defs.clone())));
             }
             let slots = dc.slots.get_or_insert_with(|| (0..16384).map(|_| None).collect::<Vec<_>>().into_boxed_slice());
@@ -855,13 +856,13 @@ mod memo_store {
             if let Some(slot) = &mut slots[idx] {
                 if slot.defs_ptr == defs_ptr && slot.hash == h && slot.name.as_ref() == name {
                     if slot.maybe_val.is_none() { if let Some(mo) = maybe_out { slot.maybe_val = Some(InlineAny::<2>::new(mo.clone())); } }
-                    if active { context_obs::record_def_cached(&mut tls.ctx.borrow_mut(), defs_ptr, h, &slot.name, slot.def_val.as_ref()); }
+                    if active { let mut ctx = tls.ctx.borrow_mut(); context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref()); tls.obs_flags.set(ctx.flags()); }
                     return;
                 }
             }
             let rc_name = if let Ok(mut ctx) = tls.ctx.try_borrow_mut() {
                 let rn = context_obs::intern_in_ctx(&mut ctx, h, name);
-                if active { context_obs::record_def_cached(&mut ctx, defs_ptr, h, &rn, val.as_ref()); }
+                if active { context_obs::record_def_cached(&mut ctx, defs_ptr, h, &rn, val.as_ref()); tls.obs_flags.set(ctx.flags()); }
                 rn
             } else { Rc::from(name) };
             if slots[idx].is_none() { dc.dirty.push(idx as u16); }
@@ -873,12 +874,14 @@ mod memo_store {
     #[inline]
     pub fn def_cache_observe_hit(cur_epoch: usize, defs_ptr: usize, h: u64, idx: usize, name: &str) -> bool {
         with_tls(|tls| {
-            if tls.active_depth.get() == 0 { return true; }
+            if (tls.obs_flags.get() & 1) == 0 { return true; }
             let dc = tls.def_cache.borrow();
             if dc.epoch != cur_epoch { return false; }
             let Some(slot) = dc.slots.as_deref().and_then(|s| s[idx].as_ref()) else { return false; };
             if slot.defs_ptr != defs_ptr || slot.hash != h || slot.name.as_ref() != name { return false; }
-            context_obs::record_def_cached(&mut tls.ctx.borrow_mut(), defs_ptr, h, &slot.name, slot.def_val.as_ref());
+            let mut ctx = tls.ctx.borrow_mut();
+            context_obs::record_def_cached(&mut ctx, defs_ptr, h, &slot.name, slot.def_val.as_ref());
+            tls.obs_flags.set(ctx.flags());
             true
         })
     }
@@ -906,19 +909,20 @@ mod memo_store {
             Some(_) => true, None => false,
         };
         if stale { *tls.memo.borrow_mut() = None; }
+        if !tls.has_overlay.get() { return None; }
         tls.overlay.borrow().as_deref().filter(|s| s.epoch == cur_epoch).and_then(f)
     }
     #[inline(always)] pub fn with_read<R>(cur_epoch: usize, f: impl FnMut(&ThreadMemo) -> Option<R>) -> Option<R> { with_tls(|tls| read_tls_or_overlay(tls, cur_epoch, f)) }
 
     #[inline(always)] pub fn with_read_and_ctx<R>(cur_epoch: usize, mut lookup: impl FnMut(&ThreadMemo, &mut context_obs::Ctx) -> Option<R>) -> Option<R> {
-        with_tls(|tls| { let mut ctx = tls.ctx.borrow_mut(); read_tls_or_overlay(tls, cur_epoch, |m| lookup(m, &mut ctx)) })
+        with_tls(|tls| { let mut ctx = tls.ctx.borrow_mut(); let out = read_tls_or_overlay(tls, cur_epoch, |m| lookup(m, &mut ctx)); tls.obs_flags.set(ctx.flags()); out })
     }
     #[inline(always)] pub fn with_lookup_and_ctx<R>(cur_epoch: usize, mut lookup: impl FnMut(&ThreadMemo, &mut context_obs::Ctx) -> Option<R>, on_miss: impl FnOnce(&mut context_obs::Ctx)) -> Option<R> {
         with_tls(|tls| {
             let mut ctx = tls.ctx.borrow_mut();
-            if let Some(res) = read_tls_or_overlay(tls, cur_epoch, |m| lookup(m, &mut ctx)) { return Some(res); }
+            if let Some(res) = read_tls_or_overlay(tls, cur_epoch, |m| lookup(m, &mut ctx)) { tls.obs_flags.set(ctx.flags()); return Some(res); }
             on_miss(&mut ctx);
-            tls.active_depth.set(ctx.obs.len() + ctx.res_obs.len());
+            tls.obs_flags.set(ctx.flags());
             None
         })
     }
@@ -926,7 +930,7 @@ mod memo_store {
         with_tls(|tls| { let mut b = tls.memo.borrow_mut(); let m = b.get_or_insert_with(|| Box::new(ThreadMemo::default())); m.sync_epoch(cur_epoch); f(m) })
     }
     #[inline(always)] pub fn with_mut_and_ctx<R>(cur_epoch: usize, f: impl FnOnce(&mut ThreadMemo, &mut context_obs::Ctx) -> R) -> R {
-        with_tls(|tls| { let mut b = tls.memo.borrow_mut(); let m = b.get_or_insert_with(|| Box::new(ThreadMemo::default())); m.sync_epoch(cur_epoch); let mut ctx = tls.ctx.borrow_mut(); let out = f(m, &mut ctx); tls.active_depth.set(ctx.obs.len() + ctx.res_obs.len()); out })
+        with_tls(|tls| { let mut b = tls.memo.borrow_mut(); let m = b.get_or_insert_with(|| Box::new(ThreadMemo::default())); m.sync_epoch(cur_epoch); let mut ctx = tls.ctx.borrow_mut(); let out = f(m, &mut ctx); tls.obs_flags.set(ctx.flags()); out })
     }
     #[inline] pub fn cached_step_hash<T: Deref + Clone + 'static>(cur_epoch: usize, ty: &T, hash_ty: &impl Fn(&T) -> i64) -> u64 {
         let ptr = deref_addr(ty);
@@ -938,7 +942,7 @@ mod memo_store {
     pub fn trim_file() {
         with_tls(|tls| {
             tls.def_cache.borrow_mut().clear_in_place();
-            if tls.overlay.borrow().is_none() { if let Some(m) = tls.memo.borrow_mut().as_deref_mut() { m.trim_per_defs(); } }
+            if !tls.has_overlay.get() { if let Some(m) = tls.memo.borrow_mut().as_deref_mut() { m.trim_per_defs(); } }
         });
     }
     pub fn clear() {
@@ -950,6 +954,7 @@ mod memo_store {
             }
         }
         with_tls(|tls| {
+            tls.has_overlay.set(false);
             *tls.overlay.borrow_mut() = None;
             *tls.snap_pool.borrow_mut() = None;
             { let mut dc = tls.def_cache.borrow_mut(); dc.clear(); dc.epoch = next; }
@@ -994,7 +999,7 @@ mod scoped_type_memo {
             with_tls(|tls| {
                 if let Some(mut frame) = tls.scoped_stack.borrow_mut().pop() {
                     frame.map.clear();
-                    if frame.map.capacity() <= 512 {
+                    if frame.map.capacity() <= 4096 {
                         let mut pool = tls.scoped_pool.borrow_mut();
                         if pool.len() < 4 { pool.push(frame); }
                     }
@@ -1068,6 +1073,7 @@ impl Drop for MemoSnapshot {
 #[inline(always)] pub fn markDefFoundMaybe<D: Deref + Clone + 'static, V: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, val: V, out: M) -> M { let sv = Stored::new(val); if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, Some(sv), Some(&out), true); } else { context_obs::record_def(deref_addr(defs), name, Some(sv)); } out }
 #[inline(always)] pub fn markDefPeekMissing<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, None, Some(&out), false); } out }
 #[inline(always)] pub fn markDefPeekFound<D: Deref + Clone + 'static, V: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, val: V, out: M) -> M { if cache_enabled() { memo_store::def_cache_record::<D, M>(memo_store::cur_epoch(), defs, name, Some(Stored::new(val)), Some(&out), false); } out }
+#[inline(always)] pub fn isObservingDefs(_tag: i64) -> bool { memo_store::with_tls(|tls| (tls.obs_flags.get() & 1) != 0) }
 #[inline] pub fn lookupDefImpl<D: Deref + Clone + 'static, M: Clone + 'static>(defs: &D, name: &str, miss: impl Fn(D, &str) -> M) -> M {
     if !cache_enabled() { return miss(defs.clone(), name); }
     let (defs_ptr, cur_epoch, h) = (deref_addr(defs), memo_store::cur_epoch(), hash_str_bytes(name));
@@ -1233,7 +1239,7 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
 }
 
 pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
-    cross_ok: bool, defs: &D, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
+    cross_ok: bool, defs: &D, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool, verify_eq: impl Fn(&T, &T) -> bool,
     match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool, compute: impl Fn(D, T) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), input.clone()); }
@@ -1262,17 +1268,18 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
         None
     };
     let (l1_or_l2, mb_hash) = memo_store::with_tls(|tls| {
-        let active = tls.active_depth.get() > 0;
+        let active = tls.obs_flags.get() != 0;
         if let Some(val) = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| {
             let entry = m.res_ptr.as_deref()?[ptr_idx].as_ref()?;
             let p = &entry.payload;
             if entry.defs_ptr != defs_ptr || p.input.addr != input_ptr { return None; }
-            if active && !p.obs.is_trivial() { context_obs::propagate_shifted_ctx_retag(&mut tls.ctx.borrow_mut(), &p.obs, 0, p.reconciled.then_some(defs_ptr)); }
+            if active && !p.obs.is_trivial() { let mut ctx = tls.ctx.borrow_mut(); context_obs::propagate_shifted_ctx_retag(&mut ctx, &p.obs, 0, p.reconciled.then_some(defs_ptr)); tls.obs_flags.set(ctx.flags()); }
             Some(p.result.get::<T>())
         }) { return (Some((val, 0u8, None, false)), None); }
         let Some(ih) = memo_store::peek_step_hash_tls(tls, cur_epoch, input_ptr) else { return (None, None); };
         let mut ctx = tls.ctx.borrow_mut();
         let hit = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, ih).map(|(v, s, p, pr)| (v, s, Some(p), pr)));
+        tls.obs_flags.set(ctx.flags());
         (hit, Some(ih))
     });
     if let Some((value, 0, None, _)) = l1_or_l2 { memo_stats::inc(&memo_stats::RES_HIT); return value; }
@@ -1281,7 +1288,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
         (None, Some(ih)) => (ih, None),
         _ => {
             let ih = hash_ty(input) as u64;
-            (ih, memo_store::with_tls(|tls| { memo_store::store_step_hash_tls(tls, cur_epoch, input, ih); let mut ctx = tls.ctx.borrow_mut(); memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, ih)) }))
+            (ih, memo_store::with_tls(|tls| { memo_store::store_step_hash_tls(tls, cur_epoch, input, ih); let mut ctx = tls.ctx.borrow_mut(); let out = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, ih)); tls.obs_flags.set(ctx.flags()); out }))
         }
     };
     let found = found.or_else(|| {
@@ -1309,7 +1316,7 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
             let vf = context_obs::ResFrame::push();
             let actual = verify::with_verifying(|| compute(defs.clone(), input.clone()));
             let _ = vf.finish();
-            assert!(eq_ty(&value, &actual), "Inconsistent cross-defs resolution reuse");
+            assert!(verify_eq(&value, &actual), "Inconsistent cross-defs resolution reuse");
         }
         if need_sx_promo && payload.input.val.is_inline() && payload.result.val.is_inline() {
             if let Some(sobs) = context_obs::SharedObs::try_from_obs(&payload.obs) { memo_store::shared_x_put_res(cur_epoch, in_hash, memo_store::SharedResEntry { input: payload.input.clone(), obs: sobs, result: payload.result.clone() }); }
@@ -1342,12 +1349,12 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
 }
 
 pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
-    cross_ok: bool, site: i64, defs: &D, name: &str, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
+    cross_ok: bool, site: i64, defs: &D, name: &str, input: &T, hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool, verify_eq: impl Fn(&T, &T) -> bool,
     match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool, compute: impl Fn(D, &str, T) -> T,
 ) -> T {
     if !cache_enabled() { return compute(defs.clone(), name, input.clone()); }
     let (defs_ptr, input_ptr, cur_epoch, site_u) = (deref_addr(defs), deref_addr(input), memo_store::cur_epoch(), site as usize);
-    let name_h = hash_str_bytes(name);
+    let name_h = if name.is_empty() { 0 } else { hash_str_bytes(name) };
     let ptr_idx = memo_store::mres_ptr_idx(defs_ptr, input_ptr, name_h, site_u);
     let search_l2 = |m: &memo_store::ThreadMemo, ctx: &mut context_obs::Ctx, nh: u64| {
         if let Some(bucket) = m.member_resolutions.get(&(defs_ptr, nh, site_u)) {
@@ -1372,18 +1379,19 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
         None
     };
     let (l1_or_l2, mb_nh) = memo_store::with_tls(|tls| {
-        let active = tls.active_depth.get() > 0;
+        let active = tls.obs_flags.get() != 0;
         if let Some(val) = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| {
             let e = m.mres_ptr.as_deref()?[ptr_idx].as_ref()?;
             let p = &e.payload;
             if e.defs_ptr != defs_ptr || p.input.addr != input_ptr || e.site_u != site_u || e.name_h != name_h || p.name.as_ref() != name { return None; }
-            if active && !p.obs.is_trivial() { context_obs::propagate_shifted_ctx_retag(&mut tls.ctx.borrow_mut(), &p.obs, 0, p.reconciled.then_some(defs_ptr)); }
+            if active && !p.obs.is_trivial() { let mut ctx = tls.ctx.borrow_mut(); context_obs::propagate_shifted_ctx_retag(&mut ctx, &p.obs, 0, p.reconciled.then_some(defs_ptr)); tls.obs_flags.set(ctx.flags()); }
             Some(p.result.get::<T>())
         }) { return (Some((val, 0u8, None, false)), None); }
         let Some(ih) = memo_store::peek_step_hash_tls(tls, cur_epoch, input_ptr) else { return (None, None); };
         let nh = { let mut h = FxHasher::default(); name_h.hash(&mut h); ih.hash(&mut h); h.finish() };
         let mut ctx = tls.ctx.borrow_mut();
         let hit = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, nh).map(|(v, s, p, pr)| (v, s, Some(p), pr)));
+        tls.obs_flags.set(ctx.flags());
         (hit, Some(nh))
     });
     if let Some((value, 0, None, _)) = l1_or_l2 { memo_stats::inc(&memo_stats::MRES_HIT); return value; }
@@ -1393,7 +1401,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
         _ => {
             let ih = hash_ty(input) as u64;
             let nh = { let mut h = FxHasher::default(); name_h.hash(&mut h); ih.hash(&mut h); h.finish() };
-            (nh, memo_store::with_tls(|tls| { memo_store::store_step_hash_tls(tls, cur_epoch, input, ih); let mut ctx = tls.ctx.borrow_mut(); memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, nh)) }))
+            (nh, memo_store::with_tls(|tls| { memo_store::store_step_hash_tls(tls, cur_epoch, input, ih); let mut ctx = tls.ctx.borrow_mut(); let out = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_l2(m, &mut ctx, nh)); tls.obs_flags.set(ctx.flags()); out }))
         }
     };
     let found = found.or_else(|| {
@@ -1421,7 +1429,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
             let vf = context_obs::ResFrame::push();
             let actual = verify::with_verifying(|| compute(defs.clone(), name, input.clone()));
             let _ = vf.finish();
-            assert!(eq_ty(&value, &actual), "Inconsistent cross-defs member resolution reuse");
+            assert!(verify_eq(&value, &actual), "Inconsistent cross-defs member resolution reuse");
         }
         if need_sx_promo && payload.input.val.is_inline() && payload.result.val.is_inline() {
             if let Some(sobs) = context_obs::SharedObs::try_from_obs(&payload.obs) { memo_store::shared_x_put_mres(cur_epoch, nh, site_u, memo_store::SharedMemResEntry { name: std::sync::Arc::from(name), input: payload.input.clone(), obs: sobs, result: payload.result.clone() }); }
@@ -1455,7 +1463,7 @@ pub fn reuseMemberResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 
 
 pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: Deref + Clone + 'static>(
     cross_ok: bool, site: i64, defs: &D, flags: i64, path: Vec<String>, input: &T,
-    hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool,
+    hash_ty: impl Fn(&T) -> i64, eq_ty: impl Fn(&T, &T) -> bool, verify_eq: impl Fn(&T, &T) -> bool,
     match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(D, i64, Vec<String>, T) -> T,
 ) -> T {
@@ -1472,7 +1480,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                 for entry in bucket.iter().rev() {
                     if entry.depth == depth && entry.path == path && entry.input.matches(input, &eq_ty) {
                         context_obs::propagate_shifted_ctx(ctx, &entry.obs, 0);
-                        return Some((entry.result.get::<T>(), false));
+                        return Some((entry.result.get::<T>(), None));
                     }
                 }
                 if depth < 32 {
@@ -1480,7 +1488,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                         if let Some(shift) = context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) {
                             if disjoint_path(&path, &entry.obs) && entry.input.matches(input, &eq_ty) {
                                 context_obs::propagate_shifted_ctx(ctx, &entry.obs, shift);
-                                return Some((entry.result.get::<T>(), false));
+                                return Some((entry.result.get::<T>(), None));
                             }
                         }
                     }
@@ -1494,7 +1502,8 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                                 && context_obs::validate_defs(cur_epoch, defs_ptr, &entry.obs, defs, &match_missing, &match_present, &same_def)
                             {
                                 context_obs::propagate_shifted_ctx_retag(ctx, &entry.obs, shift, Some(defs_ptr));
-                                return Some((entry.result.get::<T>(), true));
+                                let mut robs = entry.obs.clone(); robs.def_origin = defs_ptr;
+                                return Some((entry.result.get::<T>(), Some((entry.depth, robs, entry.result.clone()))));
                             }
                         }
                     }
@@ -1505,11 +1514,18 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
         |ctx| if empty_path { context_obs::push_res_ctx(ctx) } else { context_obs::push_obs_ctx(ctx) },
     );
     if let Some((result, from_x)) = found {
-        memo_stats::inc(if from_x { &memo_stats::STEP_XHIT } else { &memo_stats::STEP_HIT });
-        if from_x && verify::should_verify() {
-            verify::record();
-            let actual = verify::with_verifying(|| compute(defs.clone(), flags, path, input.clone()));
-            assert!(eq_ty(&result, &actual), "Inconsistent cross-defs step reuse");
+        memo_stats::inc(if from_x.is_some() { &memo_stats::STEP_XHIT } else { &memo_stats::STEP_HIT });
+        if let Some((e_depth, e_obs, e_res)) = from_x {
+            if verify::should_verify() {
+                verify::record();
+                let actual = verify::with_verifying(|| compute(defs.clone(), flags, path, input.clone()));
+                assert!(verify_eq(&result, &actual), "Inconsistent cross-defs step reuse");
+            }
+            let input_keep = Stored::new(input.clone());
+            memo_store::with_mut(cur_epoch, |m| {
+                m.keep_defs(defs_ptr, defs);
+                push_bounded(&mut m.steps, key, memo_store::StepEntry { input: input_keep, depth: e_depth, path: Vec::new(), obs: e_obs, result: e_res }, 1536, 1152, 4, |&(d, _, _, _)| d == defs_ptr);
+            });
         }
         return result;
     }
@@ -1535,7 +1551,7 @@ pub fn reuseStepImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
 
 pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static, I, V: Deref + Clone + 'static>(
     cross_ok: bool, defs: &D, tag: &str, input: I, matching: bool, depth: i64, path: Vec<String>, ty: &T,
-    hash_cmp_ty: impl Fn(&T) -> i64, same_ty: impl Fn(&T, &T) -> bool,
+    hash_cmp_ty: impl Fn(&T) -> i64, same_ty: impl Fn(&T, &T) -> bool, verify_eq: impl Fn(&T, &T) -> bool,
     match_missing: impl Fn(&D, &str) -> bool, match_present: impl Fn(&D, &str, &V) -> bool, same_def: impl Fn(&V, &V) -> bool,
     compute: impl Fn(D, I) -> T,
 ) -> T {
@@ -1588,7 +1604,7 @@ pub fn reuseExpansionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'static
         if from_x && verify::should_verify() {
             verify::record();
             let actual = verify::with_verifying(|| compute(defs.clone(), input));
-            assert!(same_ty(&result, &actual), "Inconsistent cross-defs expansion reuse");
+            assert!(verify_eq(&result, &actual), "Inconsistent cross-defs expansion reuse");
         }
         return result;
     }
@@ -1738,7 +1754,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
         None
     };
     let l1_hit = memo_store::with_tls(|tls| {
-        let active = tls.active_depth.get() > 0;
+        let active = tls.obs_flags.get() != 0;
         if depth < 40 {
             if let Some(hit) = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| {
                 let e = m.rel_fast.as_deref()?[fast_idx].as_ref()?;
@@ -1752,7 +1768,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                             else { context_obs::can_reuse_at(&p.obs, depth.saturating_sub(p.depth))? };
                     (s, depth != p.depth)
                 };
-                if active && (shift > 0 || !p.obs.is_trivial()) { context_obs::propagate_shifted_ctx_retag(&mut tls.ctx.borrow_mut(), &p.obs, shift, p.reconciled.then_some(defs_ptr)); }
+                if active && (shift > 0 || !p.obs.is_trivial()) { let mut ctx = tls.ctx.borrow_mut(); context_obs::propagate_shifted_ctx_retag(&mut ctx, &p.obs, shift, p.reconciled.then_some(defs_ptr)); tls.obs_flags.set(ctx.flags()); }
                 Some((p.value, from_ctx))
             }) { return Ok(hit); }
         }
@@ -1773,8 +1789,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                 }
                 if !m.rel_ctx_free.is_empty() {
                     if let Some(entry) = m.rel_ctx_free.get(&ctx_key) {
-                        let shift_opt = if is_direct { context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth)) }
-                            else { context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) };
+                        let shift_opt = if is_direct { context_obs::can_reuse_direct(&entry.obs, depth.saturating_sub(entry.depth)) } else { context_obs::can_reuse_at(&entry.obs, depth.saturating_sub(entry.depth)) };
                         if let Some(shift) = shift_opt {
                             context_obs::propagate_shifted_ctx_retag(&mut ctx, &entry.obs, shift, entry.reconciled.then_some(defs_ptr));
                             return Some((entry.value, depth != entry.depth, 0u8, Some((Rc::clone(entry), false)), false));
@@ -1790,6 +1805,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
             }
             None
         }).or_else(|| nh_fast.and_then(|nh| check_assumed(&mut ctx, nh)));
+        tls.obs_flags.set(ctx.flags());
         Err((res, hs_opt, hd_opt, nh_fast))
     });
     let (found, need_named_l2, hs_prev, hd_prev) = match l1_hit {
@@ -1817,8 +1833,10 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
             if hs_prev.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, src, hs); }
             if hd_prev.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, dst, hd); }
             let mut ctx = tls.ctx.borrow_mut();
-            memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_named_l2(m, &mut ctx, nh))
-                .or_else(|| check_assumed(&mut ctx, nh))
+            let out = memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_named_l2(m, &mut ctx, nh))
+                .or_else(|| check_assumed(&mut ctx, nh));
+            tls.obs_flags.set(ctx.flags());
+            out
         })
     });
     let found = found.or_else(|| {
@@ -1852,8 +1870,10 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
                 m.keep_defs(defs_ptr, defs);
                 if src_tag == 2 { push_bounded_x(&mut m.x_relations, (mode_bits, named_hash.unwrap_or(0)), Rc::clone(&payload), 16384, 3); }
                 if src_tag > 0 {
-                    if is_canonical_direct { insert_bounded(&mut m.shared_ctx_free, ctx_key, Rc::clone(&payload), 4096, 3072, |&(d, _, _, _)| d == defs_ptr); }
-                    else { insert_bounded(&mut m.rel_ctx_free, ctx_key, Rc::clone(&payload), 4096, 3072, |&(d, _, _, _)| d == defs_ptr); }
+                    if is_canonical_direct {
+                        if let Some(nh) = named_hash { push_bounded(&mut m.shared_named_ctx, (defs_ptr, mode_bits, nh), Rc::clone(&payload), 2048, 1536, 6, |&(d, _, _)| d == defs_ptr); }
+                        insert_bounded(&mut m.shared_ctx_free, ctx_key, Rc::clone(&payload), 4096, 3072, |&(d, _, _, _)| d == defs_ptr);
+                    } else { insert_bounded(&mut m.rel_ctx_free, ctx_key, Rc::clone(&payload), 4096, 3072, |&(d, _, _, _)| d == defs_ptr); }
                 }
                 m.put_rel_fast(fast_idx, memo_store::RelFastEntry { defs_ptr, mode_bits, from_shared, payload });
             });
@@ -2051,7 +2071,10 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
                 let payload = payload.for_pair(src, src_ptr, dst, dst_ptr);
                 memo_store::with_mut(cur_epoch, |m| {
                     m.keep_defs(defs_ptr, defs);
-                    if src_tag == 2 { push_bounded_x(&mut m.x_relations, (mode_bits, pair_hash_opt.unwrap_or(0)), Rc::clone(&payload), 16384, 3); }
+                    if let Some(nh) = pair_hash_opt {
+                        if src_tag == 2 { push_bounded_x(&mut m.x_relations, (mode_bits, nh), Rc::clone(&payload), 16384, 3); }
+                        push_bounded(&mut m.shared_named_ctx, (defs_ptr, mode_bits, nh), Rc::clone(&payload), 2048, 1536, 6, |&(d, _, _)| d == defs_ptr);
+                    }
                     insert_bounded(&mut m.shared_ctx_free, shared_key, payload, 4096, 3072, |&(d, _, _, _)| d == defs_ptr);
                 });
             }

@@ -67,16 +67,16 @@ matchDefPresentMiss defs k prev = case Memo.lookupDefPeekMiss defs k of
   Nothing -> false
 
 reuseDefResolution :: Definitions -> Type -> (Definitions -> Type -> Type) -> Type
-reuseDefResolution = reuseResolutionWith matchDefPresentMiss sameDef
+reuseDefResolution = reuseResolutionWith sameType matchDefPresentMiss sameDef
 
 reuseDefMemberResolution :: Int -> Definitions -> String -> Type -> (Definitions -> String -> Type -> Type) -> Type
-reuseDefMemberResolution = reuseMemberResolutionWith matchDefPresentMiss sameDef
+reuseDefMemberResolution = reuseMemberResolutionWith sameType matchDefPresentMiss sameDef
 
 reuseDefStep :: Int -> Definitions -> Int -> Array String -> Type -> (Definitions -> Int -> Array String -> Type -> Type) -> Type
-reuseDefStep = reuseStepWith matchDefPresentMiss sameDef
+reuseDefStep = reuseStepWith sameType matchDefPresentMiss sameDef
 
 reuseDefExpansion :: Definitions -> String -> ComparisonInput -> (Type -> Type -> Boolean) -> (Definitions -> ComparisonInput -> Type) -> Type
-reuseDefExpansion = reuseExpansionWith matchDefPresentMiss sameDef
+reuseDefExpansion = reuseExpansionWith sameType matchDefPresentMiss sameDef
 
 reuseDefRelation :: forall r. Definitions -> Int -> Type -> Type -> r -> (r -> Definitions -> Int -> Type -> Type -> Boolean) -> Boolean
 reuseDefRelation = reuseRelationWith matchDefPresentMiss sameDef
