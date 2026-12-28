@@ -54,7 +54,7 @@ reopened defs name =
 -- outer declarations first so a namespace export list may refer forward.
 -- Reopened namespaces share their exported classes and overload sets.
 check :: Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> Checked
-check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty
+check = checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: Nothing } Map.empty
 
 checkWithGlobals :: String -> Definitions -> Map.Map String Type -> Globals -> Map.Map String String -> Pass -> Definitions -> Set.Set String -> CheckFlags -> Array Binding -> Array Stmt -> List Namespace -> Checked
 checkWithGlobals source interfacesByName signatures globals members pass shared queries strict imports =
@@ -148,7 +148,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
         seed = case pass of
           Declarations | shallow -> inherited
           _ -> preparePrefix inherited imports
-        childGlobals = { kinds: Map.empty, correlations: Map.empty, seed: globals.seed }
+        childGlobals = { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: globals.seed }
         forward =
           if skipForward then { diagnostics: [], bindings: [], members: Map.empty, correlations: Map.empty, bases: Map.empty }
           else bodyWithTypes (source /= "") seed globals interfacesByName signatures enclosing Forward Map.empty shared queries strict imports body
@@ -203,7 +203,7 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
         -- stream. Such classes are already available to this namespace.
         external kind = if kind == "class" then "ambient-class" else kind
         outerKinds = Map.union (foldl localSpace (Members.kinds body) declarations) (case enclosing of
-          Nothing -> map external globals.kinds
+          Nothing -> if globals.hasRuntimeClass then map external globals.kinds else globals.kinds
           Just earlier -> earlier)
         grouped = foldl add Map.empty (List.reverse declarations)
         combine group =
@@ -459,12 +459,28 @@ checkInDeferredWith provisional allowDefer inherited source members prefix previ
                       stmt -> A.any (\d -> d.name == nm) (Members.declared stmt)
                 in not (A.any touches body)
           _, _ -> false
+        needsParentCheckStmt = case _ of
+          Alias _ _ _ _ _ -> false
+          Var _ storage _ ty _ -> inferred ty || (storage /= "const" && storage /= "let" && storage /= "var" && storage /= "ambient")
+          Function _ _ _ ps ret spec _ ->
+            inferred ret || spec.signature.generator || A.any (\p -> inferred p.ty || case p.pattern of
+              Just _ -> true
+              Nothing -> false) ps
+          Class cls ->
+            (case cls.baseExpression of
+              Just _ -> true
+              Nothing -> false)
+            || A.any (\m -> inferred m.ty || not (inferred m.computed) || m.accessor /= "" || (m.method && case m.ty of
+              TFunction _ _ r -> inferred r
+              _ -> false)) cls.members
+          _ -> true
+        parentPass = if runtime && A.any needsParentCheckStmt body then pass else Forward
         visible = if shallow || noSingleParentInteraction || not runtime && all (\e -> A.null e.item.body && List.null e.item.children) entries then imports <> forward.bindings else
           let fwdOuter = imports <> forward.bindings
               fwdSeed = preparePrefix seed fwdOuter
               first = foldl (visit true fwdSeed fwdOuter) empty entries
               firstLocals = flattenChunks first.locals
-              parent = runCheckStepSeq (bodyWithTypesStep provisional false true false (source /= "") seed globals interfacesByName signatures enclosing (if runtime then pass else Forward) first.values shared queries strict (imports <> firstLocals) body)
+              parent = runCheckStepSeq (bodyWithTypesStep provisional false true false (source /= "") seed globals interfacesByName signatures enclosing parentPass first.values shared queries strict (imports <> firstLocals) body)
               combineParent b
                 | not b.typeOnly && Map.member b.name grouped
                 , Just old <- A.find (\v -> not v.typeOnly && v.name == b.name) previous =
@@ -575,7 +591,7 @@ augmentations valid pass file shared queries strict globals imports body declara
            children = List.concatMap (\(Namespace n) -> n.children) blocks
            -- The declarations already present in the global scope are
            -- external peers, not imports declared inside this block.
-           inner = checkWithGlobals "" Map.empty Map.empty { kinds: Members.kinds members, correlations: Map.empty, seed: Nothing } Map.empty pass shared queries strict (globals <> outer) members children
+           inner = checkWithGlobals "" Map.empty Map.empty { kinds: Members.kinds members, hasRuntimeClass: true, correlations: Map.empty, seed: Nothing } Map.empty pass shared queries strict (globals <> outer) members children
            keys = map _.name inner.bindings
            invalid (Namespace n) = A.concatMap (augmentationErrors shared keys outer) (A.fromFoldable n.clauses)
            errors = inner.diagnostics <> A.concatMap invalid (A.fromFoldable blocks)

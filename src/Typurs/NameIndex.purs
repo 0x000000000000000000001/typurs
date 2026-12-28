@@ -1,4 +1,4 @@
-module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromKeys, groupPairs, mergeByKey, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
+module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromArrays, fromKeys, groupPairs, mergeByKey, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
 
 import Prelude
 import Control.Monad.ST as ST
@@ -16,10 +16,16 @@ foreign import offsets :: Array String -> Offsets
 foreign import position :: Offsets -> String -> Int
 foreign import uniqueCount :: Offsets -> Int
 
-data Index a = Empty | Index Offsets (Array a)
+data Index a
+  = Empty
+  | SmallKeys (Array String) a
+  | SmallIndex (Array String) (Array a)
+  | KeyIndex Offsets a
+  | Index Offsets (Array a)
 
 data Grouped a
   = GroupedEmpty
+  | SmallGrouped (Array String) (Array a)
   | GroupedUnique Offsets (Array a)
   | GroupedMany Offsets (Array (List a))
 
@@ -31,40 +37,64 @@ data GroupHit a
 emptyGrouped :: forall a. Grouped a
 emptyGrouped = GroupedEmpty
 
+elemStr :: String -> Array String -> Boolean
+elemStr target keys = go 0 (A.length keys)
+  where
+  go i n
+    | i >= n = false
+    | otherwise = case A.index keys i of
+        Just k | k == target -> true
+        _ -> go (i + 1) n
+
 fromPairs :: forall a. Array (Tuple String a) -> Index a
-fromPairs pairs
-  | A.null pairs = Empty
-  | otherwise = Index (offsets (map (\(Tuple name _) -> name) pairs)) (map (\(Tuple _ value) -> value) pairs)
+fromPairs pairs =
+  let n = A.length pairs
+  in if n == 0 then Empty
+     else
+       let keys = map (\(Tuple name _) -> name) pairs
+           vals = map (\(Tuple _ value) -> value) pairs
+       in if n <= 6 then SmallIndex keys vals
+          else Index (offsets keys) vals
+
+fromArrays :: forall a. Array String -> Array a -> Index a
+fromArrays keys vals =
+  let n = A.length keys
+  in if n == 0 then Empty
+     else if n <= 6 then SmallIndex keys vals
+     else Index (offsets keys) vals
 
 fromKeys :: Array String -> Index Unit
-fromKeys keys
-  | A.null keys = Empty
-  | otherwise = Index (offsets keys) (A.replicate (A.length keys) unit)
+fromKeys keys =
+  let n = A.length keys
+  in if n == 0 then Empty
+     else if n <= 6 then SmallKeys keys unit
+     else KeyIndex (offsets keys) unit
 
 groupPairs :: forall a. Array String -> Array a -> Grouped a
-groupPairs keys vals
-  | A.null keys = GroupedEmpty
-  | otherwise =
-      let table = offsets keys
-          n = A.length keys
-      in if uniqueCount table == n then GroupedUnique table vals
-         else
-           let buckets = ST.run do
-                 arr <- STA.unsafeThaw (A.replicate n Nil)
-                 let go i
-                       | i < 0 = pure unit
-                       | otherwise = do
-                           case A.index keys i, A.index vals i of
-                             Just k, Just v -> do
-                               let slot = position table k
-                               when (slot >= 0) do
-                                 prev <- STA.peek slot arr
-                                 void (STA.poke slot (Cons v (fromMaybe Nil prev)) arr)
-                             _, _ -> pure unit
-                           go (i - 1)
-                 go (n - 1)
-                 STA.unsafeFreeze arr
-           in GroupedMany table buckets
+groupPairs keys vals =
+  let n = A.length keys
+  in if n == 0 then GroupedEmpty
+     else if n <= 6 then SmallGrouped keys vals
+     else
+       let table = offsets keys
+       in if uniqueCount table == n then GroupedUnique table vals
+          else
+            let buckets = ST.run do
+                  arr <- STA.unsafeThaw (A.replicate n Nil)
+                  let go i
+                        | i < 0 = pure unit
+                        | otherwise = do
+                            case A.index keys i, A.index vals i of
+                              Just k, Just v -> do
+                                let slot = position table k
+                                when (slot >= 0) do
+                                  prev <- STA.peek slot arr
+                                  void (STA.poke slot (Cons v (fromMaybe Nil prev)) arr)
+                              _, _ -> pure unit
+                            go (i - 1)
+                  go (n - 1)
+                  STA.unsafeFreeze arr
+            in GroupedMany table buckets
 
 mergeByKey :: forall a. (a -> a -> a) -> Array String -> Array a -> Array a
 mergeByKey combine keys vals =
@@ -111,12 +141,33 @@ hasDuplicate keys =
 
 lookup :: forall a. String -> Index a -> Maybe a
 lookup _ Empty = Nothing
+lookup name (SmallKeys keys v) = if elemStr name keys then Just v else Nothing
+lookup name (SmallIndex keys values) = go (A.length keys - 1)
+  where
+  go i
+    | i < 0 = Nothing
+    | otherwise = case A.index keys i of
+        Just k | k == name -> A.index values i
+        _ -> go (i - 1)
+lookup name (KeyIndex table v) = if position table name >= 0 then Just v else Nothing
 lookup name (Index table values) =
   let idx = position table name
   in if idx < 0 then Nothing else A.index values idx
 
 lookupGroup :: forall a. String -> Grouped a -> GroupHit a
 lookupGroup _ GroupedEmpty = GroupNone
+lookupGroup name (SmallGrouped keys values) = go (A.length keys - 1) Nil
+  where
+  go i acc
+    | i < 0 = case acc of
+        Nil -> GroupNone
+        Cons v Nil -> GroupOne v
+        xs -> GroupMany xs
+    | otherwise = case A.index keys i of
+        Just k | k == name -> case A.index values i of
+          Just v -> go (i - 1) (Cons v acc)
+          Nothing -> go (i - 1) acc
+        _ -> go (i - 1) acc
 lookupGroup name (GroupedUnique table values) =
   let idx = position table name
   in if idx < 0 then GroupNone
@@ -133,6 +184,13 @@ lookupGroup name (GroupedMany table buckets) =
 
 lookupFirst :: forall a. String -> Grouped a -> Maybe a
 lookupFirst _ GroupedEmpty = Nothing
+lookupFirst name (SmallGrouped keys values) = go 0 (A.length keys)
+  where
+  go i n
+    | i >= n = Nothing
+    | otherwise = case A.index keys i of
+        Just k | k == name -> A.index values i
+        _ -> go (i + 1) n
 lookupFirst name (GroupedUnique table values) =
   let idx = position table name
   in if idx < 0 then Nothing else A.index values idx
@@ -145,6 +203,9 @@ lookupFirst name (GroupedMany table buckets) =
 
 member :: forall a. String -> Index a -> Boolean
 member _ Empty = false
+member name (SmallKeys keys _) = elemStr name keys
+member name (SmallIndex keys _) = elemStr name keys
+member name (KeyIndex table _) = position table name >= 0
 member name (Index table _) = position table name >= 0
 
 isEmpty :: forall a. Index a -> Boolean

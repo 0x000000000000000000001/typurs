@@ -37,6 +37,7 @@ type Target = { base :: Maybe (Array Merge.Site), parts :: Map.Map String Augmen
 
 type State =
   { kinds :: Map.Map String String
+  , hasRuntimeClass :: Boolean
   , comments :: Map.Map String Comments.Pending
   , correlations :: Correlations
   , members :: Map.Map String String
@@ -51,7 +52,7 @@ type State =
   }
 
 empty :: State
-empty = { comments: Map.empty, kinds: Map.empty, correlations: Map.empty, members: Map.empty, exports: Map.empty, lexicals: Map.empty, overloads: false, extensions: Set.empty, files: Map.empty, sites: Map.empty, targets: Map.empty, order: List.Nil }
+empty = { comments: Map.empty, kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, members: Map.empty, exports: Map.empty, lexicals: Map.empty, overloads: false, extensions: Set.empty, files: Map.empty, sites: Map.empty, targets: Map.empty, order: List.Nil }
 
 -- A script can read a public value from a namespace declared in
 -- another file. Keep names only; static properties and type declarations
@@ -126,7 +127,8 @@ applyInstall inst state =
       order = if Map.member inst.key state.files then state.order else List.Cons inst.key state.order
       space k name = if Map.member name k then k else Map.insert name "namespace" k
       kinds = foldl (\k e -> Map.insert e.name e.kind k) (foldl space state.kinds inst.spaceNames) inst.entries
-  in state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, order = order, files = Map.insert inst.key inst.entries state.files, sites = Map.insert inst.key inst.sites state.sites }
+      hasRuntimeClass = state.hasRuntimeClass || A.any (\e -> e.kind == "class") inst.entries
+  in state { extensions = extensions, lexicals = lexicals, overloads = overloads, members = members, kinds = kinds, hasRuntimeClass = hasRuntimeClass, order = order, files = Map.insert inst.key inst.entries state.files, sites = Map.insert inst.key inst.sites state.sites }
 
 -- Record global value bindings contributed by an ambient module's
 -- `global { ... }` block in exact registration order so script overload

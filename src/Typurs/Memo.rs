@@ -589,7 +589,7 @@ mod memo_store {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock, RwLock};
-    pub struct SharedMapKeyObs { pub epoch: usize, pub slots: [FastMap<String, Vec<MapKeyObsEntry>>; 7] }
+    pub struct SharedMapKeyObs { pub epoch: usize, pub slots: [FastMap<String, Vec<MapKeyObsEntry>>; 8] }
     static SHARED_MKO: OnceLock<RwLock<SharedMapKeyObs>> = OnceLock::new();
     #[inline] pub fn shared_mko() -> &'static RwLock<SharedMapKeyObs> { SHARED_MKO.get_or_init(|| RwLock::new(SharedMapKeyObs { epoch: 0, slots: Default::default() })) }
 
@@ -694,7 +694,7 @@ mod memo_store {
         pub x_member_resolutions: FastMap<(u64, usize), Vec<Rc<MemResPayload>>>,
         pub type_flags: Option<Box<[Option<TypeFlagEntry>]>>,
         pub type_values: FastMap<(usize, usize), TypeValEntry>,
-        pub map_key_obs: [FastMap<String, Vec<MapKeyObsEntry>>; 7],
+        pub map_key_obs: [FastMap<String, Vec<MapKeyObsEntry>>; 8],
         pub comparisons: FastMap<(usize, u64, u64, usize), Vec<CmpEntry>>,
         pub expansions: FastMap<(usize, u64), Vec<ExpEntry>>,
         pub x_expansions: FastMap<u64, Vec<ExpEntry>>,
@@ -1172,7 +1172,7 @@ pub fn reuseMapKeyObserved<D: Deref + Clone + 'static, R: Clone + 'static>(
     site: i64, defs: &D, name: &str, same_deps: impl Fn(&D, &D, R) -> bool, compute: impl Fn(D, &str) -> R,
 ) -> R {
     if !cache_enabled() { return compute(defs.clone(), name); }
-    let (defs_ptr, slot_idx, cur_epoch) = (deref_addr(defs), (site as usize) % 7, memo_store::cur_epoch());
+    let (defs_ptr, slot_idx, cur_epoch) = (deref_addr(defs), (site as usize) % 8, memo_store::cur_epoch());
     if let Some(v) = memo_store::with_read(cur_epoch, |m| {
         m.map_key_obs[slot_idx].get(name)?.iter().rev()
             .find(|e| e.ptrs.iter().rev().any(|(p, _)| *p == defs_ptr))

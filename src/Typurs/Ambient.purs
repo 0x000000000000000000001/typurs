@@ -1,4 +1,4 @@
-module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, siblingPublic, sameSlot, reopened, reopenedDefinitions, allReopenedDefinitions, reopenedDefinitionsForSlots, patternSlot, bind) where
+module Typurs.Ambient (Registry, Variant, Fragments, Routes, emptyRoutes, route, applyRoutes, routeErrors, localClasses, invalidAssignment, mergeFields, extendAssignment, extend, extendDeclared, install, installDeferred, materializeFragments, blocks, inside, register, lookup, lookupIndexed, siblingPublic, sameSlot, reopened, reopenedDefinitions, allReopenedDefinitions, reopenedDefinitionsForSlots, patternSlot, bind, bindWith) where
 
 import Prelude
 import Data.Array as A
@@ -14,7 +14,7 @@ import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
 import Typurs.ExportNames as Exposed
 import Typurs.Checker (Binding, Pass)
-import Typurs.Check.Scope (CheckFlags)
+import Typurs.Check.Scope (CheckFlags, ValueSeed)
 import Typurs.Check.Bindings (mergedFieldErrors)
 import Typurs.Check.ClassShape as Shape
 import Typurs.Check.Iterators as Iterators
@@ -26,7 +26,9 @@ import Typurs.Check.Web as Web
 import Typurs.Check.Types (Definition(..), Definitions, diagnostic, enumName, fieldIndexOf, findFieldIndexed, inferred, isClassKey, isNamed, sameField, sameType)
 import Typurs.Exports as Exports
 import Typurs.Memo (reuseMapKeyObserved, sameTypeRef)
-import Typurs.Modules (Surface, Edge, Origin, emptySurface, exposeAmbient, withLocals)
+import Typurs.Modules (BindingIndex, Surface, Edge, Origin, bindingIndex, emptySurface, exposeAmbient, withLocals)
+import Typurs.Modules.Qualification as Qualification
+import Typurs.NameIndex as Names
 import Typurs.Namespaces as Namespaces
 import Typurs.NamespaceMembers as Members
 import Typurs.NamespaceValues as Values
@@ -219,13 +221,17 @@ sameSlot sameSurface slot before after =
         _, _ -> false
   in sameKey slot && sameKey (patternSlot slot)
 
--- Prefer the more specific attribute set, then the longest matching path
--- prefix. Only declarations with equivalent constraints are merged.
-lookup :: String -> Array { key :: String, value :: String } -> Registry -> Maybe Surface
-lookup path attrs registry =
-  if A.null attrs && Map.member path registry then
-    reuseMapKeyObserved 6 registry path (\r1 r2 _ -> sameSlot sameSurfacePtr path r1 r2) (\r p -> lookupUncached p [] r)
-  else lookupUncached path attrs registry
+sameSurfacePtr :: Surface -> Surface -> Boolean
+sameSurfacePtr a b =
+  a.shorthand == b.shorthand && a.renamed == b.renamed
+    && A.length a.public == A.length b.public
+    && A.length a.definitions == A.length b.definitions
+    && Map.size a.origins == Map.size b.origins
+    && A.all identity (A.zipWith sameBindPtr a.public b.public)
+    && A.all identity (A.zipWith sameBindPtr a.definitions b.definitions)
+    && all (\(Tuple k o1) -> case Map.lookup k b.origins of
+         Just o2 -> sameOriginPtr o1 o2
+         Nothing -> false) (Map.toUnfoldable a.origins :: Array (Tuple String _))
   where
   sameBindPtr x y =
     x.name == y.name && x.typeOnly == y.typeOnly && x.isInterface == y.isInterface
@@ -238,16 +244,18 @@ lookup path attrs registry =
             Nothing, Nothing -> true
             _, _ -> false)
       && A.all identity (A.zipWith sameBindPtr o1.members o2.members)
-  sameSurfacePtr a b =
-    a.shorthand == b.shorthand && a.renamed == b.renamed
-      && A.length a.public == A.length b.public
-      && A.length a.definitions == A.length b.definitions
-      && Map.size a.origins == Map.size b.origins
-      && A.all identity (A.zipWith sameBindPtr a.public b.public)
-      && A.all identity (A.zipWith sameBindPtr a.definitions b.definitions)
-      && all (\(Tuple k o1) -> case Map.lookup k b.origins of
-           Just o2 -> sameOriginPtr o1 o2
-           Nothing -> false) (Map.toUnfoldable a.origins :: Array (Tuple String _))
+
+-- Prefer the more specific attribute set, then the longest matching path
+-- prefix. Only declarations with equivalent constraints are merged.
+lookupIndexed :: String -> Array { key :: String, value :: String } -> Registry -> Maybe { surface :: Surface, index :: BindingIndex }
+lookupIndexed path attrs registry =
+  let wrap s = { surface: s, index: bindingIndex (A.length s.public) s.public }
+  in if A.null attrs && Map.member path registry then
+       reuseMapKeyObserved 6 registry path (\r1 r2 _ -> sameSlot sameSurfacePtr path r1 r2) (\r p -> map wrap (lookupUncached p [] r))
+     else map wrap (lookupUncached path attrs registry)
+
+lookup :: String -> Array { key :: String, value :: String } -> Registry -> Maybe Surface
+lookup path attrs registry = map _.surface (lookupIndexed path attrs registry)
 
 lookupUncached :: String -> Array { key :: String, value :: String } -> Registry -> Maybe Surface
 lookupUncached path attrs registry =
@@ -314,42 +322,62 @@ siblingPublic :: String -> String -> Registry -> Array Binding
 siblingPublic excludeId modName registry = case Map.lookup modName registry of
   Nothing -> []
   Just variants ->
+    if excludeId == "" || not (Map.member excludeId variants) then
+      reuseMapKeyObserved 7 registry modName (\r1 r2 _ -> sameSlot sameSurfacePtr modName r1 r2) (\r m -> siblingPublicUncached "" m r)
+    else siblingPublicUncached excludeId modName registry
+
+siblingPublicUncached :: String -> String -> Registry -> Array Binding
+siblingPublicUncached excludeId modName registry = case Map.lookup modName registry of
+  Nothing -> []
+  Just variants ->
     let others = A.sortWith _.order (A.mapMaybe (\(Tuple k v) -> if k == excludeId then Nothing else Just v)
           (Map.toUnfoldable variants :: Array (Tuple String Variant)))
-    in if A.null others then []
-       else
+    in case others of
+       [] -> []
+       [only] | not (hasDupBinding only.surface.public) -> only.surface.public
+       _ ->
          let enumOwner = case _ of
                TEnumMember owner _ _ _ -> Just owner
                TUnion ts -> case A.head ts of
                  Just (TEnumMember owner _ _ _) -> Just owner
                  _ -> Nothing
                _ -> Nothing
+             mergeOne prev b
+               | b.typeOnly && b.isInterface && prev.isInterface && map _.name b.params == map _.name prev.params =
+                   let nextTy = case prev.ty of
+                         TIntersection ps -> TIntersection (A.snoc ps b.ty)
+                         _ -> TIntersection [prev.ty, b.ty]
+                   in { binding: b { ty = nextTy }, canon: Nothing }
+               | b.typeOnly && not b.isInterface && A.null b.params && A.null prev.params
+                 && isEnumBody prev.ty && isEnumBody b.ty
+                 , Just canon <- enumOwner prev.ty =
+                   { binding: b { ty = collectEnumMembers canon [prev.ty, b.ty] }, canon: Just canon }
+               | not b.typeOnly = { binding: b { ty = Values.merge prev.ty b.ty }, canon: Nothing }
+               | otherwise = { binding: b, canon: Nothing }
              step acc b =
-               let key = (if b.typeOnly then "T:" else "V:") <> b.name
-               in case Map.lookup key acc.byKey of
-                 Nothing -> { order: List.Cons key acc.order, byKey: Map.insert key b acc.byKey, enumCanons: acc.enumCanons }
+               if b.typeOnly then case Map.lookup b.name acc.types of
+                 Nothing -> acc { order = List.Cons { typeOnly: true, name: b.name } acc.order, types = Map.insert b.name b acc.types }
                  Just prev ->
-                   let merged
-                         | b.typeOnly && b.isInterface && prev.isInterface && map _.name b.params == map _.name prev.params =
-                             let nextTy = case prev.ty of
-                                   TIntersection ps -> TIntersection (A.snoc ps b.ty)
-                                   _ -> TIntersection [prev.ty, b.ty]
-                             in { binding: b { ty = nextTy }, canon: Nothing }
-                         | b.typeOnly && not b.isInterface && A.null b.params && A.null prev.params
-                           && isEnumBody prev.ty && isEnumBody b.ty
-                           , Just canon <- enumOwner prev.ty =
-                             { binding: b { ty = collectEnumMembers canon [prev.ty, b.ty] }, canon: Just canon }
-                         | not b.typeOnly = { binding: b { ty = Values.merge prev.ty b.ty }, canon: Nothing }
-                         | otherwise = { binding: b, canon: Nothing }
+                   let merged = mergeOne prev b
                        canons' = case merged.canon of
                          Just c -> Map.insert b.name c acc.enumCanons
                          Nothing -> acc.enumCanons
-                   in acc { byKey = Map.insert key merged.binding acc.byKey, enumCanons = canons' }
-             built = foldl (\st v -> foldl step st v.surface.public) { order: List.Nil, byKey: Map.empty, enumCanons: Map.empty } others
-             finalize b = if b.typeOnly then b else case Map.lookup b.name built.enumCanons of
+                   in acc { types = Map.insert b.name merged.binding acc.types, enumCanons = canons' }
+               else case Map.lookup b.name acc.vals of
+                 Nothing -> acc { order = List.Cons { typeOnly: false, name: b.name } acc.order, vals = Map.insert b.name b acc.vals }
+                 Just prev ->
+                   let merged = mergeOne prev b
+                   in acc { vals = Map.insert b.name merged.binding acc.vals }
+             built = foldl (\st v -> foldl step st v.surface.public) { order: List.Nil, types: Map.empty, vals: Map.empty, enumCanons: Map.empty } others
+             hasCanons = not (Map.isEmpty built.enumCanons)
+             finalize b = if not hasCanons || b.typeOnly then b else case Map.lookup b.name built.enumCanons of
                Just canon -> b { ty = reownEnumMembers canon b.ty }
                Nothing -> b
-         in A.mapMaybe (\k -> map finalize (Map.lookup k built.byKey)) (A.fromFoldable (List.reverse built.order))
+         in A.mapMaybe (\k -> map finalize (Map.lookup k.name (if k.typeOnly then built.types else built.vals))) (A.fromFoldable (List.reverse built.order))
+  where
+  hasDupBinding xs =
+    let split = A.partition _.typeOnly xs
+    in Names.hasDuplicate (map _.name split.yes) || Names.hasDuplicate (map _.name split.no)
 
 reopenedDefinitionsForSlots :: Set.Set String -> Registry -> Array Binding
 reopenedDefinitionsForSlots slots registry
@@ -1114,29 +1142,50 @@ extendDeclared key registry surface = case Map.lookup ("@augmentation#" <> key) 
 bind :: Maybe String -> Pass -> Boolean -> CheckFlags -> String -> Definitions -> Cursor -> Namespace ->
   Array Binding -> Array Binding -> Array Edge ->
   { name :: String, id :: String, surface :: Surface, bindings :: Array Binding, globals :: Array Binding, merge :: Set.Set String, errors :: Array Diagnostic }
-bind _ _ _ _ file _ _ (Namespace n) _ _ _ | n.open < 0 =
+bind = bindWith Nothing
+
+bindWith :: Maybe { values :: Array Binding, seed :: ValueSeed, globalNames :: Names.Index Unit } ->
+  Maybe String -> Pass -> Boolean -> CheckFlags -> String -> Definitions -> Cursor -> Namespace ->
+  Array Binding -> Array Binding -> Array Edge ->
+  { name :: String, id :: String, surface :: Surface, bindings :: Array Binding, globals :: Array Binding, merge :: Set.Set String, errors :: Array Diagnostic }
+bindWith _ _ _ _ _ file _ _ (Namespace n) _ _ _ | n.open < 0 =
   { name: CU.drop 8 n.name, id: file <> "#" <> show n.at, surface: emptySurface { shorthand = true }
   , bindings: [], globals: [], merge: Set.empty, errors: [] }
-bind target pass checking strict file shared cursor (Namespace n) outer imports edges =
+bindWith mbAmbSeed target pass checking strict file shared cursor (Namespace n) outer imports edges =
   let id = file <> "#" <> show n.at
       name = CU.drop 8 n.name
       queries = (history cursor).cold.queries
+      fullOuter _ = case mbAmbSeed of
+        Just av -> av.values <> outer
+        Nothing -> outer
       -- The augmentation has its own declaration scope. A member can
       -- shadow an import of that same member in the surrounding file.
-      extra = Namespaces.augmentations true pass id shared queries strict outer imports n.body n.children
+      hasGlobalChild = any (\(Namespace c) -> c.name == "global") n.children
+      extra = Namespaces.augmentations true pass id shared queries strict (if hasGlobalChild then fullOuter unit else outer) imports n.body n.children
       localSpaces = Set.fromFoldable (map (\(Namespace c) -> c.name) (A.fromFoldable extra.local))
       declared = Set.union (Set.fromFoldable (map _.name (A.concatMap Members.declared n.body))) localSpaces
-      shadowed b = Set.member b.name declared || case A.head (split (Pattern ".") b.name) of
+      shadowed b = Set.member b.name declared || (not (Set.isEmpty localSpaces) && case A.head (split (Pattern ".") b.name) of
         Just root -> Set.member root localSpaces
-        Nothing -> false
-      active = A.filter (not <<< shadowed) outer <> imports
+        Nothing -> false)
+      useAmbSeed = Set.isEmpty localSpaces
+      effAmbSeed = if useAmbSeed then mbAmbSeed else Nothing
+      active = A.filter (not <<< shadowed) (if useAmbSeed then outer else fullOuter unit) <> imports
+      filteredSeed = map (\av ->
+        if Set.isEmpty declared then av.seed
+        else
+          let hide m = foldl (flip Map.delete) m declared
+          in { values: hide av.seed.values
+             , queryValues: hide av.seed.queryValues
+             , nsValues: hide av.seed.nsValues
+             , nsQueryValues: hide av.seed.nsQueryValues }) effAmbSeed
       dropPrefix prefix table =
         let go key acc = case Map.lookupGT key acc of
               Just item | CU.take (CU.length prefix) item.key == prefix -> go item.key (Map.delete item.key acc)
               _ -> acc
         in go prefix table
-      moduleShared = foldl (\d k -> dropPrefix (k <> ".") (Map.delete ("@namespace#" <> k) (Map.delete k d))) shared localSpaces
-      checked = Namespaces.check pass moduleShared queries strict (active <> extra.names) n.body extra.local
+      moduleShared = if Set.isEmpty localSpaces then shared
+        else foldl (\d k -> dropPrefix (k <> ".") (Map.delete ("@namespace#" <> k) (Map.delete k d))) shared localSpaces
+      checked = Namespaces.checkWithGlobals "" Map.empty Map.empty { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: filteredSeed } Map.empty pass moduleShared queries strict (active <> extra.names) n.body extra.local
       local (Cursor s i depth _ f h) = Cursor s i depth false f
         (h { clauses = n.clauses, exports = n.exports, namespaces = n.children, edits = List.Nil })
       -- An export list in an ambient module can name a global type.
@@ -1148,13 +1197,20 @@ bind target pass checking strict file shared cursor (Namespace n) outer imports 
         _ -> Nothing
       augmentedNames = extra.published
       accessible = augmentedNames <> A.mapMaybe global (A.concatMap _.names (A.fromFoldable n.clauses))
-      resolved = Exports.resolve checking shared outer (imports <> accessible) checked.bindings (local cursor)
+      hasClause = not (List.null n.clauses)
+      resolveOuter = if hasClause then fullOuter unit else outer
+      resolved = Exports.resolve checking shared resolveOuter (imports <> accessible) checked.bindings (local cursor)
       explicit = any (\c -> c.from >= -1 || c.from == -3) n.clauses
       names = if explicit then A.fromFoldable n.exports else map (Exposed.both <<< _.name) checked.bindings
+      noQueries = Set.isEmpty queries
+      exposeGlobals = if noQueries then [] else fullOuter unit
       linked = case target of
-        Just _ -> imports <> outer
+        Just _ -> imports <> (if noQueries then outer else fullOuter unit)
         Nothing -> imports <> A.filter (\b -> b.typeOnly && not (shadowed b)) outer
-      published = exposeAmbient shared target n.body outer accessible queries id names resolved.aliases (linked <> resolved.globals) checked.bindings edges (Map.union checked.members resolved.members)
+      ambGlobNames = case mbAmbSeed of
+        Just av -> av.globalNames
+        Nothing -> Qualification.collectGlobalNames shared
+      published = exposeAmbient ambGlobNames target n.body exposeGlobals accessible queries id names resolved.aliases (linked <> resolved.globals) checked.bindings edges (Map.union checked.members resolved.members)
       -- The old fields belong to another stream. Never interpret their
       -- token positions as locations in this augmentation.
       previous (TObject fields) = TObject (map (\f -> f { at = -1 }) fields)

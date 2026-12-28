@@ -1,7 +1,8 @@
-module Typurs.Modules.Qualification (Scope, binding, keepBareGlobalType) where
+module Typurs.Modules.Qualification (Scope, binding, keepBareGlobalType, collectGlobalNames) where
 
 import Prelude
 import Data.Array as A
+import Data.List as List
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set as Set
@@ -14,6 +15,16 @@ import Typurs.Checker (Binding)
 import Typurs.Memo (memoTypeInScope)
 import Typurs.NameIndex as Names
 import Typurs.Syntax (Field, FieldKind(..), Param, TemplatePart, Type(..), TypeArg, TypeParam)
+
+collectGlobalNames :: Definitions -> Names.Index Unit
+collectGlobalNames defs
+  | Map.isEmpty defs = Names.fromKeys []
+  | otherwise =
+      let go key acc = case Map.lookupGT key defs of
+            Just item | CU.take 8 item.key == "#global#" ->
+              go item.key (List.Cons (CU.drop 8 item.key) acc)
+            _ -> acc
+      in Names.fromKeys (A.fromFoldable (go "#global#" List.Nil))
 
 keepBareGlobalIndex :: Names.Index Unit
 keepBareGlobalIndex = Names.fromKeys
@@ -41,7 +52,7 @@ type Scope =
   , enumNames :: Set.Set String
   , queryNames :: Set.Set String
   , globalInterfaces :: Set.Set String
-  , ambientGlobals :: Definitions
+  , ambientGlobalNames :: Names.Index Unit
   }
 
 binding :: Scope -> Binding -> Binding
@@ -231,6 +242,19 @@ rewriteMember scope bound f = case f.kind of
 rewriteCompound :: Scope -> Type -> Maybe Type
 rewriteCompound scope = rewriteCore scope []
 
+isComplexMemoArm :: Type -> Boolean
+isComplexMemoArm = case _ of
+  TObject _ -> true
+  TFunction _ _ _ -> true
+  TUnion _ -> true
+  TIntersection _ -> true
+  TConditional _ _ _ _ _ -> true
+  TMapped _ -> true
+  TIndexed _ _ _ -> true
+  TTuple _ _ -> true
+  TNamed _ _ args -> not (A.null args)
+  _ -> false
+
 rewrite :: Scope -> Array String -> Type -> Maybe Type
 rewrite scope bound t
   | A.null bound = case t of
@@ -238,13 +262,20 @@ rewrite scope bound t
         | A.null fields -> Nothing
         | A.length fields >= 2 -> memoTypeInScope scope t rewriteCompound
         | otherwise -> rewriteCore scope bound t
-      TFunction _ _ _ -> memoTypeInScope scope t rewriteCompound
+      TFunction names ps ret
+        | not (A.null names) || A.length ps >= 2 || isComplexMemoArm ret || A.any (isComplexMemoArm <<< _.ty) ps ->
+            memoTypeInScope scope t rewriteCompound
+        | otherwise -> rewriteCore scope bound t
       TIntersection members
         | A.null members -> Nothing
-        | otherwise -> memoTypeInScope scope t rewriteCompound
+        | A.length members >= 3 || A.any isComplexMemoArm members ->
+            memoTypeInScope scope t rewriteCompound
+        | otherwise -> rewriteCore scope bound t
       TUnion members
         | A.null members -> Nothing
-        | otherwise -> memoTypeInScope scope t rewriteCompound
+        | A.length members >= 3 || A.any isComplexMemoArm members ->
+            memoTypeInScope scope t rewriteCompound
+        | otherwise -> rewriteCore scope bound t
       _ -> rewriteCore scope bound t
   | otherwise = rewriteCore scope bound t
 
@@ -267,8 +298,9 @@ rewriteCore scope bound t = case t of
            , Just target <- Names.lookup owner scope.localNames ->
              Just (TNamed at (target <> CU.drop dot n) args)
          Nothing | hasArgs && n == "NoInfer" -> Just (TNamed (-2) n (fromMaybe args changed))
-         Nothing | not (Map.isEmpty scope.ambientGlobals) && not (keepBareGlobalType n)
-           , Map.member ("#global#" <> n) scope.ambientGlobals ->
+         Nothing | CU.charAt 0 n /= Just '#' && CU.charAt 0 n /= Just '@'
+           && not (Names.isEmpty scope.ambientGlobalNames) && not (keepBareGlobalType n)
+           && Names.member n scope.ambientGlobalNames ->
              Just (TNamed at ("#global#" <> n) (fromMaybe args changed))
          _ -> map (TNamed at n) changed
   TQuery at n path | at /= -2 && Set.member n scope.queryNames -> Just (TQuery at (scope.prefix <> n) path)

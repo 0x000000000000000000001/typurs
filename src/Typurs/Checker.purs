@@ -145,7 +145,7 @@ scopedModule pass namespaces shared queries flags imports body =
 -- available with their original assignment rules and may be shadowed.
 namespaceBody :: Maybe (Map.Map String String) -> Pass -> Map.Map String { fields :: Array Field, active :: Boolean } ->
   Definitions -> Set.Set String -> Scope.CheckFlags -> Array Binding -> Array Stmt -> { diagnostics :: Array Diagnostic, bindings :: Array Binding, members :: Map.Map String (Array Binding), correlations :: Scope.Correlations, bases :: Map.Map Int (Array Binding) }
-namespaceBody = bodyWithGlobals { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty Map.empty
+namespaceBody = bodyWithGlobals { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: Nothing } Map.empty Map.empty
 
 -- Signature-only scopes retain annotations verbatim. The linker resolves
 -- their imported names later. Hoisting still observes collisions with

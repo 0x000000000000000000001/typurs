@@ -5,13 +5,13 @@ import Control.Monad.ST as ST
 import Control.Monad.ST.Ref as STRef
 import Data.Array as A
 import Data.Array.ST as STA
-import Data.Int.Bits (shl, (.&.), (.|.))
+import Data.Int.Bits (complement, shl, (.&.), (.|.))
 import Data.Foldable (all, any, find, foldM, foldl)
 import Data.FoldableWithIndex (foldlWithIndex)
 import Data.List as List
 import Data.Map as Map
 import Data.Set as Set
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, isNothing)
 import Data.String (Pattern(..), Replacement(..), contains, replaceAll, split, toLower)
 import Data.String.CodeUnits as CU
 import Data.Tuple (Tuple(..))
@@ -42,7 +42,7 @@ import Typurs.Emit (emit)
 import Typurs.Exports as Exports
 import Typurs.Graph as Graph
 import Typurs.ImportConflicts as ImportConflicts
-import Typurs.Modules (Surface, Edge, emptySurface, expose, link, linkWithIndex, BindingIndex, bindingIndex, lookupBindings, unresolved, withLocals)
+import Typurs.Modules (Surface, Edge, emptySurface, expose, link, linkWithIndex, BindingIndex, bindingIndex, directBindingIndex, lookupBindings, unresolved, withLocals)
 import Typurs.ModuleResolution (resolveImport, javascriptName, isDeclaration, isJavaScript, isExternal, fileMode, commonJsDeclaration, missingExtension)
 import Typurs.Package (Mode(..))
 import Typurs.Parser.Modules (attributes, hasAttributes, resolutionMode, typePhase)
@@ -54,7 +54,7 @@ import Typurs.Parser.DeclIndex (AmbientIndex, DeclIndex)
 import Typurs.Parser.DeclIndex as DeclIndex
 import Typurs.RegExp as RegExp
 import Typurs.Scanner as S
-import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..))
+import Typurs.Syntax (Diagnostic, Expr(..), FieldKind(..), Stmt(..), Type(..), TypeParam)
 import Typurs.System as IO
 import Typurs.Lookup as Lookup
 import Typurs.NameIndex as Names
@@ -65,112 +65,142 @@ import Typurs.SharedMap (memoShared, newSharedMap)
 -- checking this module's own body, redirect those self-references to
 -- the live unqualified local declarations so private class brands and
 -- generic type identities agree between local code and cyclic imports.
-selfForward :: String -> Array Stmt -> Definitions -> Definitions
-selfForward key body defs =
+sameTypeParam :: TypeParam -> TypeParam -> Boolean
+sameTypeParam a b =
+  a.name == b.name && a.at == b.at && a.modifier == b.modifier
+    && a.constraintAt == b.constraintAt && a.defaultAt == b.defaultAt
+    && (sameTypeRef a.constraint b.constraint || sameType a.constraint b.constraint)
+    && (sameTypeRef a.defaultType b.defaultType || sameType a.defaultType b.defaultType)
+
+sameAliasDef :: Definition -> Definition -> Boolean
+sameAliasDef (AliasBody p1 t1 pos1 lvl1 i1) (AliasBody p2 t2 pos2 lvl2 i2) =
+  pos1 == pos2 && lvl1 == lvl2 && i1 == i2
+    && A.length p1 == A.length p2
+    && (sameTypeRef t1 t2 || sameType t1 t2)
+    && (A.null p1 || A.all identity (A.zipWith sameTypeParam p1 p2))
+sameAliasDef _ _ = false
+
+type SelfForwardItem = { name :: String, params :: Array TypeParam }
+
+hasOwnPrefix :: String -> Definitions -> Boolean
+hasOwnPrefix key defs =
   let prefix = "#" <> key <> "#"
-      hasOwn = case Map.lookupGE prefix defs of
-        Just { key: k } -> CU.take (CU.length prefix) k == prefix
-        Nothing -> false
-  in if not hasOwn then defs
+  in case Map.lookupGE prefix defs of
+       Just { key: k } -> CU.take (CU.length prefix) k == prefix
+       Nothing -> false
+
+collectSelfForwardItems :: Array Stmt -> Array SelfForwardItem
+collectSelfForwardItems body =
+  let collect acc = case _ of
+        Block xs -> foldl collect acc xs
+        Class cls | not (Set.member cls.name acc.seen) ->
+          { seen: Set.insert cls.name acc.seen, items: List.Cons { name: cls.name, params: cls.params } acc.items }
+        Alias _ name params _ _ | not (Set.member name acc.seen) ->
+          { seen: Set.insert name acc.seen, items: List.Cons { name, params } acc.items }
+        Var _ storage name _ _
+          | (storage == "enum" || storage == "const-enum" || storage == "ambient-enum" || storage == "ambient-const-enum")
+          , not (Set.member name acc.seen) ->
+          { seen: Set.insert name acc.seen, items: List.Cons { name, params: [] } acc.items }
+        _ -> acc
+      built = foldl collect { seen: Set.empty, items: List.Nil } body
+      candSet = built.seen
+      candidates = A.fromFoldable (List.reverse built.items)
+  in if A.null candidates then []
      else
-      let collect acc = case _ of
-            Block xs -> foldl collect acc xs
-            Class cls | Map.member (prefix <> cls.name) defs
-              , not (A.any (\c -> c.name == cls.name) acc) ->
-                A.snoc acc { name: cls.name, params: cls.params }
-            Alias _ name params _ _ | Map.member (prefix <> name) defs
-              , not (A.any (\c -> c.name == name) acc) ->
-                A.snoc acc { name, params }
-            Var _ storage name _ _
-              | (storage == "enum" || storage == "const-enum" || storage == "ambient-enum" || storage == "ambient-const-enum")
-              , Map.member (prefix <> name) defs
-              , not (A.any (\c -> c.name == name) acc) ->
-                A.snoc acc { name, params: [] }
-            _ -> acc
-          candidates = foldl collect [] body
-      in if A.null candidates then defs
-         else
-           let shadowed = typeParamNames body
-               forward table item
-                 | Set.member item.name shadowed = table
-                 | otherwise =
-                     let args = map (\p -> { at: -1, ty: TNamed (-1) p.name [] }) item.params
-                     in Map.insert (prefix <> item.name) (AliasBody item.params (TNamed (-1) item.name args) (-1) (-1) false) table
-           in foldl forward defs candidates
-  where
-  addTps acc ps = foldl (\s p -> Set.insert p.name (walkType (walkType s p.constraint) p.defaultType)) acc ps
-  walkType acc = case _ of
-    TFunction ps qs ret -> walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret
-    TMapped m -> walkType (walkType (walkType (Set.insert m.name acc) m.keys) m.rename) m.value
-    TConditional binder probe test yes no ->
-      let s = if binder == "" then acc else Set.insert binder acc
-      in walkType (walkType (walkType (walkType s probe) test) yes) no
-    TInference _ n bound -> walkType (Set.insert n acc) bound
-    TNamed _ _ args -> foldl (\s a -> walkType s a.ty) acc args
-    TArray t -> walkType acc t
-    TReadonlyArray t -> walkType acc t
-    TSlot _ _ _ _ t -> walkType acc t
-    TTuple _ ts -> foldl walkType acc ts
-    TUnion ts -> foldl walkType acc ts
-    TIntersection ts -> foldl walkType acc ts
-    TKeyOf t -> walkType acc t
-    TIndexed _ a b -> walkType (walkType acc a) b
-    TTemplate _ ps -> foldl (\s p -> walkType s p.ty) acc ps
-    TPredicate _ _ _ _ t -> walkType acc t
-    TObject fs -> foldl (\s f -> walkType (case f.kind of
-      ComputedKey _ k -> walkType s k
-      ComputedMethod k -> walkType s k
-      IndexKey _ k -> walkType s k
-      AccessorKey a -> walkType (walkType s a.key) a.write
-      ClassProperty _ _ info -> walkType s info.write
-      _ -> s) f.ty) acc fs
-    _ -> acc
-  walkExpr acc = case _ of
-    Arrow _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
-    ClassExpr _ cls -> walkClass acc cls
-    ObjectLit _ ps -> foldl (\s p -> walkExpr (walkType s p.computed) p.value) acc ps
-    Spread _ e -> walkExpr acc e
-    ArrayLit _ es -> foldl walkExpr acc es
-    Optional e -> walkExpr acc e
-    Chain _ _ e -> walkExpr acc e
-    Member _ e _ -> walkExpr acc e
-    Index _ a b -> walkExpr (walkExpr acc a) b
-    New _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
-    Call _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
-    Unary _ _ e -> walkExpr acc e
-    Binary _ _ _ a b -> walkExpr (walkExpr acc a) b
-    Conditional _ a b c -> walkExpr (walkExpr (walkExpr acc a) b) c
-    Cast _ e ty -> walkType (walkExpr acc e) ty
-    Satisfies _ e ty -> walkType (walkExpr acc e) ty
-    Instantiation _ e targs -> foldl (\s a -> walkType s a.ty) (walkExpr acc e) targs
-    _ -> acc
-  walkClass acc cls =
-    let s1 = foldl (\s m -> walkExpr (walkType s m.ty) m.value) (addTps (walkType acc cls.parent) cls.params) cls.members
-        s2 = foldl walkType s1 cls.implements
-        s3 = foldl (\s b -> foldl walkStmt s b.body) s2 cls.staticBlocks
-    in case cls.baseExpression of
-      Just e -> walkExpr s3 e
-      Nothing -> s3
-  walkStmt acc = case _ of
-    Var _ _ _ ty e -> walkExpr (walkType acc ty) e
-    Destructure _ pat ty e -> walkExpr (walkType (walkExpr acc pat) ty) e
-    Class cls -> walkClass acc cls
-    Function _ _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
-    Alias _ _ ps arg _ -> walkType (addTps acc ps) arg.ty
-    Return _ e -> walkExpr acc e
-    Expression e -> walkExpr acc e
-    Block stmts -> foldl walkStmt acc stmts
-    If cond a b -> foldl walkStmt (foldl walkStmt (walkExpr acc cond.expr) a) b
-    Loop init cond step stmts -> foldl walkStmt (walkExpr (walkExpr (foldl walkStmt acc init) cond.expr) step) stmts
-    ForEach _ _ _ e1 s1 e2 s2 -> foldl walkStmt (walkExpr (foldl walkStmt (walkExpr acc e1) s1) e2) s2
-    Switch e cs -> foldl (\s c -> foldl walkStmt (walkExpr s c.test) c.body) (walkExpr acc e) cs
-    Try a mb c -> foldl walkStmt (case mb of
-      Just k -> foldl walkStmt (walkExpr (walkType acc k.ty) k.init) k.body
-      Nothing -> acc) (a <> c)
-    Throw e -> walkExpr acc e
-    Labelled _ _ s -> walkStmt acc s
-    _ -> acc
-  typeParamNames = foldl walkStmt Set.empty
+       let insertCand n s = if Set.member n candSet then Set.insert n s else s
+           addTps acc ps = foldl (\s p -> walkType (walkType (insertCand p.name s) p.constraint) p.defaultType) acc ps
+           walkType acc = case _ of
+             TFunction ps qs ret -> walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret
+             TMapped m -> walkType (walkType (walkType (insertCand m.name acc) m.keys) m.rename) m.value
+             TConditional binder probe test yes no ->
+               let s = if binder == "" then acc else insertCand binder acc
+               in walkType (walkType (walkType (walkType s probe) test) yes) no
+             TInference _ n bound -> walkType (insertCand n acc) bound
+             TNamed _ _ args -> foldl (\s a -> walkType s a.ty) acc args
+             TArray t -> walkType acc t
+             TReadonlyArray t -> walkType acc t
+             TSlot _ _ _ _ t -> walkType acc t
+             TTuple _ ts -> foldl walkType acc ts
+             TUnion ts -> foldl walkType acc ts
+             TIntersection ts -> foldl walkType acc ts
+             TKeyOf t -> walkType acc t
+             TIndexed _ a b -> walkType (walkType acc a) b
+             TTemplate _ ps -> foldl (\s p -> walkType s p.ty) acc ps
+             TPredicate _ _ _ _ t -> walkType acc t
+             TObject fs -> foldl (\s f -> walkType (case f.kind of
+               ComputedKey _ k -> walkType s k
+               ComputedMethod k -> walkType s k
+               IndexKey _ k -> walkType s k
+               AccessorKey a -> walkType (walkType s a.key) a.write
+               ClassProperty _ _ info -> walkType s info.write
+               _ -> s) f.ty) acc fs
+             _ -> acc
+           walkExpr acc = case _ of
+             Arrow _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
+             ClassExpr _ cls -> walkClass acc cls
+             ObjectLit _ ps -> foldl (\s p -> walkExpr (walkType s p.computed) p.value) acc ps
+             Spread _ e -> walkExpr acc e
+             ArrayLit _ es -> foldl walkExpr acc es
+             Optional e -> walkExpr acc e
+             Chain _ _ e -> walkExpr acc e
+             Member _ e _ -> walkExpr acc e
+             Index _ a b -> walkExpr (walkExpr acc a) b
+             New _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
+             Call _ e args es -> foldl walkExpr (foldl (\s a -> walkType s a.ty) (walkExpr acc e) args) es
+             Unary _ _ e -> walkExpr acc e
+             Binary _ _ _ a b -> walkExpr (walkExpr acc a) b
+             Conditional _ a b c -> walkExpr (walkExpr (walkExpr acc a) b) c
+             Cast _ e ty -> walkType (walkExpr acc e) ty
+             Satisfies _ e ty -> walkType (walkExpr acc e) ty
+             Instantiation _ e targs -> foldl (\s a -> walkType s a.ty) (walkExpr acc e) targs
+             _ -> acc
+           walkClass acc cls =
+             let s1 = foldl (\s m -> walkExpr (walkType s m.ty) m.value) (addTps (walkType acc cls.parent) cls.params) cls.members
+                 s2 = foldl walkType s1 cls.implements
+                 s3 = foldl (\s b -> foldl walkStmt s b.body) s2 cls.staticBlocks
+             in case cls.baseExpression of
+               Just e -> walkExpr s3 e
+               Nothing -> s3
+           walkStmt acc = case _ of
+             Var _ _ _ ty e -> walkExpr (walkType acc ty) e
+             Destructure _ pat ty e -> walkExpr (walkType (walkExpr acc pat) ty) e
+             Class cls -> walkClass acc cls
+             Function _ _ ps qs ret _ stmts -> foldl walkStmt (walkType (foldl (\s p -> walkType s p.ty) (addTps acc ps) qs) ret) stmts
+             Alias _ _ ps arg _ -> walkType (addTps acc ps) arg.ty
+             Return _ e -> walkExpr acc e
+             Expression e -> walkExpr acc e
+             Block stmts -> foldl walkStmt acc stmts
+             If cond a b -> foldl walkStmt (foldl walkStmt (walkExpr acc cond.expr) a) b
+             Loop init cond step stmts -> foldl walkStmt (walkExpr (walkExpr (foldl walkStmt acc init) cond.expr) step) stmts
+             ForEach _ _ _ e1 s1 e2 s2 -> foldl walkStmt (walkExpr (foldl walkStmt (walkExpr acc e1) s1) e2) s2
+             Switch e cs -> foldl (\s c -> foldl walkStmt (walkExpr s c.test) c.body) (walkExpr acc e) cs
+             Try a mb c -> foldl walkStmt (case mb of
+               Just k -> foldl walkStmt (walkExpr (walkType acc k.ty) k.init) k.body
+               Nothing -> acc) (a <> c)
+             Throw e -> walkExpr acc e
+             Labelled _ _ s -> walkStmt acc s
+             _ -> acc
+           shadowed = foldl walkStmt Set.empty body
+       in if Set.isEmpty shadowed then candidates
+          else A.filter (\item -> not (Set.member item.name shadowed)) candidates
+
+applySelfForward :: String -> Array SelfForwardItem -> Definitions -> Definitions
+applySelfForward key items defs
+  | A.null items || not (hasOwnPrefix key defs) = defs
+  | otherwise =
+      let prefix = "#" <> key <> "#"
+          forward table item =
+            let full = prefix <> item.name
+            in if not (Map.member full table) then table
+               else
+                 let args = map (\p -> { at: -1, ty: TNamed (-1) p.name [] }) item.params
+                 in Map.insert full (AliasBody item.params (TNamed (-1) item.name args) (-1) (-1) false) table
+      in foldl forward defs items
+
+selfForward :: String -> Array Stmt -> Definitions -> Definitions
+selfForward key body defs
+  | not (hasOwnPrefix key defs) = defs
+  | otherwise = applySelfForward key (collectSelfForwardItems body) defs
 
 -- A package source can supply bindings even when it must never be emitted.
 data ModuleInfo = Invalid | SyntaxFailure | Script | Delayed | Checked Surface BindingIndex
@@ -269,11 +299,13 @@ lookupEdge at (EdgeArr arr) = go 0
 type AmbientValues =
   { values :: Array Binding
   , names :: Names.Index Unit
+  , globalNames :: Names.Index Unit
   , seed :: ValueSeed
   }
 
-makeAmbientValues :: Map.Map String String -> Array Binding -> AmbientValues
-makeAmbientValues kinds vals = { values: vals, names: Names.fromKeys (map _.name vals), seed: makeValueSeed kinds vals }
+makeAmbientValues :: Map.Map String String -> Definitions -> Array Binding -> AmbientValues
+makeAmbientValues kinds shared vals =
+  { values: vals, names: Names.fromKeys (map _.name vals), globalNames: Qualification.collectGlobalNames shared, seed: makeValueSeed kinds vals }
 
 type PendingFileCheck =
   { key :: String
@@ -712,6 +744,7 @@ type DiscoveredNode =
   , deps :: Array String
   , edges :: Array Demand.EdgeInfo
   , resolvedEdges :: Array ResolvedEdge
+  , edgeLookup :: EdgeLookup
   , pre :: Demand.Precomputed
   }
 
@@ -1514,7 +1547,7 @@ buildDiscoveredChunk rawResults idxByFile idArr bfsPosArr extraIdMap rIndices = 
             node = { key, path: r.path, file: r.file, fileMode: r.fileMode, external: r.external, declaration: r.declaration, isScript: r.isScript
                    , contributor: r.contributor, hasGlobalBlock: r.hasGlobalBlock, pureAmbient: r.pureAmbient, pureRefBarrel: r.pureRefBarrel
                    , pureUmd: r.pureUmd, cleanSyntax: r.cleanSyntax, ambientNames: r.ambientNames, umdNames: r.umdNames
-                   , augTargets, hasGlobalAccess: r.hasGlobalAccess, reexports: r.reexports, deps, edges: edgeRes.edges, resolvedEdges: edgeRes.resolvedEdges, pre: r.pre }
+                   , augTargets, hasGlobalAccess: r.hasGlobalAccess, reexports: r.reexports, deps, edges: edgeRes.edges, resolvedEdges: edgeRes.resolvedEdges, edgeLookup: buildEdgeLookup edgeRes.resolvedEdges, pre: r.pre }
         _ <- STA.push node nodesArr
         void (STA.push r.input parsedArrMut)
   nodes <- STA.unsafeFreeze nodesArr
@@ -1756,7 +1789,7 @@ qualifyScriptBindings key shared bindings
                  _ -> false
                enumNames = Set.fromFoldable (A.mapMaybe (\b ->
                  if b.typeOnly && Set.member b.name globalSet && isDirectEnum b.ty then Just b.name else Nothing) bindings)
-               scope = { file: key, prefix: "", linked: false, hasPrivate: false, localNames, enumNames, queryNames: Set.empty, globalInterfaces: globalSet, ambientGlobals: Map.empty }
+               scope = { file: key, prefix: "", linked: false, hasPrivate: false, localNames, enumNames, queryNames: Set.empty, globalInterfaces: globalSet, ambientGlobalNames: Names.fromKeys [] }
            in withTypeMemo \_ -> map (Qualification.binding scope) bindings
 
 searchTokenFor :: String -> String
@@ -2226,7 +2259,7 @@ withAmbientVals :: Cache -> Cache
 withAmbientVals cache = case cache.ambientValues of
   Just _ -> cache
   Nothing -> if Map.isEmpty cache.ambient then cache
-             else cache { ambientValues = Just (makeAmbientValues cache.scripts.kinds (Script.values cache.scripts "" cache.ambient)) }
+             else cache { ambientValues = Just (makeAmbientValues cache.scripts.kinds cache.shared (Script.values cache.scripts "" cache.ambient)) }
 
 mkDagRunner :: DagPlanEnv -> DagRunner
 mkDagRunner env =
@@ -3157,28 +3190,52 @@ mkDagRunner env =
                                           when (dr.sccIdx >= 0) do
                                             already <- isSeenMut dr.sccIdx
                                             when (not already) do
-                                              ST.for 0 (A.length dr.addedByScc) \ai -> case A.index dr.addedByScc ai of
-                                                Just pair@(Tuple sid ps) -> do
-                                                  s0 <- isSeenMut sid
-                                                  when (not s0) do
-                                                    _ <- STA.push pair extraAdded
-                                                    void (STA.push ps pendingShared)
-                                                Nothing -> pure unit
-                                              when needTransitiveGraph do
-                                                ST.for 0 (A.length dr.entriesByScc) \ei -> case A.index dr.entriesByScc ei of
-                                                  Just pair@(Tuple sid ps) -> do
-                                                    s0 <- isSeenMut sid
-                                                    when (not s0) do
-                                                      _ <- STA.push pair extraEntries
-                                                      void (STA.push ps pendingGraph)
-                                                  Nothing -> pure unit
-                                              _ <- STRef.modify (_ + 1) extraCount
+                                              -- Word-level diff: detect whether dr adds only itself or multiple ancestors.
+                                              let drW = dr.sccIdx / 30
+                                                  drMask = shl 1 (dr.sccIdx - drW * 30)
+                                              hasOtherRef <- STRef.new false
                                               ST.for 0 nWords \wi -> case A.index dr.seenBits wi of
                                                 Just dw | dw /= 0 -> do
                                                   old <- map (fromMaybe 0) (STA.peek wi seen)
-                                                  let nw = old .|. dw
-                                                  when (nw /= old) (void (STA.poke wi nw seen))
+                                                  let diff = dw .&. complement old
+                                                  when (diff /= 0) do
+                                                    let other = if wi == drW then diff .&. complement drMask else diff
+                                                    when (other /= 0) (void (STRef.write true hasOtherRef))
                                                 _ -> pure unit
+                                              hasOther <- STRef.read hasOtherRef
+                                              if not hasOther then do
+                                                when (not (A.null dr.sharedDelta)) do
+                                                  _ <- STA.push (Tuple dr.sccIdx dr.sharedDelta) extraAdded
+                                                  void (STA.push dr.sharedDelta pendingShared)
+                                                when needTransitiveGraph do
+                                                  _ <- STA.push (Tuple dr.sccIdx dr.entries) extraEntries
+                                                  void (STA.push dr.entries pendingGraph)
+                                                oldW <- map (fromMaybe 0) (STA.peek drW seen)
+                                                _ <- STA.poke drW (oldW .|. drMask) seen
+                                                void (STRef.modify (_ + 1) extraCount)
+                                              else do
+                                                ST.for 0 (A.length dr.addedByScc) \ai -> case A.index dr.addedByScc ai of
+                                                  Just pair@(Tuple sid ps) -> do
+                                                    s0 <- isSeenMut sid
+                                                    when (not s0) do
+                                                      _ <- STA.push pair extraAdded
+                                                      void (STA.push ps pendingShared)
+                                                  Nothing -> pure unit
+                                                when needTransitiveGraph do
+                                                  ST.for 0 (A.length dr.entriesByScc) \ei -> case A.index dr.entriesByScc ei of
+                                                    Just pair@(Tuple sid ps) -> do
+                                                      s0 <- isSeenMut sid
+                                                      when (not s0) do
+                                                        _ <- STA.push pair extraEntries
+                                                        void (STA.push ps pendingGraph)
+                                                    Nothing -> pure unit
+                                                _ <- STRef.modify (_ + 1) extraCount
+                                                ST.for 0 nWords \wi -> case A.index dr.seenBits wi of
+                                                  Just dw | dw /= 0 -> do
+                                                    old <- map (fromMaybe 0) (STA.peek wi seen)
+                                                    let nw = old .|. dw
+                                                    when (nw /= old) (void (STA.poke wi nw seen))
+                                                  _ -> pure unit
                                       sb <- STA.unsafeFreeze seen
                                       ec <- STRef.read extraCount
                                       ea <- STA.unsafeFreeze extraAdded
@@ -3189,11 +3246,11 @@ mkDagRunner env =
                                     mergedShared = case collected.pendingShared of
                                       [] -> best.shared
                                       [ps] -> insertPairs ps best.shared
-                                      manyPs -> insertPairs (A.concat manyPs) best.shared
+                                      manyPs -> A.foldl (\m ps -> insertPairs ps m) best.shared manyPs
                                     mergedGraph = case collected.pendingGraph of
                                       [] -> best.graph
                                       [ps] -> insertPairs ps best.graph
-                                      manyPs -> insertPairs (A.concat manyPs) best.graph
+                                      manyPs -> A.foldl (\m ps -> insertPairs ps m) best.graph manyPs
                                     allAdded = if A.null collected.extraAdded then best.addedByScc else best.addedByScc <> collected.extraAdded
                                     allEntries = if not needTransitiveGraph || A.null collected.extraEntries then best.entriesByScc else best.entriesByScc <> collected.extraEntries
                                 in { shared: mergedShared, graph: mergedGraph, addedByScc: allAdded, entriesByScc: allEntries, seenBits: collected.seenBits, seenCount: best.seenCount + max collected.extraCount (A.length collected.extraAdded) }
@@ -3362,13 +3419,15 @@ mkDagRunner env =
                   Checked _ _, Nothing -> Tuple ek (ev { info = Checked emptySurface emptyBindIdx })
                   _, _ -> pair
               stripTransit r =
-                let base = r { shared = Map.empty, graph = Map.empty, addedByScc = [], entriesByScc = [], seenBits = [], seenCount = 0 }
-                in case evictKeep of
-                     Just keepSet | not deferOut && not allowDeferred && r.ok && Set.isEmpty r.deferred ->
-                       let keepAny = A.any (\(Tuple ek _) -> Set.member ek keepSet) r.entries
-                       in base { entries = map (evictEntry keepSet) r.entries
-                               , sharedDelta = if keepAny then r.sharedDelta else [] }
-                     _ -> base
+                case evictKeep of
+                  Just keepSet | not deferOut && not allowDeferred && r.ok && Set.isEmpty r.deferred ->
+                    let base = r { shared = Map.empty, graph = Map.empty, addedByScc = [], entriesByScc = [], seenBits = [], seenCount = 0 }
+                        keepAny = A.any (\(Tuple ek _) -> Set.member ek keepSet) r.entries
+                    in base { entries = map (evictEntry keepSet) r.entries
+                            , sharedDelta = if keepAny then r.sharedDelta else [] }
+                  Nothing | r.ok && r.seenCount > 0 && not (Set.member r.sccIdx hasConsumer) ->
+                    r { graph = Map.empty, addedByScc = [], entriesByScc = [] }
+                  _ -> r { shared = Map.empty, graph = Map.empty, addedByScc = [], entriesByScc = [], seenBits = [], seenCount = 0 }
               mergeOne dr chunkResults =
                 if A.null chunkResults then stripTransit dr
                 else case dr.pendingChecks of
@@ -5730,7 +5789,7 @@ preparePhaseC preDirs opts inputFiles = do
         else do
           let publishOne curr cand = do
                 let n = cand.node
-                    fileEdges = buildEdgeLookup n.resolvedEdges
+                    fileEdges = n.edgeLookup
                     ancestors = [n.key]
                 mode <- case n.fileMode of
                   Just m -> pure m
@@ -5739,7 +5798,7 @@ preparePhaseC preDirs opts inputFiles = do
                 let localTypes =
                       if A.null cand.neededStmts then []
                       else (Namespaces.checkWithGlobals "" Map.empty Map.empty
-                              { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty
+                              { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: Nothing } Map.empty
                               Forward imported.cache.shared (history cand.tree.rest).cold.queries
                               (checkFlags opts) imported.bindings cand.neededStmts List.Nil).bindings
                 pub <- foldM (publishAmbient fileEdges opts false FileAugmentation ancestors n.file n.key cand.s mode cand.tree.rest cand.allDeps localTypes) imported cand.spaces.external
@@ -6677,7 +6736,7 @@ loadUsingKnown mbKnown trees opts external stack cache file = do
         reserved = if cache.remaining < 0 then cache else cache { remaining = max (-1) (cache.remaining - 1) }
         mbDisc = if A.null cache.nodeArr then Nothing else lookupByIdx cache.nodeIdx cache.nodeArr key
         fileEdges = case mbDisc of
-          Just d -> buildEdgeLookup d.resolvedEdges
+          Just d -> d.edgeLookup
           Nothing -> EdgeEmpty
         cachedFileMode = case mbDisc >>= _.fileMode of
           Just m -> pure m
@@ -6840,7 +6899,7 @@ loadUsingKnown mbKnown trees opts external stack cache file = do
                 | List.null spaces.external || isScript && not (any needsOuter spaces.external) = []
                 | otherwise =
                     let outer = Namespaces.checkWithGlobals (if isScript then key else "") Map.empty Map.empty
-                          { kinds: Map.empty, correlations: Map.empty, seed: Nothing } Map.empty
+                          { kinds: Map.empty, hasRuntimeClass: false, correlations: Map.empty, seed: Nothing } Map.empty
                           Forward imported.cache.shared (history p.rest).cold.queries
                           (checkFlags opts) imported.bindings p.node spaces.local
                     in if isScript then qualifyScriptBindings key imported.cache.shared outer.bindings else outer.bindings
@@ -6871,7 +6930,8 @@ finishLoad :: Boolean -> Options -> Boolean -> String -> String -> String -> Mod
 finishLoad deferHere opts external file path key mode declarationFile emitFile skipLib privateModule staticDeps moduleFile isScript script ancestors cache s p spaces deps names prunedNode prunedSpaces prunedCursor refs imports =
             -- Declaration files are always parsed. Under skipLibCheck bind
             -- their exports without validating every type in the library.
-            let unsupportedEmit = emitFile && not opts.emitDeclarationOnly && (mode == NodeRequire || CU.takeRight 4 file == ".cts")
+            let isProvisionalP1 = cache.provisionalP1
+                unsupportedEmit = emitFile && not opts.emitDeclarationOnly && (mode == NodeRequire || CU.takeRight 4 file == ".cts")
                 problems = case Map.lookup key cache.problems of
                   Just ds -> ds
                   Nothing -> []
@@ -6879,7 +6939,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 linked = if A.null problems then imports.errors else A.filter keep imports.errors
                 -- Import diagnostics can block output without invalidating the
                 -- rest of the file. Keep every successfully linked binding.
-                rules = Comments.collect (opts.noCheck || skipLib) s
+                rules = Comments.collect (opts.noCheck || skipLib || isProvisionalP1) s
                 canEmit = skipLib || A.all (Comments.suppressed s rules <<< atOffset s) linked
                 wantTypes = opts.declaration && not declarationFile && not external && canEmit
                 -- Skip unrelated modules when emitting without checking.
@@ -6983,11 +7043,19 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                       let scripts1 = Script.applyInstall inst imports.cache.scripts
                           ambient1 = Map.insert key extra.published imports.cache.ambient
                       in syncGlobalThisValues scripts1 ambient1 extra.published sc
+                selfFwdPre = if isScript then { hadOwn: false, items: [] }
+                  else
+                    let local = Script.hideNamespaces extra.local shared
+                        augmented = if Map.isEmpty imports.cache.registry then local
+                                    else Ambient.localClasses key names prunedNode imports.cache.registry local
+                    in if hasOwnPrefix key augmented
+                       then { hadOwn: true, items: collectSelfForwardItems prunedNode }
+                       else { hadOwn: false, items: [] }
                 localScope = sameFileGlobalScope (if isScript then shared else
                   let local = Script.hideNamespaces extra.local shared
                       augmented = if Map.isEmpty imports.cache.registry then local
                                   else Ambient.localClasses key names prunedNode imports.cache.registry local
-                  in selfForward key prunedNode augmented)
+                  in if selfFwdPre.hadOwn then applySelfForward key selfFwdPre.items augmented else augmented)
                 interfaces = if script && not declarationFile && not (Map.isEmpty cache.seed) then
                                Script.merged key p.node imports.cache.fragments shared else localImports.localTypes
                 kinds = Map.union (Script.visible imports.cache.scripts imports.bindings) umd.kinds
@@ -7025,7 +7093,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                       let c = checkerDeferred canDefer isScript queries (checkFlags opts) p.node
                       in CheckDone { diagnostics: c.diagnostics, pending: c.pending, finalize: c.finalize, rebase: Nothing, allDeferred: false, bindings: [], members: Map.empty, snapshots: Map.empty, correlations: Map.empty }
                   | otherwise = Namespaces.checkWithGlobalsStep (cache.provisionalP1 && canDefer) useFork canDefer (cache.deferSink && useFork && not wantTypes) (if isScript then key else "") interfaces (if isScript then signatures else Map.empty)
-                      { kinds, correlations: imports.cache.scripts.correlations, seed: mbAmbientSeed } imports.cache.scripts.members pass localScope queries (checkFlags opts) visible body extra.local
+                      { kinds, hasRuntimeClass: imports.cache.scripts.hasRuntimeClass, correlations: imports.cache.scripts.correlations, seed: mbAmbientSeed } imports.cache.scripts.members pass localScope queries (checkFlags opts) visible body extra.local
             in mapStep (\check ->
               let
                 augmentedNames = extra.published
@@ -7039,7 +7107,10 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                   | Map.isEmpty known = Nothing
                   | otherwise = case imports.cache.ambientValues of
                       Just av -> Just av
-                      Nothing -> Just (makeAmbientValues imports.cache.scripts.kinds earlier)
+                      Nothing -> Just (makeAmbientValues imports.cache.scripts.kinds imports.cache.shared earlier)
+                ambGlobNames = case imports.cache.ambientValues of
+                  Just av | not self && not contributes -> av.globalNames
+                  _ -> Qualification.collectGlobalNames shared
                 -- Retain the type environment once. Rebinding every global type
                 -- for each namespace would repeatedly rebuild the same map.
                 split = A.partition _.typeOnly globals
@@ -7059,7 +7130,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                               else { surface: Ambient.applyRoutes imports.cache.routes (Ambient.extend key imports.cache.registry empty), errors: [] }
                             else
                               let outer = if A.null augmentedNames then globalValues else globalValues <> augmentedNames
-                                  original = expose shared body outer queries key dtsExportNames resolved.aliases (available <> resolved.globals) check.bindings imports.edges (Map.union check.members resolved.members)
+                                  original = expose ambGlobNames body outer queries key dtsExportNames resolved.aliases (available <> resolved.globals) check.bindings imports.edges (Map.union check.members resolved.members)
                                   merged = if hasUmd then Umd.extend key s (history p.rest) imports.cache.umd imports.cache.scripts.members earlier shared original.surface
                                            else original.surface
                                   augmented = if Map.isEmpty imports.cache.registry then merged else
@@ -7089,7 +7160,6 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                            Script.target key file s skipLib (history p.rest) p.node published.surface.public state
                          else state
                 header = if emitFile then hashbang s else ""
-                isProvisionalP1 = cache.provisionalP1
                 inCyclicBlock = not (Set.isEmpty cache.block)
                 declEdges = if wantTypes then imports.edges else []
                 declBindings = if wantTypes then imports.bindings else []
@@ -7125,7 +7195,8 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                   Block xs -> enumNames xs
                   Var _ storage name _ _ | A.elem storage ["enum", "const-enum", "ambient-enum", "ambient-const-enum"] -> [name]
                   _ -> []) stmts
-                localEnums = if opts.noCheck || skipLib then Set.empty else Set.fromFoldable (enumNames p.node)
+                skipDiagOnly = opts.noCheck || skipLib || isProvisionalP1
+                localEnums = if skipDiagOnly then Set.empty else Set.fromFoldable (enumNames p.node)
                 typeInScope name =
                   A.elem name ["any", "unknown", "never", "void", "undefined", "null", "boolean", "number", "string", "symbol", "bigint", "object"]
                   || Library.owner name
@@ -7138,21 +7209,22 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                      else d
                   else d
                 syntax
-                  | opts.noCheck || skipLib = []
+                  | skipDiagOnly = []
                   | isScript = map refineParamIssue (A.fromFoldable (List.reverse (List.mapMaybe (scriptIssue s spaces.external) (meta <> (history p.rest).cold.issues))))
                   | otherwise = map refineParamIssue (A.fromFoldable (List.reverse (meta <> (history p.rest).cold.issues)))
-                assignments = if opts.noCheck || skipLib then [] else assignmentErrors s mode staticDeps deps (history resolved.cursor) check.bindings published.surface
-                aliases = if emitFile then AliasEmit.prepare isScript check.bindings check.snapshots p.node resolved.cursor
-                          else { body: p.node, cursor: p.rest }
-                prepared = if skipLib || not emitFile && opts.noCheck then { body: aliases.body, cursor: aliases.cursor, issues: [] }
-                           else ConstEnumEmit.prepare imports.edges aliases
-                preparedIssues = prepared.issues
-                replace d = A.any (\e -> e.at == d.at && e.code == d.code ||
-                  (d.code == 7053 || d.code == 7015) && (e.site == d.at || e.at == d.at)) preparedIssues
-                late = (rules.unchecked || not (Map.isEmpty rules.lines)) &&
+                assignments = if skipDiagOnly then [] else assignmentErrors s mode staticDeps deps (history resolved.cursor) check.bindings published.surface
+                late = not isProvisionalP1 && (rules.unchecked || not (Map.isEmpty rules.lines)) &&
                        (isJust mbInst || hasUmd || (not (List.null spaces.external) && not (Set.member key cache.prePublishedAugs)) || Map.member key scripts.targets)
                 deferDecl = opts.noEmit && cache.deferBodies && wantTypes && not late && not opts.noCheck && not skipLib
                 deferNow = (not (A.null check.pending) || deferDecl) && not late && not opts.noCheck && not skipLib
+                aliases = if emitFile then AliasEmit.prepare isScript check.bindings check.snapshots p.node resolved.cursor
+                          else { body: p.node, cursor: p.rest }
+                deferConstEnum = not isProvisionalP1 && not emitFile && deferNow && not skipLib && not opts.noCheck
+                mbConstEnumTable = if deferConstEnum then ConstEnumEmit.collectTable imports.edges aliases else Nothing
+                prepared = if isProvisionalP1 || skipLib || deferConstEnum || (not emitFile && opts.noCheck)
+                           then { body: aliases.body, cursor: aliases.cursor, issues: [] }
+                           else ConstEnumEmit.prepare imports.edges aliases
+                preparedIssues = prepared.issues
                 skipTypesNow = isProvisionalP1 || (opts.noEmit && deferNow)
                 types = if skipTypesNow then { text: "", error: "", issues: [] } else computeTypes imports.cache.graph (Just imports.cache.shared)
                 importErrs = imports.errors
@@ -7164,7 +7236,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 publishedErrs = published.errors
                 refsErrs = refs.errors
                 spacesLocal = spaces.local
-                routeErrs = if opts.noCheck || skipLib then []
+                routeErrs = if skipDiagOnly then []
                             else Ambient.routeErrors imports.cache.routes key p.rest p.node spaces.external
                 pRest = p.rest
                 pNode = p.node
@@ -7176,8 +7248,13 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                         | skipLib = A.filter (\d -> d.code >= 90000) importErrs
                         | A.null problems = linked
                         | otherwise = linked <> A.filter (\issue -> not (A.elem issue diagnostics')) problems
-                      checked' = if A.null preparedIssues then checkDiags
-                                 else A.filter (not <<< replace) checkDiags <> preparedIssues
+                      ceIssues = case mbConstEnumTable of
+                        Just tbl -> ConstEnumEmit.checkIssues tbl pNode pRest
+                        Nothing -> preparedIssues
+                      replaceCe d = A.any (\e -> e.at == d.at && e.code == d.code ||
+                        (d.code == 7053 || d.code == 7015) && (e.site == d.at || e.at == d.at)) ceIssues
+                      checked' = if A.null ceIssues then checkDiags
+                                 else A.filter (not <<< replaceCe) checkDiags <> ceIssues
                       diagnostics' = if noCheckOpt || skipLib then [] else
                         Exports.defaultMerges pRest pNode spacesLocal $
                         recoveredErrs <> localImportErrs <> umdErrs <> extraDiags <> checked' <> resolvedErrs <> publishedErrs <> assignments <> routeErrs
@@ -7199,7 +7276,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                                  <> (if noEmitOpt || not (A.null declarationIssues') || declTypes'.error == "" then [] else [file <> "(1,1): error TS90004: " <> declTypes'.error])
                        in { filtered: filtered', errors: errors', declarationError: if A.null declarationIssues' then declTypes'.error else "Invalid declaration" }
                 immediateResult =
-                  if deferNow then Nothing
+                  if isProvisionalP1 || deferNow then Nothing
                   else
                     let diags = if A.null check.pending then check.diagnostics else check.finalize (map (\pb -> pb.run unit) check.pending)
                     in Just (finalizeOutput Nothing Nothing diags)
@@ -7217,7 +7294,7 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 pass1Clean = check.allDeferred
                   && A.null importErrs && A.null localImportErrs && A.null recoveredErrs
                   && A.null umdErrs && A.null extraDiags && A.null resolvedErrs
-                  && A.null publishedErrs && A.null assignments && A.null preparedIssues
+                  && A.null publishedErrs && A.null assignments && A.null preparedIssues && isNothing mbConstEnumTable
                   && A.null syntax && A.null check.diagnostics && A.null problems
                   && List.null spacesLocal && List.null spaces.external
                 pendingChecks' =
@@ -7229,7 +7306,9 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                           let diags = if not hasPending then baseDiags else finCheck chunks
                               r = finalizeOutput mbG mbSh diags
                           in { errors: r.errors, declarationError: r.declarationError }
-                        rebaseSelf = map (\reb -> \ov -> reb (selfForward key prunedNode ov)) check.rebase
+                        rebaseSelf = map (\reb ->
+                          if selfFwdPre.hadOwn then \ov -> reb (applySelfForward key selfFwdPre.items ov)
+                          else \ov -> reb (selfForward key prunedNode ov)) check.rebase
                     in List.Cons { key, pending: check.pending, finalize: fin, rebase: rebaseSelf, allDeferred: pass1Clean, needsRebase: false } imports.cache.pendingChecks
                   else imports.cache.pendingChecks
                 js = if not emitFile || opts.emitDeclarationOnly || not canEmit || unsupportedEmit
@@ -7245,10 +7324,12 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                 -- merging. A replacement in a later graph pass gets a fresh
                 -- index, and the original array still defines export order.
                 publishedModule surface = Checked surface (bindingIndex (A.length surface.public) surface.public)
+                isPureSink = imports.cache.skipSharedInsert && not hasUmd && not (Map.member ("@augmentation#" <> key) imports.cache.registry)
                 info
                   | not canEmit && privateModule = Invalid
                   | isScript = Script
                   | skipCheck = publishedModule empty
+                  | isPureSink = Checked published.surface (directBindingIndex published.surface.public)
                   | otherwise = publishedModule (withLocals p.node extra.local imports.edges resolved.aliases published.surface)
                 output = { file, errors, js: js.text, mappings: js.mappings, dts: types.text, directives: refs.directives, declarationError: declError
                          , canEmit: canEmit && not external && not unsupportedEmit }
@@ -7263,18 +7344,23 @@ finishLoad deferHere opts external file path key mode declarationFile emitFile s
                   _ -> Nothing
                 publicKeys = if A.null published.surface.definitions then Set.empty
                              else Set.fromFoldable (A.mapMaybe exportedKey published.surface.public)
-                retain defs b =
-                  let pos = if Set.member b.name publicKeys then 0 else hiddenDeclaration
-                  in Map.insert b.name (AliasBody b.params b.ty pos (-1) b.isInterface) defs
-                recordDelta acc b =
-                  let pos = if Set.member b.name publicKeys then 0 else hiddenDeclaration
-                  in List.Cons (Tuple b.name (AliasBody b.params b.ty pos (-1) b.isInterface)) acc
-                base = if imports.cache.skipSharedInsert
-                       then imports.cache.shared
-                       else A.foldl retain imports.cache.shared published.surface.definitions
-                sharedDelta' = if imports.cache.trackDelta
-                               then A.foldl recordDelta imports.cache.sharedDelta published.surface.definitions
-                               else imports.cache.sharedDelta
+                sharedStep =
+                  if imports.cache.skipSharedInsert && not imports.cache.trackDelta then
+                    { defs: imports.cache.shared, delta: imports.cache.sharedDelta }
+                  else
+                    let skipIns = imports.cache.skipSharedInsert
+                        doDelta = imports.cache.trackDelta
+                        step acc b =
+                          let pos = if Set.member b.name publicKeys then 0 else hiddenDeclaration
+                              entry = AliasBody b.params b.ty pos (-1) b.isInterface
+                              unchanged = not skipIns && case Map.lookup b.name imports.cache.shared of
+                                Just existing -> sameAliasDef existing entry
+                                Nothing -> false
+                          in { defs: if skipIns || unchanged then acc.defs else Map.insert b.name entry acc.defs
+                             , delta: if doDelta then List.Cons (Tuple b.name entry) acc.delta else acc.delta }
+                    in A.foldl step { defs: imports.cache.shared, delta: imports.cache.sharedDelta } published.surface.definitions
+                base = sharedStep.defs
+                sharedDelta' = sharedStep.delta
                 mergeable = if script then Set.union extra.merge (Namespaces.interfaces prunedNode prunedSpaces) else extra.merge
                 installed = if imports.cache.skipSharedInsert
                             then { defs: base, parts: imports.cache.fragments }
@@ -7544,7 +7630,11 @@ publishAmbient fileEdges opts external location stack file key s mode cursor all
                  else pure (next { errors = A.snoc next.errors missing, bindings = next.bindings <> A.concatMap unresolved dep.names })
     imported <- collectImports loadPart state.cache exportErrors deps
     let cache = imported.cache
-        outer = A.concat (A.fromFoldable (Map.values cache.ambient)) <> state.bindings <> localTypes
+        mbAmbSeed = map (\av -> { values: av.values, seed: av.seed, globalNames: av.globalNames }) cache.ambientValues
+        nonAmbOuter = state.bindings <> localTypes
+        outer = case mbAmbSeed of
+          Just av -> av.values <> nonAmbOuter
+          Nothing -> A.concat (A.fromFoldable (Map.values cache.ambient)) <> nonAmbOuter
         declared0 = if script || owner /= Nothing then Nothing else
                       Map.lookup (CU.drop 8 n.name) cache.registry >>= Map.findMin
         -- Follow a forwarding export assignment across ambient modules
@@ -7607,8 +7697,11 @@ publishAmbient fileEdges opts external location stack file key s mode cursor all
                       acc <> (Namespaces.check Declarations cache.shared queries (checkFlags opts) outer other.body other.children).bindings
                   | otherwise = acc
             in foldl gather [] (history cursor).namespaces
-        result = Ambient.bind scope pass (not skip && not opts.noCheck) (checkFlags opts) key
-          cache.shared cursor (Namespace (n { body = prunedBody, children = prunedChildren, clauses = prunedClauses, exports = prunedExports })) (outer <> siblingOuter) imported.bindings imported.edges
+        bindOuter = case mbAmbSeed of
+          Just _ -> nonAmbOuter <> siblingOuter
+          Nothing -> outer <> siblingOuter
+        result = Ambient.bindWith mbAmbSeed scope pass (not skip && not opts.noCheck) (checkFlags opts) key
+          cache.shared cursor (Namespace (n { body = prunedBody, children = prunedChildren, clauses = prunedClauses, exports = prunedExports })) bindOuter imported.bindings imported.edges
         targetErrors = if checking && invalidTarget && not (any (\(Namespace other) -> other.name == n.name && other.at < n.at) (history cursor).namespaces) then
             [issue n.at 2671 ("Cannot augment module '" <> result.name <> "' because it resolves to a non-module entity.")]
           else []
@@ -7905,8 +7998,8 @@ dependency fileEdges requested opts external canDelay stack parent s format stat
   extension <- if checking && mode == NodeImport && path == Nothing then missingExtension parent dep.path else pure Nothing
   let addReceiver acc b = List.Cons (Tuple b.name (Parameter b.ty)) acc
       suggestErrors = not (opts.skipLibCheck && isDeclaration parent)
-      fromAmbient cache surface =
-        let refs = linkWithIndex suggestErrors (const Nothing) (bindingIndex (A.length dep.names) surface.public) cache.shared s (mode /= Bundler) Nothing dep surface
+      fromAmbient cache { surface, index } =
+        let refs = linkWithIndex suggestErrors (const Nothing) index cache.shared s (mode /= Bundler) Nothing dep surface
             star = dep.forward && S.lexeme s dep.first == "export" && A.any (\n -> n.local == "*") dep.names
             edge = { key: "@module#" <> dep.path, dep, surface, star }
             nextCache = if A.null refs.added then cache
@@ -7914,13 +8007,13 @@ dependency fileEdges requested opts external canDelay stack parent s format stat
                                    , sharedDelta = if cache.trackDelta then A.foldl addReceiver cache.sharedDelta refs.added else cache.sharedDelta }
         in state { bindings = state.bindings <> refs.bindings, errors = state.errors <> refs.errors
                  , cache = nextCache, edges = A.snoc state.edges edge }
-      ambient cache = Ambient.lookup dep.path (if attributed then attributes s dep.at else []) cache.registry
+      ambient cache = Ambient.lookupIndexed dep.path (if attributed then attributes s dep.at else []) cache.registry
   loaded <- case path of
     Nothing | not checking -> pure state
-    _ | checking, Nothing <- path, Just surface <- ambient state.cache -> pure (fromAmbient state.cache surface)
+    _ | checking, Nothing <- path, Just found <- ambient state.cache -> pure (fromAmbient state.cache found)
     Just _ | checking, not attributed, Map.member dep.path state.cache.registry
-      , Just surface <- ambient state.cache -> pure (fromAmbient state.cache surface)
-    Just file | checking, isJavaScript file, Just surface <- ambient state.cache -> pure (fromAmbient state.cache surface)
+      , Just found <- ambient state.cache -> pure (fromAmbient state.cache found)
+    Just file | checking, isJavaScript file, Just found <- ambient state.cache -> pure (fromAmbient state.cache found)
     Nothing | Just d <- extension -> report state.cache d.code d.message
     Nothing | dep.bare -> report state.cache 2882 ("Cannot find module or type declarations for side-effect import of '" <> dep.path <> "'.")
     Nothing -> report state.cache 2307 ("Cannot find module '" <> dep.path <> "' or its corresponding type declarations.")

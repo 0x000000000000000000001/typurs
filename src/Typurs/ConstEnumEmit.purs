@@ -1,4 +1,4 @@
-module Typurs.ConstEnumEmit (prepare, importedGroups) where
+module Typurs.ConstEnumEmit (ConstEnumTable, prepare, collectTable, checkIssues, importedGroups) where
 
 import Prelude
 import Data.Array as A
@@ -56,36 +56,35 @@ importedGroups = foldl edge Map.empty
     in foldl select table e.dep.names
 
 type Prepared = { body :: Array Stmt, cursor :: Cursor }
+type ConstEnumTable = Map.Map String (Map.Map String (Maybe String))
 
--- Collect only enum objects whose original declaration was const. The
--- caller may have imported a renamed default, a named alias or a namespace.
-prepare :: Array Edge -> Prepared -> { body :: Array Stmt, cursor :: Cursor, issues :: Array Diagnostic }
-prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
+collectTable :: Array Edge -> Prepared -> Maybe ConstEnumTable
+collectTable edges { body, cursor: Cursor s _ _ keep _ h } =
   let collect table name fields =
         let add acc field = case field.ty of
-              -- A rejected initializer still declares a member. Preserve
-              -- its name without inventing a value for substitution.
               TEnumMember _ _ member _ -> Map.insert field.name member.literal acc
               _ -> acc
         in Map.insertWith Map.union name (foldl add Map.empty fields) table
       imported table edge
-        | edge.dep.bare = table
+        | edge.dep.bare || Map.isEmpty edge.surface.origins = table
         | otherwise =
             let constant name = case Map.lookup name edge.surface.origins of
                   Just item -> item.constEnum && not item.restricted
                   _ -> false
                 spec acc n | n.typeOnly || n.source /= "*" && not (constant n.source) = acc
                 spec acc n =
-                  let one found b
-                        | not b.typeOnly && (if n.source == "*" then constant b.name else n.source == b.name)
-                        , TObject fields <- b.ty =
-                            collect found (if n.source == "*" then n.local <> "." <> b.name else n.local) fields
-                        | otherwise = found
-                  in foldl one acc edge.surface.public
+                  if n.source == "*" then
+                    let one found b
+                          | not b.typeOnly && constant b.name, TObject fields <- b.ty =
+                              collect found (n.local <> "." <> b.name) fields
+                          | otherwise = found
+                    in foldl one acc edge.surface.public
+                  else case A.find (\b -> not b.typeOnly && b.name == n.source) edge.surface.public of
+                    Just { ty: TObject fields } -> collect acc n.local fields
+                    _ -> acc
             in foldl spec table edge.dep.names
       local table = case _ of
-        Var _ "const-enum" name (TObject fields) _ ->
-          collect table name fields
+        Var _ "const-enum" name (TObject fields) _ -> collect table name fields
         _ -> table
       scope = foldl local Map.empty
       published table (Namespace n) =
@@ -97,13 +96,89 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
         in foldl add table n.body
       linked = foldl imported Map.empty edges
       values = if h.hasConstEnums then foldl published (Map.union (scope body) linked) h.namespaces else linked
-      unchanged = { body, cursor, issues: [] }
-  in if not h.hasConstEnums && Map.isEmpty values then unchanged else
-    let rootsArr = map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String)
-    in if not keep && not h.hasConstEnums && not (S.hasEscaped s) && not (S.containsAny s rootsArr) then unchanged else
-    let nested (Namespace n) | n.ambient = Block []
+  in if not h.hasConstEnums && Map.isEmpty values then Nothing
+     else
+       let rootsArr = map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String)
+       in if not keep && not h.hasConstEnums && not (S.hasEscaped s) && not (S.containsAny s rootsArr) then Nothing
+          else Just values
+
+checkIssues :: ConstEnumTable -> Array Stmt -> Cursor -> Array Diagnostic
+checkIssues values body (Cursor s _ _ _ _ h) =
+  let collect table name fields =
+        let add acc field = case field.ty of
+              TEnumMember _ _ member _ -> Map.insert field.name member.literal acc
+              _ -> acc
+        in Map.insertWith Map.union name (foldl add Map.empty fields) table
+      local table = case _ of
+        Var _ "const-enum" name (TObject fields) _ -> collect table name fields
+        _ -> table
+      scope = foldl local Map.empty
+      rootsArr = map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String)
+      nested (Namespace n) | n.ambient = Block []
+      nested (Namespace n) = Block (n.body <> map nested (A.fromFoldable n.children))
+      statements = if List.null h.namespaces then body else body <> map nested (A.fromFoldable h.namespaces)
+      roots = Set.fromFoldable rootsArr
+      sites = if h.hasConstEnums then enumSites scope values roots statements else enumSitesNoLocal values roots statements
+      member pos
+        | A.elem (S.lexeme s pos) [".", "?."] && S.kind s (pos + 1) == "identifier" =
+            Just { key: S.lexeme s (pos + 1), last: pos + 1 }
+        | S.lexeme s pos == "[" && A.elem (S.kind s (pos + 1)) ["string", "template"] && S.lexeme s (pos + 2) == "]" =
+            Just { key: unquote (S.lexeme s (pos + 1)), last: pos + 2 }
+        | otherwise = Nothing
+      validAccess site = case member (site.at + 1) of
+        Nothing -> false
+        Just first -> case Map.lookup site.name site.values of
+          Just members -> case Map.lookup first.key members >>= identity of
+            Just _ -> true
+            Nothing -> false
+          Nothing -> case Map.lookup (site.name <> "." <> first.key) site.values of
+            Just members -> case member (first.last + 1) of
+              Just second -> case Map.lookup second.key members >>= identity of
+                Just _ -> true
+                Nothing -> false
+              Nothing -> false
+            Nothing -> false
+      failedAccess site =
+        let error at code message = Cons { at, site: site.at, code, message } Nil
+            invalid at key = error at 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> site.name <> "'.")
+        in case Map.lookup site.name site.values of
+          Nothing -> Nil
+          Just _ | Set.member site.at defaults -> Nil
+          Just members -> case member (site.at + 1) of
+            Just bad | Map.member bad.key members -> Nil
+            Just bad -> invalid (site.at + 2) bad.key
+            Nothing | S.lexeme s (site.at + 1) == "[" ->
+              error (site.at + 2) 2476 "A const enum member can only be accessed using a string literal."
+            Nothing -> error site.at 2475 "'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query."
+      defaults = Set.fromFoldable (List.concatMap (\clause -> if clause.from == -2 || clause.from == -3
+        then List.fromFoldable (map _.at clause.names) else Nil) h.clauses)
+      collectIssue acc site
+        | Set.member site.at defaults || validAccess site = acc
+        | otherwise = failedAccess site <> acc
+  in A.fromFoldable (foldl collectIssue Nil sites)
+
+-- Collect only enum objects whose original declaration was const. The
+-- caller may have imported a renamed default, a named alias or a namespace.
+prepare :: Array Edge -> Prepared -> { body :: Array Stmt, cursor :: Cursor, issues :: Array Diagnostic }
+prepare edges prep@{ body, cursor: cursor@(Cursor s i d keep f h) } =
+  case collectTable edges prep of
+    Nothing -> { body, cursor, issues: [] }
+    Just values | not keep -> { body, cursor, issues: checkIssues values body cursor }
+    Just values ->
+      let
+        collect table name fields =
+          let add acc field = case field.ty of
+                TEnumMember _ _ member _ -> Map.insert field.name member.literal acc
+                _ -> acc
+          in Map.insertWith Map.union name (foldl add Map.empty fields) table
+        local table = case _ of
+          Var _ "const-enum" name (TObject fields) _ -> collect table name fields
+          _ -> table
+        scope = foldl local Map.empty
+        rootsArr = map (CU.takeWhile (_ /= '.')) (A.fromFoldable (Map.keys values) :: Array String)
+        nested (Namespace n) | n.ambient = Block []
         nested (Namespace n) = Block (n.body <> map nested (A.fromFoldable n.children))
-        statements = body <> map nested (A.fromFoldable h.namespaces)
+        statements = if List.null h.namespaces then body else body <> map nested (A.fromFoldable h.namespaces)
         roots = Set.fromFoldable rootsArr
         sites = if h.hasConstEnums then enumSites scope values roots statements else enumSitesNoLocal values roots statements
         member pos
@@ -121,22 +196,17 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
               second <- member (first.last + 1)
               pure { members, last: second.last, key: second.key }
           raw <- Map.lookup target.key target.members >>= identity
-          if not keep then pure { lo: 0, hi: 0, text: "" }
-          else do
-            let lo = S.start s site.at
-                hi = S.end s target.last
-                before = S.lexeme s (site.at - 1)
-                after = S.lexeme s (target.last + 1)
-                label = replaceAll (Pattern "*/") (Replacement "* /") (S.slice s lo hi)
-                text = if CU.take 1 raw == "\"" then synthesized (unquote raw) else raw
-                constant = text <> " /* " <> label <> " */"
-                negative = CU.take 1 raw == "-"
-                parens = negative && A.elem after ["**", ".", "?.", "["]
-                -- Keep subtraction separate from a negative replacement.
-                prefix = if negative && before == "-" && S.end s (site.at - 1) == lo then " " else ""
-            pure { lo, hi, text: if parens then "(" <> constant <> ")" else prefix <> constant }
-        -- Object.prototype members are not members of a const enum.
-        -- A nonliteral element access cannot be evaluated statically.
+          let lo = S.start s site.at
+              hi = S.end s target.last
+              before = S.lexeme s (site.at - 1)
+              after = S.lexeme s (target.last + 1)
+              label = replaceAll (Pattern "*/") (Replacement "* /") (S.slice s lo hi)
+              text = if CU.take 1 raw == "\"" then synthesized (unquote raw) else raw
+              constant = text <> " /* " <> label <> " */"
+              negative = CU.take 1 raw == "-"
+              parens = negative && A.elem after ["**", ".", "?.", "["]
+              prefix = if negative && before == "-" && S.end s (site.at - 1) == lo then " " else ""
+          pure { lo, hi, text: if parens then "(" <> constant <> ")" else prefix <> constant }
         failedAccess site =
           let error at code message = Cons { at, site: site.at, code, message } Nil
               invalid at key = error at 2339 ("Property '" <> key <> "' does not exist on type 'typeof " <> site.name <> "'.")
@@ -151,21 +221,11 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
               Nothing -> error site.at 2475 "'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query."
         defaults = Set.fromFoldable (List.concatMap (\clause -> if clause.from == -2 || clause.from == -3
           then List.fromFoldable (map _.at clause.names) else Nil) h.clauses)
-    in if not keep then
-         let collectIssue acc site
-               | Set.member site.at defaults = acc
-               | otherwise = case access site of
-                   Just _ -> acc
-                   Nothing -> failedAccess site <> acc
-             issues = A.fromFoldable (foldl collectIssue Nil sites)
-         in unchanged { issues = issues }
-       else
-    let replace state site
+        replace state site
           | Set.member site.at defaults = state
           | otherwise = case access site of
               Just edit -> state { edits = Cons edit state.edits }
               Nothing -> state { live = Set.insert site.name state.live, issues = failedAccess site <> state.issues }
-        -- A local export clause can also keep a namespace import alive.
         name clause spec = if clause.from < 0 then spec.source else internalName spec
         reduce clause =
           let names = A.filter (\n -> not (Map.member (name clause n) values)) clause.names
@@ -188,5 +248,5 @@ prepare edges { body, cursor: cursor@(Cursor s i d keep f h) } =
         changes = if List.null replacements then h.edits else replacements <> List.filter existing h.edits
         edits = List.sortBy (\a b -> compare b.lo a.lo) (result.edits <> changes)
         issues = A.fromFoldable result.issues
-    in if List.null result.edits && List.null replacements then unchanged { issues = issues } else
-         { body, issues, cursor: Cursor s i d keep f (h { edits = edits, imports = map mark h.imports, clauses = clauses }) }
+      in if List.null result.edits && List.null replacements then { body, cursor, issues } else
+           { body, issues, cursor: Cursor s i d keep f (h { edits = edits, imports = map mark h.imports, clauses = clauses }) }

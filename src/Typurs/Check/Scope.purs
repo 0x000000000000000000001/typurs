@@ -64,7 +64,7 @@ type ValueSeed =
   , nsQueryValues :: Map.Map String Binding
   }
 
-type Globals = { kinds :: Map.Map String String, correlations :: Correlations, seed :: Maybe ValueSeed }
+type Globals = { kinds :: Map.Map String String, hasRuntimeClass :: Boolean, correlations :: Correlations, seed :: Maybe ValueSeed }
 
 makeValueSeed :: forall r. Map.Map String String -> Array { name :: String, ty :: Type, origin :: LiteralOrigin, typeOnly :: Boolean | r } -> ValueSeed
 makeValueSeed kinds vals =
