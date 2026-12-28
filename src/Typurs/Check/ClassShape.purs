@@ -1,5 +1,5 @@
 module Typurs.Check.ClassShape
-  ( constructor, isConstructor, propertyType, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, receiverSite, abstractNames, protectedOwners, members, membersWithOwn, dynamicFields, PrivateName, privateNames, instanceType, instanceTypeWithOwn, instanceTypeWithInherited, baseType, classValue, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
+  ( constructor, isConstructor, propertyType, signatureOnly, sameMethod, surfaceMembers, instanceMember, reference, receiverSite, abstractNames, protectedOwners, members, membersWithOwn, membersWithPrepared, collectProtectedNames, rebindInheritedFields, extractStaticInherited, dynamicFields, PrivateName, privateNames, instanceType, instanceTypeWithOwn, instanceTypeWithInherited, instanceTypeWithPrepared, baseType, classValue, classValueWithPrepared, baseConstructor, constructorType, mixinSignature, constructSignature, constructSignatures, superParameters ) where
 
 import Prelude
 import Data.Array as A
@@ -117,6 +117,49 @@ provisionalType m = case m.ty, m.value of
     Try b h c -> A.any returns b || A.any returns c || fromMaybe false (map (A.any returns <<< _.body) h)
     _ -> false
 
+collectProtectedNames :: Array Field -> Set.Set String
+collectProtectedNames inherited =
+  let hasProtected = A.any (\f -> case f.kind of
+        ClassProperty _ "protected" _ -> true
+        _ -> false) inherited
+  in if not hasProtected then Set.empty
+     else foldl (\acc f -> case f.kind of
+       ClassProperty _ "protected" _ -> Set.insert f.name acc
+       _ -> acc) Set.empty inherited
+
+rebindInheritedFields :: ClassDecl -> Array Field -> Array Field
+rebindInheritedFields cls inherited
+  | A.null inherited = []
+  | otherwise =
+      let instanceMethod f = case f.kind of
+            MethodKey -> true
+            ComputedMethod _ -> true
+            ClassProperty _ _ info -> info.method
+            _ -> false
+          needsRebind = case _ of
+            TFunction _ _ (TNamed site _ _) -> site == receiverSite
+            TIntersection parts -> A.any needsRebind parts
+            _ -> false
+          rebindReturn = case _ of
+            TFunction names ps (TNamed site _ _) | site == receiverSite ->
+              TFunction names ps (referenceAt receiverSite cls)
+            TIntersection parts -> TIntersection (map rebindReturn parts)
+            other -> other
+      in if not (A.any (\f -> instanceMethod f && needsRebind f.ty) inherited) then inherited
+         else map (\f -> if instanceMethod f && needsRebind f.ty then f { ty = rebindReturn f.ty } else f) inherited
+
+extractStaticInherited :: Type -> Array Field
+extractStaticInherited parentValue =
+  let namedStatic f = case f.kind of
+        CallKey -> false
+        MergedCallKey _ -> false
+        IndexKey _ _ -> false
+        _ -> not (f.at == -2 && isNamed f && f.name == "prototype")
+  in case parentValue of
+    TAny -> dynamicFields
+    TObject fs -> A.filter namedStatic fs
+    _ -> []
+
 -- A class contributes an instance type and a constructor value. Member
 -- lookup favors declared overrides. The checker validates them separately.
 members :: ClassDecl -> Boolean -> Array Field -> Array Field
@@ -124,6 +167,10 @@ members cls static inherited = (membersWithOwn cls static inherited).all
 
 membersWithOwn :: ClassDecl -> Boolean -> Array Field -> { own :: Array Field, all :: Array Field }
 membersWithOwn cls static inherited =
+  membersWithPrepared cls (surfaceMembers cls) static (collectProtectedNames inherited) inherited
+
+membersWithPrepared :: ClassDecl -> Array ClassMember -> Boolean -> Set.Set String -> Array Field -> { own :: Array Field, all :: Array Field }
+membersWithPrepared cls surface static protectedNames inherited =
   let hasAccessors = A.any (\m -> m.isStatic == static && m.accessor /= "") cls.members
       accessorKey m = (if m.access == "private-id" then "#" else "") <> m.name
       getters =
@@ -135,15 +182,7 @@ membersWithOwn cls static inherited =
       hasGet m = hasAccessors && Set.member (accessorKey m) getters
       hasSet m = hasAccessors && Map.member (accessorKey m) setters
       findSetter m = if hasAccessors then Map.lookup (accessorKey m) setters else Nothing
-      hasProtected = A.any (\f -> case f.kind of
-        ClassProperty _ "protected" _ -> true
-        _ -> false) inherited
-      protectedNames =
-        if not hasProtected then Set.empty
-        else foldl (\acc f -> case f.kind of
-          ClassProperty _ "protected" _ -> Set.insert f.name acc
-          _ -> acc) Set.empty inherited
-      own = A.mapMaybe field (surfaceMembers cls)
+      own = A.mapMaybe field surface
       field m
         | m.isStatic /= static || isConstructor m = Nothing
         | m.accessor == "set" && hasGet m = Nothing
@@ -153,7 +192,7 @@ membersWithOwn cls static inherited =
                 -- descends from the original declaration when comparing the
                 -- subclass structurally against its base class.
                 protectedOrigin =
-                  if m.access == "private" || not (Set.member m.name protectedNames) then Nothing
+                  if m.access == "private" || Set.isEmpty protectedNames || not (Set.member m.name protectedNames) then Nothing
                   else case fieldNamed m.name inherited of
                     Just {kind: ClassProperty owner "protected" _} -> Just owner
                     _ -> Nothing
@@ -223,22 +262,12 @@ instanceTypeWithOwn defs cls base =
 
 instanceTypeWithInherited :: Definitions -> ClassDecl -> Type -> Array Field -> { ty :: Type, own :: Array Field }
 instanceTypeWithInherited defs cls parent inherited =
-  let -- An inherited method keeps its polymorphic return type even if
-      -- a subsequent indexed access or mapped type extracts the method
-      -- before the call. A function copied from another object keeps its
-      -- original lexical receiver.
-      instanceMethod f = case f.kind of
-        MethodKey -> true
-        ComputedMethod _ -> true
-        ClassProperty _ _ info -> info.method
-        _ -> false
-      rebindReturn = case _ of
-        TFunction names ps (TNamed site _ _) | site == receiverSite ->
-          TFunction names ps (referenceAt receiverSite cls)
-        TIntersection parts -> TIntersection (map rebindReturn parts)
-        other -> other
-      inherit f = if instanceMethod f then f { ty = rebindReturn f.ty } else f
-      res = membersWithOwn cls false (map inherit inherited)
+  let rebound = rebindInheritedFields cls inherited
+  in instanceTypeWithPrepared defs cls (surfaceMembers cls) parent (collectProtectedNames rebound) rebound
+
+instanceTypeWithPrepared :: Definitions -> ClassDecl -> Array ClassMember -> Type -> Set.Set String -> Array Field -> { ty :: Type, own :: Array Field }
+instanceTypeWithPrepared defs cls surface parent protectedNames reboundInherited =
+  let res = membersWithPrepared cls surface false protectedNames reboundInherited
       named f = case f.kind of
         ComputedKey _ (TQuery _ _ _) -> true
         _ -> false
@@ -378,26 +407,19 @@ protectedOwners parent = case constructorAccess parent of
 
 classValue :: ClassDecl -> Type -> Type
 classValue cls parentValue =
+  let inherited = extractStaticInherited parentValue
+  in classValueWithPrepared cls (surfaceMembers cls) parentValue (collectProtectedNames inherited) inherited
+
+classValueWithPrepared :: ClassDecl -> Array ClassMember -> Type -> Set.Set String -> Array Field -> Type
+classValueWithPrepared cls surface parentValue staticProtected inherited =
   -- A subclass inherits static members and can forward construction.
   -- Calling its base as a function does not make the subclass callable.
-  let namedStatic f = case f.kind of
-        CallKey -> false
-        MergedCallKey _ -> false
-        IndexKey _ _ -> false
-        _ -> not (f.at == -2 && isNamed f && f.name == "prototype")
-      inherited = case parentValue of
-        TAny -> dynamicFields
-        TObject fs -> A.filter namedStatic fs
-        _ -> []
-      parameters m = case m.ty of
+  let parameters m = case m.ty of
         TFunction _ ps _ | isConstructor m -> Just ps
         _ -> Nothing
-      signatures = case A.mapMaybe parameters (surfaceMembers cls) of
+      signatures = case A.mapMaybe parameters surface of
         [] -> superParameters cls parentValue
         ownParams -> ownParams
-      concrete name = A.any (\m -> not m.isStatic && not m.abstract && inferred m.indexKey && m.name == name) cls.members
-      pending = A.filter (not <<< concrete) (abstractNames parentValue)
-      own = map _.name (A.filter _.abstract cls.members)
       visibility = case constructor cls of
         Just m ->
           let owners = protectedOwners parentValue
@@ -405,12 +427,16 @@ classValue cls parentValue =
              , protectedOwners: if m.access == "protected" then A.cons cls.name owners else owners }
         _ -> fromMaybe {owner: cls.name, access: "public", protectedOwners: []} (constructorAccess parentValue)
       kind
-        | cls.abstract = AbstractClass visibility (A.nub (pending <> own))
+        | cls.abstract =
+            let concrete name = A.any (\m -> not m.isStatic && not m.abstract && inferred m.indexKey && m.name == name) cls.members
+                pending = A.filter (not <<< concrete) (abstractNames parentValue)
+                own = map _.name (A.filter _.abstract cls.members)
+            in AbstractClass visibility (A.nub (pending <> own))
         | visibility.access /= "public" || not (A.null visibility.protectedOwners) = ClassConstructor visibility
         | otherwise = ClassKey
       instanceTy = reference cls
       construct ps = {at: cls.at, numeric: false, kind, name: "", optional: false, ty: TFunction cls.params ps instanceTy}
-      statics = members cls true inherited
+      statics = (membersWithPrepared cls surface true staticProtected inherited).all
       hasProto = A.any (\f -> isNamed f && f.name == "prototype") statics
       protoField =
         if cls.name == "" || hasProto || not (A.null cls.params) then []

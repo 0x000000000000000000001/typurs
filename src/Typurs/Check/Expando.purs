@@ -45,27 +45,32 @@ assignment _ = Nothing
 -- Collect expando assignments embedded inside an expression (e.g.
 -- `let d = (Foo.inInitializer = 2)`), without crossing function/class scopes.
 exprSites :: Expr -> Array Site
-exprSites expr =
-  let own = A.fromFoldable (assignmentExpr expr)
-      children = case expr of
-        Binary _ _ _ a b -> exprSites a <> exprSites b
-        Unary _ _ a -> exprSites a
-        Conditional _ c y n -> exprSites c <> exprSites y <> exprSites n
-        Call _ f _ args -> exprSites f <> A.concatMap exprSites args
-        New _ f _ args -> exprSites f <> A.concatMap exprSites args
-        Member _ o _ -> exprSites o
-        Index _ o k -> exprSites o <> exprSites k
-        ArrayLit _ xs -> A.concatMap exprSites xs
-        ObjectLit _ ps -> A.concatMap (\p -> exprSites p.value <> fromMaybe [] (map exprSites p.keyExpr)) ps
-        Cast _ e _ -> exprSites e
-        Satisfies _ e _ -> exprSites e
-        Instantiation _ e _ -> exprSites e
-        Spread _ e -> exprSites e
-        Optional e -> exprSites e
-        Chain _ _ e -> exprSites e
-        Template _ parts -> A.concatMap exprSites parts.values
-        _ -> []
-  in children <> own
+exprSites = go []
+  where
+  go acc expr =
+    let acc1 = case expr of
+          Binary _ _ _ a b -> go (go acc a) b
+          Unary _ _ a -> go acc a
+          Conditional _ c y n -> go (go (go acc c) y) n
+          Call _ f _ args -> foldl go (go acc f) args
+          New _ f _ args -> foldl go (go acc f) args
+          Member _ o _ -> go acc o
+          Index _ o k -> go (go acc o) k
+          ArrayLit _ xs -> foldl go acc xs
+          ObjectLit _ ps -> foldl (\a p -> case p.keyExpr of
+            Just k -> go (go a p.value) k
+            Nothing -> go a p.value) acc ps
+          Cast _ e _ -> go acc e
+          Satisfies _ e _ -> go acc e
+          Instantiation _ e _ -> go acc e
+          Spread _ e -> go acc e
+          Optional e -> go acc e
+          Chain _ _ e -> go acc e
+          Template _ parts -> foldl go acc parts.values
+          _ -> acc
+    in case assignmentExpr expr of
+      Just site -> A.snoc acc1 site
+      Nothing -> acc1
 
 -- Collect all expando assignment sites in a statement block, including
 -- nested blocks/conditionals where the owner is not shadowed locally,
@@ -202,7 +207,9 @@ annotated check env statements at name target value = do
 
 extend :: (Context -> Expr -> Typed) -> Array Stmt -> Context -> Site ->
   Maybe { env :: Context, errors :: Array Diagnostic, ty :: Type }
-extend infer statements env site = case findValue site.owner env of
+extend infer statements env site
+  | env.fn > 0 && not (Set.member site.owner env.cold.expandoCandidates) = Nothing
+  | otherwise = case findValue site.owner env of
   Just b | b.level <= env.level && b.fn == env.fn && eligible b -> do
     fields <- callable b.ty
     original <- callable b.declared
@@ -236,7 +243,6 @@ extend infer statements env site = case findValue site.owner env of
   eligible b = case b.storage of
     "function" -> true
     "ambient-fn" -> true
-    "const" | not b.explicit -> A.any (case _ of
-      Var at "const" _ TInfer (Arrow _ _ _ _ _ _) -> at == b.at
-      _ -> false) statements
+    "const" | not b.explicit && b.level == env.level && not (A.null statements) ->
+      Set.member b.at env.cold.expandoConstArrows
     _ -> false
