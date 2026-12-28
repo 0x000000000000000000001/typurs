@@ -539,27 +539,30 @@ typeAt position context bound rawTy =
     TUnion ts -> combine " | " (map (renderAt UnionMember) ts)
     TIntersection [] -> reject "empty intersection"
     TIntersection ts -> combine " & " (map (renderAt IntersectionMember) ts)
-    TObject [{ kind: ConstructorTypeKey abstract, ty: TFunction names ps result }] ->
-      wrap (if abstract then "abstract new " else "new ") "" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
-    TObject [{ kind: AbstractClass _ _, ty: TFunction names ps result@(TObject _) }] ->
-      wrap "abstract new " "" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
-    TObject fs -> case map _.ty (A.find isClassKey fs), enumName fs of
-      Just (TFunction _ _ (TNamed _ name _)), _ -> queryName name []
-      Just (TFunction _ _ (TObject _)), _ | Just ctor <- A.find isClassKey fs -> case ctor.kind of
-        ClassKey -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
-        ClassConstructor info | info.access == "public" -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
-        AbstractClass _ _ ->
-          let split = A.partition isClassKey fs
-              ctorPiece f = case f.ty of
-                TFunction names ps result ->
-                  wrap "(abstract new " ")" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
-                _ -> reject "a constructor signature has no named class"
-              statics = if A.null split.no then [] else [wrap "{ " " }" (combine " " (map field (indexFields split.no)))]
-          in combine " & " (map ctorPiece split.yes <> statics)
-        _ -> reject "a constructor signature has no named class"
-      Just _, _ -> reject "a constructor signature has no named class"
-      _, Just name -> queryName name []
-      _, _ -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
+    TObject rawFs ->
+      let fs = A.filter (\f -> not (f.at == -2 && Types.isNamed f && f.name == "prototype")) rawFs
+      in case fs of
+        [{ kind: ConstructorTypeKey abstract, ty: TFunction names ps result }] ->
+          wrap (if abstract then "abstract new " else "new ") "" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
+        [{ kind: AbstractClass _ _, ty: TFunction names ps result@(TObject _) }] ->
+          wrap "abstract new " "" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
+        _ -> case map _.ty (A.find isClassKey fs), enumName fs of
+          Just (TFunction _ _ (TNamed _ name _)), _ -> queryName name []
+          Just (TFunction _ _ (TObject _)), _ | Just ctor <- A.find isClassKey fs -> case ctor.kind of
+            ClassKey -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
+            ClassConstructor info | info.access == "public" -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
+            AbstractClass _ _ ->
+              let split = A.partition isClassKey fs
+                  ctorPiece f = case f.ty of
+                    TFunction names ps result ->
+                      wrap "(abstract new " ")" (combine " => " [signature context bound names ps, typeText context (map _.name names <> bound) result])
+                    _ -> reject "a constructor signature has no named class"
+                  statics = if A.null split.no then [] else [wrap "{ " " }" (combine " " (map field (indexFields split.no)))]
+              in combine " & " (map ctorPiece split.yes <> statics)
+            _ -> reject "a constructor signature has no named class"
+          Just _, _ -> reject "a constructor signature has no named class"
+          _, Just name -> queryName name []
+          _, _ -> wrap "{ " " }" (combine " " (map field (indexFields fs)))
     TFunction names ps ret -> combine " => "
       [signature context bound names ps, typeText context (map _.name ps <> map _.name names <> bound) ret]
 

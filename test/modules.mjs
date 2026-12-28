@@ -347,6 +347,33 @@ try {
   put('other.d.mts', read('model.d.mts'));
   put('records.mts', routes + '\nimport type { Entity } from "./other.mjs"; declare const different: Entity; processItem(different);');
   check('records.mts', /TS2345/);
+
+  // Built-in library return values stay resolved across module boundaries
+  // even when an ambient declaration file redeclares the same global interface.
+  put('ambient-lib.d.ts', [
+    'interface Array<T> { length: number; [n: number]: T; pop(): T | undefined; shift(): T | undefined; }',
+    'interface RegExp {}',
+    'interface RegExpMatchArray extends Array<string> { index?: number; input?: string; }',
+    'interface String { match(re: RegExp): RegExpMatchArray | null; }',
+  ].join('\n'));
+  put('matcher.mts', [
+    'export const parseMatch = (s: string) => {',
+    '  const m = s.match(/a/);',
+    '  if (!m) throw new Error();',
+    '  return m;',
+    '};',
+  ].join('\n'));
+  put('use-matcher.mts', [
+    'import { parseMatch } from "./matcher.mjs";',
+    'const res = parseMatch("a");',
+    'const last: string | undefined = res.pop();',
+    'const [first] = res;',
+    'const idx: number | undefined = res.index;',
+    'export { last, first, idx };',
+  ].join('\n'));
+  run(cli, ['--noEmit', 'ambient-lib.d.ts', 'use-matcher.mts']);
+  put('use-matcher-bad.mts', 'import { parseMatch } from "./matcher.mjs"; const bad: number = parseMatch("a").pop();');
+  run(cli, ['--noEmit', 'ambient-lib.d.ts', 'use-matcher-bad.mts'], /TS2322/);
   console.log('Module aliases, default exports, re-exports and shared type dependencies passed');
 } finally {
   rmSync(cwd, { recursive: true, force: true });

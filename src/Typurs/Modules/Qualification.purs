@@ -285,7 +285,7 @@ rewriteCore scope bound t = case t of
     let hasArgs = not (A.null args)
         changed = if hasArgs then rewriteArgs scope bound args else Nothing
     in if not scope.hasPrivate && CU.charAt 0 n == Just '#' then map (TNamed at n) changed
-       else if at == -2 && n == "NoInfer" then map (TNamed at n) changed
+       else if at == -2 then map (TNamed at n) changed
        else if not (A.null bound) && A.elem n bound then map (TNamed at n) changed
        else case Names.lookup n scope.localNames of
          Just target ->

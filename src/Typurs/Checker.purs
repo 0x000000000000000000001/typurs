@@ -4468,7 +4468,7 @@ captureFunctionQueries env at name fnTy =
     | otherwise = case Scope.findValue n env of
         Just b
           | b.at == at -> Nothing
-          | b.fn == 0 && b.level <= 0 && b.storage == "function" -> Nothing
+          | b.fn == 0 && b.level <= 0 -> Nothing
           | not (hasInferTy b.declared) -> Just b.declared
           | not (hasInferTy b.ty) -> Just b.ty
         _ -> Nothing

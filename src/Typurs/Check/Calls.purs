@@ -1036,13 +1036,23 @@ inferScopedWith forResult defs names projection locals = go
                   TTuple _ _ -> fallback unit
                   pat ->
                     let sameNamedArms = A.filter (sameNamedConstructor pattern) ss
+                        mergeUnionArms chosen =
+                          let emptySub = initial
+                              subTables = map (\s -> go contra (depth + 1) active pattern s emptySub) chosen
+                          in if not contra then
+                               let withOut = foldl (\acc v ->
+                                     let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
+                                     in if A.null outs then acc else capture false v.name (union outs) acc) table names
+                               in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared, lowPriority = Map.union acc.lowPriority st.lowPriority }) withOut subTables
+                             else
+                               let withIn = foldl (\acc v ->
+                                     let ins = A.mapMaybe (\st -> Map.lookup v.name st.inputs) subTables
+                                         outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
+                                         acc1 = if A.null ins then acc else capture true v.name (union ins) acc
+                                     in if A.null outs then acc1 else capture false v.name (union outs) acc1) table names
+                               in foldl (\acc st -> acc { shared = Map.union acc.shared st.shared, lowPriority = Map.union acc.lowPriority st.lowPriority }) withIn subTables
                     in if not (A.null sameNamedArms) then
-                         if not contra && A.length sameNamedArms >= 2 then
-                           let emptySub = initial
-                               subTables = map (\s -> go false (depth + 1) active pattern s emptySub) sameNamedArms
-                           in foldl (\acc v ->
-                                let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
-                                in if A.null outs then acc else capture false v.name (union outs) acc) table names
+                         if A.length sameNamedArms >= 2 then mergeUnionArms sameNamedArms
                          else foldl (\acc s -> go contra (depth + 1) active pattern s acc) table sameNamedArms
                        else case pat of
                          TUnion _ -> fallback unit
@@ -1050,13 +1060,7 @@ inferScopedWith forResult defs names projection locals = go
                          _ ->
                            let nonNull = A.filter (\s -> not (nullish s) && not (sameType s TNever)) ss
                                arms = if A.null nonNull then ss else nonNull
-                           in if not contra && A.length arms >= 2 then
-                                let emptySub = initial
-                                    subTables = map (\s -> go false (depth + 1) active pattern s emptySub) arms
-                                    withOut = foldl (\acc v ->
-                                      let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
-                                      in if A.null outs then acc else capture false v.name (union outs) acc) table names
-                                in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared, lowPriority = Map.union acc.lowPriority st.lowPriority }) withOut subTables
+                           in if A.length arms >= 2 then mergeUnionArms arms
                               else foldl (\m s -> go contra (depth + 1) active pattern s m) table arms
               TIntersection parts ->
                 let matchingPart part = case part of
@@ -2127,9 +2131,15 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
       literalReturns (ArrayLit _ xs) = not (A.null xs) && A.any simple xs
       literalReturns (Conditional _ _ a b) = literalReturns a || literalReturns b
       literalReturns _ = false
+      needsArrayElems xs = A.null xs || A.any (\x -> dependent x || hasFreshObject x || simple x || case x of
+        Template _ _ -> true
+        Unary _ op (Literal _ _ TNumber) -> op == "-" || op == "+"
+        Call _ _ [] _ -> true
+        New _ _ [] _ -> true
+        _ -> false) xs
       hasFreshObject = case _ of
         ObjectLit _ _ -> true
-        ArrayLit _ _ -> true
+        ArrayLit _ xs -> needsArrayElems xs
         Conditional _ _ a b -> hasFreshObject a || hasFreshObject b
         Binary _ _ op _ b | op == "||" || op == "??" -> hasFreshObject b
         _ -> false
@@ -2389,7 +2399,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
                 Just slotTy | narrowElement slotTy -> hint slotTy x
                 _ -> TInfer
           in Just (evaluate (syntheticTuple false (A.mapWithIndex context xs)) arg)
-        ArrayLit _ _, Just p | hasUsefulResultHint p -> Nothing
+        ArrayLit _ xs, Just p | hasUsefulResultHint p && needsArrayElems xs -> Nothing
         ArrayLit _ _, Just p | not (dependent arg), p.rest, isNothing (Library.restType p)
           , (case p.ty of
               TNamed _ n [] | A.any (\v -> v.name == n) names -> false
