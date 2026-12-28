@@ -1,4 +1,4 @@
-module Typurs.Check.Rest (Layout, arrayBound, couldExpandRest, layout, layoutWith, hasSuffix, checkArity, locate) where
+module Typurs.Check.Rest (Layout, arrayBound, couldExpandRest, layout, layoutWith, layoutFromPattern, hasSuffix, checkArity, locate) where
 
 import Prelude
 import Data.Array as A
@@ -45,32 +45,35 @@ couldExpandRest = case _ of
   TLiteral _ _ -> false
   _ -> true
 
+layoutFromPattern :: Definitions -> Array TypeParam -> Array Param -> Int -> Param -> Type -> Maybe Layout
+layoutFromPattern defs names raw count p pat = case pat of
+  TTuple _ slots | Just i <- A.findIndex restSlot slots
+    , Just (TSlot _ _ _ _ spread) <- A.index slots i
+    , suffix <- A.drop (i + 1) slots, not (A.any restSlot suffix) -> do
+      let init = A.dropEnd 1 raw
+          variable = case spread of
+            TNamed _ n [] -> A.find (\v -> v.name == n) names
+            _ -> Nothing
+          array = case variable of
+            Just v -> arrayBound defs v
+            Nothing | A.null suffix -> Nothing
+            Nothing -> Just spread
+      element <- case array of
+        Just (TArray t) -> Just t
+        Just (TReadonlyArray t) -> Just t
+        _ -> Nothing
+      let slot t = p { rest = false, optional = optionalSlot t, ty = slotType t }
+          leading = init <> map slot (A.take i slots)
+          n = max 0 (count - A.length leading - A.length suffix)
+          middle = A.replicate n (p { rest = false, optional = false, ty = element })
+      Just { params: leading <> middle <> map slot suffix
+           , prefix: A.length leading, suffix: A.length suffix, variable }
+  _ -> Nothing
+
 layoutWith :: Definitions -> Definitions -> Array TypeParam -> Array Param -> Int -> Maybe Layout
 layoutWith defs paramDefs names raw count = case A.last raw of
   Just p | p.rest && couldExpandRest p.ty ->
-    case inferencePattern paramDefs p.ty of
-      TTuple _ slots | Just i <- A.findIndex restSlot slots
-        , Just (TSlot _ _ _ _ spread) <- A.index slots i
-        , suffix <- A.drop (i + 1) slots, not (A.any restSlot suffix) -> do
-          let init = A.dropEnd 1 raw
-              variable = case spread of
-                TNamed _ n [] -> A.find (\v -> v.name == n) names
-                _ -> Nothing
-              array = case variable of
-                Just v -> arrayBound defs v
-                Nothing | A.null suffix -> Nothing
-                Nothing -> Just spread
-          element <- case array of
-            Just (TArray t) -> Just t
-            Just (TReadonlyArray t) -> Just t
-            _ -> Nothing
-          let slot t = p { rest = false, optional = optionalSlot t, ty = slotType t }
-              leading = init <> map slot (A.take i slots)
-              n = max 0 (count - A.length leading - A.length suffix)
-              middle = A.replicate n (p { rest = false, optional = false, ty = element })
-          Just { params: leading <> middle <> map slot suffix
-               , prefix: A.length leading, suffix: A.length suffix, variable }
-      _ -> Nothing
+    layoutFromPattern defs names raw count p (inferencePattern paramDefs p.ty)
   _ -> Nothing
 
 layout :: Definitions -> Array TypeParam -> Array Param -> Int -> Maybe Layout
