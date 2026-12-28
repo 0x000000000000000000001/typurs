@@ -298,7 +298,7 @@ hasComputedFields = case _ of
 
 hasComputedObj :: Type -> Array Field -> Boolean
 hasComputedObj ty fs =
-  not (A.null fs) && (if A.length fs <= 4 then anyComputedField fs else reuseTypeFlag 1 ty hasComputedFields)
+  not (A.null fs) && (if A.length fs <= 2 then anyComputedField fs else reuseTypeFlag 1 ty hasComputedFields)
 
 type CircularEntry = { value :: Boolean, deps :: Array String, defs :: Array (Maybe Definition) }
 
@@ -473,7 +473,7 @@ isResolvedLeaf ty = case ty of
   TEnumMember _ _ _ _ -> true
   TPredicate _ _ _ _ _ -> true
   TInference _ _ _ -> true
-  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 2 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TTuple _ xs -> not (anyRestSlot xs)
   TUnion ts -> A.null ts || (if A.length ts <= 8 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
   _ -> false
@@ -484,33 +484,12 @@ isResolvedLeaf ty = case ty of
 -- Recursive steps carry both, so they cannot share this key.
 resolve :: Definitions -> Type -> Type
 resolve defs ty = case ty of
-  TString -> ty
-  TNumber -> ty
-  TBoolean -> ty
-  TUndefined -> ty
-  TNull -> ty
-  TVoid -> ty
-  TAny -> ty
-  TUnknown -> ty
-  TNever -> ty
-  TLiteral _ _ -> ty
-  TFunction _ _ _ -> ty
-  TArray _ -> ty
-  TReadonlyArray _ -> ty
-  TSymbol -> ty
-  TBigInt -> ty
-  TNonPrimitive -> ty
-  TInfer -> ty
-  TUnique _ _ -> ty
-  TEnumMember _ _ _ _ -> ty
-  TPredicate _ _ _ _ _ -> ty
-  TInference _ _ _ -> ty
+  TNamed at name args ->
+    if (at == -2 && A.length args == 1 && Async.recognized name) || (name == "#outer#this" && A.null args)
+    then ty else reuseDefResolution defs ty resolveRoot
   TObject fs ->
-    if A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+    if A.null fs || (if A.length fs <= 2 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
     then ty else resolveRoot defs ty
-  TNamed (-2) name [_] | Async.recognized name -> ty
-  TNamed _ "#outer#this" [] -> ty
-  TNamed _ _ _ -> reuseDefResolution defs ty resolveRoot
   TUnion ts ->
     if A.null ts || (if A.length ts <= 8 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
     then ty else reuseDefResolution defs ty resolveRoot
@@ -524,7 +503,9 @@ resolve defs ty = case ty of
   TTuple _ xs -> if not (anyRestSlot xs) then ty else resolveRoot defs ty
   TNonNullUnknown -> TObject []
   TTupleOverflow -> TAny
-  _ -> resolveRoot defs ty
+  TTemplate _ _ -> resolveRoot defs ty
+  TSlot _ _ _ _ _ -> resolveRoot defs ty
+  _ -> ty
 
 resolveRoot :: Definitions -> Type -> Type
 resolveRoot defs ty = case resolveAt false 0 [] defs ty of
@@ -861,7 +842,7 @@ isComputedField f = case f.kind of
 
 isContextFreeBody :: Definitions -> Array TypeParam -> Type -> Boolean
 isContextFreeBody defs ps ty = case ty of
-  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 2 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TUnion _ -> true
   TIntersection parts -> not (A.any mayYieldEmptyObj parts)
   TFunction _ _ _ -> true
@@ -2215,7 +2196,7 @@ isApparentLeaf ty = case ty of
   TInfer -> true
   TUnique _ _ -> true
   TEnumMember _ _ _ _ -> true
-  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 2 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   _ -> false
 
 -- Read operations may use a type parameter's constraint. Assignment into

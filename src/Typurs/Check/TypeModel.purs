@@ -872,13 +872,13 @@ isOverloadableMethod = case _ of
 
 fieldNamedObj :: Type -> String -> Array Field -> Maybe Field
 fieldNamedObj obj name fs
-  | A.length fs < 24 || name == "prototype" = fieldNamed name fs
+  | A.length fs < 16 || name == "prototype" = fieldNamed name fs
   | otherwise = Names.lookupFirst name (fieldIndexOf obj)
 
 -- Indexed variant of `readField` for large object types.
 readFieldObj :: Type -> String -> Array Field -> Maybe Field
 readFieldObj obj name fs
-  | A.length fs < 24 || name == "prototype" = readField name fs
+  | A.length fs < 16 || name == "prototype" = readField name fs
   | otherwise = case Names.lookupGroup name (fieldIndexOf obj) of
       Names.GroupNone -> Nothing
       Names.GroupOne f -> Just f

@@ -665,15 +665,15 @@ mod memo_store {
     #[inline] pub fn shared_mko() -> &'static RwLock<SharedMapKeyObs> { SHARED_MKO.get_or_init(|| RwLock::new(SharedMapKeyObs { epoch: 0, slots: Default::default() })) }
 
     pub const SHARD_N: usize = 256;
-    #[derive(Clone)] pub struct SharedResEntry { pub input: Stored, pub obs: context_obs::SharedObs, pub result: Stored }
-    #[derive(Clone)] pub struct SharedMemResEntry { pub name: Arc<str>, pub input: Stored, pub obs: context_obs::SharedObs, pub result: Stored }
-    #[derive(Clone)] pub struct SharedRelEntry { pub src: Stored, pub dst: Stored, pub obs: context_obs::SharedObs, pub cond_depth: usize, pub depth: usize, pub value: bool }
+    pub struct SharedResEntry { pub input: Stored, pub obs: context_obs::SharedObs, pub result: Stored }
+    pub struct SharedMemResEntry { pub name: Arc<str>, pub input: Stored, pub obs: context_obs::SharedObs, pub result: Stored }
+    pub struct SharedRelEntry { pub src: Stored, pub dst: Stored, pub obs: context_obs::SharedObs, pub cond_depth: usize, pub depth: usize, pub value: bool }
     #[derive(Default)]
     pub struct SharedShard {
         pub epoch: usize,
-        pub x_res: FastMap<u64, [Option<SharedResEntry>; 2]>,
-        pub x_mres: FastMap<(u64, usize), [Option<SharedMemResEntry>; 2]>,
-        pub x_rel: FastMap<(usize, u64), [Option<SharedRelEntry>; 2]>,
+        pub x_res: FastMap<u64, [Option<Arc<SharedResEntry>>; 2]>,
+        pub x_mres: FastMap<(u64, usize), [Option<Arc<SharedMemResEntry>>; 2]>,
+        pub x_rel: FastMap<(usize, u64), [Option<Arc<SharedRelEntry>>; 2]>,
     }
     static SHARED_X: OnceLock<Box<[RwLock<SharedShard>]>> = OnceLock::new();
     #[inline] pub fn shared_x() -> &'static [RwLock<SharedShard>] { SHARED_X.get_or_init(|| (0..SHARD_N).map(|_| RwLock::new(SharedShard::default())).collect::<Vec<_>>().into_boxed_slice()) }
@@ -681,9 +681,9 @@ mod memo_store {
     #[inline] fn with_shard_mut(cur_epoch: usize, h: u64, f: impl FnOnce(&mut SharedShard)) {
         if let Ok(mut g) = shared_x()[shard_idx(h)].try_write() { if g.epoch != cur_epoch { g.epoch = cur_epoch; g.x_res.clear(); g.x_mres.clear(); g.x_rel.clear(); } f(&mut g); }
     }
-    #[inline] pub fn shared_x_put_res(cur_epoch: usize, h: u64, entry: SharedResEntry) { with_shard_mut(cur_epoch, h, |g| push_x2(&mut g.x_res, h, entry, 128)); }
-    #[inline] pub fn shared_x_put_mres(cur_epoch: usize, nh: u64, site_u: usize, entry: SharedMemResEntry) { with_shard_mut(cur_epoch, nh, |g| push_x2(&mut g.x_mres, (nh, site_u), entry, 128)); }
-    #[inline] pub fn shared_x_put_rel(cur_epoch: usize, mode_bits: usize, nh: u64, entry: SharedRelEntry) { with_shard_mut(cur_epoch, nh, |g| push_x2(&mut g.x_rel, (mode_bits, nh), entry, 256)); }
+    #[inline] pub fn shared_x_put_res(cur_epoch: usize, h: u64, entry: SharedResEntry) { with_shard_mut(cur_epoch, h, |g| push_x2(&mut g.x_res, h, Arc::new(entry), 128)); }
+    #[inline] pub fn shared_x_put_mres(cur_epoch: usize, nh: u64, site_u: usize, entry: SharedMemResEntry) { with_shard_mut(cur_epoch, nh, |g| push_x2(&mut g.x_mres, (nh, site_u), Arc::new(entry), 128)); }
+    #[inline] pub fn shared_x_put_rel(cur_epoch: usize, mode_bits: usize, nh: u64, entry: SharedRelEntry) { with_shard_mut(cur_epoch, nh, |g| push_x2(&mut g.x_rel, (mode_bits, nh), Arc::new(entry), 256)); }
 
     pub static EPOCH: AtomicUsize = AtomicUsize::new(0);
 
@@ -1022,6 +1022,11 @@ mod memo_store {
     #[inline] pub fn store_step_hash_tls<T: Deref + Clone + 'static>(tls: &TlsState, cur_epoch: usize, ty: &T, h32: i32) {
         tls.type_meta.borrow_mut().set_hash(cur_epoch, ty, h32);
     }
+    #[inline] pub fn store_step_hash_pair_tls<T: Deref + Clone + 'static>(tls: &TlsState, cur_epoch: usize, t1: Option<(&T, i32)>, t2: Option<(&T, i32)>) {
+        let mut tm = tls.type_meta.borrow_mut();
+        if let Some((t, h)) = t1 { tm.set_hash(cur_epoch, t, h); }
+        if let Some((t, h)) = t2 { tm.set_hash(cur_epoch, t, h); }
+    }
     #[inline] pub fn store_step_hash<T: Deref + Clone + 'static>(cur_epoch: usize, ty: &T, h32: i32) { with_tls(|tls| store_step_hash_tls(tls, cur_epoch, ty, h32)); }
 
     #[inline(always)] pub fn read_tls_or_overlay_pub<R>(tls: &TlsState, cur_epoch: usize, f: impl FnMut(&ThreadMemo) -> Option<R>) -> Option<R> { read_tls_or_overlay(tls, cur_epoch, f) }
@@ -1064,9 +1069,18 @@ mod memo_store {
     pub fn trim_file() {
         with_tls(|tls| {
             if !super::dag_defs::is_active() && tls.dag_gen.get() != 0 { tls.dag_gen.set(0); *tls.dag_ref.borrow_mut() = None; }
-            tls.def_cache.borrow_mut().clear_in_place();
+            {
+                let mut dc = tls.def_cache.borrow_mut();
+                if dc.live_defs.len() >= 16 || dc.dirty.len() >= 8192 { dc.clear_in_place(); }
+            }
             tls.type_meta.borrow_mut().trim_if_full();
-            if !tls.has_overlay.get() { if let Some(m) = tls.memo.borrow_mut().as_deref_mut() { m.trim_per_defs(); } }
+            if !tls.has_overlay.get() {
+                if let Some(m) = tls.memo.borrow_mut().as_deref_mut() {
+                    if m.live_defs.len() >= 16 || m.res_ptr_dirty.len() >= 4096 || m.rel_fast_dirty.len() >= 8192 || m.resolutions.len() >= 4096 || m.rel_ctx_free.len() >= 8192 {
+                        m.trim_per_defs();
+                    }
+                }
+            }
         });
     }
     pub fn clear() {
@@ -1157,7 +1171,7 @@ fn cache_enabled() -> bool {
     let (sp, dp) = (deref_addr(src), deref_addr(dst));
     let (hs0, hd0) = memo_store::with_tls(|tls| memo_store::peek_step_hash_pair_tls(tls, cur_epoch, sp, dp));
     let (hs, hd) = (hs0.unwrap_or_else(|| ((hash_ty(src) as i32) as i64) as u64), hd0.unwrap_or_else(|| ((hash_ty(dst) as i32) as i64) as u64));
-    if hs0.is_none() || hd0.is_none() { memo_store::with_tls(|tls| { if hs0.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, src, hs as i32); } if hd0.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, dst, hd as i32); } }); }
+    if hs0.is_none() || hd0.is_none() { memo_store::with_tls(|tls| memo_store::store_step_hash_pair_tls(tls, cur_epoch, hs0.is_none().then_some((src, hs as i32)), hd0.is_none().then_some((dst, hd as i32)))); }
     combine_pair_hash(hs, hd)
 }
 
@@ -1399,12 +1413,12 @@ pub fn reuseResolutionImpl<D: Deref + Clone + 'static, T: Deref + Clone + 'stati
     };
     let found = found.or_else(|| {
         if !cross_ok { return None; }
-        let (mut cands, mut n_cands): ([Option<memo_store::SharedResEntry>; 2], usize) = ([None, None], 0);
+        let (mut cands, mut n_cands): ([Option<std::sync::Arc<memo_store::SharedResEntry>>; 2], usize) = ([None, None], 0);
         if let Ok(g) = memo_store::shared_x()[memo_store::shard_idx(in_hash)].try_read() {
-            if g.epoch == cur_epoch { if let Some(bucket) = g.x_res.get(&in_hash) { for e in bucket.iter().rev().flatten() { cands[n_cands] = Some(e.clone()); n_cands += 1; } } }
+            if g.epoch == cur_epoch { if let Some(bucket) = g.x_res.get(&in_hash) { for e in bucket.iter().rev().flatten() { if e.input.matches(input, &eq_ty) { cands[n_cands] = Some(std::sync::Arc::clone(e)); n_cands += 1; } } } }
         }
         for e in cands[..n_cands].iter().flatten() {
-            if e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
+            if e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
                 let obs = e.obs.to_obs(defs_ptr);
                 context_obs::propagate_shifted_retag(&obs, 0, Some(defs_ptr));
                 let val = e.result.get::<T>();
@@ -1528,12 +1542,12 @@ pub fn reuseMemberResolutionImpl<R, D: Deref + Clone + 'static, T: Deref + Clone
     };
     let found = found.or_else(|| {
         if !cross_ok { return None; }
-        let (mut cands, mut n_cands): ([Option<memo_store::SharedMemResEntry>; 2], usize) = ([None, None], 0);
+        let (mut cands, mut n_cands): ([Option<std::sync::Arc<memo_store::SharedMemResEntry>>; 2], usize) = ([None, None], 0);
         if let Ok(g) = memo_store::shared_x()[memo_store::shard_idx(nh)].try_read() {
-            if g.epoch == cur_epoch { if let Some(bucket) = g.x_mres.get(&(nh, site_u)) { for e in bucket.iter().rev().flatten() { if e.name.as_ref() == name { cands[n_cands] = Some(e.clone()); n_cands += 1; } } } }
+            if g.epoch == cur_epoch { if let Some(bucket) = g.x_mres.get(&(nh, site_u)) { for e in bucket.iter().rev().flatten() { if e.name.as_ref() == name && e.input.matches(input, &eq_ty) { cands[n_cands] = Some(std::sync::Arc::clone(e)); n_cands += 1; } } } }
         }
         for e in cands[..n_cands].iter().flatten() {
-            if e.input.matches(input, &eq_ty) && e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
+            if e.obs.validate_defs(cur_epoch, defs_ptr, defs, &match_missing, &match_present, &same_def) {
                 let obs = e.obs.to_obs(defs_ptr);
                 context_obs::propagate_shifted_retag(&obs, 0, Some(defs_ptr));
                 let val = e.result.get::<T>();
@@ -1945,8 +1959,7 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
         let nh = combine_pair_hash(hs, hd);
         named_hash = Some(nh);
         memo_store::with_tls(|tls| {
-            if hs_prev.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, src, hs as i32); }
-            if hd_prev.is_none() { memo_store::store_step_hash_tls(tls, cur_epoch, dst, hd as i32); }
+            memo_store::store_step_hash_pair_tls(tls, cur_epoch, hs_prev.is_none().then_some((src, hs as i32)), hd_prev.is_none().then_some((dst, hd as i32)));
             let active = tls.obs_flags.get() != 0;
             memo_store::read_tls_or_overlay_pub(tls, cur_epoch, |m| search_named_l2(m, tls, active, nh)).or_else(|| check_assumed(tls, nh))
         })
@@ -1954,18 +1967,16 @@ fn check_relation_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V
     let found = found.or_else(|| {
         if !allow_cross { return None; }
         let nh = *named_hash.get_or_insert_with(|| pair_hash(cur_epoch, src, dst, hash_ty));
-        let (mut cands, mut n_cands): ([Option<memo_store::SharedRelEntry>; 2], usize) = ([None, None], 0);
+        let (mut cands, mut n_cands): ([Option<(std::sync::Arc<memo_store::SharedRelEntry>, u8)>; 2], usize) = ([None, None], 0);
         if let Ok(g) = memo_store::shared_x()[memo_store::shard_idx(nh)].try_read() {
-            if g.epoch == cur_epoch { if let Some(bucket) = g.x_rel.get(&(mode_bits, nh)) { for e in bucket.iter().rev().flatten() { if e.obs.can_reuse_at(depth.saturating_sub(e.depth)).is_some() { cands[n_cands] = Some(e.clone()); n_cands += 1; } } } }
+            if g.epoch == cur_epoch { if let Some(bucket) = g.x_rel.get(&(mode_bits, nh)) { for e in bucket.iter().rev().flatten() { if let Some(shift) = e.obs.can_reuse_at(depth.saturating_sub(e.depth)) { if e.src.matches(src, eq_ty) && e.dst.matches(dst, eq_ty) { cands[n_cands] = Some((std::sync::Arc::clone(e), shift)); n_cands += 1; } } } } }
         }
-        for entry in cands[..n_cands].iter().flatten() {
-            if let Some(shift) = entry.obs.can_reuse_at(depth.saturating_sub(entry.depth)) {
-                if entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty) && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def) {
-                    let obs = entry.obs.to_obs(defs_ptr);
-                    context_obs::propagate_shifted_retag(&obs, shift, Some(defs_ptr));
-                    let payload = Rc::new(memo_store::RelPayload { src: Stored::new(src.clone()), dst: Stored::new(dst.clone()), obs, cond_depth: entry.cond_depth, depth: entry.depth, value: entry.value, reconciled: true, promoted: std::sync::atomic::AtomicBool::new(true) });
-                    return Some((entry.value, true, 2u8, Some(payload), false));
-                }
+        for (entry, shift) in cands[..n_cands].iter().flatten() {
+            if entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def) {
+                let obs = entry.obs.to_obs(defs_ptr);
+                context_obs::propagate_shifted_retag(&obs, *shift, Some(defs_ptr));
+                let payload = Rc::new(memo_store::RelPayload { src: Stored::new(src.clone()), dst: Stored::new(dst.clone()), obs, cond_depth: entry.cond_depth, depth: entry.depth, value: entry.value, reconciled: true, promoted: std::sync::atomic::AtomicBool::new(true) });
+                return Some((entry.value, true, 2u8, Some(payload), false));
             }
         }
         None
@@ -2143,21 +2154,16 @@ fn check_scoped_core<D: Deref + Clone + 'static, T: Deref + Clone + 'static, V: 
     let found = found.or_else(|| {
         if !allow_cross { return None; }
         let nh = *pair_hash_opt.get_or_insert_with(|| pair_hash(cur_epoch, src, dst, hash_ty));
-        let (mut cands, mut n_cands): ([Option<memo_store::SharedRelEntry>; 2], usize) = ([None, None], 0);
+        let (mut cands, mut n_cands): ([Option<(std::sync::Arc<memo_store::SharedRelEntry>, u8)>; 2], usize) = ([None, None], 0);
         if let Ok(g) = memo_store::shared_x()[memo_store::shard_idx(nh)].try_read() {
-            if g.epoch == cur_epoch { if let Some(bucket) = g.x_rel.get(&(mode_bits, nh)) { for e in bucket.iter().rev().flatten() { let d = cond_depth.saturating_sub(e.cond_depth).max(depth.saturating_sub(e.depth)); if e.obs.can_reuse_at(d).is_some() && e.obs.disjoint_path(&path) { cands[n_cands] = Some(e.clone()); n_cands += 1; } } } }
+            if g.epoch == cur_epoch { if let Some(bucket) = g.x_rel.get(&(mode_bits, nh)) { for e in bucket.iter().rev().flatten() { let d = cond_depth.saturating_sub(e.cond_depth).max(depth.saturating_sub(e.depth)); if let Some(shift) = e.obs.can_reuse_at(d) { if e.obs.disjoint_path(&path) && e.src.matches(src, eq_ty) && e.dst.matches(dst, eq_ty) { cands[n_cands] = Some((std::sync::Arc::clone(e), shift)); n_cands += 1; } } } } }
         }
-        for entry in cands[..n_cands].iter().flatten() {
-            let delta = cond_depth.saturating_sub(entry.cond_depth).max(depth.saturating_sub(entry.depth));
-            if let Some(shift) = entry.obs.can_reuse_at(delta) {
-                if entry.obs.disjoint_path(&path) && entry.src.matches(src, eq_ty) && entry.dst.matches(dst, eq_ty)
-                    && entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def)
-                {
-                    let obs = entry.obs.to_obs(defs_ptr);
-                    context_obs::propagate_shifted_retag(&obs, shift, Some(defs_ptr));
-                    let payload = Rc::new(memo_store::RelPayload { src: Stored::new(src.clone()), dst: Stored::new(dst.clone()), obs, cond_depth: entry.cond_depth, depth: entry.depth, value: entry.value, reconciled: true, promoted: std::sync::atomic::AtomicBool::new(true) });
-                    return Some((entry.value, true, 2u8, Some(payload), false));
-                }
+        for (entry, shift) in cands[..n_cands].iter().flatten() {
+            if entry.obs.validate_defs(cur_epoch, defs_ptr, defs, match_missing, match_present, same_def) {
+                let obs = entry.obs.to_obs(defs_ptr);
+                context_obs::propagate_shifted_retag(&obs, *shift, Some(defs_ptr));
+                let payload = Rc::new(memo_store::RelPayload { src: Stored::new(src.clone()), dst: Stored::new(dst.clone()), obs, cond_depth: entry.cond_depth, depth: entry.depth, value: entry.value, reconciled: true, promoted: std::sync::atomic::AtomicBool::new(true) });
+                return Some((entry.value, true, 2u8, Some(payload), false));
             }
         }
         None
