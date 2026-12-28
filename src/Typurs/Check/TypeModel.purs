@@ -854,13 +854,13 @@ isOverloadableMethod = case _ of
 
 fieldNamedObj :: Type -> String -> Array Field -> Maybe Field
 fieldNamedObj obj name fs
-  | A.length fs < 12 || name == "prototype" = fieldNamed name fs
+  | A.length fs < 24 || name == "prototype" = fieldNamed name fs
   | otherwise = Names.lookupFirst name (fieldIndexOf obj)
 
 -- Indexed variant of `readField` for large object types.
 readFieldObj :: Type -> String -> Array Field -> Maybe Field
 readFieldObj obj name fs
-  | A.length fs < 12 || name == "prototype" = readField name fs
+  | A.length fs < 24 || name == "prototype" = readField name fs
   | otherwise = case Names.lookupGroup name (fieldIndexOf obj) of
       Names.GroupNone -> Nothing
       Names.GroupOne f -> Just f
@@ -1424,7 +1424,8 @@ isPlainPublicKind = case _ of
 
 hasOverloadedFields :: Array Field -> Boolean
 hasOverloadedFields fs =
-  ST.run do
+  if A.length fs <= 12 then scanSmall 0 0 0
+  else ST.run do
     ks <- STA.new
     let go i calls ctors = case A.index fs i of
           Nothing -> do
@@ -1438,24 +1439,54 @@ hasOverloadedFields fs =
                 go (i + 1) calls ctors
             | otherwise -> go (i + 1) calls ctors
     go 0 0 0
+  where
+  scanSmall i calls ctors = case A.index fs i of
+    Nothing -> false
+    Just f
+      | isCall f -> if calls >= 1 then true else scanSmall (i + 1) (calls + 1) ctors
+      | isConstruct f -> if ctors >= 1 then true else scanSmall (i + 1) calls (ctors + 1)
+      | isNamed f -> if hasPrev f.name (i - 1) then true else scanSmall (i + 1) calls ctors
+      | otherwise -> scanSmall (i + 1) calls ctors
+  hasPrev nm j
+    | j < 0 = false
+    | otherwise = case A.index fs j of
+        Just g | isNamed g && g.name == nm -> true
+        _ -> hasPrev nm (j - 1)
 
 indexByName :: Array Field -> FieldIndex
 indexByName fields =
   let n = A.length fields
   in if n == 0 then Names.emptyGrouped
      else
-       let Tuple keys vals = ST.run do
-             ks <- STA.new
-             vs <- STA.new
-             ST.for 0 n \i -> case A.index fields i of
-               Just f | isNamed f && not (privateField f) -> do
-                 _ <- STA.push f.name ks
-                 void (STA.push f vs)
-               _ -> pure unit
-             kArr <- STA.unsafeFreeze ks
-             vArr <- STA.unsafeFreeze vs
-             pure (Tuple kArr vArr)
-       in Names.groupPairs keys vals
+       let allKept = scanAllKept 0
+       in if allKept then
+            let keys = ST.run do
+                  ks <- STA.new
+                  ST.for 0 n \i -> case A.index fields i of
+                    Just f -> void (STA.push f.name ks)
+                    Nothing -> pure unit
+                  STA.unsafeFreeze ks
+            in Names.groupPairs keys fields
+          else
+            let Tuple keys vals = ST.run do
+                  ks <- STA.new
+                  vs <- STA.new
+                  ST.for 0 n \i -> case A.index fields i of
+                    Just f | isNamed f && not (privateField f) -> do
+                      _ <- STA.push f.name ks
+                      void (STA.push f vs)
+                    _ -> pure unit
+                  kArr <- STA.unsafeFreeze ks
+                  vArr <- STA.unsafeFreeze vs
+                  pure (Tuple kArr vArr)
+            in Names.groupPairs keys vals
+  where
+  n0 = A.length fields
+  scanAllKept i
+    | i >= n0 = true
+    | otherwise = case A.index fields i of
+        Just f | isNamed f && not (privateField f) -> scanAllKept (i + 1)
+        _ -> false
 
 type FieldIndexPack =
   { byName :: FieldIndex
@@ -1632,7 +1663,16 @@ mergeFieldsWith combine relevant =
              ClassProperty _ access _ -> access /= "private-id"
              AccessorKey a -> inferred a.key
              _ -> false
-       in ST.run do
+           allPlain = not hasStringComputedKey && A.all plainNamed relevant
+       in if allPlain then
+            let keys = ST.run do
+                  ks <- STA.new
+                  ST.for 0 n \i -> case A.index relevant i of
+                    Just f -> void (STA.push f.name ks)
+                    Nothing -> pure unit
+                  STA.unsafeFreeze ks
+            in Names.mergeByKey combine keys relevant
+          else ST.run do
             out <- STA.new
             specIdx <- STA.new
             let findSpec f checkTy sLen j
@@ -1782,6 +1822,35 @@ sourceIndexMatches expand key fields =
     TUnion parts -> A.any matches parts
     domain -> matches domain
 
+anyIndexOrComputedKey :: Array Field -> Boolean
+anyIndexOrComputedKey fs = go 0
+  where
+  n = A.length fs
+  go i
+    | i >= n = false
+    | otherwise = case A.index fs i of
+        Nothing -> false
+        Just f -> case f.kind of
+          IndexKey _ _ -> true
+          ComputedKey _ _ -> true
+          AccessorKey a | not (inferred a.key) -> true
+          _ -> go (i + 1)
+
+hasIndexOrComputedKeyObj :: Type -> Boolean
+hasIndexOrComputedKeyObj = case _ of
+  TObject fs -> anyIndexOrComputedKey fs
+  _ -> false
+
+hasIndexOrComputedKey :: Type -> Array Field -> Boolean
+hasIndexOrComputedKey obj fs
+  | A.length fs >= 8 = reuseTypeFlag 17 obj hasIndexOrComputedKeyObj
+  | otherwise = anyIndexOrComputedKey fs
+
+indexFieldObj :: (Type -> Type) -> Type -> Type -> Array Field -> Maybe Field
+indexFieldObj expand key obj fs
+  | not (hasIndexOrComputedKey obj fs) = Nothing
+  | otherwise = indexField expand key fs
+
 indexField :: (Type -> Type) -> Type -> Array Field -> Maybe Field
 -- An any-valued key can reach each index signature, but not an
 -- arbitrary named or computed property. Prefer specific domains to
@@ -1805,22 +1874,28 @@ indexField expand TAny fs =
             _ -> intersectTypes types
       in Just (f { kind = IndexKey (A.all isReadonly many) TUnknown, ty = ty })
     _ -> Nothing
-indexField expand key fs =
-  let matches f = case f.kind of
-        ComputedKey _ q -> indexAccepts (expand q) key
-        AccessorKey a | not (inferred a.key) -> indexAccepts (expand a.key) key
-        IndexKey _ base -> indexAccepts (expand base) key
-        _ -> false
-      preferred f = case f.kind of
-        ComputedKey _ q -> indexAccepts (expand q) key
-        AccessorKey a | not (inferred a.key) -> indexAccepts (expand a.key) key
-        IndexKey _ base -> case expand base of
-          TNumber -> indexAccepts TNumber key
-          _ -> false
-        _ -> false
-  in case A.find preferred fs of
-    Just f -> Just f
-    Nothing -> A.find matches fs
+indexField expand key fs = go 0 Nothing
+  where
+  n = A.length fs
+  go i fallback
+    | i >= n = fallback
+    | otherwise = case A.index fs i of
+        Nothing -> fallback
+        Just f -> case f.kind of
+          ComputedKey _ q ->
+            if indexAccepts (expand q) key then Just f else go (i + 1) fallback
+          AccessorKey a | not (inferred a.key) ->
+            if indexAccepts (expand a.key) key then Just f else go (i + 1) fallback
+          IndexKey _ base ->
+            let eb = expand base
+            in case eb of
+                 TNumber | indexAccepts TNumber key -> Just f
+                 _ ->
+                   let fb' = case fallback of
+                         Just _ -> fallback
+                         Nothing -> if indexAccepts eb key then Just f else Nothing
+                   in go (i + 1) fb'
+          _ -> go (i + 1) fallback
 
 -- Read a shared property under both constraints. In particular,
 -- an optional object intersected with a required undefined has only
@@ -1989,12 +2064,15 @@ project expand = go 0
             singleton (TLiteral _ TNumber) = true
             singleton (TUnique _ _) = true
             singleton _ = false
-            lookup obj fs = case key of
+            lookupExplicit obj fs = case key of
               TLiteral raw TNumber
                 | Just n <- parseNumber raw, Just f <- readFieldObj obj (decimal n) fs -> Just f
                 | Just f <- readFieldObj obj raw fs -> Just f
               TLiteral raw _ | Just f <- readFieldObj obj (unquote raw) fs -> Just f
-              _ -> indexField expand key fs
+              _ -> Nothing
+            lookup obj fs = case lookupExplicit obj fs of
+              Just f -> Just f
+              Nothing -> indexFieldObj expand key obj fs
         in case owner, key of
           _, TNever -> Just TNever
           TAny, _ -> Just TAny
@@ -2053,25 +2131,32 @@ project expand = go 0
           _, TEnumMember _ _ { literal: Just raw } base -> access owner (TLiteral raw base)
           _, TEnumMember _ _ { literal: Nothing } base -> access owner base
           TIntersection parts, _ ->
-            let expandedParts = map expand parts
-                indexOnly = case key of
-                  TLiteral raw _ ->
+            let hits = case key of
+                  TLiteral raw base ->
                     let propName = unquote raw
-                    in \p -> case p of
-                         TObject fs ->
-                           isNothing (readFieldObj p propName fs)
-                             && isJust (indexField expand key fs)
-                         _ -> false
-                  _ -> \_ -> false
-                hasIndexOnly = case key of
-                  TLiteral _ _ -> A.any indexOnly expandedParts
-                  _ -> false
-                hits =
-                  if not hasIndexOnly then A.mapMaybe (\p -> access p key) expandedParts
-                  else
-                    let explicitHits = A.mapMaybe (\p -> if indexOnly p then Nothing else access p key) expandedParts
-                    in if not (A.null explicitHits) then explicitHits
-                       else A.mapMaybe (\p -> if indexOnly p then access p key else Nothing) expandedParts
+                        isStrLit = case base of
+                          TString -> true
+                          _ -> false
+                        goParts i n expAcc idxAcc checkedLib
+                          | i >= n = if not (A.null expAcc) then expAcc else idxAcc
+                          | otherwise = case A.index parts i of
+                              Nothing -> if not (A.null expAcc) then expAcc else idxAcc
+                              Just rawP -> case expand rawP of
+                                p@(TObject fs) -> case lookupExplicit p fs of
+                                  Just f -> goParts (i + 1) n (A.snoc expAcc (optional f.optional f.ty)) idxAcc checkedLib
+                                  Nothing -> case indexFieldObj expand key p fs of
+                                    Just f -> goParts (i + 1) n expAcc (A.snoc idxAcc (optional f.optional f.ty)) checkedLib
+                                    Nothing ->
+                                      if isStrLit && not checkedLib then
+                                        case Library.memberWith expand p propName of
+                                          Just t -> goParts (i + 1) n (A.snoc expAcc t) idxAcc true
+                                          Nothing -> goParts (i + 1) n expAcc idxAcc true
+                                      else goParts (i + 1) n expAcc idxAcc checkedLib
+                                p -> case access p key of
+                                  Just t -> goParts (i + 1) n (A.snoc expAcc t) idxAcc checkedLib
+                                  Nothing -> goParts (i + 1) n expAcc idxAcc checkedLib
+                    in goParts 0 (A.length parts) [] [] false
+                  _ -> A.mapMaybe (\rawP -> access (expand rawP) key) parts
             in case hits of
               [] -> Nothing
               [one] -> Just one
@@ -2126,7 +2211,27 @@ keyType expand = go 0
           -- a complete conditional type comparison for each property.
           let alternatives = map expand parts
               common k = A.all (\p -> isJust (project expand p k)) alternatives
-          in case union (map (go (depth + 1)) alternatives) of
+              isSafeConcreteKey = case _ of
+                TLiteral _ TString -> true
+                TUnique _ _ -> true
+                TNever -> true
+                _ -> false
+              allSafeConcrete = case _ of
+                TUnion ks -> A.all isSafeConcreteKey ks
+                k -> isSafeConcreteKey k
+              keyCount = case _ of
+                TNever -> 0
+                TUnion ks -> A.length ks
+                _ -> 1
+              armKeys = map (go (depth + 1)) alternatives
+              candidates =
+                if not (A.null armKeys) && A.all allSafeConcrete armKeys then
+                  case A.head armKeys of
+                    Nothing -> TNever
+                    Just h -> foldl (\best k -> if keyCount k < keyCount best then k else best) h (A.drop 1 armKeys)
+                else union armKeys
+          in case candidates of
+            TNever -> TNever
             TUnion choices -> union (A.filter common choices)
             one -> if common one then one else TNever
         TTuple _ ts -> union ([TNumber, TLiteral "\"length\"" TString] <> A.mapWithIndex (\i _ -> TLiteral (show (show i)) TString) ts)
@@ -2224,9 +2329,15 @@ parameters defs [p] =
     case Map.lookup p.name defs of
       Just (Parameter existing) | inferred existing -> defs
       _ -> Map.insert p.name (Parameter p.constraint) defs
-  else insertParam p.name p.constraint defs
+  else case Map.lookup p.name defs of
+    Just (Parameter existing) | sameTypeRef existing p.constraint ->
+      let deps = directParamDeps p.constraint
+      in if A.null deps then defs else recordParamDeps p.name deps defs
+    _ -> insertParam p.name p.constraint defs
 parameters defs ps =
-  let d1 = foldl (\d p -> Map.insert p.name (Parameter p.constraint) d) defs ps
+  let d1 = foldl (\d p -> case Map.lookup p.name d of
+        Just (Parameter cur) | sameTypeRef cur p.constraint || (inferred cur && inferred p.constraint) -> d
+        _ -> Map.insert p.name (Parameter p.constraint) d) defs ps
   in foldl (\d p ->
        let deps = directParamDeps p.constraint
        in if A.null deps then d else recordParamDeps p.name deps d) d1 ps
@@ -2496,11 +2607,15 @@ hasEnumPrefix m = case Map.lookupGE "@enum#" m of
 substitute :: Substitution -> Type -> Type
 substitute table ty
   | Map.isEmpty table = ty
+  | Map.size table == 1, Just { key, value } <- Map.findMin table =
+      fromMaybe ty (replaceWithEnv (SubstSingle key value) ty)
   | otherwise = fromMaybe ty (replaceWithEnv (SubstMap (hasEnumPrefix table) table) ty)
 
 materialize :: AliasArguments -> Type -> Type
 materialize env ty
   | Map.isEmpty env = ty
+  | Map.size env == 1, Just { key, value: AliasArgument t parent _ } <- Map.findMin env, Map.isEmpty parent =
+      fromMaybe ty (replaceWithEnv (SubstSingle key t) ty)
   | otherwise = fromMaybe ty (replaceWithEnv (SubstAlias env) ty)
 
 -- Evidence collection asks only whether a subtree binds an infer.
@@ -2943,15 +3058,9 @@ mentionsTypeNameGo tgt t = case t of
   TNamed _ n args
     | n == tgt -> true
     | A.null args -> false
-    | otherwise -> memoTypeInScope tgt t mentionsTypeNameNode
-  TObject _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TFunction _ _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TIntersection _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TUnion _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TInstantiation _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TMapped _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TConditional _ _ _ _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
-  TTuple _ _ -> memoTypeInScope tgt t mentionsTypeNameNode
+    | isMemoCompound t -> memoTypeInScope tgt t mentionsTypeNameNode
+    | otherwise -> mentionsTypeNameNode tgt t
+  _ | isMemoCompound t -> memoTypeInScope tgt t mentionsTypeNameNode
   _ -> mentionsTypeNameNode tgt t
 
 mentionsTypeNameNode :: String -> Type -> Boolean
@@ -2994,13 +3103,14 @@ mentionsTypeNameLeaf name = case _ of
 mentionsTypeName :: String -> Type -> Boolean
 mentionsTypeName target ty = case ty of
   TNamed _ n [] -> n == target
-  _ | isCompoundType ty -> withTypeMemo (\_ -> mentionsTypeNameGo target ty)
+  _ | isMemoCompound ty -> withTypeMemo (\_ -> mentionsTypeNameGo target ty)
+  _ | isCompoundType ty -> mentionsTypeNameNode target ty
   _ -> mentionsTypeNameLeaf target ty
 
 collectTypeNamesGo :: Unit -> Type -> Set.Set String
 collectTypeNamesGo u t = case t of
   TNamed _ n [] -> Set.singleton n
-  _ | isCompoundType t -> memoTypeInScope u t collectTypeNamesNode
+  _ | isMemoCompound t -> memoTypeInScope u t collectTypeNamesNode
   _ -> collectTypeNamesNode u t
 
 collectTypeNamesNode :: Unit -> Type -> Set.Set String
@@ -3275,11 +3385,44 @@ replaceWithEnv SubstEmpty _ = Nothing
 replaceWithEnv env ty
   | isLargeCompound ty =
       let env' = if hasGenericFn ty then wrapSubstFree env else env
-      in withTypeMemo (\_ -> replaceWithEnvLoop 0 env' ty)
+      in withTypeMemo (\_ -> replaceWithEnvLoop (-2) env' ty)
   | otherwise = replaceWithEnvLoop 4 env ty
 
 replaceWithEnvMemoNode :: SubstEnv -> Type -> Maybe Type
 replaceWithEnvMemoNode env ty = replaceWithEnvNode 0 env ty
+
+replaceWithEnvMemoShallow :: SubstEnv -> Type -> Maybe Type
+replaceWithEnvMemoShallow env ty = replaceWithEnvNode (-1) env ty
+
+isAtomicNoSubst :: Type -> Boolean
+isAtomicNoSubst = case _ of
+  TString -> true
+  TNumber -> true
+  TBoolean -> true
+  TVoid -> true
+  TUndefined -> true
+  TNull -> true
+  TAny -> true
+  TUnknown -> true
+  TNever -> true
+  TSymbol -> true
+  TBigInt -> true
+  TInfer -> true
+  TLiteral _ _ -> true
+  TUnique _ _ -> true
+  TNonPrimitive -> true
+  TNonNullUnknown -> true
+  TTupleOverflow -> true
+  _ -> false
+
+isDeepMemoCompound :: Type -> Boolean
+isDeepMemoCompound = case _ of
+  TObject fs -> A.length fs >= 4
+  TUnion ts -> A.length ts >= 4
+  TIntersection ts -> A.length ts >= 4
+  TMapped _ -> true
+  TConditional _ _ _ _ _ -> true
+  _ -> false
 
 isMemoCompound :: Type -> Boolean
 isMemoCompound = case _ of
@@ -3299,12 +3442,18 @@ isMemoCompound = case _ of
   TNamed _ _ args -> A.length args >= 2
   _ -> false
 
--- mode == 0: inside active withTypeMemo frame (memoize compound nodes).
+-- mode < 0: inside active withTypeMemo frame at shallow depth (memoize only
+-- large/recursive compounds, step toward 0 for children).
+-- mode == 0: inside active withTypeMemo frame (memoize all compound nodes).
 -- mode == 1: depth threshold reached; open a scoped memo frame on compound nodes.
 -- mode > 1: shallow fast path with zero TLS/HashMap overhead.
 replaceWithEnvLoop :: Int -> SubstEnv -> Type -> Maybe Type
 replaceWithEnvLoop _ SubstEmpty _ = Nothing
 replaceWithEnvLoop mode env ty
+  | isAtomicNoSubst ty = Nothing
+  | mode < 0 =
+      if isDeepMemoCompound ty then memoTypeInScope env ty replaceWithEnvMemoShallow
+      else replaceWithEnvNode (mode + 1) env ty
   | mode == 0 =
       if isMemoCompound ty then memoTypeInScope env ty replaceWithEnvMemoNode
       else replaceWithEnvNode 0 env ty

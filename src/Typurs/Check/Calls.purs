@@ -612,9 +612,33 @@ inferScopedWith forResult defs names projection locals = go
           Just prev -> union [prev, keys]
     in table { shared = Map.insert n allKeys table.shared }
 
+  isLeafNoParam = case _ of
+    TString -> true
+    TNumber -> true
+    TBoolean -> true
+    TVoid -> true
+    TUndefined -> true
+    TNull -> true
+    TAny -> true
+    TUnknown -> true
+    TNever -> true
+    TSymbol -> true
+    TBigInt -> true
+    TInfer -> true
+    TLiteral _ _ -> true
+    TUnique _ _ -> true
+    TNonPrimitive -> true
+    TNonNullUnknown -> true
+    TEnumMember _ _ _ _ -> true
+    _ -> false
+
   go contra depth active pattern actual table
     | depth > 64 = table
-    | depth <= 8 && not (mentionsParam pattern) = table
+    | isLeafNoParam pattern = table
+    | depth <= 8
+    , (case pattern of
+         TNamed _ _ [] -> false
+         _ -> not (mentionsParam pattern)) = table
     | otherwise = case pattern, actual of
         -- A parameter behind the intrinsic still participates in
         -- contextual checking after the other candidates are collected.
@@ -977,67 +1001,64 @@ inferScopedWith forResult defs names projection locals = go
         -- Distribute a union source across a non-union generic container pattern
         -- (e.g. `IObservable<readonly T[]>` vs `IObservable<readonly A[]> | IObservable<never[]>`).
         TNamed _ x ps, _
-          | not (A.null ps)
-          , not (case inferencePattern defs pattern of
-              TArray _ -> true
-              TReadonlyArray _ -> true
-              TTuple _ _ -> true
-              _ -> false)
-          , TUnion ss <- resolve defs actual, not (A.null ss)
-          , sameNamedArms <- A.filter (sameNamedConstructor pattern) ss
-          , not (A.null sameNamedArms) ->
-            if not contra && A.length sameNamedArms >= 2 then
-              let emptySub = initial
-                  subTables = map (\s -> go false (depth + 1) active pattern s emptySub) sameNamedArms
-                  withOut = foldl (\acc v ->
-                    let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
-                    in if A.null outs then acc else capture false v.name (union outs) acc) table names
-              in withOut
-            else foldl (\acc s -> go contra (depth + 1) active pattern s acc) table sameNamedArms
-        TNamed _ x ps, _
-          | not (A.null ps)
-          , not (case inferencePattern defs pattern of
-              TUnion _ -> true
-              TConditional _ _ _ _ _ -> true
-              TArray _ -> true
-              TReadonlyArray _ -> true
-              TTuple _ _ -> true
-              _ -> false)
-          , TUnion ss <- resolve defs actual, not (A.null ss) ->
-            let nonNull = A.filter (\s -> not (nullish s) && not (sameType s TNever)) ss
-                arms = if A.null nonNull then ss else nonNull
-            in if not contra && A.length arms >= 2 then
-                 let emptySub = initial
-                     subTables = map (\s -> go false (depth + 1) active pattern s emptySub) arms
-                     withOut = foldl (\acc v ->
-                       let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
-                       in if A.null outs then acc else capture false v.name (union outs) acc) table names
-                 in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared }) withOut subTables
-               else foldl (\m s -> go contra (depth + 1) active pattern s m) table arms
-        -- Match a generic container pattern against an intersection source
-        -- (e.g. `Promise<T>` vs `CancelablePromise<X>` expanding to `Promise<X> & { cancel(): void }`).
-        TNamed _ x ps, _
-          | not (A.null ps)
-          , TIntersection parts <- resolve defs actual ->
-            let matchingPart part = case part of
-                  TNamed _ y ts ->
-                    (x == y && not (A.null ts)) || (Async.recognized x && Async.recognized y && not (A.null ts))
-                  _ -> false
-                directParts = A.filter matchingPart parts
-                otherParts = A.filter (not <<< matchingPart) parts
-                overlapsOther = case fieldsOf defs pattern of
-                  Just pfs | not (A.null pfs) ->
-                    A.any (\op -> case fieldsOf defs op of
-                      Just ofs -> A.any (\f -> isNamed f && isJust (fieldNamed f.name pfs)) ofs
-                      Nothing -> false) otherParts
-                  _ -> false
-            in case directParts of
-                 [single] | not overlapsOther ->
-                   go contra (depth + 1) active pattern single table
-                 _ ->
-                   let pair = { pattern: x, actual: "#inter" }
-                   in if A.elem pair active then table
-                      else structural contra (depth + 1) (A.cons pair active) pattern actual table
+          | not (A.null ps) ->
+            let fallback _ = case actual of
+                  TNamed _ y _ ->
+                    let pair = { pattern: x, actual: y }
+                    in if A.elem pair active then table
+                       else structural contra (depth + 1) (A.cons pair active) pattern actual table
+                  _ -> structural contra (depth + 1) active pattern actual table
+            in case resolve defs actual of
+              TUnion ss | not (A.null ss) ->
+                case inferencePattern defs pattern of
+                  TArray _ -> fallback unit
+                  TReadonlyArray _ -> fallback unit
+                  TTuple _ _ -> fallback unit
+                  pat ->
+                    let sameNamedArms = A.filter (sameNamedConstructor pattern) ss
+                    in if not (A.null sameNamedArms) then
+                         if not contra && A.length sameNamedArms >= 2 then
+                           let emptySub = initial
+                               subTables = map (\s -> go false (depth + 1) active pattern s emptySub) sameNamedArms
+                           in foldl (\acc v ->
+                                let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
+                                in if A.null outs then acc else capture false v.name (union outs) acc) table names
+                         else foldl (\acc s -> go contra (depth + 1) active pattern s acc) table sameNamedArms
+                       else case pat of
+                         TUnion _ -> fallback unit
+                         TConditional _ _ _ _ _ -> fallback unit
+                         _ ->
+                           let nonNull = A.filter (\s -> not (nullish s) && not (sameType s TNever)) ss
+                               arms = if A.null nonNull then ss else nonNull
+                           in if not contra && A.length arms >= 2 then
+                                let emptySub = initial
+                                    subTables = map (\s -> go false (depth + 1) active pattern s emptySub) arms
+                                    withOut = foldl (\acc v ->
+                                      let outs = A.mapMaybe (\st -> Map.lookup v.name st.outputs) subTables
+                                      in if A.null outs then acc else capture false v.name (union outs) acc) table names
+                                in foldl (\acc st -> acc { inputs = Map.union acc.inputs st.inputs, inputBounds = Map.union acc.inputBounds st.inputBounds, shared = Map.union acc.shared st.shared }) withOut subTables
+                              else foldl (\m s -> go contra (depth + 1) active pattern s m) table arms
+              TIntersection parts ->
+                let matchingPart part = case part of
+                      TNamed _ y ts ->
+                        (x == y && not (A.null ts)) || (Async.recognized x && Async.recognized y && not (A.null ts))
+                      _ -> false
+                    directParts = A.filter matchingPart parts
+                    otherParts = A.filter (not <<< matchingPart) parts
+                    overlapsOther = case fieldsOf defs pattern of
+                      Just pfs | not (A.null pfs) ->
+                        A.any (\op -> case fieldsOf defs op of
+                          Just ofs -> A.any (\f -> isNamed f && isJust (fieldNamed f.name pfs)) ofs
+                          Nothing -> false) otherParts
+                      _ -> false
+                in case directParts of
+                     [single] | not overlapsOther ->
+                       go contra (depth + 1) active pattern single table
+                     _ ->
+                       let pair = { pattern: x, actual: "#inter" }
+                       in if A.elem pair active then table
+                          else structural contra (depth + 1) (A.cons pair active) pattern actual table
+              _ -> fallback unit
         TNamed _ x _, TNamed _ y _ ->
           let pair = { pattern: x, actual: y }
           in if A.elem pair active then table
@@ -1130,7 +1151,7 @@ inferScopedWith forResult defs names projection locals = go
               _ -> false
         in A.any (\p -> shapeMatches p source) ps && A.all (\p -> allOptional p || shapeMatches p source) ps
       TObject ps, src@(TObject fields) ->
-        let mbIdx = if A.length fields >= 8 && A.length ps >= 2 then Just (fieldIndexOf src) else Nothing
+        let mbIdx = if A.length fields * A.length ps >= 64 then Just (fieldIndexOf src) else Nothing
             discriminantOk p f = case resolve defs p.ty of
               lit@(TLiteral _ _) -> assignable defs f.ty lit
               lit@(TEnumMember _ _ _ _) -> assignable defs f.ty lit
@@ -1369,7 +1390,7 @@ inferScopedWith forResult defs names projection locals = go
       TObject ps, src@(TObject fields) ->
         let -- Several computed keys may share an index domain. Infer
             -- from all covered fields together, preserving their union.
-            mbIdx = if A.length fields >= 8 && A.length ps >= 2 then Just (fieldIndexOf src) else Nothing
+            mbIdx = if A.length fields * A.length ps >= 64 then Just (fieldIndexOf src) else Nothing
             selected key =
               let matches = sourceIndexMatches (resolve defs) key fields
               in \f -> case f.kind of
@@ -2062,14 +2083,14 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               kept = A.mapMaybe keepProp ps
           in if A.null kept then Nothing else Just (ObjectLit st kept)
         _ -> Nothing
-      anyRestElement =
+      anyRestElement ty =
         let defs' = parameters defs names
             boundDefs = foldl (\d p ->
               if inferred p.constraint || usesOwner p.name "" p.constraint then d
               else Map.insert p.name (AliasBody [] p.constraint (-1) (-1) false) d) defs' names
-            go d envDefs ty
+            go d envDefs t
               | d >= 8 = false
-              | otherwise = case resolve envDefs ty of
+              | otherwise = case resolve envDefs t of
                   TAny -> true
                   TArray el -> isAny (resolve envDefs el)
                   TReadonlyArray el -> isAny (resolve envDefs el)
@@ -2078,7 +2099,7 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
                   TConditional _ _ _ yes no -> go (d + 1) envDefs yes || go (d + 1) envDefs no
                   TUnion ts -> A.any (go (d + 1) envDefs) ts
                   _ -> false
-        in \ty -> go 0 defs' ty || go 0 boundDefs ty
+        in go 0 defs' ty || go 0 boundDefs ty
       -- Primitive constraints keep fresh literals narrow while
       -- inferring a union from the elements of a single array argument.
       narrowElement (TNamed _ n []) = case A.find (\p -> p.name == n) names of
@@ -2548,12 +2569,12 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               _ -> Nothing
             _ -> input t
         Nothing -> Nothing
-      resultInputs = if isAny expected || inferred expected then Map.empty else signatureInputs defs names resultType expected
+      resultInputs _ = if isAny expected || inferred expected then Map.empty else signatureInputs defs names resultType expected
       contexts arg evidence =
         let allowLiterals = literalReturns arg
             allowObjects = objectReturns arg
             allowCalls = callReturns arg || isNewExpr arg
-            candidates = Map.union (preferred defs names evidence) resultInputs
+            candidates = Map.union (preferred defs names evidence) (resultInputs unit)
             candidate p t = if inferred p.constraint then widenFor defs evidence p.name t else t
             isNullishOnly ty = case resolve defs ty of
               TUndefined -> true
@@ -2790,8 +2811,13 @@ inferArguments allowGroundSkip seed expected resultType defs evaluate names para
               Just p, Just r | isPendingSlot i -> collect p (Just r) state.evidence
               _, _ -> state.evidence
         in { i: i + 1, evidence, results: Cons result state.results }
-      pendingCount = A.length (A.filter isPendingSlot (A.range 0 (A.length args - 1)))
-  in if A.length args < 2 || pendingCount < 2 then
+      nArgs = A.length args
+      countPending i acc
+        | i >= nArgs || acc >= 2 = acc
+        | isPendingSlot i = countPending (i + 1) (acc + 1)
+        | otherwise = countPending (i + 1) acc
+      pendingCount = countPending 0 0
+  in if nArgs < 2 || pendingCount < 2 then
        A.mapWithIndex (completeMaybe initialEvidence) args
      else A.reverse (A.fromFoldable (foldl advance { i: 0, evidence: initialEvidence, results: Nil } args).results)
 
@@ -3274,10 +3300,10 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                       mentionsFree =
                         if A.null ns then const false
                         else \ty' -> not (isClosedAtom ty') && mayReferTo (\nm -> A.any (\tp -> tp.name == nm) ns) ty'
-                      loop k st
-                        | k >= len = st
+                      loop k st checkedAll
+                        | k >= len = { st, checkedAll }
                         | otherwise = case A.index ps (pOff + k), A.index args k of
-                            Just p, _ | p.rest -> st
+                            Just p, _ | p.rest -> { st, checkedAll: false }
                             Just p, Just arg
                               | not (Library.isPredicate p || Library.isEnumeration p) && p.at >= -1
                               , p.name /= "freezeTarget" && p.name /= "entries"
@@ -3285,17 +3311,17 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
                               , Just kv <- Map.lookup (first arg) known ->
                                 let expected = optional p.optional p.ty
                                 in case kv.ty, expected of
-                                  TLiteral a TString, TLiteral b TString -> if sameCooked a b then loop (k + 1) st else 2
-                                  TLiteral a TBoolean, TLiteral b TBoolean -> if a == b then loop (k + 1) st else 2
-                                  _, _ | isUnitLiteral kv.ty && isUnitLiteral expected && disjointUnitLiteral kv.ty expected -> 2
-                                  _, _ | sameTypeRef kv.ty expected -> loop (k + 1) st
-                                  _, _ | subtype defs kv.ty expected -> loop (k + 1) st
-                                  _, TIntersection _ -> loop (k + 1) 1
-                                  _, _ | assignable defs kv.ty expected -> loop (k + 1) 1
-                                  _, _ -> 2
-                            _, _ -> loop (k + 1) st
-                  in loop 0 0
-              _ -> 0
+                                  TLiteral a TString, TLiteral b TString -> if sameCooked a b then loop (k + 1) st checkedAll else { st: 2, checkedAll: false }
+                                  TLiteral a TBoolean, TLiteral b TBoolean -> if a == b then loop (k + 1) st checkedAll else { st: 2, checkedAll: false }
+                                  _, _ | isUnitLiteral kv.ty && isUnitLiteral expected && disjointUnitLiteral kv.ty expected -> { st: 2, checkedAll: false }
+                                  _, _ | sameTypeRef kv.ty expected -> loop (k + 1) st checkedAll
+                                  _, _ | subtype defs kv.ty expected -> loop (k + 1) st checkedAll
+                                  _, TIntersection _ -> loop (k + 1) 1 false
+                                  _, _ | assignable defs kv.ty expected -> loop (k + 1) 1 false
+                                  _, _ -> { st: 2, checkedAll: false }
+                            _, _ -> loop (k + 1) st false
+                  in loop 0 0 true
+              _ -> { st: 0, checkedAll: false }
             checkSubKnownOk target arg = case Map.lookup (first arg) known of
               Nothing ->
                 let res = evalCached target arg
@@ -3316,16 +3342,21 @@ overload explicitIssues self owner expectedResult env evaluate at signatures exp
               | i >= nRanked = { hit: Nothing, retries: A.reverse (A.fromFoldable retries) }
               | otherwise =
                   let fn = fromMaybe TAny (A.index ranked i)
-                  in case knownStatus fn of
+                      ks = knownStatus fn
+                  in case ks.st of
                     2 -> runSub (i + 1) retries
                     1 -> runSub (i + 1) (Cons i retries)
                     _ ->
-                      let result = if allKnownChecked fn then trialSubKnownOk fn else trialSub fn
-                      in case A.find candidate result.errors of
-                        Nothing -> { hit: Just result, retries: [] }
-                        Just _ ->
-                          let nextRetries = if A.any (\d -> d.site == -99) result.errors then Cons i retries else retries
-                          in runSub (i + 1) nextRetries
+                      case fn of
+                        TFunction [] ps res | ks.checkedAll && A.null explicit && allKnownChecked fn && fixedArguments ps args ->
+                          { hit: Just { ty: callResult defs res, errors: [] }, retries: [] }
+                        _ ->
+                          let result = if allKnownChecked fn then trialSubKnownOk fn else trialSub fn
+                          in case A.find candidate result.errors of
+                            Nothing -> { hit: Just result, retries: [] }
+                            Just _ ->
+                              let nextRetries = if A.any (\d -> d.site == -99) result.errors then Cons i retries else retries
+                              in runSub (i + 1) nextRetries
             reportLast result = case A.find candidate result.errors of
               Nothing -> result
               Just d ->
@@ -4191,23 +4222,6 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                                       then inferFrom callDefs missing (substitute ev.outputs rawT) (inferenceSource noEv.outputs item.i rawT r.ty) acc
                                       else acc
                                  _ -> acc) ev indexed
-                        -- Drop fallback unknown echoed from a context-dependent
-                        -- callback parameter back into its own return type.
-                        hasCallableInput k d t
-                          | d >= 4 = false
-                          | otherwise = case resolve callDefs t of
-                              TFunction _ fps _ -> A.any (\fp -> usesOwner k "" fp.ty) fps
-                              TObject fs -> A.any (\f -> isCall f && hasCallableInput k (d + 1) f.ty) fs
-                              TUnion ts -> A.any (hasCallableInput k (d + 1)) ts
-                              TIntersection ts -> A.any (hasCallableInput k (d + 1)) ts
-                              _ -> false
-                        depInputParam k = A.any (\item ->
-                          let pty = fromMaybe item.p.ty (Library.restType item.p)
-                          in hasCallableInput k 0 pty) split.yes
-                        nonEchoEv = foldl (\acc item ->
-                          let pty = fromMaybe item.p.ty (Library.restType item.p)
-                              isEchoSlot = A.any (\v -> hasCallableInput v.name 0 pty) names
-                          in if isEchoSlot then acc else add noEv.outputs item.i item.p acc) noEv split.yes
                         containsUnknown d t
                           | d >= 8 = false
                           | otherwise = case t of
@@ -4218,13 +4232,30 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                               TUnion xs -> A.any (containsUnknown (d + 1)) xs
                               TIntersection xs -> A.any (containsUnknown (d + 1)) xs
                               _ -> false
-                        callbackMentionsUnknown = A.any (\item -> case A.index args item.i of
-                          Just (Arrow _ _ ps ret _ _) -> A.any (containsUnknown 0 <<< _.ty) ps || containsUnknown 0 ret
-                          _ -> false) split.yes
                         cleaned =
                           let ev1 = subRound rawEv
-                              dropEcho k v = not (containsUnknown 0 v && not (Map.member k nonEchoEv.outputs) && depInputParam k && not callbackMentionsUnknown)
-                          in ev1 { outputs = Map.filterWithKey dropEcho ev1.outputs }
+                          in if A.null split.yes || not (Map.any (containsUnknown 0) ev1.outputs) then ev1
+                             else
+                               let hasCallableInput k d t
+                                     | d >= 4 = false
+                                     | otherwise = case resolve callDefs t of
+                                         TFunction _ fps _ -> A.any (\fp -> usesOwner k "" fp.ty) fps
+                                         TObject fs -> A.any (\f -> isCall f && hasCallableInput k (d + 1) f.ty) fs
+                                         TUnion ts -> A.any (hasCallableInput k (d + 1)) ts
+                                         TIntersection ts -> A.any (hasCallableInput k (d + 1)) ts
+                                         _ -> false
+                                   depInputParam k = A.any (\item ->
+                                     let pty = fromMaybe item.p.ty (Library.restType item.p)
+                                     in hasCallableInput k 0 pty) split.yes
+                                   nonEchoEv = foldl (\acc item ->
+                                     let pty = fromMaybe item.p.ty (Library.restType item.p)
+                                         isEchoSlot = A.any (\v -> hasCallableInput v.name 0 pty) names
+                                     in if isEchoSlot then acc else add noEv.outputs item.i item.p acc) noEv split.yes
+                                   callbackMentionsUnknown = A.any (\item -> case A.index args item.i of
+                                     Just (Arrow _ _ ps ret _ _) -> A.any (containsUnknown 0 <<< _.ty) ps || containsUnknown 0 ret
+                                     _ -> false) split.yes
+                                   dropEcho k v = not (containsUnknown 0 v && not (Map.member k nonEchoEv.outputs) && depInputParam k && not callbackMentionsUnknown)
+                               in ev1 { outputs = Map.filterWithKey dropEcho ev1.outputs }
                     in cleaned
               in case pack of
                 Just item ->
@@ -4569,7 +4600,8 @@ applyCallCore mbExplicitIssues useSubtype skipResult self expectedResult env eva
                           _ -> subOrAssignMismatch defs Assignment pos actual expected
                   _ | sameTypeRef r.ty target || isAny target || sameType target TUnknown -> r.errors
                   _ -> r.errors <> subOrAssignMismatch callDefs Argument (first arg) r.ty target
-          issues = callDiagnostics useSubtype params result args (A.mapWithIndex checkArg args)
+          argGroups = A.mapWithIndex checkArg args
+          issues = if A.all A.null argGroups then [] else callDiagnostics useSubtype params result args argGroups
           errors = case layout of
             Just plan -> map (Rest.locate plan substitution args) issues
             Nothing -> issues

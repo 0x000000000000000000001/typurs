@@ -1,4 +1,4 @@
-module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromKeys, groupPairs, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
+module Typurs.NameIndex (Index, Grouped, GroupHit(..), emptyGrouped, fromPairs, fromKeys, groupPairs, mergeByKey, hasDuplicate, lookup, lookupGroup, lookupFirst, member, isEmpty) where
 
 import Prelude
 import Control.Monad.ST as ST
@@ -66,8 +66,48 @@ groupPairs keys vals
                  STA.unsafeFreeze arr
            in GroupedMany table buckets
 
+mergeByKey :: forall a. (a -> a -> a) -> Array String -> Array a -> Array a
+mergeByKey combine keys vals =
+  let n = A.length vals
+      table = offsets keys
+  in if uniqueCount table == n then vals
+     else ST.run do
+       slotToOut <- STA.unsafeThaw (A.replicate n (-1))
+       out <- STA.new
+       ST.for 0 n \i -> case A.index keys i, A.index vals i of
+         Just k, Just v -> do
+           let slot = position table k
+           prev <- STA.peek slot slotToOut
+           case prev of
+             Just outIdx | outIdx >= 0 -> do
+               mbOld <- STA.peek outIdx out
+               case mbOld of
+                 Just old -> void (STA.poke outIdx (combine old v) out)
+                 Nothing -> pure unit
+             _ -> do
+               nextLen <- STA.push v out
+               void (STA.poke slot (nextLen - 1) slotToOut)
+         _, _ -> pure unit
+       STA.unsafeFreeze out
+
 hasDuplicate :: Array String -> Boolean
-hasDuplicate keys = not (A.null keys) && uniqueCount (offsets keys) < A.length keys
+hasDuplicate keys =
+  let n = A.length keys
+  in if n <= 1 then false
+     else if n <= 8 then scanSmall 0
+     else uniqueCount (offsets keys) < n
+  where
+  n0 = A.length keys
+  scanSmall i
+    | i + 1 >= n0 = false
+    | otherwise = case A.index keys i of
+        Nothing -> false
+        Just k -> hasLater k (i + 1) || scanSmall (i + 1)
+  hasLater k j
+    | j >= n0 = false
+    | otherwise = case A.index keys j of
+        Just k2 | k2 == k -> true
+        _ -> hasLater k (j + 1)
 
 lookup :: forall a. String -> Index a -> Maybe a
 lookup _ Empty = Nothing

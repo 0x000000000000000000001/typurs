@@ -241,7 +241,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
            else scoped
       instDefs0 = memberDefs env false
       statDefs0 = memberDefs env true
-      ctorDefs0 = Map.delete "this" instDefs0
+      ctorDefs0 = if Map.member "this" defs || Set.member "this" env.cold.queries then Map.delete "this" instDefs0 else defs
       clsLocalDefs =
         let withParams = foldl (\s p -> Set.insert p.name s) env.localDefs cls.params
         in Set.insert "this" (if Set.member "this" env.cold.queries then Set.insert (queryKey "this") withParams else withParams)
@@ -837,10 +837,10 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
       unannotatedMethod m = Set.member m.at unannotatedInfo.sites
       unannotatedGetter m = m.method && m.accessor == "get" && not m.abstract && hasBody m && hasInferTy m.ty
       hasUnannotatedGetter = not provisional && A.any unannotatedGetter typed.members
-      stmtsCallSelfMember names stmts = A.any stmtCalls stmts
+      stmtsCallSelfMember skipName names stmts = A.any stmtCalls stmts
         where
         go = case _ of
-          Member _ (Identifier _ objName) prop | objName == "this" || (cls.name /= "" && objName == cls.name) -> Set.member prop names
+          Member _ (Identifier _ objName) prop | (objName == "this" || (cls.name /= "" && objName == cls.name)) && prop /= skipName -> Set.member prop names
           Call _ fn _ args -> go fn || A.any go args
           New _ fn _ args -> go fn || A.any go args
           Member _ e _ -> go e
@@ -873,11 +873,11 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
           Throw e -> go e
           Labelled _ _ s -> stmtCalls s
           _ -> false
-      callsOtherUnannotatedIn pool m = case m.value of
-        Arrow _ _ _ _ _ stmts ->
-          let others = Set.delete m.name pool
-          in not (Set.isEmpty others) && stmtsCallSelfMember others stmts
-        _ -> false
+      callsOtherUnannotatedIn pool m
+        | Set.size pool == 1 && Set.member m.name pool = false
+        | otherwise = case m.value of
+            Arrow _ _ _ _ _ stmts -> stmtsCallSelfMember m.name pool stmts
+            _ -> false
       callsOtherSites = if provisional || Set.isEmpty unannotatedNames then Set.empty
                         else foldl (\s m -> if m.method && not m.abstract && hasBody m && callsOtherUnannotatedIn unannotatedNames m then Set.insert m.at s else s) Set.empty typed.members
       callsOtherUnannotated m = Set.member m.at callsOtherSites
@@ -887,7 +887,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
             || hasInferTy fItem.item.ty
             || (not (Set.isEmpty unannotatedNames)
                   && case A.find (\m -> m.at == fItem.item.at) cls.members of
-                       Just rawM | inferred rawM.ty -> stmtsCallSelfMember unannotatedNames [Expression rawM.value]
+                       Just rawM | inferred rawM.ty -> stmtsCallSelfMember "" unannotatedNames [Expression rawM.value]
                        _ -> false))
       hasField7008 = not provisional && A.any fieldNeedsRepair fields
       hasTier2 = not provisional && not (Set.isEmpty unannotatedNames)
@@ -1069,22 +1069,26 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                               , className = cls.name, enclosingClasses = enclosing outerEnv' cls } }
                         in Decorators.validate check outerEnv' local final
               in decorators <> cycles
-            completedInstDefs = Map.insert "this" (Parameter self) (parameters completed.defs cls.params)
             validateClassPost fd =
               let outerEnv' = fd.outerEnv
                   env' = fd.env
                   defs' = fd.defs
                   contractDefs' = fd.contractDefs
-                  validate = contract (outerEnv' { defs = contractDefs' }) derived
                   -- Walking a cycle can encounter the subclass's own declarations
                   -- as apparent base members. There is no override in that case.
                   circular = case derived.parent of
                     TNamed _ _ _ | Just parent <- classReference env' derived.parent -> derivedClass env' parent cls.at
                     _ -> false
-                  inherited = if circular then []
-                              else if A.null cls.params && not (isAny base) then classBase.inherited
-                              else fromMaybe [] (fieldsOf defs' derived.parent)
-                  statics = fromMaybe [] (fieldsOf defs' base)
+                  parentFields =
+                    if not circular && A.null cls.params && not (isAny base) then Just classBase.inherited
+                    else fieldsOf defs' derived.parent
+                  inherited = if circular then [] else fromMaybe [] parentFields
+                  statics = fieldsOf defs' base
+                  staticsArr = fromMaybe [] statics
+                  contractParent =
+                    if not circular && sameTypeRef derived.parent cls.parent && Map.size contractDefs' == Map.size defs' then parentFields
+                    else fieldsOf contractDefs' derived.parent
+                  validate = contract (outerEnv' { defs = contractDefs' }) derived (fromMaybe [] contractParent)
                   instanceErrors = (if inferred cls.parent then [] else validate true derived.parent) <>
                                    A.concatMap (validate false) cls.implements
                   staticErrors = if A.any (\d -> d.code == 2415 || d.code == 2416) instanceErrors then []
@@ -1108,23 +1112,27 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                         -- or [n] = n) synthesizes an implicit index signature from the
                         -- union of valid property types; complex computed properties
                         -- must conform to those synthesized index types.
-                        sameSide = A.filter (\m -> m.isStatic == static && inferred m.indexKey && not (Shape.isConstructor m)) final.members
-                        validMembers = A.filter (\m -> case m.keyExpr of
-                          Nothing -> true
-                          Just _ -> false) sameSide
-                        complexMembers = A.filter (\m -> case m.keyExpr of
-                          Just _ -> not m.method
-                          Nothing -> false) sameSide
-                        computedKind m = case m.computed of
-                          TQuery _ _ _ -> Just (resolve table m.computed)
-                          _ -> Nothing
-                        hasSynthStr = A.any (\m -> case computedKind m of
-                          Just TString -> true
-                          _ -> false) validMembers
-                        hasSynthNum = A.any (\m -> case computedKind m of
-                          Just TNumber -> true
-                          _ -> false) validMembers
-                        synthetic = if A.null complexMembers || (not hasSynthStr && not hasSynthNum) then [] else
+                        hasComplex = A.any (\m -> m.isStatic == static && inferred m.indexKey && not (Shape.isConstructor m) && not m.method && case m.keyExpr of
+                          Just _ -> true
+                          Nothing -> false) final.members
+                        synthetic = if not hasComplex then [] else
+                          let sameSide = A.filter (\m -> m.isStatic == static && inferred m.indexKey && not (Shape.isConstructor m)) final.members
+                              validMembers = A.filter (\m -> case m.keyExpr of
+                                Nothing -> true
+                                Just _ -> false) sameSide
+                              complexMembers = A.filter (\m -> case m.keyExpr of
+                                Just _ -> not m.method
+                                Nothing -> false) sameSide
+                              computedKind m = case m.computed of
+                                TQuery _ _ _ -> Just (resolve table m.computed)
+                                _ -> Nothing
+                              hasSynthStr = A.any (\m -> case computedKind m of
+                                Just TString -> true
+                                _ -> false) validMembers
+                              hasSynthNum = A.any (\m -> case computedKind m of
+                                Just TNumber -> true
+                                _ -> false) validMembers
+                          in if not hasSynthStr && not hasSynthNum then [] else
                           let isNumericMember m = m.numeric || case computedKind m of
                                 Just TNumber -> true
                                 Just (TLiteral _ TNumber) -> true
@@ -1147,14 +1155,14 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                                   in numErr <> strErr
                           in A.concatMap checkComplex complexMembers
                     in explicit <> synthetic
-                  indexErrors = indices defs' false inherited <> indices env'.defs true statics
+                  indexErrors = indices defs' false inherited <> indices env'.defs true staticsArr
                   -- A newly inferred type can make a constructor read unsafe. Run
                   -- definite-assignment checks with the completed member types.
                   initResult = if deferInitAnalysis then Init.analyze env' (Map.insert "this" (Parameter self) defs') (initializationClass cls) ctor body writes else analysis
                   initialization = if Map.isEmpty writes then initResult.errors
                                    else (Init.analyze env' defs' (initializationClass typed) ctor body Map.empty).errors
               in classMemberErrors defs' final <> extendsErrors outerEnv' cls <> instanceErrors <> staticErrors <>
-                 inheritedErrors (not (isNothing expression)) defs' derived base <> overrideErrors env'.cold.useDefineForClassFields defs' derived inherited initResult.pending <> indexErrors <> initialization <>
+                 inheritedErrors (not (isNothing expression)) defs' derived base parentFields statics <> overrideErrors env'.cold.useDefineForClassFields defs' derived inherited initResult.pending <> indexErrors <> initialization <>
                  unusedPrivateFieldErrors env'.cold.noUnusedLocals cls
             validateClass fd =
               validateClassPre fd <> Overloads.validate fd.defs final <> validateClassPost fd
@@ -1189,7 +1197,7 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 , sInstDefs: sInstDefs0
                 , sStatDefs: sStatDefs0
                 , completed
-                , contractDefs: completedInstDefs
+                , contractDefs: Map.insert "this" (Parameter self) (parameters completed.defs cls.params)
                 }
             duplicateClass = isNothing expression && case findValue cls.name outerEnv of
               Just prior | prior.level == outerEnv.level && prior.at /= cls.at
@@ -1307,18 +1315,19 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
                 let pendingPool = foldl (\s m ->
                       if unannotatedMethod m && not (Set.member m.at state.done) then Set.insert m.name s else s) Set.empty state.typed.members
                     ready m = unannotatedMethod m && not (Set.member m.at state.done) && not (callsOtherUnannotatedIn pendingPool m)
-                in if not (A.any ready state.typed.members) then state
-                   else
-                     let sInst = memberDefs state.scope false
-                         sStat = memberDefs state.scope true
-                         runOne m g =
-                           if ready m then methodInWith (if m.isStatic then sStat else sInst) state.scope state.typed m
-                           else g
-                         nextEntries = A.zipWith runOne state.typed.members state.entries
-                         nextDone = foldl (\s m -> if ready m then Set.insert m.at s else s) state.done state.typed.members
-                         tNext = cls { members = map _.item nextEntries }
-                         bNext = buildScope tNext
-                     in runWaves (remaining - 1) { typed: tNext, outerTyped: bNext.outerTyped, scope: bNext.scope, entries: nextEntries, done: nextDone }
+                in let readySet = foldl (\s m -> if ready m then Set.insert m.at s else s) Set.empty state.typed.members
+                   in if Set.isEmpty readySet then state
+                      else
+                        let sInst = memberDefs state.scope false
+                            sStat = memberDefs state.scope true
+                            runOne m g =
+                              if Set.member m.at readySet then methodInWith (if m.isStatic then sStat else sInst) state.scope state.typed m
+                              else g
+                            nextEntries = A.zipWith runOne state.typed.members state.entries
+                            nextDone = Set.union state.done readySet
+                            tNext = cls { members = map _.item nextEntries }
+                            bNext = buildScope tNext
+                        in runWaves (remaining - 1) { typed: tNext, outerTyped: bNext.outerTyped, scope: bNext.scope, entries: nextEntries, done: nextDone }
             afterWaves = if not hasTier1b || A.null after1.entries then after1 else runWaves 4 after1
             -- Re-infer any unannotated fields that previously emitted TS7008
             -- because their initializer or constructor write called an
@@ -1409,8 +1418,8 @@ checkMembersStep provisional useFork defer expression check outerEnv cls =
 
 -- Only the immediate superclass supplies inherited obligations. A subclass
 -- may implement some now and pass the rest to a further subclass if abstract.
-inheritedErrors :: Boolean -> Definitions -> ClassDecl -> Type -> Array Diagnostic
-inheritedErrors expression defs cls base =
+inheritedErrors :: Boolean -> Definitions -> ClassDecl -> Type -> Maybe (Array Field) -> Maybe (Array Field) -> Array Diagnostic
+inheritedErrors expression defs cls base instFields statFields =
   let parts (TIntersection ts) = A.concatMap parts ts
       parts t = [t]
       mergedParts = case Map.lookup cls.name defs of
@@ -1447,7 +1456,9 @@ inheritedErrors expression defs cls base =
           in missing code
               ("is missing implementations for the following members of '" <> source <> "': " <> detail <> rest <> ".")
       position m = if m.parameter >= 0 then m.parameter else m.at
-      hasOverrideTarget fields m = case m.computed of
+      instOverrideIdx = map (\fs -> if A.length fs >= 16 then Just (Names.fromKeys (A.mapMaybe (\f -> if isNamed f && not (privateField f) then Just f.name else Nothing) fs)) else Nothing) instFields
+      statOverrideIdx = map (\fs -> if A.length fs >= 16 then Just (Names.fromKeys (A.mapMaybe (\f -> if isNamed f && not (privateField f) then Just f.name else Nothing) fs)) else Nothing) statFields
+      hasOverrideTarget mbIdx fields m = case m.computed of
         TQuery _ _ _ ->
           let target = resolve defs m.computed
           in A.any (\f -> case f.kind of
@@ -1455,12 +1466,16 @@ inheritedErrors expression defs cls base =
                _ -> case target of
                  TLiteral raw _ -> isNamed f && f.name == unquote raw
                  _ -> false) fields
-        _ -> not (isNothing (fieldNamed m.name fields))
+        _ -> case mbIdx of
+          Just idx -> Names.member m.name idx
+          Nothing -> not (isNothing (fieldNamed m.name fields))
       checkOverride m
         | not m.override = Nothing
         | inferred cls.parent = Just (diagnostic (position m) 4112 ("This member cannot have an 'override' modifier because its containing class '" <> cls.name <> "' does not extend another class."))
         | not (inferred m.indexKey) = Nothing
-        | Just fields <- fieldsOf defs (if m.isStatic then base else cls.parent), not (hasOverrideTarget fields m)
+        | Just fields <- if m.isStatic then statFields else instFields
+        , mbIdx <- if m.isStatic then fromMaybe Nothing statOverrideIdx else fromMaybe Nothing instOverrideIdx
+        , not (hasOverrideTarget mbIdx fields m)
         , isNothing (Library.member (Library.reference (if m.isStatic then "Function" else "Object")) m.name) =
             Just (diagnostic (position m) 4113 ("This member cannot have an 'override' modifier because it is not declared in the base class '" <> source <> "'."))
         | otherwise = Nothing
@@ -1567,6 +1582,12 @@ overrideErrors useDefineForClassFields defs cls inherited pending
       in if A.any different parts then ClassProperty owner visibility (info { accessor = false, method = false })
          else field.kind
     _, _ -> field.kind
+  inheritedLookup =
+    if A.length inherited < 16 then \nm -> fieldNamed nm inherited
+    else
+      let pairs = A.mapMaybe (\f -> if isNamed f && not (privateField f) then Just (Tuple f.name f) else Nothing) inherited
+          idx = Names.fromPairs (A.reverse pairs)
+      in \nm -> Names.lookup nm idx
   -- Paired accessors override one symbol. Report the first declaration.
   secondHalf m = (m.accessor == "get" || m.accessor == "set") &&
     A.any (\other -> other.at < m.at && not other.isStatic && other.name == m.name &&
@@ -1574,7 +1595,7 @@ overrideErrors useDefineForClassFields defs cls inherited pending
   check m
     | m.isStatic || m.access == "private" || m.access == "private-id" || not (inferred m.indexKey) || Shape.isConstructor m = Nothing
     | secondHalf m = Nothing
-    | otherwise = case fieldNamed m.name inherited of
+    | otherwise = case inheritedLookup m.name of
         Just f ->
           let issue code text = Just (diagnostic m.at code text)
               kind code from to = issue code ("Class '" <> parent unit <> "' defines instance member " <> from <>
@@ -1601,10 +1622,9 @@ overrideErrors useDefineForClassFields defs cls inherited pending
             _ -> Nothing
         _ -> Nothing
 
-contract :: Context -> ClassDecl -> Boolean -> Type -> Array Diagnostic
-contract env cls atBase target =
+contract :: Context -> ClassDecl -> Array Field -> Boolean -> Type -> Array Diagnostic
+contract env cls inherited atBase target =
   let defs = env.defs
-      inherited = fromMaybe [] (fieldsOf defs cls.parent)
       resolved = resolve defs target
       members = if isNothing array then [] else Shape.members cls false inherited
       array = case resolved of
@@ -1636,10 +1656,18 @@ contract env cls atBase target =
         _ -> inherited
       requiredFields = case array of
         Just _ -> A.mapMaybe prototype members
-        Nothing -> fromMaybe [] (fieldsOf defs target)
+        Nothing -> if atBase && sameTypeRef target cls.parent then inherited else fromMaybe [] (fieldsOf defs target)
+      overloadedRequired =
+        let go acc f
+              | isNamed f, TFunction _ _ _ <- f.ty =
+                  if Set.member f.name acc.seen then acc { dup = Set.insert f.name acc.dup }
+                  else acc { seen = Set.insert f.name acc.seen }
+              | otherwise = acc
+        in (foldl go { seen: Set.empty, dup: Set.empty } requiredFields).dup
       instanceMember m = not m.isStatic && m.access /= "private-id"
+      getterNames = foldl (\s o -> if instanceMember o && o.accessor == "get" then Set.insert o.name s else s) Set.empty cls.members
       namedMember m = instanceMember m && inferred m.indexKey
-        && not (m.accessor == "set" && A.any (\o -> instanceMember o && o.name == m.name && o.accessor == "get") cls.members)
+        && not (m.accessor == "set" && Set.member m.name getterNames)
       -- A member lookup selects the first overload in source order.
       -- NameIndex keeps the last entry, so insert in reverse order.
       named = if A.length requiredFields < 16 || A.length cls.members < 16 then
@@ -1688,10 +1716,7 @@ contract env cls atBase target =
               (Shape.signatureOnly member &&
                 A.any (\m -> m.at /= member.at && Shape.sameMethod m member && Shape.signatureOnly m) cls.members)
               || (isNamed expected && case expected.ty of
-                    TFunction _ _ _ ->
-                      A.length (A.filter (\f -> isNamed f && f.name == expected.name && case f.ty of
-                        TFunction _ _ _ -> true
-                        _ -> false) requiredFields) > 1
+                    TFunction _ _ _ -> Set.member expected.name overloadedRequired
                     _ -> false)
             accepts ty = assignableMember defs ty expected
               || (isOverloaded && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))
@@ -1727,10 +1752,7 @@ contract env cls atBase target =
               IndexKey _ key | sameType (resolve defs key) TString && isAny (resolve defs expected.ty) -> acc
               _ ->
                 let isOverloadedTarget = isNamed expected && case expected.ty of
-                      TFunction _ _ _ ->
-                        A.length (A.filter (\f -> isNamed f && f.name == expected.name && case f.ty of
-                          TFunction _ _ _ -> true
-                          _ -> false) requiredFields) > 1
+                      TFunction _ _ _ -> Set.member expected.name overloadedRequired
                       _ -> false
                     acceptsInherited ty = assignableMember defs ty expected
                       || (isOverloadedTarget && assignableMember defs (eraseSignature ty) (expected { ty = eraseSignature expected.ty }))

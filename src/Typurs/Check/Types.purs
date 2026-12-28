@@ -369,9 +369,9 @@ isResolvedLeaf ty = case ty of
   TEnumMember _ _ _ _ -> true
   TPredicate _ _ _ _ _ -> true
   TInference _ _ _ -> true
-  TObject fs -> A.null fs || (if A.length fs <= 4 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
+  TObject fs -> A.null fs || (if A.length fs <= 8 then not (anyComputedField fs) else not (reuseTypeFlag 1 ty hasComputedFields))
   TTuple _ xs -> not (anyRestSlot xs)
-  TUnion ts -> A.null ts || (if A.length ts <= 4 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
+  TUnion ts -> A.null ts || (if A.length ts <= 8 then isResolvedUnionArms ts else reuseTypeFlag 14 ty isResolvedUnionWalk)
   _ -> false
 
 -- Only expand the outermost alias. Deferring member types preserves legal
@@ -380,6 +380,8 @@ isResolvedLeaf ty = case ty of
 -- Recursive steps carry both, so they cannot share this key.
 resolve :: Definitions -> Type -> Type
 resolve defs ty = case ty of
+  TNamed (-2) name [_] | Async.recognized name -> ty
+  TNamed _ "#outer#this" [] -> ty
   TNamed _ _ _ -> reuseDefResolution defs ty resolveRoot
   TIndexed _ _ _ -> reuseDefResolution defs ty resolveRoot
   TConditional _ _ _ _ _ -> reuseDefResolution defs ty resolveRoot
@@ -413,7 +415,7 @@ resolveOwnMemberRoot defs name ty = case resolveUsing (SelectOwnMember name) fal
 -- preserving intersection discriminants for impossible-branch detection.
 hasOwnMemberName :: Type -> String -> Array Field -> Boolean
 hasOwnMemberName obj key fs
-  | A.length fs >= 12 && not (hasComputedObj obj fs) =
+  | A.length fs >= 24 && not (hasComputedObj obj fs) =
       let go Nil = false
           go (Cons f rest) = (not (isCall f || isConstruct f)) || go rest
       in case Names.lookupGroup key (fieldIndexOf obj) of
@@ -474,8 +476,31 @@ directMemberTarget defs name ty = walk 0 ty
               , Just f <- readFieldObj obj name fs ->
                 let sub = instantiate ps (map _.ty args)
                 in Just (TObject [if Map.isEmpty sub then f else mapField (substitute sub) f])
+            Just (AliasBody ps (TIntersection parts) _ _ true)
+              | A.length args == A.length ps
+              , not (isCircularAlias defs key)
+              , not (A.any (hasIndexedArg 0 <<< _.ty) args) ->
+                case findSingleOwnObj parts of
+                  Just obj@(TObject fs)
+                    | not (hasComputedObj obj fs)
+                    , Just f <- readFieldObj obj name fs
+                    , not (isOverloadableMethod f.kind) ->
+                      let sub = instantiate ps (map _.ty args)
+                      in Just (TObject [if Map.isEmpty sub then f else mapField (substitute sub) f])
+                  _ -> Nothing
             _ -> Nothing
         _ -> Nothing
+  findSingleOwnObj parts = goObj 0 Nothing
+    where
+    n = A.length parts
+    goObj i found
+      | i >= n = found
+      | otherwise = case A.index parts i of
+          Just p@(TObject _) -> case found of
+            Nothing -> goObj (i + 1) (Just p)
+            Just _ -> Nothing
+          Just (TNamed _ _ _) -> goObj (i + 1) found
+          _ -> Nothing
   scanParts d parts = go 0 Nothing Nothing 0
     where
     n = A.length parts
@@ -752,10 +777,13 @@ expandNoMatch depth path defs ty = case ty of
 
 expandNamed :: Boolean -> Int -> Array String -> Definitions -> Type -> Type
 expandNamed matching depth path defs t = case t of
+  TNamed _ "#outer#this" [] -> t
   TNamed _ name args ->
     if Async.recognized name && (Library.isLibrary t || (A.length args == 1 && not (memberDef name defs))) then t
     else if not (Library.isLibrary t) && not (markAliasCheck name (A.elem name path)) then
       case lookupType defs name of
+        Just (Parameter _) -> t
+        Just StaticParameter -> TAny
         Just (AliasBody ps body _ _ _) | isContextFreeBody defs ps body ->
           if A.null ps && A.null args && not (isUnionBody body) && isResolvedLeaf body then body
           else reuseDefExpansion defs name (ComparisonInput false depth path t) sameComparisonType expandApplication
@@ -1306,11 +1334,11 @@ resolveUsing select matching initial active defs input = step select initial Map
                           in Map.insert tp.name (AliasArgument reduced Map.empty pth) acc
                         _ -> acc
                     shareArg pth acc tp =
-                      if not (usedMultiple tp.name body) then acc
-                      else case Map.lookup tp.name acc of
-                        Just (AliasArgument raw parent outer) | isComputation 0 parent raw ->
-                          let reduced = go (depth + 1) parent outer raw
-                          in Map.insert tp.name (AliasArgument reduced Map.empty pth) acc
+                      case Map.lookup tp.name acc of
+                        Just (AliasArgument raw parent outer)
+                          | isComputation 0 parent raw && usedMultiple tp.name body ->
+                            let reduced = go (depth + 1) parent outer raw
+                            in Map.insert tp.name (AliasArgument reduced Map.empty pth) acc
                         _ -> acc
                     isObjOrFn = case _ of
                       TObject _ -> true
@@ -1845,12 +1873,6 @@ resolveUsing select matching initial active defs input = step select initial Map
             t@(TIndexed _ _ _) -> TIntersection [t, TObject []]
             t@(TConditional _ _ _ _ _) -> TIntersection [t, TObject []]
             t -> t
-          isDirectNever = case _ of
-            TNever -> true
-            TNamed site n [] | site /= -2 -> case lookupDef n defs of
-              Just (AliasBody [] TNever _ _ _) -> true
-              _ -> false
-            _ -> false
           hasLiteral d t
             | d >= 4 = false
             | otherwise = case t of
@@ -1862,7 +1884,15 @@ resolveUsing select matching initial active defs input = step select initial Map
         [t, TObject []] | depth < 64 -> nonNull env t
         [TObject [], t] | depth < 64 -> nonNull env t
         _ ->
-          let rawParts = components defs false (members env ts)
+          let rawUnchanged = Map.isEmpty env
+              rawInfo =
+                if rawUnchanged then
+                  case componentsMaybe defs false ts of
+                    Nothing -> { parts: ts, changed: false }
+                    Just cs -> { parts: cs, changed: true }
+                else { parts: components defs false (members env ts), changed: true }
+              rawParts = rawInfo.parts
+              rawChanged = rawInfo.changed
               hasCond = depth < 64 && A.any (\p -> case p of
                 TConditional _ _ _ _ _ -> true
                 _ -> false) rawParts
@@ -1870,6 +1900,7 @@ resolveUsing select matching initial active defs input = step select initial Map
                 c@(TConditional _ _ _ _ _) -> step Expand (depth + 1) Map.empty path c
                 p -> p
               parts = if hasCond then components defs false (map reduceCond rawParts) else rawParts
+              unchanged = not rawChanged && not hasCond
               isDefiniteNonNullish d p
                 | d >= 4 = false
                 | otherwise = case p of
@@ -1904,52 +1935,31 @@ resolveUsing select matching initial active defs input = step select initial Map
                     TUnion arms -> not (A.null arms) && A.all (isDefiniteNonNullish (d + 1)) arms
                     TIntersection ps -> A.any (isDefiniteNonNullish (d + 1)) ps
                     _ -> false
-              hasNullPart = A.any (\p -> case p of
-                TNull -> true
-                _ -> false) parts
-              hasUndefPart = A.any (\p -> case p of
-                TUndefined -> true
-                _ -> false) parts
-              nullishConflict = (hasNullPart && hasUndefPart)
-                || ((hasNullPart || hasUndefPart) && depth < 64 && A.any (isDefiniteNonNullish 0) parts)
-              isAnyPart = case _ of
-                TNamed _ "@unresolved" [] -> true
-                p -> isAny p
-              canResolveToUnknown n = case lookupDef n defs of
-                Nothing -> false
-                Just (Parameter _) -> false
-                Just StaticParameter -> false
-                Just (AliasBody _ _ _ _ true) -> false
-                Just (AliasBody _ (TObject _) _ _ _) -> false
-                Just (AliasBody _ (TFunction _ _ _) _ _ _) -> false
-                Just (AliasBody _ (TArray _) _ _ _) -> false
-                Just (AliasBody _ (TReadonlyArray _) _ _ _) -> false
-                Just (AliasBody _ (TTuple _ _) _ _ _) -> false
-                Just (AliasBody _ (TLiteral _ _) _ _ _) -> false
-                Just (AliasBody _ (TEnumMember _ _ _ _) _ _ _) -> false
-                Just (AliasBody _ (TTemplate _ _) _ _ _) -> false
-                Just (AliasBody _ TString _ _ _) -> false
-                Just (AliasBody _ TNumber _ _ _) -> false
-                Just (AliasBody _ TBoolean _ _ _) -> false
-                Just (AliasBody _ TBigInt _ _ _) -> false
-                Just (AliasBody _ TSymbol _ _ _) -> false
-                Just (AliasBody _ TNull _ _ _) -> false
-                Just (AliasBody _ TUndefined _ _ _) -> false
-                Just (AliasBody _ TVoid _ _ _) -> false
-                Just (AliasBody _ TNever _ _ _) -> false
-                Just (AliasBody _ TNonPrimitive _ _ _) -> false
-                Just (AliasBody _ TAny _ _ _) -> false
-                Just (AliasBody _ (TMapped _) _ _ _) -> false
+              bodyCanBeUnknown = case _ of
+                AliasBody _ _ _ _ true -> false
+                AliasBody _ (TObject _) _ _ _ -> false
+                AliasBody _ (TFunction _ _ _) _ _ _ -> false
+                AliasBody _ (TArray _) _ _ _ -> false
+                AliasBody _ (TReadonlyArray _) _ _ _ -> false
+                AliasBody _ (TTuple _ _) _ _ _ -> false
+                AliasBody _ (TLiteral _ _) _ _ _ -> false
+                AliasBody _ (TEnumMember _ _ _ _) _ _ _ -> false
+                AliasBody _ (TTemplate _ _) _ _ _ -> false
+                AliasBody _ TString _ _ _ -> false
+                AliasBody _ TNumber _ _ _ -> false
+                AliasBody _ TBoolean _ _ _ -> false
+                AliasBody _ TBigInt _ _ _ -> false
+                AliasBody _ TSymbol _ _ _ -> false
+                AliasBody _ TNull _ _ _ -> false
+                AliasBody _ TUndefined _ _ _ -> false
+                AliasBody _ TVoid _ _ _ -> false
+                AliasBody _ TNever _ _ _ -> false
+                AliasBody _ TNonPrimitive _ _ _ -> false
+                AliasBody _ TAny _ _ _ -> false
+                AliasBody _ (TMapped _) _ _ _ -> false
+                Parameter _ -> false
+                StaticParameter -> false
                 _ -> true
-              isUnknownPart = case _ of
-                TUnknown -> true
-                p@(TNamed _ n _)
-                  | depth < 64
-                  , canResolveToUnknown n ->
-                    case step Expand (depth + 1) Map.empty path p of
-                      TUnknown -> true
-                      _ -> false
-                _ -> false
               primDomain d p
                 | d >= 4 = 0
                 | otherwise = case p of
@@ -1974,19 +1984,71 @@ resolveUsing select matching initial active defs input = step select initial Map
                     TNamed _ n [] | Just (AliasBody [] body _ _ false) <- lookupDef n defs ->
                       primDomain (d + 1) body
                     _ -> 0
-              primDomains = A.filter (_ /= 0) (map (primDomain 0) parts)
-              primConflict = case A.head primDomains of
-                Just firstD -> A.any (_ /= firstD) primDomains
-                Nothing -> false
-              reducedParts = A.filter (not <<< isUnknownPart) parts
-          in if A.any isDirectNever parts || nullishConflict || primConflict then TNever
-             else if A.any isAnyPart parts && not (A.any (hasLiteral 0) parts) then TAny
-             else case reducedParts of
-               [] -> TUnknown
-               [only] -> if depth < 64 then step shape (depth + 1) Map.empty path only else only
-               [t, TObject []] | depth < 64 -> nonNull Map.empty t
-               [TObject [], t] | depth < 64 -> nonNull Map.empty t
-               _ -> fromMaybe (TIntersection reducedParts) (objectProduct defs reducedParts)
+              nParts = A.length parts
+              -- Single pass over `parts` computing never, null/undef, primitive domain conflict,
+              -- any/literal, and whether any unknown part exists, with at most one lookupDef per TNamed.
+              scanParts i hasNull hasUndef hasAny hasLit hasUnk firstDom
+                | i >= nParts =
+                    let nullishConflict = (hasNull && hasUndef)
+                          || ((hasNull || hasUndef) && depth < 64 && A.any (isDefiniteNonNullish 0) parts)
+                    in if nullishConflict then TNever
+                       else if hasAny && not hasLit then TAny
+                       else
+                         let reducedParts = if not hasUnk then parts else A.filter (not <<< isUnknownPart) parts
+                         in case reducedParts of
+                           [] -> TUnknown
+                           [only] -> if depth < 64 then step shape (depth + 1) Map.empty path only else only
+                           [t, TObject []] | depth < 64 -> nonNull Map.empty t
+                           [TObject [], t] | depth < 64 -> nonNull Map.empty t
+                           _ -> case objectProduct defs reducedParts of
+                             Just prod -> prod
+                             Nothing -> if unchanged && not hasUnk then ty else TIntersection reducedParts
+                | otherwise = case A.index parts i of
+                    Nothing -> scanParts nParts hasNull hasUndef hasAny hasLit hasUnk firstDom
+                    Just p -> case p of
+                      TNever -> TNever
+                      TNull ->
+                        if hasUndef then TNever
+                        else scanParts (i + 1) true hasUndef hasAny hasLit hasUnk firstDom
+                      TUndefined ->
+                        if hasNull then TNever
+                        else scanParts (i + 1) hasNull true hasAny hasLit hasUnk firstDom
+                      TUnknown -> scanParts (i + 1) hasNull hasUndef hasAny hasLit true firstDom
+                      TAny -> scanParts (i + 1) hasNull hasUndef true hasLit hasUnk firstDom
+                      TInfer -> scanParts (i + 1) hasNull hasUndef true hasLit hasUnk firstDom
+                      TNamed _ "@unresolved" [] -> scanParts (i + 1) hasNull hasUndef true hasLit hasUnk firstDom
+                      TNamed site n args ->
+                        let mbDef = lookupDef n defs
+                        in case mbDef of
+                             Just (AliasBody [] TNever _ _ _) | site /= -2 && A.null args -> TNever
+                             Just def ->
+                               let d = case def of
+                                     AliasBody [] body _ _ false | A.null args -> primDomain 1 body
+                                     _ -> 0
+                               in if d /= 0 && firstDom /= 0 && d /= firstDom then TNever
+                                  else
+                                    let nextDom = if firstDom /= 0 then firstDom else d
+                                        unk = hasUnk || (depth < 64 && bodyCanBeUnknown def && case step Expand (depth + 1) Map.empty path p of
+                                          TUnknown -> true
+                                          _ -> false)
+                                    in scanParts (i + 1) hasNull hasUndef hasAny hasLit unk nextDom
+                             Nothing -> scanParts (i + 1) hasNull hasUndef hasAny hasLit hasUnk firstDom
+                      _ ->
+                        let d = primDomain 0 p
+                        in if d /= 0 && firstDom /= 0 && d /= firstDom then TNever
+                           else
+                             let nextDom = if firstDom /= 0 then firstDom else d
+                                 lit' = hasLit || hasLiteral 0 p
+                             in scanParts (i + 1) hasNull hasUndef hasAny lit' hasUnk nextDom
+              isUnknownPart = case _ of
+                TUnknown -> true
+                p@(TNamed _ n _) | depth < 64 -> case lookupDef n defs of
+                  Just def | bodyCanBeUnknown def -> case step Expand (depth + 1) Map.empty path p of
+                    TUnknown -> true
+                    _ -> false
+                  _ -> false
+                _ -> false
+          in scanParts 0 false false false false false 0
     _ -> materialize env ty
 
 -- Template substitutions, numeric coercion and concatenation also

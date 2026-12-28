@@ -175,7 +175,7 @@ inferPattern defs expand match pattern actual =
                         TNamed _ name [arg] | Async.recognized name -> TObject (Async.fields name arg.ty)
                         _ -> source
                       mbIdx = case members of
-                        TObject gs | A.length gs >= 8 && A.length fs >= 2 -> Just (fieldIndexOf members)
+                        TObject gs | A.length gs * A.length fs >= 64 -> Just (fieldIndexOf members)
                         _ -> Nothing
                       field p = case members of
                         _ | isGlobalThisQuery defs members && isNamed p -> case lookupDef ("@globalVal#" <> p.name) defs of
