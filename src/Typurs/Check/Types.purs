@@ -1287,6 +1287,64 @@ resolveUsing select matching initial active defs input = step select initial Map
                 let unwrapped = (Async.unwrap expand union 0 0 other).ty
                 in if sameType unwrapped other then unwrapped else unwrapAwaited (d + 1) unwrapped
     in unwrapAwaited 0 (materialize env t)
+  isObjOrFn = case _ of
+    TObject _ -> true
+    TFunction _ _ _ -> true
+    _ -> false
+  isComputation d e t
+    | d >= 6 = false
+    | otherwise = case t of
+        TNamed _ n [] | Just (AliasArgument inner parent _) <- Map.lookup n e ->
+          isComputation (d + 1) parent inner
+        TNamed _ n as | not (A.null as) -> case lookupDef n defs of
+          Just (AliasBody _ b _ _ false) -> not (isObjOrFn b)
+          _ -> false
+        TMapped _ -> true
+        TIntersection _ -> true
+        TIndexed _ _ _ -> true
+        TKeyOf _ -> true
+        _ -> false
+  countUses target n t
+    | n >= 2 = 2
+    | otherwise = case t of
+        TNamed _ nm as ->
+          let n1 = if nm == target then n + 1 else n
+          in A.foldl (\acc a -> countUses target acc a.ty) n1 as
+        TKeyOf o -> countUses target n o
+        TIndexed _ o k -> countUses target (countUses target n o) k
+        TMapped m ->
+          let n1 = countUses target n m.keys
+          in if m.name == target then n1
+             else countUses target (countUses target n1 m.rename) m.value
+        TUnion xs -> A.foldl (countUses target) n xs
+        TIntersection xs -> A.foldl (countUses target) n xs
+        TArray x -> countUses target n x
+        TReadonlyArray x -> countUses target n x
+        TTuple _ xs -> A.foldl (\acc s -> countUses target acc (slotType s)) n xs
+        TSlot _ _ _ _ x -> countUses target n x
+        TConditional binder p te y no ->
+          let n1 = countUses target n p
+          in if binder == target then n1
+             else countUses target (countUses target (countUses target n1 te) y) no
+        _ -> n
+  usedMultiple target root = countUses target 0 root >= 2
+  shareCondArgs ownerName curDepth pth ps test root acc
+    | curDepth >= 32 || A.length pth >= 64 = acc
+    | otherwise =
+        let isNakedProbe nm = case test of
+              TNamed _ n [] -> n == nm
+              _ -> false
+            stepTp m tp
+              | isNakedProbe tp.name = m
+              | otherwise = case Map.lookup tp.name m of
+                  Just (AliasArgument raw@(TNamed _ rn _) parent _)
+                    | rn == ownerName && isComputation 0 parent raw
+                    , countUses tp.name 0 test >= 1 && usedMultiple tp.name root
+                    , not (Conditional.pending defs raw) ->
+                      let reduced = go (min (curDepth + 1) 16) parent pth raw
+                      in Map.insert tp.name (AliasArgument reduced Map.empty pth) m
+                  _ -> m
+        in A.foldl stepTp acc ps
   step shape depth env path ty
     | depth >= 32 && not (markNearLimit true) = ty
     | otherwise = case ty of
@@ -1365,14 +1423,16 @@ resolveUsing select matching initial active defs input = step select initial Map
                    else if deterministic then go depth next path body
                    else TAny
               | A.length path < 100, A.length args == A.length names, not (A.null args) ->
-                let next = bindAliasArguments env path names args
+                let next0 = bindAliasArguments env path names args
                     nextDepth = min depth 16
+                    nextPath = A.cons name path
+                    next = shareCondArgs name nextDepth nextPath names test body next0
                     deterministic = case go (nextDepth + 1) next path test of
                       TUnion _ -> false
                       TBoolean -> false
                       TTuple _ ts | not (A.any (\s -> restSlot s && Conditional.pending defs (slotType s)) ts) -> true
                       t -> not (isAny t) && not (Conditional.pending defs t)
-                in if deterministic then go nextDepth next (A.cons name path) body
+                in if deterministic then go nextDepth next nextPath body
                    else TAny
             _ -> TAny
       | name == "#outer#this" -> ty
@@ -1434,7 +1494,10 @@ resolveUsing select matching initial active defs input = step select initial Map
                     evalEnv =
                       if allAtomicArgs || A.null names || depth >= 32 then boundEnv
                       else if strictBody then A.foldl (shareArg nextPath) boundEnv names
-                      else A.foldl (simplifyIdxArg nextPath) boundEnv names
+                      else case body of
+                        TConditional _ test _ _ _ ->
+                          shareCondArgs name depth nextPath names test body (A.foldl (simplifyIdxArg nextPath) boundEnv names)
+                        _ -> A.foldl (simplifyIdxArg nextPath) boundEnv names
                     isConcreteOwner e = case _ of
                       TObject _ -> true
                       TNamed _ n [] | Just (AliasArgument inner parent _) <- Map.lookup n e -> isConcreteOwner parent inner
@@ -1481,47 +1544,6 @@ resolveUsing select matching initial active defs input = step select initial Map
                             let reduced = go (depth + 1) parent outer raw
                             in Map.insert tp.name (AliasArgument reduced Map.empty pth) acc
                         _ -> acc
-                    isObjOrFn = case _ of
-                      TObject _ -> true
-                      TFunction _ _ _ -> true
-                      _ -> false
-                    isComputation d e t
-                      | d >= 6 = false
-                      | otherwise = case t of
-                          TNamed _ n [] | Just (AliasArgument inner parent _) <- Map.lookup n e ->
-                            isComputation (d + 1) parent inner
-                          TNamed _ n as | not (A.null as) -> case lookupDef n defs of
-                            Just (AliasBody _ b _ _ false) -> not (isObjOrFn b)
-                            _ -> false
-                          TMapped _ -> true
-                          TIntersection _ -> true
-                          TIndexed _ _ _ -> true
-                          TKeyOf _ -> true
-                          _ -> false
-                    usedMultiple target root = countUses target 0 root >= 2
-                    countUses target n t
-                      | n >= 2 = 2
-                      | otherwise = case t of
-                          TNamed _ nm as ->
-                            let n1 = if nm == target then n + 1 else n
-                            in A.foldl (\acc a -> countUses target acc a.ty) n1 as
-                          TKeyOf o -> countUses target n o
-                          TIndexed _ o k -> countUses target (countUses target n o) k
-                          TMapped m ->
-                            let n1 = countUses target n m.keys
-                            in if m.name == target then n1
-                               else countUses target (countUses target n1 m.rename) m.value
-                          TUnion xs -> A.foldl (countUses target) n xs
-                          TIntersection xs -> A.foldl (countUses target) n xs
-                          TArray x -> countUses target n x
-                          TReadonlyArray x -> countUses target n x
-                          TTuple _ xs -> A.foldl (\acc s -> countUses target acc (slotType s)) n xs
-                          TSlot _ _ _ _ x -> countUses target n x
-                          TConditional binder p te y no ->
-                            let n1 = countUses target n p
-                            in if binder == target then n1
-                               else countUses target (countUses target (countUses target n1 te) y) no
-                          _ -> n
                     selectExtendedMember keepDisc key parts =
                       let bareName = if CU.take 8 name == "#global#" then CU.drop 8 name else name
                           flattenParts d = A.concatMap (\p -> case p of

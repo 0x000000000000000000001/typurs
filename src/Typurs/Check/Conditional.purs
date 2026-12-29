@@ -10,42 +10,90 @@ import Typurs.Check.Mapped as Mapped
 import Typurs.Check.TypeModel
 import Typurs.Check.Structural (intersectWith)
 import Typurs.Check.Template as Template
-import Typurs.Memo (reuseTypeValue)
+import Typurs.Memo (memoTypeInScope, reuseTypeValue, withTypeMemo)
 import Typurs.Syntax (Definition(..), syntheticTuple, FieldKind(..), Type(..))
 
 -- An unresolved check remains symbolic until the caller instantiates it.
 -- In particular, a constraint is not the eventual choice of the caller.
 pending :: Definitions -> Type -> Boolean
-pending defs = case _ of
+pending defs ty = case ty of
+  TString -> false
+  TNumber -> false
+  TBoolean -> false
+  TVoid -> false
+  TUndefined -> false
+  TNull -> false
+  TAny -> false
+  TUnknown -> false
+  TNever -> false
+  TSymbol -> false
+  TBigInt -> false
+  TInfer -> false
+  TLiteral _ _ -> false
+  TUnique _ _ -> false
+  TNonPrimitive -> false
+  TNonNullUnknown -> false
+  TEnumMember _ _ _ _ -> false
+  TObject _ -> false
   TNamed _ "#outer#this" [] -> case lookupDef "this" defs of
     Just (Parameter bound) -> not (sameType bound TNever)
     _ -> true
+  TNamed _ n [] -> case lookupDef n defs of
+    Just (Parameter bound) -> not (sameType bound TNever)
+    _ -> false
+  _ -> withTypeMemo (\_ -> pendingMemo defs ty)
+
+pendingMemo :: Definitions -> Type -> Boolean
+pendingMemo defs ty = case ty of
+  TNamed _ "#outer#this" [] -> case lookupDef "this" defs of
+    Just (Parameter bound) -> not (sameType bound TNever)
+    _ -> true
+  TNamed _ n [] -> case lookupDef n defs of
+    Just (Parameter bound) -> not (sameType bound TNever)
+    _ -> false
+  TNamed _ _ _ -> memoTypeInScope defs ty pendingStep
+  TIntersection _ -> memoTypeInScope defs ty pendingStep
+  TUnion _ -> memoTypeInScope defs ty pendingStep
+  TConditional _ _ _ _ _ -> memoTypeInScope defs ty pendingStep
+  TMapped _ -> memoTypeInScope defs ty pendingStep
+  TIndexed _ _ _ -> memoTypeInScope defs ty pendingStep
+  TKeyOf _ -> memoTypeInScope defs ty pendingStep
+  TTuple _ _ -> memoTypeInScope defs ty pendingStep
+  TFunction _ _ _ -> memoTypeInScope defs ty pendingStep
+  TArray t -> pendingMemo defs t
+  TReadonlyArray t -> pendingMemo defs t
+  TSlot _ _ _ _ t -> pendingMemo defs t
+  TTemplate _ slots -> A.any (pendingMemo defs <<< _.ty) slots
+  _ -> false
+
+pendingStep :: Definitions -> Type -> Boolean
+pendingStep defs = case _ of
   TNamed _ n args -> case lookupDef n defs of
     Just (Parameter bound) -> not (sameType bound TNever)
-    _ -> A.any (pending defs <<< _.ty) args
-  TTemplate _ slots -> A.any (pending defs <<< _.ty) slots
+    _ -> A.any (pendingMemo defs <<< _.ty) args
   TConditional binder probe bound yes no ->
-    let localDefs = foldl (flip Map.delete) (if binder == "" then defs else Map.delete binder defs) (map _.name (inferences bound))
-    in pending defs probe || pending localDefs bound || pending localDefs yes || pending localDefs no
+    let delIf acc k = if memberDef k acc.d then { d: Map.delete k acc.d, ch: true } else acc
+        local0 = if binder == "" then { d: defs, ch: false } else delIf { d: defs, ch: false } binder
+        res = foldl (\acc p -> delIf acc p.name) local0 (inferences bound)
+        checkLocal t = if not res.ch then pendingMemo defs t else pending res.d t
+    in pendingMemo defs probe || checkLocal bound || checkLocal yes || checkLocal no
   TMapped m ->
-    let localDefs = Map.delete m.name defs
-    in pending defs m.keys || pending localDefs m.rename || pending localDefs m.value
-  TKeyOf owner -> pending defs owner
+    let checkLocal t = if not (memberDef m.name defs) then pendingMemo defs t else pending (Map.delete m.name defs) t
+    in pendingMemo defs m.keys || checkLocal m.rename || checkLocal m.value
+  TKeyOf owner -> pendingMemo defs owner
   TIndexed _ owner key ->
     let isAnyBase = case _ of
           TAny -> true
           TIndexed _ o _ -> isAnyBase o
           _ -> false
-    in if isAnyBase owner then false else pending defs owner || pending defs key
+    in if isAnyBase owner then false else pendingMemo defs owner || pendingMemo defs key
   TFunction ns ps ret ->
-    let localDefs = foldl (flip Map.delete) defs (map _.name ns)
-    in A.any (pending localDefs <<< _.constraint) ns || A.any (pending localDefs <<< _.ty) ps || pending localDefs ret
-  TArray t -> pending defs t
-  TReadonlyArray t -> pending defs t
-  TSlot _ _ _ _ t -> pending defs t
-  TTuple _ ts -> A.any (pending defs) ts
-  TUnion ts -> A.any (pending defs) ts
-  TIntersection ts -> A.any (pending defs) ts
+    let res = foldl (\acc p -> if memberDef p.name acc.d then { d: Map.delete p.name acc.d, ch: true } else acc) { d: defs, ch: false } ns
+        checkLocal t = if not res.ch then pendingMemo defs t else pending res.d t
+    in A.any (checkLocal <<< _.constraint) ns || A.any (checkLocal <<< _.ty) ps || checkLocal ret
+  TTuple _ ts -> A.any (pendingMemo defs) ts
+  TUnion ts -> A.any (pendingMemo defs) ts
+  TIntersection ts -> A.any (pendingMemo defs) ts
   _ -> false
 
 pendingObject :: Definitions -> Type -> Boolean

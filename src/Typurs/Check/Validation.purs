@@ -1041,7 +1041,7 @@ deferredBound defs source target =
           TNamed _ name args | Just (AliasBody ps body@(TConditional _ _ _ _ _) _ _ _) <- lookupDef name scope
             , Conditional.pending scope item ->
               let visited node = node.name == name && sameType node.expected expected
-                  instantiated = not (A.null args) &&
+                  instantiated _ = not (A.null args) &&
                     let sub = instantiate ps (map _.ty args)
                     in check (depth + 1) (A.cons {name, expected} path) scope (substitute sub body) expected
               -- First try the declaration for every instantiation.
@@ -1049,7 +1049,7 @@ deferredBound defs source target =
               -- a narrower result (for example a fallback array type).
               in A.any visited path ||
                 check (depth + 1) (A.cons {name, expected} path) (parameters scope ps) body expected ||
-                instantiated ||
+                instantiated unit ||
                 (depth > 0 && assignable scope item expected)
           TConditional _ _ _ _ _ -> branch item
           TTuple _ _ -> branch item
