@@ -35,7 +35,7 @@ PGO_DIR="$(mktemp -d "${TMPDIR:-/tmp}/typurs-pgo-build-XXXXXX")"
 trap 'rm -rf "$PGO_DIR"' EXIT
 
 echo "=== [1/4] Building instrumented binary (matched Fat LTO profile) ==="
-PURUST_RELEASE_LTO=fat PURUST_PGO_GENERATE="$PGO_DIR" \
+PURUST_RELEASE_LTO=fat PURUST_PGO_GEN_LTO=fat PURUST_PGO_GENERATE="$PGO_DIR" \
   "$PURUST" --release --main Main -o "$PGO_DIR/typurs-pgo-gen"
 
 echo "=== [2/4] Running out-of-sample PGO training workload ==="

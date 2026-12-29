@@ -410,6 +410,25 @@ resolveLibFile lookup libDir name
 parBothAff :: forall a b. Aff a -> Aff b -> Aff (Tuple a b)
 parBothAff a b = sequential (Tuple <$> parallel a <*> parallel b)
 
+chunkArray :: forall a. Int -> Array a -> Array (Array a)
+chunkArray size xs = go 0 List.Nil
+  where
+  n = A.length xs
+  step = max 1 size
+  go i acc
+    | i >= n = A.fromFoldable (List.reverse acc)
+    | otherwise = go (i + step) (List.Cons (A.slice i (min n (i + step)) xs) acc)
+
+parChunkMapAff :: forall a b. Int -> (a -> b) -> Array a -> Aff (Array b)
+parChunkMapAff minN f xs
+  | A.length xs < minN = pure (map f xs)
+  | otherwise = map A.concat (Par.parTraverse (\ch -> pure (map f ch)) (chunkArray (max 1 ((A.length xs + 15) / 16)) xs))
+
+parChunkEff :: forall a b. Int -> (Array a -> b) -> Array a -> Effect (Array b)
+parChunkEff minN f xs
+  | A.length xs < minN = pure [f xs]
+  | otherwise = parTraverse (\ch -> pure (f ch)) (chunkArray (max 1 ((A.length xs + 15) / 16)) xs)
+
 -- Execute pure parallel class-method batches yielded by `CheckStep` across
 -- worker threads with a warm MemoSnapshot, preserving exact declaration order.
 runCheckStepPar :: forall a. CheckStep a -> Effect a
@@ -464,7 +483,7 @@ runPendingChecksWith mbOverlay cache =
                  _ -> fc.pending
                nReb = A.length (A.filter (\fc -> fc.needsRebase && isJust fc.rebase) checks)
            in if nReb == 0 then pure (map _.pending checks)
-              else traceSpan ("cyc-rebase(" <> show nReb <> ")") (pure (map resolveOne checks))
+              else traceSpan ("cyc-rebase(" <> show nReb <> ")") (map A.concat (parChunkEff 16 (map resolveOne) checks))
        let fileGroups = A.zipWith (\fi pbs ->
              let items = A.mapWithIndex (\bi pb -> { fi, bi, weight: pb.weight, run: pb.run }) pbs
                  w = A.foldl (\acc it -> acc + it.weight) 0 items
@@ -521,7 +540,7 @@ runPendingChecksWith mbOverlay cache =
                  fin = fc.finalize (Just finalGraph) (Just finalShared) chunks
              in Tuple fc.key fin
            indexedChecks = A.mapWithIndex Tuple checks
-           finResults = map finOne indexedChecks
+       finResults <- map A.concat (parChunkEff 16 (map finOne) indexedChecks)
        let updatedGraph = A.foldl (\acc (Tuple fk fin) ->
              Map.update (\entry -> Just (entry { output = entry.output { errors = fin.errors, declarationError = fin.declarationError } })) fk acc) finalGraph finResults
        pure (cache { graph = updatedGraph, pendingChecks = List.Nil })
@@ -977,8 +996,8 @@ discoverReachable opts initialLookup libDir owner files = do
         { targetIdx: map (\t -> fromMaybe (-1) (Names.lookup t.depPath rawIdx)) r.targets
         , augIdx: map (\dp -> fromMaybe (-1) (Names.lookup dp rawIdx)) r.augPaths
         }
-      idxByFile = map resolveOneIdx rawResults
-      initFrontier = A.mapMaybe (\s -> Names.lookup s.path rawIdx) initialSeeds
+  idxByFile <- parChunkMapAff 128 resolveOneIdx rawResults
+  let initFrontier = A.mapMaybe (\s -> Names.lookup s.path rawIdx) initialSeeds
       bfs = walkDiscoveredOrder rawResults idxByFile initialLookup.ids.seed initFrontier
   liftEffect (tracePhase ("disc-walk (" <> show (A.length bfs.orderRIdx) <> ")"))
   let nOrd = A.length bfs.orderRIdx
@@ -2448,7 +2467,7 @@ mkDagRunner env =
               Just { info: Checked _ _ } -> true
               _ -> false) order
             findChangedPar prevG currG subset =
-              pure (A.filter (surfaceChanged prevG currG) subset)
+              map A.concat (parChunkEff 16 (A.filter (surfaceChanged prevG currG)) subset)
             runRoundDag label depsFn prov keys base = do
               let dBase = base { block = innerBlock, deferred = Set.empty, invalidated = Map.empty
                                , cycles = Set.empty, provisionalP1 = prov, trackDelta = true
@@ -2474,7 +2493,7 @@ mkDagRunner env =
                           _ -> fc
                         nReb = A.length (A.filter (\fc -> fc.needsRebase && isJust fc.rebase) checks)
                     in if nReb == 0 then pure res.pendingChecks
-                       else pure (A.foldr List.Cons List.Nil (map resolveOne checks))
+                       else map (A.foldr List.Cons List.Nil <<< A.concat) (parChunkEff 16 (map resolveOne) checks)
                   _ -> pure res.pendingChecks
                 pure (res { deferBodies = true, trackDelta = outerTrack, pendingChecks = pend' <> outerPending })
               else if List.null res.pendingChecks then
@@ -2899,7 +2918,7 @@ mkDagRunner env =
                      1 -> Just (Tuple k false)
                      _ -> Nothing
                    findDiffInfoPar prevG currG touched =
-                     pure (A.mapMaybe (classifyDiff prevG currG) touched)
+                     map A.concat (parChunkEff 16 (A.mapMaybe (classifyDiff prevG currG)) touched)
                    runFwdDag base seedFallback subsetKeys =
                      if A.null subsetKeys then pure (Just base)
                      else
@@ -2915,8 +2934,8 @@ mkDagRunner env =
                             case dagRes of
                               Just ok -> pure (Just (finish ok))
                               Nothing -> map (map finish) (loadBatchParallel false opts dBase (A.mapMaybe lookupNode subsetKeys))
-               let readsSharedList = A.filter readsSharedOf many
-                   readsSharedSet = Set.fromFoldable readsSharedList
+               readsSharedList <- map A.concat (parChunkEff 16 (A.filter readsSharedOf) many)
+               let readsSharedSet = Set.fromFoldable readsSharedList
                    needsR2 k =
                      let myP = posOf k
                      in Set.member k readsSharedSet
@@ -3495,7 +3514,7 @@ mkDagRunner env =
                 if not (A.all _.ok results) then pure Nothing
                 else do
                   let allFinTasks = A.concatMap _.pendingFin results
-                      finPairs = map (\t -> Tuple t.key (t.run unit)) allFinTasks
+                  finPairs <- map A.concat (parChunkEff 16 (map (\t -> Tuple t.key (t.run unit))) allFinTasks)
                   let bestShared =
                         if useDagDefs then { shared: c.shared, seenBits: emptyBits, seenCount: 0 }
                         else A.foldl (\acc dr ->
@@ -4005,7 +4024,7 @@ preparePhaseC preDirs opts inputFiles = do
           preNarrowRan = A.length narrowCands >= 16
           runPreNarrow =
             if not preNarrowRan then pure (Names.fromPairs [])
-            else pure (Names.fromPairs (map (\n -> Tuple n.key (narrowSourceKey n.key n.edges)) narrowCands))
+            else map Names.fromPairs (parChunkMapAff 16 (\n -> Tuple n.key (narrowSourceKey n.key n.edges)) narrowCands)
           scanDynGuards guardNames activeKeys =
             if A.null guardNames || A.null activeKeys then pure []
             else
@@ -4016,7 +4035,7 @@ preparePhaseC preDirs opts inputFiles = do
                       let found = findLazyMentionsWith [] emptyIdentIdx combined guardNames k
                       in if A.null found.guards then Nothing else Just (Tuple k found.guards)
                     else Nothing
-              in pure (A.mapMaybe scanKey activeKeys)
+              in map A.concat (parChunkEff 16 (A.mapMaybe scanKey) activeKeys)
           runScansAndTrace = do
             ps <- runPreScans
             pn <- runPreNarrow
@@ -4357,19 +4376,16 @@ preparePhaseC preDirs opts inputFiles = do
                   Just { isScript: false, umdNames: n.umdNames, statements: [], namespaces: List.Nil }
                 _, _ -> Nothing) extContributors
               nC = A.length contribInputs
-          let pgRaw =
-                if nC < 8 then StubPhase.collectPotentialGlobals contribInputs
-                else
-                  let mkCh i acc
-                        | i >= nC = A.fromFoldable (List.reverse acc)
-                        | otherwise = mkCh (i + 4) (List.Cons (A.slice i (min nC (i + 4)) contribInputs) acc)
-                      parts = map StubPhase.collectPotentialGlobals (mkCh 0 List.Nil)
-                      mergePg a b = a
-                        { values = Set.union a.values b.values
-                        , types = Set.union a.types b.types
-                        , namespaces = Set.union a.namespaces b.namespaces
-                        , umd = a.umd <> b.umd }
-                  in A.foldl mergePg StubPhase.emptyPotentialGlobals parts
+          pgRaw <-
+            if nC < 8 then pure (StubPhase.collectPotentialGlobals contribInputs)
+            else do
+              parts <- parChunkEff 8 StubPhase.collectPotentialGlobals contribInputs
+              let mergePg a b = a
+                    { values = Set.union a.values b.values
+                    , types = Set.union a.types b.types
+                    , namespaces = Set.union a.namespaces b.namespaces
+                    , umd = a.umd <> b.umd }
+              pure (A.foldl mergePg StubPhase.emptyPotentialGlobals parts)
           pure (StubPhase.indexPotentialGlobals pgRaw)
       getPotentialGlobals = memoShared pgBox "pg" computePotentialGlobals
       allAugTargets = A.foldl (\s k -> case lookupNode k of
@@ -4400,8 +4416,8 @@ preparePhaseC preDirs opts inputFiles = do
                     && not (A.any (\d -> Set.member d contribSet) (planDepsOf k))
                     && StubPhase.isLazyPhaseAIndependent potentialGlobals indepNeedleIdx (Map.lookup k base0.plans) n.edges s idx
                 _, _ -> false
-              directBlockedList = A.filter (not <<< isDirectIndep) nonContribKeys
-              directBlocked = Set.fromFoldable directBlockedList
+          directBlockedList <- map A.concat (parChunkEff 16 (A.filter (not <<< isDirectIndep)) nonContribKeys)
+          let directBlocked = Set.fromFoldable directBlockedList
               revNonContrib = A.foldl (\m k ->
                 A.foldl (\m2 d ->
                   if Set.member d nonContribExtDeclSet then
@@ -4521,10 +4537,10 @@ preparePhaseC preDirs opts inputFiles = do
                         then A.filter (\u -> A.any (\n -> A.elem u (planDepsOf n.key)) extGlobalNodes) extUmd
                         else []
             canParA1 = opts.skipLibCheck && A.length extGlobalNodes >= 2 && A.length extGlobalNodes == A.length extGlobals
-            computePrunedTokens =
+            computePrunedTokens = do
               let tokenKeys = extGlobals <> a1PreKeys
-                  pairs = map (\k -> map (Tuple k) (tokensFor k)) tokenKeys
-              in pure (A.foldl (\m mb -> case mb of
+              pairs <- parChunkMapAff 4 (\k -> map (Tuple k) (tokensFor k)) tokenKeys
+              pure (A.foldl (\m mb -> case mb of
                 Just (Tuple k ts) -> Map.insert k ts m
                 Nothing -> m) Map.empty pairs)
             runA1Pre = do
@@ -4532,9 +4548,9 @@ preparePhaseC preDirs opts inputFiles = do
               pure (res { skipRef = base0.skipRef, block = Set.empty })
         Tuple preResult prunedTokensByKey <-
           if canParA1 && not (A.null a1PreKeys)
-          then parBothAff (liftEffect runA1Pre) (liftEffect computePrunedTokens)
+          then parBothAff (liftEffect runA1Pre) computePrunedTokens
           else do
-            toks <- liftEffect computePrunedTokens
+            toks <- computePrunedTokens
             pure (Tuple base0 toks)
         liftEffect do
           potentialGlobals <- getPotentialGlobals
@@ -4567,7 +4583,8 @@ preparePhaseC preDirs opts inputFiles = do
                           in s1 <> s2
                         Nothing -> map (\b -> Tuple (searchTokenFor b.name) (Just k)) ys
                     ambIdsArr = touchedAmbIds
-                    ambNames = A.foldl (\m ch -> A.foldl (\m2 (Tuple tok mbOw) -> addNameOwner tok mbOw m2) m ch) Map.empty (map checkAmbId ambIdsArr)
+                ambChunks <- parChunkEff 4 (A.concatMap checkAmbId) ambIdsArr
+                let ambNames = A.foldl (\m ch -> A.foldl (\m2 (Tuple tok mbOw) -> addNameOwner tok mbOw m2) m ch) Map.empty ambChunks
                     touchedPairs = (Map.toUnfoldable touchedTypes :: Array (Tuple String String))
                     checkTypePair (Tuple nm ow) =
                       let fragChanged = case Map.lookup nm after.fragments of
@@ -4606,10 +4623,10 @@ preparePhaseC preDirs opts inputFiles = do
                               Nothing -> false
                         in addNameOwner nm (if multi then Nothing else Just k) m) acc n.ambientNames) Map.empty keys
                     slotCandPairs = (Map.toUnfoldable slotCandMap :: Array (Tuple String (Maybe String)))
-                    typeChunks = map checkTypePair touchedPairs
-                    slotFlags = A.filter (\(Tuple nm _) -> slotChanged before.registry after.registry nm) slotCandPairs
-                    gChanged = A.filter (surfaceChanged prevGraph after.graph) keys
-                    allNameOwners = A.foldl (\m ch -> A.foldl (\m2 (Tuple tok mbOw) -> addNameOwner tok mbOw m2) m ch) ambNames typeChunks
+                typeChunks <- parChunkEff 32 (A.concatMap checkTypePair) touchedPairs
+                slotFlags <- map A.concat (parChunkEff 8 (A.filter (\(Tuple nm _) -> slotChanged before.registry after.registry nm)) slotCandPairs)
+                gChanged <- map A.concat (parChunkEff 16 (A.filter (surfaceChanged prevGraph after.graph)) keys)
+                let allNameOwners = A.foldl (\m ch -> A.foldl (\m2 (Tuple tok mbOw) -> addNameOwner tok mbOw m2) m ch) ambNames typeChunks
                 pure
                   { slotOwners: slotFlags
                   , nameOwners: (Map.toUnfoldable allNameOwners :: Array (Tuple String (Maybe String)))
@@ -4645,7 +4662,7 @@ preparePhaseC preDirs opts inputFiles = do
                           in (not (Set.isEmpty diff.graphKeys) && A.any (\d -> Set.member d diff.graphKeys) (planDepsOf k))
                             || slotHit
                             || (not (A.null relevantNames) && not (isPureDecl scriptsMembers n) && mayContainInGlobals relevantNames k)
-                  in pure (A.filter isDirtyKey allKeys)
+                  in map A.concat (parChunkEff 16 (A.filter isDirtyKey) allKeys)
               extGlobalOrder = A.foldl (\m (Tuple i k) -> Map.insert k i m) Map.empty (A.mapWithIndex Tuple extGlobals)
               rebindGlobalsParIn initRounds nonMerge0 startC universeKeys extraKeys initialKeys =
                 let nodes = A.mapMaybe lookupNode initialKeys
@@ -4908,7 +4925,7 @@ preparePhaseC preDirs opts inputFiles = do
                       let uniqSlots = (Set.toUnfoldable (A.foldl (\acc k -> case lookupNode k of
                             Nothing -> acc
                             Just n -> A.foldl (flip Set.insert) acc n.ambientNames) Set.empty keys) :: Array String)
-                      in pure (Set.fromFoldable (A.filter (slotChanged beforeReg afterReg) uniqSlots))
+                      in map (Set.fromFoldable <<< A.concat) (parChunkEff 8 (A.filter (slotChanged beforeReg afterReg)) uniqSlots)
                     tryAmbCyclicPar maxRounds c many =
                       let manyNodes = A.mapMaybe lookupNode many
                           eligible = A.length manyNodes == A.length many && A.length many >= 2 && Set.isEmpty c.cycles
@@ -5116,8 +5133,8 @@ preparePhaseC preDirs opts inputFiles = do
                         afterPostAmb <- if A.null extAmbientPost then pure (afterNonG { skipRef = baseSkipRef })
                                         else runAmbSccsDag ((withAmbientVals afterNonG) { skipRef = baseSkipRef, deferred = Set.empty, invalidated = Map.empty }) ambPostSccs
                         let changedNGList = if A.null rebindNonGlobals then [] else rebindNonGlobals
-                            changedNGArr = A.filter (surfaceChanged afterA2.graph afterPostAmb.graph) changedNGList
-                            changedNG = Set.fromFoldable changedNGArr
+                        changedNGArr <- map A.concat (parChunkEff 16 (A.filter (surfaceChanged afterA2.graph afterPostAmb.graph)) changedNGList)
+                        let changedNG = Set.fromFoldable changedNGArr
                             staleG = A.filter (\k ->
                               (not (Set.isEmpty changedNG) && A.any (\d -> Set.member d changedNG) (planDepsOf k))
                               || needsPostAmbSlot k) extGlobals
