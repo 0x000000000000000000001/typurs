@@ -17,8 +17,8 @@ for (const rel of [
   'playground/worker.js',
   'playground/app.js',
   'playground/style.css',
-  'assets/bench-gains-dark.svg',
-  'assets/bench-gains-light.svg',
+  'assets/bench-ratio-ts7-dark.svg',
+  'assets/bench-ratio-ts7-light.svg',
 ]) {
   const full = path.join(docsDir, rel);
   assert.ok(fs.existsSync(full), `Expected docs/${rel} to exist`);

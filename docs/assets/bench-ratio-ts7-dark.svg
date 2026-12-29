@@ -14,181 +14,181 @@
 <text x="794" y="130" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#a3b4c6">TS7</text>
 <text x="883" y="130" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#a3b4c6">Ratio</text>
 <rect x="17" y="142" width="886" height="32" rx="5" fill="#161f2b"/>
-<text x="27" y="163" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Minimal libraries</text>
-<text x="27" y="197" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">500 independent modules</text>
-<text x="27" y="215" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check only</text>
-<text x="423" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">29.92</text>
-<text x="511" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">46.05</text>
-<text x="600" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.65×</text>
+<text x="27" y="163" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Real-world pure TypeScript repositories (exact parity)</text>
+<text x="27" y="197" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">hono-core</text>
+<text x="27" y="215" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Exact parity (3/3)</text>
+<text x="423" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">41.23</text>
+<text x="511" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">96.02</text>
+<text x="600" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.43×</text>
 <text x="754" y="208" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="227" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="246" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">35 enum modules</text>
-<text x="27" y="264" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check + emit JS and declarations</text>
-<text x="423" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.47</text>
-<text x="511" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.54</text>
-<text x="600" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.69×</text>
-<text x="706" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.66</text>
-<text x="794" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.77</text>
-<text x="883" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.70×</text>
+<text x="27" y="246" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">drizzle-orm</text>
+<text x="27" y="264" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 2 · Exact parity (32/32) · 0.81× RAM</text>
+<text x="423" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">457.88</text>
+<text x="511" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">738.44</text>
+<text x="600" y="257" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.62×</text>
+<text x="754" y="257" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="276" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="295" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">500 independent modules</text>
-<text x="27" y="313" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Check + emit JavaScript</text>
-<text x="423" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">60.94</text>
-<text x="511" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">88.00</text>
-<text x="600" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.69×</text>
-<text x="706" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">61.45</text>
-<text x="794" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">86.46</text>
-<text x="883" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.71×</text>
+<text x="27" y="295" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">date-fns-core</text>
+<text x="27" y="313" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Exact parity (0/0)</text>
+<text x="423" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">84.01</text>
+<text x="511" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">127.75</text>
+<text x="600" y="306" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.66×</text>
+<text x="754" y="306" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="325" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="344" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">2,500 mapped properties</text>
-<text x="27" y="362" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Mapped type check</text>
-<text x="423" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.46</text>
-<text x="511" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">11.52</text>
-<text x="600" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.73×</text>
-<text x="706" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.32</text>
-<text x="794" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">11.41</text>
-<text x="883" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.73×</text>
+<text x="27" y="344" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">zod-src</text>
+<text x="27" y="362" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Exact parity (0/0)</text>
+<text x="423" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">68.24</text>
+<text x="511" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">85.35</text>
+<text x="600" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.80×</text>
+<text x="754" y="355" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="374" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="393" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 1,000 points</text>
-<text x="27" y="411" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
-<text x="423" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.73</text>
-<text x="511" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">15.11</text>
-<text x="600" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.78×</text>
+<text x="27" y="393" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">vscode</text>
+<text x="27" y="411" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 3 · Exact parity (371/371) · 0.73× RAM</text>
+<text x="423" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">5272.26</text>
+<text x="511" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">5126.41</text>
+<text x="600" y="404" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.03×</text>
 <text x="754" y="404" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="423" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="442" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">512 fields</text>
-<text x="27" y="460" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Conditional key filter</text>
-<text x="423" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">7.82</text>
-<text x="511" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.59</text>
-<text x="600" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.82×</text>
-<text x="706" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">7.95</text>
-<text x="794" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.79</text>
-<text x="883" y="453" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.81×</text>
-<rect x="27" y="472" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="491" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">100 independent modules</text>
-<text x="27" y="509" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check only</text>
-<text x="423" y="502" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">13.76</text>
-<text x="511" y="502" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.72</text>
-<text x="600" y="502" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.82×</text>
-<text x="754" y="502" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
-<rect x="27" y="521" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="540" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">@stablelib/int</text>
-<text x="27" y="558" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
-<text x="423" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">6.11</text>
-<text x="511" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.21</text>
-<text x="600" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.85×</text>
-<text x="706" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">6.53</text>
-<text x="794" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.85</text>
-<text x="883" y="551" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.83×</text>
-<rect x="27" y="570" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="589" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">@stablelib/binary</text>
-<text x="27" y="607" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
-<text x="423" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.07</text>
-<text x="511" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.13</text>
-<text x="600" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.88×</text>
-<text x="706" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.32</text>
-<text x="794" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.59</text>
-<text x="883" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.87×</text>
-<rect x="27" y="619" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="638" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 5,000 points</text>
-<text x="27" y="656" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
-<text x="423" y="649" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">37.83</text>
-<text x="511" y="649" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">35.89</text>
-<text x="600" y="649" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.05×</text>
-<text x="754" y="649" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
-<rect x="27" y="668" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="687" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">35 linked modules</text>
-<text x="27" y="705" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a dependency chain</text>
-<text x="423" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">14.49</text>
-<text x="511" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">13.65</text>
-<text x="600" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.06×</text>
-<text x="706" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">15.88</text>
-<text x="794" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">14.81</text>
-<text x="883" y="698" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.07×</text>
-<rect x="27" y="717" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="736" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">compare-versions</text>
-<text x="27" y="754" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
-<text x="423" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">9.28</text>
-<text x="511" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.29</text>
-<text x="600" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.00×</text>
-<text x="706" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">9.84</text>
-<text x="794" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.05</text>
-<text x="883" y="747" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.09×</text>
-<rect x="27" y="766" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="785" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 20,000 points</text>
-<text x="27" y="803" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
-<text x="423" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">143.95</text>
-<text x="511" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">123.72</text>
-<text x="600" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.16×</text>
-<text x="706" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">146.29</text>
-<text x="794" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">127.66</text>
-<text x="883" y="796" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.15×</text>
-<rect x="27" y="815" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="834" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">96 records</text>
-<text x="27" y="852" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Indexed reads</text>
-<text x="423" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">22.08</text>
-<text x="511" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.97</text>
-<text x="600" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#ffb17a">2.77×</text>
-<text x="706" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">22.66</text>
-<text x="794" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">8.34</text>
-<text x="883" y="845" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#ffb17a">2.72×</text>
-<rect x="27" y="864" width="864" height="1" rx="0" fill="#2b3847"/>
-<rect x="17" y="874" width="886" height="32" rx="5" fill="#161f2b"/>
-<text x="27" y="895" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Installed dependencies and default libraries</text>
-<text x="27" y="929" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">Credo Web</text>
-<text x="27" y="947" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check + emit JS and declarations</text>
-<text x="423" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">25.33</text>
-<text x="511" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">29.62</text>
-<text x="600" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.86×</text>
-<text x="706" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">25.69</text>
-<text x="794" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">29.99</text>
-<text x="883" y="940" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.86×</text>
-<rect x="27" y="959" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="978" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">Credo</text>
-<text x="27" y="996" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check the full project</text>
-<text x="423" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">101.72</text>
-<text x="511" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">91.89</text>
-<text x="600" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.11×</text>
-<text x="706" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">101.03</text>
-<text x="794" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">87.73</text>
-<text x="883" y="989" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.15×</text>
-<rect x="27" y="1008" width="864" height="1" rx="0" fill="#2b3847"/>
-<rect x="17" y="1018" width="886" height="32" rx="5" fill="#161f2b"/>
-<text x="27" y="1039" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Real-world pure TypeScript repositories (exact parity)</text>
-<text x="27" y="1073" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">hono-core</text>
-<text x="27" y="1091" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (3/3)</text>
-<text x="423" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">41.23</text>
-<text x="511" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">96.02</text>
-<text x="600" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.43×</text>
+<rect x="17" y="433" width="886" height="32" rx="5" fill="#161f2b"/>
+<text x="27" y="454" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Installed dependencies and default libraries</text>
+<text x="27" y="488" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">Credo Web</text>
+<text x="27" y="506" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check + emit JS and declarations</text>
+<text x="423" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">25.33</text>
+<text x="511" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">29.62</text>
+<text x="600" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.86×</text>
+<text x="706" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">25.69</text>
+<text x="794" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">29.99</text>
+<text x="883" y="499" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.86×</text>
+<rect x="27" y="518" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="537" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">Credo</text>
+<text x="27" y="555" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check the full project</text>
+<text x="423" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">101.72</text>
+<text x="511" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">91.89</text>
+<text x="600" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.11×</text>
+<text x="706" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">101.03</text>
+<text x="794" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">87.73</text>
+<text x="883" y="548" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.15×</text>
+<rect x="27" y="567" width="864" height="1" rx="0" fill="#2b3847"/>
+<rect x="17" y="577" width="886" height="32" rx="5" fill="#161f2b"/>
+<text x="27" y="598" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15" font-weight="650" fill="#f0f6fc">Minimal libraries</text>
+<text x="27" y="632" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">500 independent modules</text>
+<text x="27" y="650" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check only</text>
+<text x="423" y="643" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">29.92</text>
+<text x="511" y="643" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">46.05</text>
+<text x="600" y="643" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.65×</text>
+<text x="754" y="643" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="662" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="681" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">35 enum modules</text>
+<text x="27" y="699" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check + emit JS and declarations</text>
+<text x="423" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.47</text>
+<text x="511" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.54</text>
+<text x="600" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.69×</text>
+<text x="706" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.66</text>
+<text x="794" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.77</text>
+<text x="883" y="692" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.70×</text>
+<rect x="27" y="711" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="730" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">500 independent modules</text>
+<text x="27" y="748" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Check + emit JavaScript</text>
+<text x="423" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">60.94</text>
+<text x="511" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">88.00</text>
+<text x="600" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.69×</text>
+<text x="706" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">61.45</text>
+<text x="794" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">86.46</text>
+<text x="883" y="741" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.71×</text>
+<rect x="27" y="760" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="779" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">2,500 mapped properties</text>
+<text x="27" y="797" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Mapped type check</text>
+<text x="423" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.46</text>
+<text x="511" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">11.52</text>
+<text x="600" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.73×</text>
+<text x="706" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.32</text>
+<text x="794" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">11.41</text>
+<text x="883" y="790" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.73×</text>
+<rect x="27" y="809" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="828" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 1,000 points</text>
+<text x="27" y="846" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
+<text x="423" y="839" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">11.73</text>
+<text x="511" y="839" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">15.11</text>
+<text x="600" y="839" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.78×</text>
+<text x="754" y="839" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="858" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="877" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">512 fields</text>
+<text x="27" y="895" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Conditional key filter</text>
+<text x="423" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">7.82</text>
+<text x="511" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.59</text>
+<text x="600" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.82×</text>
+<text x="706" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">7.95</text>
+<text x="794" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.79</text>
+<text x="883" y="888" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.81×</text>
+<rect x="27" y="907" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="926" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">100 independent modules</text>
+<text x="27" y="944" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check only</text>
+<text x="423" y="937" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">13.76</text>
+<text x="511" y="937" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">16.72</text>
+<text x="600" y="937" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.82×</text>
+<text x="754" y="937" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<rect x="27" y="956" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="975" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">@stablelib/int</text>
+<text x="27" y="993" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
+<text x="423" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">6.11</text>
+<text x="511" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.21</text>
+<text x="600" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.85×</text>
+<text x="706" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">6.53</text>
+<text x="794" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.85</text>
+<text x="883" y="986" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.83×</text>
+<rect x="27" y="1005" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1024" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">@stablelib/binary</text>
+<text x="27" y="1042" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
+<text x="423" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.07</text>
+<text x="511" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.13</text>
+<text x="600" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.88×</text>
+<text x="706" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">8.32</text>
+<text x="794" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.59</text>
+<text x="883" y="1035" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.87×</text>
+<rect x="27" y="1054" width="864" height="1" rx="0" fill="#2b3847"/>
+<text x="27" y="1073" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 5,000 points</text>
+<text x="27" y="1091" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
+<text x="423" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">37.83</text>
+<text x="511" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">35.89</text>
+<text x="600" y="1084" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.05×</text>
 <text x="754" y="1084" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
 <rect x="27" y="1103" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="1122" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">drizzle-orm</text>
-<text x="27" y="1140" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 2 · Check only · Exact parity (32/32)</text>
-<text x="423" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">457.88</text>
-<text x="511" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">738.44</text>
-<text x="600" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.62×</text>
-<text x="754" y="1133" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<text x="27" y="1122" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">35 linked modules</text>
+<text x="27" y="1140" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a dependency chain</text>
+<text x="423" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">14.49</text>
+<text x="511" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">13.65</text>
+<text x="600" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.06×</text>
+<text x="706" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">15.88</text>
+<text x="794" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">14.81</text>
+<text x="883" y="1133" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.07×</text>
 <rect x="27" y="1152" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="1171" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">date-fns-core</text>
-<text x="27" y="1189" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (0/0)</text>
-<text x="423" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">84.01</text>
-<text x="511" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">127.75</text>
-<text x="600" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.66×</text>
-<text x="754" y="1182" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<text x="27" y="1171" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">compare-versions</text>
+<text x="27" y="1189" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">npm · Check + emit JS and declarations</text>
+<text x="423" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">9.28</text>
+<text x="511" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.29</text>
+<text x="600" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.00×</text>
+<text x="706" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">9.84</text>
+<text x="794" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">9.05</text>
+<text x="883" y="1182" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.09×</text>
 <rect x="27" y="1201" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="1220" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">zod-src</text>
-<text x="27" y="1238" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 1 · Check only · Exact parity (0/0)</text>
-<text x="423" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">68.24</text>
-<text x="511" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">85.35</text>
-<text x="600" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#51dbb3">0.80×</text>
-<text x="754" y="1231" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<text x="27" y="1220" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">1 file, 20,000 points</text>
+<text x="27" y="1238" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Check a single file</text>
+<text x="423" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">143.95</text>
+<text x="511" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">123.72</text>
+<text x="600" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.16×</text>
+<text x="706" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">146.29</text>
+<text x="794" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">127.66</text>
+<text x="883" y="1231" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.15×</text>
 <rect x="27" y="1250" width="864" height="1" rx="0" fill="#2b3847"/>
-<text x="27" y="1269" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">vscode</text>
-<text x="27" y="1287" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Tier 3 · Check only · Exact parity (371/371)</text>
-<text x="423" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">5272.26</text>
-<text x="511" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">5126.41</text>
-<text x="600" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#7ae038">1.03×</text>
-<text x="754" y="1280" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="500" fill="#a3b4c6">-</text>
+<text x="27" y="1269" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="16" font-weight="600" fill="#f0f6fc">96 records</text>
+<text x="27" y="1287" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="13" font-weight="500" fill="#a3b4c6">Synthetic · Indexed reads</text>
+<text x="423" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">22.08</text>
+<text x="511" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">7.97</text>
+<text x="600" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#ffb17a">2.77×</text>
+<text x="706" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#f0f6fc">22.66</text>
+<text x="794" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="500" fill="#a3b4c6">8.34</text>
+<text x="883" y="1280" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" fill="#ffb17a">2.72×</text>
 <rect x="27" y="1299" width="864" height="1" rx="0" fill="#2b3847"/>
 <text x="27" y="1326" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="500" fill="#a3b4c6">Apple M4 Pro    ·    10 runs per tool per series, except Credo (5)    ·    Real-world repos: 5 runs after 1 warm-up</text>
 </svg>

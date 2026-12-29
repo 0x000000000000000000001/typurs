@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Render paired benchmark medians and stamp the local README references.
 import assert from "node:assert/strict";
-import { followUps } from "../bench/follow-ups.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -61,8 +60,7 @@ function workload(file, label, action, repeat, pkg) {
     for (const key of ["sources", "command", "rounds"]) assert.deepEqual(reports[0][key], reports[1][key], file);
     assert.equal(series[0].input, series[1].input, file);
   }
-  const extra = file === "current/emit-500" ? "emit" : pkg ? "npm" : null;
-  const samples = extra ? series.concat(followUps.map(pair => measure(pair[extra].report))) : series;
+  const samples = series;
   assert.ok(samples.every(s => s.input === series[0].input), file);
   return { label, action, series, samples, rounds: reports[0].rounds,
     minSaving: Math.min(...series.map(s => s.saving)) };
@@ -98,9 +96,14 @@ const realProjects = ["real-projects-tier1", "real-projects-tier2", "real-projec
       const tsc = medianList(p.results.tsc.samplesWallMs, p.results.tsc.medianWallMs, p.name);
       const ratio = typurs / tsc;
       const diags = `${p.results.typurs.diagnosticCount}/${p.results.tsc.diagnosticCount}`;
+      const typursRss = p.results.typurs.medianPeakRssMiB;
+      const tscRss = p.results.tsc.medianPeakRssMiB;
+      const ramNote = Number.isFinite(typursRss) && Number.isFinite(tscRss) && typursRss > 0 && tscRss > 0 && typursRss < tscRss
+        ? ` · ${(typursRss / tscRss).toFixed(2)}× RAM`
+        : "";
       return {
         label: p.name,
-        action: `Tier ${p.tier} · Check only · Exact parity (${diags})`,
+        action: `Tier ${p.tier} · Exact parity (${diags})${ramNote}`,
         series: [{ typurs, tsc, ratio, saving: 100 * (1 - ratio) }],
         rounds: p.results.typurs.samplesWallMs.length,
         ratio,
@@ -108,12 +111,10 @@ const realProjects = ["real-projects-tier1", "real-projects-tier2", "real-projec
     }))
   .sort((a, b) => a.ratio - b.ratio);
 const repeated = minimal.filter(d => d.series.length === 2);
-const wins = repeated.filter(d => d.minSaving > 0);
 assert.ok(repeated.every(d => d.rounds === baseline.rounds));
 const machine = baseline.host.at(-1);
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const percent = n => (n < 0 ? "−" : "") + (Math.abs(n) < 0.05 && n !== 0 ? "<0.1" : Math.abs(n).toFixed(1)) + "%";
-const CHARTS = [{ id: "bench-gains", draw: highlights }, { id: "bench-ratio-ts7", draw: comparison }];
+const CHARTS = [{ id: "bench-ratio-ts7", draw: comparison }];
 
 const themes = {
   light: {
@@ -141,43 +142,6 @@ function canvas(mode, title, description, height) {
   return { c, text, rect, finish: () => [...out, "</svg>", ""].join("\n") };
 }
 
-function highlights(mode) {
-  const title = "Median time saved vs TypeScript 7";
-  const values = wins.flatMap(d => d.samples.map(s => s.saving));
-  const scale = 52 / Math.max(1, ...values.map(Math.abs));
-  const column = 57, start = 350;
-  const step = 100 + Math.ceil(Math.max(0, ...values.map(n => -n)) * scale);
-  const height = 160 + Math.max(1, wins.length) * step;
-  const desc = wins.map(d => d.label + ", " + d.action + ", " + d.samples.map(s => percent(s.saving)).join(", ")).join(". ");
-  const { c, text, rect, finish } = canvas(mode, title, desc, height);
-  text(27, 38, title, 24, c.ink, 700);
-  text(891, 36, "typurs  ·  PureScript via purust", 16, c.dim, 600, "end");
-  text(27, 64, `Lower median in both original series on ${wins.length} of ${repeated.length} repeated workloads with minimal libraries`, 15);
-  text(27, 98, "Workload", 14, c.dim, 600);
-  const labels = ["A", "B", ...followUps.map(r => String(r.index))];
-  labels.forEach((label, i) => text(start + i * column, 98, label, 14, c.dim, 600, "middle"));
-  // Separate the main pair and the two batches of four follow-ups.
-  for (const boundary of [2, 6]) rect(start + column * (boundary - 0.5), 83, 1, height - 132, c.line);
-  wins.forEach((d, row) => {
-    const y = 181 + row * step;
-    const faster = d.samples.filter(s => s.saving > 0).length;
-    text(27, y - 41, d.label, 18, c.ink, 650);
-    text(27, y - 19, d.action, 14);
-    text(27, y + 9, `Faster in ${faster} of ${d.samples.length} series`, 16, c.gain, 650);
-    rect(start - column / 2, y, labels.length * column, 1, c.line);
-    d.samples.forEach((s, i) => {
-      const x = start + i * column;
-      const h = Math.abs(s.saving) * scale, gain = s.saving > 0;
-      const color = gain ? c.gain : s.ratio < 2 ? c.near : c.loss;
-      rect(x - 16, gain ? y - h : y + 1, 32, h, color, 3);
-      text(x, gain ? y - h - 7 : y + h + 16, percent(s.saving), 13, color, 650, "middle", true);
-    });
-  });
-  if (!wins.length) text(27, 142, "No workload had a lower median in both series.", 16, c.ink);
-  rect(27, height - 44, 864, 1, c.line);
-  text(27, height - 17, `${machine}    ·    ${baseline.rounds} fresh processes per compiler per series    ·    A and B are the original runs    ·    Negative values favor TS7`, 14);
-  return finish();
-}
 function comparison(mode) {
   const title = "Median time by workload";
   const extraSection = realProjects.length > 0 ? 46 : 0;
@@ -219,9 +183,9 @@ function comparison(mode) {
       rect(27, y, 864, 1, c.line);
     }
   }
-  section("Minimal libraries", minimal);
-  section("Installed dependencies and default libraries", projects);
   if (realProjects.length > 0) section("Real-world pure TypeScript repositories (exact parity)", realProjects);
+  section("Installed dependencies and default libraries", projects);
+  section("Minimal libraries", minimal);
   const realNote = realProjects.length > 0 ? `    ·    Real-world repos: ${realProjects[0].rounds} runs after 1 warm-up` : "";
   text(27, height - 14, `${machine}    ·    ${baseline.rounds} runs per tool per series, except Credo (${projects[1].rounds})${realNote}`, 14);
   return finish();

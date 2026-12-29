@@ -28,23 +28,12 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 ## Performance (young WIP)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=14f1a564">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=16f8ed7e">
-  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 35 enum modules, 500 independent modules, 2,500 mapped properties, 512 filtered fields, @stablelib/int, and @stablelib/binary." src="docs/assets/bench-gains-light.svg?v=16f8ed7e">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=5e850e35">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=0befd1a9">
+  <img alt="Median times for typurs and TypeScript 7 across real-world TypeScript repositories, Credo projects, npm packages, and synthetic benchmarks. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=0befd1a9">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
-
-<details open>
-<summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=cc2ef22a">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=62670369">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages, Credo projects, and real-world TypeScript repositories. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=62670369">
-</picture>
-
-</details>
 
 ## Why PureScript?
 
