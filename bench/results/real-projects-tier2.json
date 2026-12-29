@@ -14,7 +14,7 @@
     },
     "typurs": {
       "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
-      "sha256": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238"
+      "sha256": "96a546680919a22b6d9d569af2fa6e1884d0af365bbb7b5c4c60f944f67b5b2a"
     }
   },
   "projects": [
@@ -38,16 +38,16 @@
             "drizzle-orm/src/mysql2/session.ts(281,17) TS2416",
             "drizzle-orm/src/pg-core/query-builders/delete.ts(107,18) TS2430"
           ],
-          "medianWallMs": 793.56,
+          "medianWallMs": 738.44,
           "samplesWallMs": [
-            819.75,
-            790.2,
-            775.39,
-            793.56,
-            806.25
+            763.87,
+            746.66,
+            718.76,
+            725.86,
+            738.44
           ],
-          "medianPeakRssMiB": 1141.64,
-          "medianInstructions": 44781568578
+          "medianPeakRssMiB": 1161.14,
+          "medianInstructions": 42539019769
         },
         "typurs": {
           "status": 2,
@@ -64,16 +64,16 @@
             "drizzle-orm/src/mysql2/session.ts(281,17) TS2416",
             "drizzle-orm/src/pg-core/query-builders/delete.ts(107,18) TS2430"
           ],
-          "medianWallMs": 766.91,
+          "medianWallMs": 457.88,
           "samplesWallMs": [
-            782.42,
-            726.4,
-            731.55,
-            766.91,
-            781.39
+            483.71,
+            457.88,
+            456.43,
+            449.33,
+            471.5
           ],
-          "medianPeakRssMiB": 1372.28,
-          "medianInstructions": 36092477559
+          "medianPeakRssMiB": 943.33,
+          "medianInstructions": 20466993352
         }
       },
       "exactDiagnosticParity": true

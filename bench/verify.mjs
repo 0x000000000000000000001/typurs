@@ -31,7 +31,7 @@ const read = file => readFileSync(new URL(file, import.meta.url));
 const json = file => JSON.parse(read('./results/' + file + '.json'));
 const corpus = json('current/corpus');
 const updateText = read('./PROGRESS.md').toString();
-const earlier = 'prev-6954a9af';
+const earlier = 'prev-2d0d67b4';
 const previous = json(earlier + '/corpus');
 const genericsBase = json('generics/corpus');
 const progress = json('progress');
@@ -1187,7 +1187,7 @@ assert.deepEqual(reruns.hosts, [
   '337 local cases matched on both hosts',
   corpus.tested + ' upstream files matched on both hosts',
   projects.tested + ' upstream projects matched on both hosts',
-  'Identical output paths and bytes on both hosts { programs: 2182, js: 2528, maps: 2528, declarations: 2528 }',
+  'Identical output paths and bytes on both hosts { programs: 2183, js: 2529, maps: 2529, declarations: 2529 }',
 ]);
 assert.ok(updateText.includes('Build `' + corpus.binaries.typurs.slice(0, 8) + '`'));
 const format = count => count.toLocaleString('en-US');

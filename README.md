@@ -28,9 +28,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 ## Performance (young WIP)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=ae11cf31">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=8971932c">
-  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 2,500 mapped properties, @stablelib/int, 500 independent modules, and 512 filtered fields." src="docs/assets/bench-gains-light.svg?v=8971932c">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-gains-dark.svg?v=14f1a564">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-gains-light.svg?v=16f8ed7e">
+  <img alt="With minimal libraries, typurs finished sooner in both recorded series on 35 enum modules, 500 independent modules, 2,500 mapped properties, 512 filtered fields, @stablelib/int, and @stablelib/binary." src="docs/assets/bench-gains-light.svg?v=16f8ed7e">
 </picture>
 
 **[Full results](bench/RESULTS.md)** · [All series](bench/RESULTS.md#variation-across-runs) · [Latest build](bench/PROGRESS.md) · [Reproduce](bench/README.md)
@@ -39,9 +39,9 @@ Curious how compiling PureScript to Rust compares with hand-written C? The numbe
 <summary>Compare timings side by side, including workloads where TypeScript 7 is faster (for now... it's a <strong>young WIP</strong>)</summary>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=b266a690">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=791f63b1">
-  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages, Credo projects, and real-world TypeScript repositories. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=791f63b1">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-ratio-ts7-dark.svg?v=cc2ef22a">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-ratio-ts7-light.svg?v=62670369">
+  <img alt="Median times for typurs and TypeScript 7 across synthetic benchmarks, npm packages, Credo projects, and real-world TypeScript repositories. Ratios below one favor typurs." src="docs/assets/bench-ratio-ts7-light.svg?v=62670369">
 </picture>
 
 </details>
@@ -54,7 +54,7 @@ Bartosz Milewski opened *Category Theory for Programmers* with this warning:
 
 In 1989, Richard Gabriel framed this exact tension as a duel between **"The Right Thing"** (building on sound, consistent, principled foundations) and **"Worse is Better"** (shipping whatever is quick, pragmatic, and good enough to spread fast, then patching the cracks forever). For decades, the industry treated "Worse is Better" as an inevitable law of nature, an overriding imperative to reach critical mass just to be viable, even though Gabriel himself later came back to write *Worse Is Better Is Worse*.
 
-`typurs` is a bet that those days are ending. PureScript is **no longer confined to JavaScript**: compiled natively, it can implement TypeScript itself in a fraction of the code (~4× smaller than Microsoft's Go compiler core, and ~7× to 9× smaller than the Rust ports) while competing in the same performance tier. Handing the TypeScript community a fast, capable tool written in PureScript might look counterproductive for PureScript at first glance (like strengthening a rival on the JS-compilation turf); we believe the exact opposite. PureScript is **leaving the JS-only arena behind**, along with an unequal visibility battle (an open-source language built by passionate contributors in their spare time, with no corporate backing or financial foundation). Building `typurs` is the best gateway we could offer: a **drawbridge** (`TypeScript -> PureScript`) lowered right in front of TypeScript to open **Act II** for PureScript and give The Right Thing its chance to shine and win hearts.
+`typurs` is a bet that those days are ending. PureScript is **no longer confined to JavaScript**: compiled natively, it can implement TypeScript itself in a fraction of the code (~2.6× smaller than Microsoft's Go compiler core, and ~5× to 6× smaller than the Rust ports) while competing in the same performance tier. Handing the TypeScript community a fast, capable tool written in PureScript might look counterproductive for PureScript at first glance (like strengthening a rival on the JS-compilation turf); we believe the exact opposite. PureScript is **leaving the JS-only arena behind**, along with an unequal visibility battle (an open-source language built by passionate contributors in their spare time, with no corporate backing or financial foundation). Building `typurs` is the best gateway we could offer: a **drawbridge** (`TypeScript -> PureScript`) lowered right in front of TypeScript to open **Act II** for PureScript and give The Right Thing its chance to shine and win hearts.
 
 - **A third way (an industry first for high-level pure FP):** Rewriting TypeScript's type checker is notoriously hard. Credible native rewrites are rare, and every single one so far has reached for a low-level imperative systems language, overwhelmingly Rust (`tsrs`, `ts-rust`, `tsz`), alongside Microsoft's Go port (`tsgo`) and C++ (`tspp`). To date, **no other competitive native TypeScript compiler** has been written in a high-level, purely functional, immutable language. `typurs` opens a third way: you do not have to give up purity, algebraic clarity, or maintainability to compete in the native systems league. You can **marry the best of both worlds**: the raw speed of low-level native code, with the conciseness and simplicity of a high-level language (see the [chart](#codebase-size-compared-with-other-native-typescript-rewrites) below).
 - **The idiomaticity rule:** Contorting PureScript into imperative `Effect`/`ST` with pervasive mutable refs would defeat the whole purpose of the experiment. If the codebase does not stay clean, immutable, mathematically elegant, and enjoyable to maintain, we consider `typurs` a failure. The whole point is to let PureScript developers write declarative code and let deterministic native compilers ([purust](https://github.com/0x000000000000000000001/purust), [gopurs](https://github.com/0x000000000000000000001/gopurs)) keep real-world compositions fast. The current state of affairs gives us reasonable grounds to believe that things are looking particularly good, and that the code remains idiomatic and efficient.
@@ -73,7 +73,7 @@ We love the beauty of theory, but also **value empiricism**, and are running the
 
 An unexpected lesson from building typurs is **iteration speed**. When refactoring a compiler, whether by hand or with AI agents, PureScript removes an entire class of mechanical friction:
 
-- **Zero borrow-checker tax on architectural refactors:** PureScript is pure, immutable, and strongly typed (`~64k` lines, `0` `unsafeCoerce`). Restructuring a whole pass (demand analysis, parallel DAG scheduling, cross-phase overlap) **takes minutes**, with no lifetime plumbing, aliasing bugs, or data races to debug.
+- **Zero borrow-checker tax on architectural refactors:** PureScript is pure, immutable, and strongly typed (`~87k` lines, `0` `unsafeCoerce`). Restructuring a whole pass (demand analysis, parallel DAG scheduling, cross-phase overlap) **takes minutes**, with no lifetime plumbing, aliasing bugs, or data races to debug.
 - **A 10-second verification loop with 100% native parity:** every algorithmic change is compiled and tested on Node in seconds before paying a single Rust/LTO build, with **byte-for-byte identical output** once compiled by `purust`.
 - **A much smaller context surface:** keeping the compiler clean and declarative means **far less boilerplate** for both human reviewers and LLMs to hold in working memory than a massive imperative port.
 - **Separation of concerns:** low-level memory and codegen optimizations **live once in `purust`**, accelerating every module of typurs without cluttering the compiler logic.
@@ -82,7 +82,7 @@ An unexpected lesson from building typurs is **iteration speed**. When refactori
 
 ### Codebase size compared with other native TypeScript rewrites
 
-![Core compiler non-test LOC comparison: typurs (74,499 LOC, 1.0x), TypeScript 7 (244,211 LOC, 3.3x), tsrs (459,748 LOC, 6.2x), and ts-rust (545,538 LOC, 7.3x).](docs/assets/loc-comparison.svg?v=044de4a3)
+![Core compiler non-test LOC comparison: typurs (92,256 LOC, 1.0x), TypeScript 7 (244,211 LOC, 2.6x), tsrs (459,748 LOC, 5.0x), and ts-rust (545,538 LOC, 5.9x).](docs/assets/loc-comparison.svg?v=5ff44b99)
 
 <details>
 <summary>Compare LOC numbers side by side</summary>
@@ -91,10 +91,10 @@ Non-test source lines of code (LOC), separating the core compiler from language 
 
 | Project | Language | Core compiler LOC | Ratio vs typurs (core) | Total non-test LOC |
 | --- | --- | ---: | ---: | ---: |
-| [**typurs**](src/) | PureScript (+ 5.4k Rust runtime FFI) | **69,093** *(74,499 incl. `.rs`)* | **1.0×** | 74,499 *(69,483 on Node)* |
-| [**TypeScript 7 (`tsgo`)**](https://github.com/microsoft/TypeScript) | Go | 244,211 | **~3.3×** *(~3.5× vs `.purs`)* | 316,251 |
-| [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~6.2×** *(~6.7× vs `.purs`)* | 567,417 |
-| [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~7.3×** *(~7.9× vs `.purs`)* | 740,557 |
+| [**typurs**](src/) | PureScript (+ 5.3k Rust runtime FFI) | **86,911** *(92,256 incl. `.rs`)* | **1.0×** | 92,256 *(87,326 on Node)* |
+| [**TypeScript 7 (`tsgo`)**](https://github.com/microsoft/TypeScript) | Go | 244,211 | **~2.6×** *(~2.8× vs `.purs`)* | 316,251 |
+| [**tsrs**](https://github.com/oxc-project/tsrs) (Cloudflare / Oxc) | Rust | 459,748 | **~5.0×** *(~5.3× vs `.purs`)* | 567,417 |
+| [**ts-rust**](https://github.com/pingdotgg/ts-rust) (`tsc-rs`) | Rust | 545,538 | **~5.9×** *(~6.3× vs `.purs`)* | 740,557 |
 
 </details>
 

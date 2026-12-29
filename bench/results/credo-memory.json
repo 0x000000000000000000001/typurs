@@ -2,7 +2,7 @@
   "revision": "4ba2fafe7b605c38d963d3697128e34b9e9c7618",
   "binaries": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238"
+    "typurs": "96a546680919a22b6d9d569af2fa6e1884d0af365bbb7b5c4c60f944f67b5b2a"
   },
   "sources": {
     "examples/web/src/Web/Qr.ts": "958252695b5bd466b9742052f0cd00a91d48f52364260af568b09eade233e453",
@@ -12,7 +12,7 @@
   },
   "dependencyFiles": 117,
   "dependencySha256": "bd6b02aff018422de5f15189e627c46fd048bd67287211c9d901cc0beafc5b36",
-  "previous": "6954a9af5bd94fe8bd83e11577bc7b78a55dbdae3cb7af91b672b097e4fd3c06",
+  "previous": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238",
   "previousOutputHash": "5e938097994a74279067bc5058826a108d4221dc2626785fb437cce8891c1a9a",
   "flags": [
     "--ignoreConfig",
@@ -55,28 +55,28 @@
   "tool": "/usr/bin/time -l",
   "peakResidentBytes": {
     "typurs": [
-      91095040,
-      91389952,
-      91258880,
-      91439104,
-      91406336,
-      91193344
+      126844928,
+      126451712,
+      123994112,
+      123502592,
+      124747776,
+      124485632
     ],
     "tsc": [
       83050496,
-      82640896,
-      85016576,
-      83607552,
-      83394560,
-      83312640
+      84115456,
+      83230720,
+      82870272,
+      83230720,
+      83623936
     ],
     "previous": [
-      106135552,
-      106135552,
-      106135552,
-      106151936,
-      106135552,
-      106135552
+      89980928,
+      91242496,
+      91570176,
+      91521024,
+      91734016,
+      91176960
     ]
   }
 }

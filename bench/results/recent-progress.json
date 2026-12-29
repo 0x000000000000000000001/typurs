@@ -3,38 +3,53 @@
   "tested": 4923,
   "previous": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "a982ce04ffcb883a41dcbcf311803359485672fcf92835e177cbe03f20803252"
+    "typurs": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238"
   },
   "current": {
     "tsc": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55",
-    "typurs": "2d0d67b4094c26e5adbb149d1c77d75e07086cc60c990c3464e5ae28eea9f238"
+    "typurs": "96a546680919a22b6d9d569af2fa6e1884d0af365bbb7b5c4c60f944f67b5b2a"
   },
-  "gained": 0,
+  "gained": 5,
   "lost": 0,
-  "transitions": {},
-  "improvements": [],
+  "transitions": {
+    "differentDiagnostics -> agreement": 5
+  },
+  "improvements": [
+    "compiler/contextualTypesNegatedTypeLikeConstraintInGenericMappedType2.ts",
+    "compiler/controlFlowAliasedDiscriminants.ts",
+    "compiler/excessPropertyCheckIntersectionWithRecursiveType.ts",
+    "conformance/types/contextualTypes/partiallyAnnotatedFunction/partiallyAnnotatedFunctionInferenceWithTypeParameter.ts",
+    "conformance/types/typeRelationships/typeInference/genericCallWithObjectTypeArgsAndConstraints3.ts"
+  ],
   "regressions": [],
   "newFalseAccepts": [],
   "missedErrors": {},
   "diagnostics": {
     "missing": {
       "previous": 248,
-      "current": 248,
+      "current": 235,
       "added": 0,
-      "removed": 0
+      "removed": 13
     },
     "extra": {
       "previous": 234,
-      "current": 234,
-      "added": 0,
-      "removed": 0
+      "current": 179,
+      "added": 7,
+      "removed": 62
     },
     "newlyMissing": []
   },
   "rejectedDifferences": {
-    "missingOnly": 11,
-    "extraOnly": 8,
+    "missingOnly": 14,
+    "extraOnly": 6,
     "locationsOnly": 2,
-    "mixed": 51
+    "mixed": 45
+  },
+  "emission": {
+    "fixed": [],
+    "regressions": [],
+    "newDifferences": [],
+    "noLongerEmitted": [],
+    "changed": []
   }
 }

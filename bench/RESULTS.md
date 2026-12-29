@@ -1,23 +1,26 @@
 # typurs 0.1.0-dev compared with TypeScript 7
 
-The README charts cover build `2d0d67b4`. The [latest milestone summary](PROGRESS.md)
-highlights **Tier 2** pure TypeScript speedup ahead of TypeScript 7 on `drizzle-orm`
-(`15454dbe`, 1,523 files, `32` vs `32` exact diagnostics at **`766.91 ms`** vs `793.56 ms`
-on TS7, **`0.97x`**, `-3.4%`, `36.09B` vs `44.78B` instructions retired, `1,372.3 MiB` RSS
-default or `~720 MiB` with `PURUST_PHASE_ARENA_MAX_MB=32`, a **5.31x** speedup and `-826 MiB`
-RSS cut vs `a982ce04`, and **62.5x** faster than the initial `47.90 s` baseline), `hono-core`
-at `43.57 ms` vs `100.19 ms` (`0.43x`, `-56.5%`), `date-fns-core` at `148.56 ms` vs
-`145.78 ms` (`1.02x`, `129.60 ms` vs `130.39 ms` / `0.99x` on the quiet pass), `zod-src` at
-`96.75 ms` vs `90.49 ms` (`1.07x`), `500 modules` at `75.12 ms` / `88.60 ms` (`0.82x` /
-`0.88x` vs TS7), Credo Web 17% to 22% ahead of TypeScript 7 (`26.19 ms` / `26.41 ms` vs
-`33.70 ms` / `32.01 ms`, `87.1 MiB` RSS), Full Credo at `121.21 ms` / `115.42 ms` (`319.8 MiB`
-RSS, `4.25B` vs `5.65B` instructions, `115.11 ms` vs `117.87 ms` internal time compared to
-`a982ce04`), standalone corpus parity at `4,851 / 4,923` (`0` regressions), `742 / 742`
-multi-file projects, `6,002 / 6,002` Node/Rust byte-for-byte parity, `5,406 / 5,450` Rust FFI
-LOC (`0` internal `purust` leaks), and matched Fat LTO + out-of-sample PGO builds with
-`--no-auto-par`.
+The README charts cover build `96a54668`. The [latest milestone summary](PROGRESS.md)
+highlights **Tier 3** pure TypeScript exact diagnostic parity on `microsoft/vscode`
+(`9cf0128b`, 5,519 files, ~1.9M LOC, `371` vs `371` exact diagnostics at **`5,272.26 ms`**
+median wall time, best sample `5,049.13 ms`, vs `5,126.41 ms` on TS7, **`1.03x`**, with
+**`5,163.5 MiB`** vs `7,093.4 MiB` Peak RSS, **`-1,930 MiB` / `0.73x`**), alongside major
+speedups ahead of TypeScript 7 across every Tier 1 and Tier 2 repository: `hono-core` at
+**`41.23 ms`** vs `96.02 ms` (**`0.43x`**, `-57.1%`), `drizzle-orm` at **`457.88 ms`** vs
+`738.44 ms` (**`0.62x`**, `-38.0%`, `943.3 MiB` vs `1,161.1 MiB` RSS, `-18.8%` below TS7,
+`20.47B` vs `42.54B` instructions), `date-fns-core` at **`84.01 ms`** vs `127.75 ms`
+(**`0.66x`**, `-34.2%`), and `zod-src` at **`68.24 ms`** vs `85.35 ms` (**`0.80x`**,
+`-20.0%`). On synthetic and Credo workloads, `500 modules` runs at `60.94 ms` / `61.45 ms`
+(`0.69x` / `0.71x` vs TS7, `10/10` series ahead of TS7), Credo Web runs 14% ahead of
+TypeScript 7 (`25.33 ms` / `25.69 ms` vs `29.62 ms` / `29.99 ms`, `0.86x`), Full Credo
+speeds up by 24% to 26% vs `2d0d67b4` (`107.24 / 98.47 ms` vs `145.10 / 130.12 ms` paired;
+`101.72 / 101.03 ms` vs `91.89 / 87.73 ms` TS7), standalone corpus parity reaches
+`4,856 / 4,923` (`+5` agreements, `0` regressions), multi-file projects remain `742 / 742`,
+Node/Rust two-host parity holds at `6,002 / 6,002` byte-for-byte (`2,183` emitting programs),
+Rust FFI drops to `5,345 / 5,450` LOC across 6 files (`0` internal `purust` leaks), and
+builds use matched Fat LTO + out-of-sample PGO with `--no-auto-par`.
 
-Measured on 25 December 2026 on an Apple M4 Pro, Darwin arm64, with 14 logical
+Measured on 29 December 2026 on an Apple M4 Pro, Darwin arm64, with 14 logical
 CPUs available. The [TypeScript revision](https://github.com/microsoft/TypeScript/tree/4ba2fafe7b605c38d963d3697128e34b9e9c7618)
 reports 7.1.0-dev. Each linked JSON report includes both executable hashes.
 The [initial measurements](INITIAL.md) and [previous build](GENERICS.md)
@@ -32,7 +35,7 @@ runs the same core for cross-checks. All timings below use native binaries.
 
 ## Compatibility
 
-Build `2d0d67b4` passes `make test compare demo`, including 189 checker
+Build `96a54668` passes `make test compare demo`, including 189 checker
 cases, 337 targeted diagnostic comparisons and seven runtime comparisons.
 The suite checks package lookup, declarations, project mode, source maps
 and execution of the invoice and [parcel tracking](../examples/events/main.mts)
@@ -98,29 +101,29 @@ and [object construction](../test/differential/object-construction.ts).
 The [upstream probe](results/current/corpus.json) runs all 4,923 eligible
 standalone files from the pinned compiler and conformance directories in
 a single strict ESNext configuration. Exit status, diagnostic codes and
-UTF-16 positions match on **4,851 inputs (98.5%)**, up from 4,537 (92.2%).
+UTF-16 positions match on **4,856 inputs (98.6%)**, up from 4,851 (98.5%).
 The compilers agree on which files to accept and reject. All remaining
 differences in this sample concern diagnostics on rejected inputs.
 This comparison excludes diagnostic wording, projects with dependencies
 and many test-specific options.
 
-| Outcome | [Initial](results/corpus.json) | [Previous](results/prev-6954a9af/corpus.json) | Current |
+| Outcome | [Initial](results/corpus.json) | [Previous](results/prev-2d0d67b4/corpus.json) | Current |
 | --- | ---: | ---: | ---: |
 | Both accepted | 522 | 1,851 | 1,851 |
-| Both rejected with the same codes and positions | 429 | 2,686 | 3,000 |
+| Both rejected with the same codes and positions | 429 | 3,000 | 3,005 |
 | Typurs accepted an input that TypeScript rejected | 119 | 0 | 0 |
 | Typurs rejected an input that TypeScript accepted | 1,329 | 0 | 0 |
-| Both rejected with different diagnostics | 2,524 | 386 | 72 |
+| Both rejected with different diagnostics | 2,524 | 72 | 67 |
 | Failed runs or timeouts | 0 | 0 | 0 |
 
-The [file-by-file comparison](results/progress.json) records **314 new agreements**
-since `6954a9af`. All previous matches still agree. Both builds used the same reference
+The [file-by-file comparison](results/progress.json) records **5 new agreements**
+since `2d0d67b4`. All previous matches still agree. Both builds used the same reference
 compiler, input files and module detection settings. Typurs rejected every single file
 that TypeScript rejected in this sample. It can still miss individual errors.
 
 The [latest comparison](results/recent-progress.json) uses the
-[immediately preceding build](results/prior-corpus.json) `a982ce04`.
-The new build preserves all 4,851 matching files across all 4,923 inputs with zero regressions.
+[immediately preceding build](results/prior-corpus.json) `2d0d67b4`.
+The new build gains 5 matching files across all 4,923 inputs with zero regressions.
 
 The three newly accepted inputs exercise
 [member decorators](../test/member-decorator-context.mjs),
@@ -152,8 +155,8 @@ Earlier tests cover [argument inference](../test/argument-inference.mjs),
 | Changes since the preceding build | Files |
 | --- | ---: |
 | Valid programs now accepted | 0 |
-| Invalid programs with newly matching diagnostics | 0 |
-| Total new matches | 0 |
+| Invalid programs with newly matching diagnostics | 5 |
+| Total new matches | 5 |
 | Matches lost | 0 |
 
 Tests cover [generic calls](../test/contextual-factories.mjs),
@@ -186,8 +189,8 @@ TypeScript. Extra diagnostics are reported only by typurs.
 
 | Corpus | Diagnostic | Earlier | Resolved | Introduced | Current |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Standalone files | Missing | 706 | 458 | 0 | 248 |
-| Standalone files | Extra | 891 | 676 | 19 | 234 |
+| Standalone files | Missing | 248 | 13 | 0 | 235 |
+| Standalone files | Extra | 234 | 62 | 7 | 179 |
 | Multi-file projects | Missing | 493 | 493 | 0 | 0 |
 | Multi-file projects | Extra | 624 | 624 | 0 | 0 |
 
@@ -202,10 +205,10 @@ difference preserves every code and its number of occurrences.
 
 | Difference on rejected inputs | Files |
 | --- | ---: |
-| Only missing diagnostics | 11 |
-| Only extra diagnostics | 8 |
+| Only missing diagnostics | 14 |
+| Only extra diagnostics | 6 |
 | Same codes at different locations | 2 |
-| Other differences | 51 |
+| Other differences | 45 |
 
 ### The same compiler on two hosts
 
@@ -218,14 +221,14 @@ projects in check-only mode.
 
 With `--emit`, the cross-check also compares output paths and bytes
 for the same inputs. Each host starts with an empty output directory.
-Both hosts wrote identical files for all 2,182 accepted programs and
+Both hosts wrote identical files for all 2,183 accepted programs and
 left no output for rejected programs.
 
 | Output | Identical files |
 | --- | ---: |
-| JavaScript | 2,528 |
-| Source maps | 2,528 |
-| Type declarations | 2,528 |
+| JavaScript | 2,529 |
+| Source maps | 2,529 |
+| Type declarations | 2,529 |
 
 Agreement between hosts measures portability. The following comparison
 with TypeScript 7 checks diagnostic codes and locations, excluding wording.
@@ -457,8 +460,8 @@ an inferred type cannot be named in a public API.
 
 | Rejected by both | Same diagnostics and status | Different |
 | --- | ---: | ---: |
-| Standalone | 333 | 19 |
-| Explicit request | 88 | 56 |
+| Standalone | 334 | 18 |
+| Explicit request | 91 | 53 |
 
 ### Declarations from multi-file projects
 
@@ -495,8 +498,8 @@ test whether callers can use the exports interchangeably.
 
 | Build | Empty modules | Same after reprinting | Extra empty export | Other differences |
 | --- | ---: | ---: | ---: | ---: |
-| `a982ce04` | 13 | 222 | 0 | 20 |
 | `2d0d67b4` | 13 | 222 | 0 | 20 |
+| `96a54668` | 13 | 222 | 0 | 20 |
 
 Comparing the same projects by name counts every difference after
 reprinting, including an extra empty export.
@@ -607,7 +610,7 @@ all ten recorded series. TypeScript 7 finished sooner on the other two
 npm packages in every series. On the 500 synthetic modules, typurs
 finished sooner in seven series and TypeScript 7 in three.
 In a separate [live demo](results/repeats/live.txt)
-with other builds running, typurs took 67.87 ms and TypeScript 7 took 87.93 ms.
+with other builds running, typurs took 58.15 ms and TypeScript 7 took 87.33 ms.
 Only the demo medians were saved.
 
 The table gives median milliseconds for ten fresh processes per compiler
@@ -621,14 +624,14 @@ default-library module runs.
 
 | Follow-up | `@stablelib/int` · typurs | TS7 | 500 modules · typurs | TS7 |
 |---|---:|---:|---:|---:|
-| 1 | [6.07](results/repeats/npm-sources-1.json) | 7.77 | [93.93](results/repeats/emit-500-1.json) | 102.85 |
-| 2 | [8.12](results/repeats/npm-sources-2.json) | 11.34 | [86.78](results/repeats/emit-500-2.json) | 104.80 |
-| 3 | [10.45](results/repeats/npm-sources-3.json) | 13.06 | [73.62](results/repeats/emit-500-3.json) | 89.23 |
-| 4 | [8.57](results/repeats/npm-sources-4.json) | 9.89 | [82.98](results/repeats/emit-500-4.json) | 94.77 |
-| 5 | [8.17](results/repeats/npm-sources-5.json) | 9.98 | [67.95](results/repeats/emit-500-5.json) | 86.90 |
-| 6 | [6.98](results/repeats/npm-sources-6.json) | 9.75 | [92.49](results/repeats/emit-500-6.json) | 104.89 |
-| 7 | [6.47](results/repeats/npm-sources-7.json) | 8.50 | [93.75](results/repeats/emit-500-7.json) | 113.34 |
-| 8 | [6.84](results/repeats/npm-sources-8.json) | 8.85 | [87.62](results/repeats/emit-500-8.json) | 107.39 |
+| 1 | [7.43](results/repeats/npm-sources-1.json) | 8.49 | [63.05](results/repeats/emit-500-1.json) | 96.92 |
+| 2 | [8.59](results/repeats/npm-sources-2.json) | 10.63 | [63.29](results/repeats/emit-500-2.json) | 89.87 |
+| 3 | [6.09](results/repeats/npm-sources-3.json) | 7.50 | [62.43](results/repeats/emit-500-3.json) | 87.02 |
+| 4 | [6.97](results/repeats/npm-sources-4.json) | 8.39 | [69.66](results/repeats/emit-500-4.json) | 89.06 |
+| 5 | [6.84](results/repeats/npm-sources-5.json) | 8.79 | [59.87](results/repeats/emit-500-5.json) | 89.42 |
+| 6 | [6.74](results/repeats/npm-sources-6.json) | 8.15 | [60.09](results/repeats/emit-500-6.json) | 88.52 |
+| 7 | [5.96](results/repeats/npm-sources-7.json) | 7.37 | [59.82](results/repeats/emit-500-7.json) | 85.00 |
+| 8 | [6.00](results/repeats/npm-sources-8.json) | 7.18 | [61.79](results/repeats/emit-500-8.json) | 91.03 |
 
 ### Credo Web with dependencies
 
@@ -640,8 +643,8 @@ its own four verified files byte for byte.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [Credo Web, check and emit JS and declarations](results/credo-web.json) | 26.19 | 33.70 | −22.3% |
-| [Credo Web, repeat](results/credo-web-repeat.json) | 26.41 | 32.01 | −17.5% |
+| [Credo Web, check and emit JS and declarations](results/credo-web.json) | 25.33 | 29.62 | −14.5% |
+| [Credo Web, repeat](results/credo-web-repeat.json) | 25.69 | 29.99 | −14.3% |
 
 A [separate memory probe](results/credo-memory.json) compared the same
 inputs and verified the four output files after every run. Each entry
@@ -649,9 +652,9 @@ is the median of six peak resident set sizes reported by macOS.
 
 | Credo Web | Peak RSS (MiB) |
 | --- | ---: |
-| Previous typurs | 101.2 |
-| Current typurs | 87.1 |
-| TypeScript 7 | 79.5 |
+| Previous typurs | 87.1 |
+| Current typurs | 118.8 |
+| TypeScript 7 | 79.4 |
 
 ### Full Credo project
 
@@ -718,38 +721,39 @@ including the generated JavaScript and declarations.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [Credo, check all ten files](results/credo-check.json) | 121.21 | 102.70 | +18.0% |
-| [Credo, repeat](results/credo-check-repeat.json) | 115.42 | 94.68 | +21.9% |
+| [Credo, check all ten files](results/credo-check.json) | 101.72 | 91.89 | +10.7% |
+| [Credo, repeat](results/credo-check-repeat.json) | 101.03 | 87.73 | +15.2% |
 
 A [separate memory probe](results/credo-rss.json) repeats this check on
 the same files and installed dependencies. Each compiler ran six times
 after warm-up, once in each possible order. The table pairs median peak
 resident memory with the two sets of median times from each build's
 separate timing runs. Both builds checked the same sources and dependencies.
-Build `a982ce04` runs Full Credo at `95.82 ms` / `97.89 ms` vs `87.14 ms` / `85.54 ms`
-while cutting peak RSS to `313.1 MiB` (`-13.2 MiB` vs `c5866496`, 14x faster than `6954a9af` at `1,335 ms`).
+Build `96a54668` speeds up Full Credo by 24% to 26% vs `2d0d67b4` in paired runs
+(`107.24 / 98.47 ms` vs `145.10 / 130.12 ms`) and runs at `101.72 / 101.03 ms` vs `91.89 / 87.73 ms` on TS7.
 
 | Full Credo project | Peak RSS (MiB) | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: | ---: |
-| Previous typurs | 323.8 | [1335.19](results/prev-6954a9af/credo-check.json) | [1339.38](results/prev-6954a9af/credo-check-repeat.json) |
-| Current typurs | 319.8 | [121.21](results/credo-check.json) | [115.42](results/credo-check-repeat.json) |
-| TypeScript 7 | 216.1 | [102.70](results/credo-check.json) | [94.68](results/credo-check-repeat.json) |
+| Previous typurs | 319.5 | [121.21](results/prev-2d0d67b4/credo-check.json) | [115.42](results/prev-2d0d67b4/credo-check-repeat.json) |
+| Current typurs | 365.1 | [101.72](results/credo-check.json) | [101.03](results/credo-check-repeat.json) |
+| TypeScript 7 | 218.6 | [91.89](results/credo-check.json) | [87.73](results/credo-check-repeat.json) |
 
-### Tier 1 & Tier 2 real-world pure TypeScript projects
+### Tier 1, Tier 2 & Tier 3 real-world pure TypeScript projects
 
 The [real-world harness](real-projects.mjs) checks pinned modern strict ESNext
 pure TypeScript repositories (no JSX/TSX) with identical `-p <tsconfig> --noEmit --incremental false --pretty false`
-commands in 100% deterministic default mode. All four projects achieve `exactDiagnosticParity: true`
-against TypeScript 7 ([Tier 1 report](results/real-projects-tier1.json), [Tier 2 report](results/real-projects-tier2.json), 5 measured runs after 1 warm-up).
+commands in 100% deterministic default mode. All five projects achieve `exactDiagnosticParity: true`
+against TypeScript 7 ([Tier 1 report](results/real-projects-tier1.json), [Tier 2 report](results/real-projects-tier2.json), [Tier 3 report](results/real-projects-tier3.json), 5 measured runs after 1 warm-up).
 
 | Project | Tier | Exact diagnostic parity | Typurs (ms) | TS7 (ms) | Typurs RSS (MiB) | TS7 RSS (MiB) | Ratio |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `hono-core` (`dfacf896`) | 1 | Yes (`3` vs `3`) | 51.22 | 89.90 | 167.0 | 141.4 | 0.57x |
-| `date-fns-core` (`717ce0a8`) | 1 | Yes (`0` vs `0`) | 128.47 | 129.49 | 430.2 | 170.4 | 0.99x |
-| `zod-src` (`e3087036`) | 1 | Yes (`0` vs `0`) | 81.29 | 81.40 | 191.6 | 100.4 | 1.00x |
-| `drizzle-orm` (`15454dbe`) | 2 | Yes (`32` vs `32`) | 4,074.98 | 737.36 | 2,198.1 | 1,151.0 | 5.53x |
+| `hono-core` (`dfacf896`) | 1 | Yes (`3` vs `3`) | 41.23 | 96.02 | 163.8 | 141.4 | 0.43x |
+| `drizzle-orm` (`15454dbe`) | 2 | Yes (`32` vs `32`) | 457.88 | 738.44 | 943.3 | 1,161.1 | 0.62x |
+| `date-fns-core` (`717ce0a8`) | 1 | Yes (`0` vs `0`) | 84.01 | 127.75 | 243.0 | 170.9 | 0.66x |
+| `zod-src` (`e3087036`) | 1 | Yes (`0` vs `0`) | 68.24 | 85.35 | 195.6 | 102.9 | 0.80x |
+| `vscode` (`9cf0128b`) | 3 | Yes (`371` vs `371`) | 5,272.26 | 5,126.41 | 5,163.5 | 7,093.4 | 1.03x |
 
-The table above uses `6954a9af` as its baseline. A
+The table above uses `2d0d67b4` as its baseline. A
 [second experiment](results/credo-pair.json) compares consecutive
 builds on the same Credo project. Each series alternates builds and
 starts with a different build. Each build has one warm-up and five
@@ -758,8 +762,8 @@ mimalloc, so compare timings within this table.
 
 | Build | A (ms) | B (ms) | A peak (MiB) | B peak (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| `a982ce04` | 160.54 | 140.23 | 313.3 | 313.6 |
-| `2d0d67b4` | 158.32 | 141.81 | 320.6 | 319.8 |
+| `2d0d67b4` | 145.10 | 130.12 | 319.8 | 319.8 |
+| `96a54668` | 107.24 | 98.47 | 365.8 | 364.9 |
 
 The two builds traded places on Credo, with less than one percent
 between their median times in each series. Peak memory rose by about
@@ -1023,6 +1027,7 @@ connects medians measured together in one series.
 | [ae6a9766 → 289b5b2a](results/credo-ae6a9766-289b5b2a.json) | 116.86 → 120.59 | 117.17 → 120.59 | 320.6 → 339.4 | 320.6 → 339.3 |
 | [289b5b2a → c5866496](results/credo-289b5b2a-c5866496.json) | 134.77 → 120.97 | 125.04 → 118.05 | 339.6 → 326.3 | 339.9 → 326.2 |
 | [c5866496 → a982ce04](results/credo-c5866496-a982ce04.json) | 118.84 → 126.31 | 118.89 → 126.24 | 326.5 → 313.3 | 326.6 → 313.5 |
+| [a982ce04 → 2d0d67b4](results/credo-a982ce04-2d0d67b4.json) | 160.54 → 158.32 | 140.23 → 141.81 | 313.3 → 320.6 | 313.6 → 319.8 |
 
 A [separate regression test](../test/retention.mjs) measures live
 allocator pages at process exit for inherited methods returning `this`,
@@ -1046,12 +1051,12 @@ only the runs with [minimal declarations](npm-globals.d.ts).
 
 | Package | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [compare-versions 6.1.1](results/npm-sources.json) | 10.57 | 9.93 | +6.4% |
-| [@stablelib/int 2.0.1](results/npm-sources.json) | 8.76 | 11.20 | −21.9% |
-| [@stablelib/binary 2.0.1](results/npm-sources.json) | 13.67 | 15.66 | −12.7% |
-| [compare-versions 6.1.1, repeat](results/npm-sources-repeat.json) | 13.31 | 13.46 | −1.1% |
-| [@stablelib/int 2.0.1, repeat](results/npm-sources-repeat.json) | 7.49 | 10.42 | −28.1% |
-| [@stablelib/binary 2.0.1, repeat](results/npm-sources-repeat.json) | 11.44 | 12.00 | −4.7% |
+| [compare-versions 6.1.1](results/npm-sources.json) | 9.28 | 9.29 | −0.1% |
+| [@stablelib/int 2.0.1](results/npm-sources.json) | 6.11 | 7.21 | −15.3% |
+| [@stablelib/binary 2.0.1](results/npm-sources.json) | 8.07 | 9.13 | −11.7% |
+| [compare-versions 6.1.1, repeat](results/npm-sources-repeat.json) | 9.84 | 9.05 | +8.7% |
+| [@stablelib/int 2.0.1, repeat](results/npm-sources-repeat.json) | 6.53 | 7.85 | −16.8% |
+| [@stablelib/binary 2.0.1, repeat](results/npm-sources-repeat.json) | 8.32 | 9.59 | −13.3% |
 
 Both compilers accepted valid consumers of each other's declarations and
 flagged the same ten incorrect uses. Node parsed every emitted module and
@@ -1063,24 +1068,24 @@ TypeScript uses `--noLib`.
 
 | Input and operation | Typurs (ms) | TypeScript 7 (ms) | Change in elapsed time |
 | --- | ---: | ---: | ---: |
-| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 12.19 | 18.04 | −32.4% |
-| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 17.33 | 21.80 | −20.5% |
-| [100 reports × 20 rows, check](results/current/modules-100.json) | 14.43 | 16.97 | −15.0% |
-| [500 reports × 20 rows, check](results/current/modules-500.json) | 40.96 | 40.52 | +1.1% |
-| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 75.12 | 91.44 | −17.8% |
-| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 88.60 | 101.18 | −12.4% |
-| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 19.62 | 17.24 | +13.8% |
-| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 19.19 | 18.16 | +5.7% |
-| [2,500 mapped properties, check](results/current/mapped-2500.json) | 9.39 | 15.42 | −39.2% |
-| [2,500 mapped properties, repeat](results/current/mapped-2500-repeat.json) | 9.30 | 14.44 | −35.6% |
-| [512 fields, conditional key filter](results/current/filtered-512.json) | 9.17 | 11.18 | −18.0% |
-| [512 fields, conditional key filter, repeat](results/current/filtered-512-repeat.json) | 9.26 | 11.26 | −17.8% |
-| [96 records, indexed payloads](results/current/indexed-96.json) | 21.88 | 11.63 | +88.2% |
-| [96 records, indexed payloads, repeat](results/current/indexed-96-repeat.json) | 21.57 | 12.90 | +67.3% |
-| [One file, 1,000 points, check](results/current/single-1000.json) | 14.16 | 14.58 | −2.9% |
-| [One file, 5,000 points, check](results/current/single-5000.json) | 54.30 | 43.47 | +24.9% |
-| [One file, 20,000 points, check](results/current/single-20000.json) | 195.21 | 123.80 | +57.7% |
-| [20,000 points, repeat](results/current/single-20000-repeat.json) | 195.25 | 125.90 | +55.1% |
+| [35 enum modules, check and emit JS and declarations](results/current/upstream-enums.json) | 11.47 | 16.54 | −30.7% |
+| [35 enum modules, repeat](results/current/upstream-enums-repeat.json) | 11.66 | 16.77 | −30.5% |
+| [100 reports × 20 rows, check](results/current/modules-100.json) | 13.76 | 16.72 | −17.7% |
+| [500 reports × 20 rows, check](results/current/modules-500.json) | 29.92 | 46.05 | −35.0% |
+| [500 reports × 20 rows, check and emit JS](results/current/emit-500.json) | 60.94 | 88.00 | −30.8% |
+| [500 reports, check and emit JS, repeat](results/current/emit-500-repeat.json) | 61.45 | 86.46 | −28.9% |
+| [35 linked modules × 32 interfaces, check](results/current/chain-35.json) | 14.49 | 13.65 | +6.2% |
+| [35 linked modules, repeat](results/current/chain-35-repeat.json) | 15.88 | 14.81 | +7.2% |
+| [2,500 mapped properties, check](results/current/mapped-2500.json) | 8.46 | 11.52 | −26.6% |
+| [2,500 mapped properties, repeat](results/current/mapped-2500-repeat.json) | 8.32 | 11.41 | −27.1% |
+| [512 fields, conditional key filter](results/current/filtered-512.json) | 7.82 | 9.59 | −18.4% |
+| [512 fields, conditional key filter, repeat](results/current/filtered-512-repeat.json) | 7.95 | 9.79 | −18.8% |
+| [96 records, indexed payloads](results/current/indexed-96.json) | 22.08 | 7.97 | +177.2% |
+| [96 records, indexed payloads, repeat](results/current/indexed-96-repeat.json) | 22.66 | 8.34 | +171.8% |
+| [One file, 1,000 points, check](results/current/single-1000.json) | 11.73 | 15.11 | −22.4% |
+| [One file, 5,000 points, check](results/current/single-5000.json) | 37.83 | 35.89 | +5.4% |
+| [One file, 20,000 points, check](results/current/single-20000.json) | 143.95 | 123.72 | +16.4% |
+| [20,000 points, repeat](results/current/single-20000-repeat.json) | 146.29 | 127.66 | +14.6% |
 
 ### Mapped properties across builds
 
@@ -1098,7 +1103,7 @@ Each link includes a TypeScript 7 measurement alongside typurs.
 | Build | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
 | Previous typurs | [8.67](results/generics-esnext/mapped-2500.json) | [8.59](results/generics-esnext/mapped-2500-repeat.json) |
-| Current typurs | [9.39](results/current/mapped-2500.json) | [9.30](results/current/mapped-2500-repeat.json) |
+| Current typurs | [8.46](results/current/mapped-2500.json) | [8.32](results/current/mapped-2500-repeat.json) |
 
 The filtered schema exercises a conditional key test and nested indexed
 accesses. The [mapped type checker](../src/Typurs/Check/Mapped.purs) can
@@ -1112,7 +1117,7 @@ last expected value to `never`.
 | Filtered schema | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
 | Previous typurs | [156.10](results/generics-esnext/filtered-512.json) | [155.58](results/generics-esnext/filtered-512-repeat.json) |
-| Current typurs | [9.17](results/current/filtered-512.json) | [9.26](results/current/filtered-512-repeat.json) |
+| Current typurs | [7.82](results/current/filtered-512.json) | [7.95](results/current/filtered-512-repeat.json) |
 
 On the dependency chain, the previous build (`235d6363`)
 visited the imported modules again after discovering the global interfaces.
@@ -1123,7 +1128,7 @@ The two builds used identical source files, root order and negative controls.
 | Dependency chain | Series A (ms) | Series B (ms) |
 | --- | ---: | ---: |
 | Previous typurs | [23.41](results/scripts/chain-35.json) | [23.36](results/scripts/chain-35-repeat.json) |
-| Current typurs | [19.62](results/current/chain-35.json) | [19.19](results/current/chain-35-repeat.json) |
+| Current typurs | [14.49](results/current/chain-35.json) | [15.88](results/current/chain-35-repeat.json) |
 
 ### Repeated type resolution
 
@@ -1146,8 +1151,8 @@ TypeScript 7 results.
 
 | Resolution cache | A off | A on | B off | B on |
 | --- | ---: | ---: | ---: | ---: |
-| 96 records | [33.05](results/uncached/indexed-96.json) | [21.88](results/current/indexed-96.json) | [31.55](results/uncached/indexed-96-repeat.json) | [21.57](results/current/indexed-96-repeat.json) |
-| Credo | [554.31](results/uncached/credo-check.json) | [121.21](results/credo-check.json) | [544.09](results/uncached/credo-check-repeat.json) | [115.42](results/credo-check-repeat.json) |
+| 96 records | [25.14](results/uncached/indexed-96.json) | [22.08](results/current/indexed-96.json) | [23.83](results/uncached/indexed-96-repeat.json) | [22.66](results/current/indexed-96-repeat.json) |
+| Credo | [476.32](results/uncached/credo-check.json) | [101.72](results/credo-check.json) | [485.85](results/uncached/credo-check-repeat.json) | [101.03](results/credo-check-repeat.json) |
 
 The [regression test](../test/resolution.mjs) compares diagnostics,
 JavaScript, declarations and source maps across both settings and
@@ -1170,13 +1175,13 @@ count from the primary benchmarks in the README.
 
 | Imports | Dependencies | Prior A | Prior B | Typurs A | Typurs B | TS7 A | TS7 B |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 16 | 16 | 7.09 | 7.11 | 7.73 | 7.61 | 8.41 | 8.53 |
-| 128 | 16 | 9.33 | 9.46 | 9.92 | 9.74 | 9.78 | 9.78 |
-| 128 | 128 | 13.77 | 13.84 | 14.78 | 14.56 | 12.29 | 12.41 |
-| 512 | 16 | 21.68 | 22.53 | 22.82 | 22.75 | 17.62 | 17.86 |
-| 512 | 512 | 48.66 | 48.41 | 48.51 | 52.59 | 29.55 | 32.70 |
-| 1024 | 16 | 50.81 | 48.45 | 50.91 | 51.38 | 32.49 | 29.59 |
-| 1024 | 1024 | 98.85 | 95.81 | 102.01 | 99.76 | 48.09 | 46.66 |
+| 16 | 16 | 6.64 | 10.05 | 7.09 | 10.76 | 7.61 | 10.88 |
+| 128 | 16 | 10.52 | 9.68 | 11.73 | 9.55 | 13.92 | 9.90 |
+| 128 | 128 | 13.60 | 13.19 | 12.73 | 12.53 | 11.71 | 11.44 |
+| 512 | 16 | 19.06 | 18.93 | 16.71 | 16.93 | 14.11 | 14.00 |
+| 512 | 512 | 46.73 | 44.34 | 38.86 | 42.37 | 24.14 | 26.48 |
+| 1024 | 16 | 49.72 | 48.85 | 44.78 | 43.60 | 28.84 | 30.58 |
+| 1024 | 1024 | 103.62 | 96.28 | 97.69 | 91.40 | 57.37 | 64.00 |
 
 ### Export lookups
 
@@ -1192,12 +1197,12 @@ finished sooner with 1,024 exports at every import count.
 
 | Exports | Imports | Prior A | Prior B | Typurs A | Typurs B | TS7 A | TS7 B |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 32 | 1 | 4.98 | 5.17 | 5.73 | 6.25 | 9.11 | 8.37 |
-| 32 | 32 | 6.01 | 6.01 | 5.99 | 6.00 | 9.33 | 9.08 |
-| 32 | 512 | 15.96 | 15.75 | 15.89 | 15.82 | 12.33 | 12.33 |
-| 1024 | 1 | 9.40 | 9.39 | 9.86 | 9.75 | 9.42 | 9.37 |
-| 1024 | 32 | 9.80 | 9.72 | 10.08 | 10.00 | 9.69 | 9.58 |
-| 1024 | 512 | 20.34 | 20.57 | 20.70 | 20.90 | 14.30 | 14.57 |
+| 32 | 1 | 6.43 | 5.65 | 6.82 | 6.07 | 8.69 | 7.92 |
+| 32 | 32 | 6.16 | 7.45 | 7.01 | 8.01 | 9.20 | 11.02 |
+| 32 | 512 | 16.29 | 15.73 | 14.90 | 14.48 | 12.75 | 12.79 |
+| 1024 | 1 | 13.74 | 11.69 | 11.02 | 11.54 | 13.68 | 12.75 |
+| 1024 | 32 | 10.45 | 9.87 | 9.65 | 9.46 | 9.72 | 9.54 |
+| 1024 | 512 | 20.28 | 22.30 | 17.74 | 20.00 | 14.32 | 16.87 |
 
 ### Namespace imports in declarations
 
@@ -1210,12 +1215,12 @@ change to namespace handling.
 
 | Members | Clients | Uses per client | Previous A (ms) | Previous B (ms) | typurs A (ms) | typurs B (ms) | TS7 A (ms) | TS7 B (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 512 | 1 | 1 | 8.37 | 7.54 | 9.08 | 7.62 | 10.92 | 10.78 |
-| 512 | 1 | 32 | 6.88 | 7.88 | 8.56 | 7.63 | 10.07 | 11.22 |
-| 512 | 1 | 512 | 7.38 | 8.49 | 9.23 | 8.68 | 11.48 | 11.40 |
-| 512 | 32 | 1 | 10.13 | 10.61 | 9.58 | 11.84 | 12.60 | 12.41 |
-| 512 | 32 | 32 | 11.00 | 9.39 | 11.58 | 9.45 | 12.42 | 10.01 |
-| 512 | 32 | 512 | 22.25 | 22.46 | 22.28 | 22.22 | 14.96 | 15.45 |
+| 512 | 1 | 1 | 6.61 | 6.49 | 7.01 | 7.09 | 8.44 | 8.64 |
+| 512 | 1 | 32 | 6.79 | 6.48 | 7.32 | 7.18 | 8.64 | 8.52 |
+| 512 | 1 | 512 | 7.42 | 7.36 | 8.28 | 8.15 | 9.07 | 9.06 |
+| 512 | 32 | 1 | 8.68 | 8.52 | 9.04 | 8.88 | 10.12 | 9.71 |
+| 512 | 32 | 32 | 9.72 | 9.70 | 9.89 | 9.94 | 10.43 | 10.49 |
+| 512 | 32 | 512 | 22.36 | 23.88 | 24.49 | 24.52 | 15.51 | 15.68 |
 
 <details>
 <summary>How the cost of loading a namespace changed across builds</summary>
@@ -1263,16 +1268,16 @@ and no emit. See the [method and negative controls](README.md#discriminants-in-i
 
 | Extra fields | Names | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | distinct | 5.45 | 5.73 | 5.89 | 5.93 | 7.60 | 7.78 |
-| 8 | shared | 5.46 | 5.44 | 6.01 | 6.00 | 7.75 | 7.53 |
-| 64 | distinct | 5.63 | 5.51 | 6.20 | 6.08 | 7.92 | 7.70 |
-| 64 | shared | 5.55 | 5.51 | 5.88 | 5.92 | 7.64 | 7.57 |
-| 512 | distinct | 6.86 | 8.84 | 7.47 | 8.73 | 8.55 | 10.87 |
-| 512 | shared | 8.97 | 8.83 | 9.02 | 8.73 | 11.06 | 10.86 |
-| 2048 | distinct | 11.34 | 11.08 | 11.51 | 11.93 | 14.92 | 14.51 |
-| 2048 | shared | 12.31 | 12.27 | 11.99 | 12.44 | 15.67 | 16.74 |
-| 4096 | distinct | 15.89 | 16.75 | 16.29 | 16.49 | 19.69 | 20.94 |
-| 4096 | shared | 16.22 | 15.36 | 16.39 | 15.76 | 20.15 | 20.27 |
+| 8 | distinct | 5.33 | 5.53 | 6.11 | 6.29 | 7.10 | 7.43 |
+| 8 | shared | 6.66 | 8.94 | 7.66 | 8.97 | 9.21 | 9.53 |
+| 64 | distinct | 5.99 | 5.64 | 7.00 | 6.48 | 7.91 | 7.67 |
+| 64 | shared | 6.00 | 5.75 | 6.37 | 6.17 | 7.84 | 7.47 |
+| 512 | distinct | 7.03 | 11.19 | 7.49 | 11.97 | 8.34 | 14.34 |
+| 512 | shared | 13.48 | 6.80 | 13.39 | 7.50 | 15.85 | 8.74 |
+| 2048 | distinct | 15.66 | 12.66 | 15.35 | 10.83 | 27.38 | 15.37 |
+| 2048 | shared | 9.78 | 9.85 | 9.38 | 9.36 | 12.20 | 12.56 |
+| 4096 | distinct | 12.16 | 13.74 | 11.16 | 15.50 | 15.21 | 18.52 |
+| 4096 | shared | 12.51 | 12.75 | 11.32 | 11.22 | 15.85 | 16.12 |
 
 <details>
 <summary>Isolating the cost of finding common properties</summary>
@@ -1327,14 +1332,14 @@ The comparison includes all changes between builds.
 
 | Properties | Order | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 | forward | 6.92 | 7.64 | 7.29 | 8.20 | 10.08 | 9.54 |
-| 64 | reverse | 6.39 | 8.22 | 7.82 | 7.64 | 10.59 | 9.29 |
-| 512 | forward | 7.86 | 8.15 | 8.81 | 8.19 | 10.19 | 9.63 |
-| 512 | reverse | 7.23 | 7.30 | 8.30 | 8.30 | 9.37 | 10.68 |
-| 2048 | forward | 12.47 | 11.05 | 14.15 | 11.59 | 13.13 | 10.51 |
-| 2048 | reverse | 11.28 | 10.96 | 11.63 | 11.57 | 10.38 | 10.50 |
-| 4096 | forward | 17.02 | 16.89 | 17.72 | 17.57 | 13.71 | 13.50 |
-| 4096 | reverse | 17.38 | 17.27 | 18.40 | 17.87 | 13.35 | 13.56 |
+| 64 | forward | 6.07 | 6.14 | 6.54 | 7.03 | 7.94 | 8.42 |
+| 64 | reverse | 5.95 | 5.87 | 6.78 | 6.58 | 7.86 | 7.87 |
+| 512 | forward | 9.68 | 9.62 | 9.97 | 10.90 | 11.68 | 10.81 |
+| 512 | reverse | 7.60 | 7.34 | 8.92 | 8.94 | 8.56 | 8.49 |
+| 2048 | forward | 14.95 | 12.76 | 20.04 | 18.84 | 17.08 | 15.50 |
+| 2048 | reverse | 11.96 | 12.40 | 17.40 | 18.00 | 11.40 | 11.80 |
+| 4096 | forward | 19.19 | 18.18 | 31.69 | 30.57 | 19.90 | 15.65 |
+| 4096 | reverse | 19.62 | 19.82 | 34.06 | 33.29 | 16.06 | 14.24 |
 
 ### Inherited and merged fields
 
@@ -1347,10 +1352,10 @@ milliseconds for a complete check with minimal libraries and no emit.
 
 | Fields per declaration | Prior A | Prior B | typurs A | typurs B | TS7 A | TS7 B |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | 7.35 | 8.55 | 8.13 | 8.78 | 10.00 | 10.28 |
-| 64 | 9.74 | 8.50 | 9.29 | 9.79 | 10.42 | 10.15 |
-| 256 | 12.48 | 13.03 | 13.79 | 14.94 | 11.63 | 11.37 |
-| 1024 | 52.21 | 52.06 | 52.66 | 52.24 | 16.15 | 14.83 |
+| 8 | 8.00 | 7.71 | 9.09 | 7.26 | 11.93 | 8.61 |
+| 64 | 7.09 | 7.16 | 8.06 | 7.55 | 8.64 | 8.10 |
+| 256 | 10.50 | 11.62 | 9.40 | 9.92 | 8.32 | 9.59 |
+| 1024 | 51.76 | 52.06 | 27.93 | 26.75 | 13.13 | 13.64 |
 
 The [first build using sets](results/inheritance-set.json) reduced check
 time in both series at each width above eight. The table compares the
@@ -1376,9 +1381,9 @@ position fails. The upstream file still has diagnostic differences.
 
 | Recursive check | Prior typurs (ms) | Current typurs (ms) | Same diagnostics as TS7 |
 | --- | ---: | ---: | --- |
-| Branching tuple | 4.35 | 4.51 | Yes |
-| Rest and suffix | 3.83 | 3.96 | Yes |
-| conditionalTypes2.ts | 8.01 | 8.43 | No |
+| Branching tuple | 5.27 | 5.63 | Yes |
+| Rest and suffix | 4.83 | 5.26 | Yes |
+| conditionalTypes2.ts | 8.78 | 12.15 | No |
 
 ### What each comparison checks
 

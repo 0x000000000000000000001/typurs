@@ -1,0 +1,82 @@
+{
+  "command": "bench",
+  "flags": [
+    "--noEmit",
+    "--incremental",
+    "false",
+    "--pretty",
+    "false"
+  ],
+  "binaries": {
+    "tsc": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/tools/.cache/tsc",
+      "sha256": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55"
+    },
+    "typurs": {
+      "path": "/Users/0x1/Documents/htdocs/typurs/bin/typurs",
+      "sha256": "96a546680919a22b6d9d569af2fa6e1884d0af365bbb7b5c4c60f944f67b5b2a"
+    }
+  },
+  "projects": [
+    {
+      "name": "vscode",
+      "tier": 3,
+      "commit": "9cf0128b9822dcd8a533f08ef7312956a4390301",
+      "results": {
+        "tsc": {
+          "status": 2,
+          "diagnosticCount": 371,
+          "sampleDiagnostics": [
+            "mainImpl.ts(12,68) TS2307",
+            "mainImpl.ts(181,21) TS2503",
+            "mainImpl.ts(181,44) TS2503",
+            "mainImpl.ts(622,32) TS7006",
+            "mainImpl.ts(622,39) TS7006",
+            "mainImpl.ts(7,21) TS2307",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(6,46) TS2307",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,13) TS7006",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,23) TS7006",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,28) TS7006"
+          ],
+          "medianWallMs": 5126.41,
+          "samplesWallMs": [
+            5598.55,
+            5126.41,
+            5049.65,
+            5011.77,
+            5296.07
+          ],
+          "medianPeakRssMiB": 7093.42,
+          "medianInstructions": 275661479263
+        },
+        "typurs": {
+          "status": 2,
+          "diagnosticCount": 371,
+          "sampleDiagnostics": [
+            "mainImpl.ts(12,68) TS2307",
+            "mainImpl.ts(181,21) TS2503",
+            "mainImpl.ts(181,44) TS2503",
+            "mainImpl.ts(622,32) TS7006",
+            "mainImpl.ts(622,39) TS7006",
+            "mainImpl.ts(7,21) TS2307",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(6,46) TS2307",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,13) TS7006",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,23) TS7006",
+            "vs/base/parts/contextmenu/electron-main/contextmenu.ts(60,28) TS7006"
+          ],
+          "medianWallMs": 5272.26,
+          "samplesWallMs": [
+            6200.32,
+            5049.13,
+            5108.66,
+            5272.26,
+            5329.64
+          ],
+          "medianPeakRssMiB": 5163.48,
+          "medianInstructions": 383780079949
+        }
+      },
+      "exactDiagnosticParity": true
+    }
+  ]
+}
