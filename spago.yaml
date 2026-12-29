@@ -1,6 +1,7 @@
 package:
   name: typurs
   dependencies:
+    - aff
     - arrays
     - effect
     - foldable-traversable
@@ -9,6 +10,7 @@ package:
     - maybe
     - numbers
     - ordered-collections
+    - parallel
     - prelude
     - refs
     - st
@@ -18,6 +20,12 @@ workspace:
   packageSet:
     registry: 77.10.1
   extraPackages:
+    aff:
+      path: ../purust/purust-aff
+    datetime:
+      path: ../purust/purust-datetime
+    exceptions:
+      path: ../purust/purust-exceptions
     prelude:
       path: ../purust/purust-prelude
     effect:

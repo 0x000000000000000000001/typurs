@@ -5,6 +5,7 @@
         "path": "./",
         "core": {
           "dependencies": [
+            "aff",
             "arrays",
             "effect",
             "foldable-traversable",
@@ -13,6 +14,7 @@
             "maybe",
             "numbers",
             "ordered-collections",
+            "parallel",
             "prelude",
             "refs",
             "st",
@@ -674,14 +676,23 @@
       }
     },
     "extra_packages": {
+      "aff": {
+        "path": "../purust/purust-aff"
+      },
       "arrays": {
         "path": "../purust/purust-arrays"
+      },
+      "datetime": {
+        "path": "../purust/purust-datetime"
       },
       "effect": {
         "path": "../purust/purust-effect"
       },
       "enums": {
         "path": "../purust/purust-enums"
+      },
+      "exceptions": {
+        "path": "../purust/purust-exceptions"
       },
       "foldable-traversable": {
         "path": "../purust/purust-foldable-traversable"
@@ -722,6 +733,29 @@
     }
   },
   "packages": {
+    "aff": {
+      "type": "local",
+      "path": "../purust/purust-aff",
+      "dependencies": [
+        "arrays",
+        "bifunctors",
+        "control",
+        "datetime",
+        "effect",
+        "either",
+        "exceptions",
+        "foldable-traversable",
+        "functions",
+        "maybe",
+        "newtype",
+        "parallel",
+        "prelude",
+        "refs",
+        "tailrec",
+        "transformers",
+        "unsafe-coerce"
+      ]
+    },
     "arrays": {
       "type": "local",
       "path": "../purust/purust-arrays",
@@ -785,6 +819,28 @@
         "prelude"
       ]
     },
+    "datetime": {
+      "type": "local",
+      "path": "../purust/purust-datetime",
+      "dependencies": [
+        "bifunctors",
+        "control",
+        "either",
+        "enums",
+        "foldable-traversable",
+        "functions",
+        "gen",
+        "integers",
+        "lists",
+        "maybe",
+        "newtype",
+        "numbers",
+        "ordered-collections",
+        "partial",
+        "prelude",
+        "tuples"
+      ]
+    },
     "distributive": {
       "type": "registry",
       "version": "6.0.0",
@@ -829,6 +885,16 @@
         "prelude",
         "tuples",
         "unfoldable"
+      ]
+    },
+    "exceptions": {
+      "type": "local",
+      "path": "../purust/purust-exceptions",
+      "dependencies": [
+        "effect",
+        "either",
+        "maybe",
+        "prelude"
       ]
     },
     "exists": {
@@ -1026,6 +1092,24 @@
         "prelude"
       ]
     },
+    "parallel": {
+      "type": "registry",
+      "version": "7.0.0",
+      "integrity": "sha256-bAGpVhrFz2IyHkA4MR7+tE/19FZ7dzYBdYPgK5svkqw=",
+      "dependencies": [
+        "control",
+        "effect",
+        "either",
+        "foldable-traversable",
+        "functors",
+        "maybe",
+        "newtype",
+        "prelude",
+        "profunctor",
+        "refs",
+        "transformers"
+      ]
+    },
     "partial": {
       "type": "local",
       "path": "../purust/purust-partial",
@@ -1112,6 +1196,28 @@
         "partial",
         "prelude",
         "refs"
+      ]
+    },
+    "transformers": {
+      "type": "registry",
+      "version": "6.1.0",
+      "integrity": "sha256-QJmgNT/y7ljPHSsXaW4zxF/982BFiQ90KNL1g/NtEOQ=",
+      "dependencies": [
+        "control",
+        "distributive",
+        "effect",
+        "either",
+        "exceptions",
+        "foldable-traversable",
+        "identity",
+        "lazy",
+        "maybe",
+        "newtype",
+        "prelude",
+        "st",
+        "tailrec",
+        "tuples",
+        "unfoldable"
       ]
     },
     "tuples": {

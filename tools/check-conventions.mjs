@@ -22,8 +22,8 @@ const ALLOWED_FFI_PURS_FILES = new Set(
   [...ALLOWED_RS_FILES].map(path => path.replace(/\.rs$/, ".purs")),
 );
 
-// Ratchet ceiling after Step 6.6 reduction (7,429 -> 5,410 lines).
-const MAX_RUST_FFI_LOC = 5450;
+// Ratchet ceiling after Step 6.6 (7,429 -> 5,410) and Step 7.3 (5,345 -> ~4,940 lines).
+const MAX_RUST_FFI_LOC = 5000;
 
 const LEAK_PATTERNS = [
   { name: "purust_core", re: /\bpurust_core\b/ },

@@ -1,6 +1,7 @@
 module Main where
 
 import Prelude
+import Control.Parallel as Par
 import Data.Array as A
 import Data.Set as Set
 import Data.Foldable (for_, any, foldM)
@@ -8,12 +9,13 @@ import Data.Maybe (Maybe(..))
 import Data.String.CodeUnits as CU
 import Data.Traversable (traverse)
 import Effect (Effect)
+import Effect.Aff (launchAff_)
+import Effect.Class (liftEffect)
 import Typurs.Options (Options, options, help, moduleErrors)
 import Typurs.Project (DirSnapshot, loadProjectWithDirs, locate, resolvePath)
 import Typurs.SourceMap as SourceMap
 import Typurs.Directives (declarationText)
 import Typurs.Compiler (compileWithDirs)
-import Typurs.Parallel (parTraverse)
 import Typurs.ModuleResolution (isDeclaration)
 import Typurs.System as IO
 
@@ -90,12 +92,13 @@ run preDirs configIssues opts = do
   else compileAndEmit preDirs configIssues opts
 
 compileAndEmit :: Array DirSnapshot -> Array { file :: String, errors :: Array String } -> Options -> Effect Unit
-compileAndEmit preDirs configIssues opts = compileWithDirs preDirs opts \results -> do
-  if A.null configIssues then for_ results \r -> for_ r.output.errors IO.stderr
-  else do
-    let report r = { file: r.output.file, errors: r.output.errors }
-        diagnostics = A.sortBy (\a b -> compare a.file b.file) (configIssues <> map report results)
-    for_ diagnostics \d -> for_ d.errors IO.stderr
+compileAndEmit preDirs configIssues opts = launchAff_ $ compileWithDirs preDirs opts \results -> do
+  liftEffect do
+    if A.null configIssues then for_ results \r -> for_ r.output.errors IO.stderr
+    else do
+      let report r = { file: r.output.file, errors: r.output.errors }
+          diagnostics = A.sortBy (\a b -> compare a.file b.file) (configIssues <> map report results)
+      for_ diagnostics \d -> for_ d.errors IO.stderr
   let errors = not (A.null configIssues) || any (\r -> not (A.null r.output.errors)) results
   if opts.noEmit then pure (if errors then 2 else 0)
   else if opts.noEmitOnError && errors then pure 1
@@ -104,26 +107,26 @@ compileAndEmit preDirs configIssues opts = compileWithDirs preDirs opts \results
         emitted = A.filter (\r -> r.output.canEmit && not (declaration r.output.file)) results
         declarations = A.filter (declaration <<< _.file <<< _.output) results
         sources = map _.key emitted
-    root <- if opts.rootDir /= "" then IO.canonical opts.rootDir else pure (IO.commonDir sources)
-    cwd <- if opts.sourceMap || opts.declaration then map _.path (locate ".") else pure ""
+    root <- liftEffect (if opts.rootDir /= "" then IO.canonical opts.rootDir else pure (IO.commonDir sources))
+    cwd <- liftEffect (if opts.sourceMap || opts.declaration then map _.path (locate ".") else pure "")
     let outputs = A.concatMap (\r -> plan cwd root r.key r.output) emitted
         paths = map _.path outputs
     -- A declaration input can also be the destination of a generated .d.ts.
     -- Compare canonical paths before writing any file, including symlinks.
     let inputs = Set.fromFoldable (map _.key declarations)
-    targets <- if A.null declarations then pure [] else traverse IO.canonical paths
+    targets <- liftEffect (if A.null declarations then pure [] else traverse IO.canonical paths)
     if any (flip Set.member inputs) targets then do
-      IO.stderr "error TS5055: Cannot write a file because it would overwrite an input file."
+      liftEffect (IO.stderr "error TS5055: Cannot write a file because it would overwrite an input file.")
       pure 1
     else if A.elem "" paths then do
-      IO.stderr ("error TS6059: Source file is not under 'rootDir' '" <> root <> "'.")
+      liftEffect (IO.stderr ("error TS6059: Source file is not under 'rootDir' '" <> root <> "'."))
       pure 1
     else if Set.size (Set.fromFoldable paths) /= A.length paths then do
-      IO.stderr "error TS5056: Cannot write file because it would be overwritten by multiple input files."
+      liftEffect (IO.stderr "error TS5056: Cannot write file because it would be overwritten by multiple input files.")
       pure 1
     else do
       writeFailed <-
-        if A.length outputs < 12 then foldM writeResult false outputs
+        if A.length outputs < 12 then liftEffect (foldM writeResult false outputs)
         else do
           -- Cap concurrent file creation to avoid per-directory filesystem
           -- lock contention when many emitted files share one output directory.
@@ -136,9 +139,9 @@ compileAndEmit preDirs configIssues opts = compileWithDirs preDirs opts \results
               writeGroup grp = foldM (\errs o -> do
                 err <- IO.writeText o.path o.text
                 pure (if err == "" then errs else A.snoc errs { path: o.path, err })) [] grp
-          grouped <- parTraverse writeGroup groups
+          grouped <- Par.parTraverse (liftEffect <<< writeGroup) groups
           let allErrs = A.concat grouped
-          for_ allErrs \e -> IO.stderr ("error TS5033: Could not write file '" <> e.path <> "': " <> e.err)
+          liftEffect (for_ allErrs \e -> IO.stderr ("error TS5033: Could not write file '" <> e.path <> "': " <> e.err))
           pure (not (A.null allErrs))
       -- A failed declaration emit skips that output even when the
       -- JavaScript file has already been written.
