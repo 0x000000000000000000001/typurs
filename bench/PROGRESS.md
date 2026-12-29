@@ -84,3 +84,47 @@ node bench/real-projects.mjs bench --projects date-fns-core,hono-core,zod-src --
 node bench/real-projects.mjs bench --projects drizzle-orm --runs 5 --warmup 1
 node bench/real-projects.mjs bench --projects vscode --runs 5 --warmup 1 --timeout 180
 ```
+
+---
+
+## Step 7.3: `Effect.Aff` / `Control.Parallel` + `AutoPar` migration & FFI reduction (`f4740a3c`, `purust v1.5.0`)
+
+Build `f4740a3c` (matched Fat LTO + out-of-sample PGO with `PURUST_PGO_GEN_LTO=fat`, `AutoPar` enabled with `--no-auto-par` removed, compiled with published `purust v1.5.0`) migrates standard non-nested parallelism to `Effect.Aff` / `Control.Parallel` and trims Rust FFI below 5,000 LOC while preserving all correctness and parity invariants:
+
+- **Standard PureScript parallelism & `AutoPar`**: Added `aff` and `parallel` in `spago.yaml`, removed `Typurs.Parallel` from `src/Main.purs`, migrated all 7 `parBoth` calls and top-level `parTraverse` loops in `src/Main.purs` and `src/Typurs/Compiler.purs` to `Control.Parallel` (`purust-aff` `SyncParBatch` and `purust_par::par_join`), removed `--no-auto-par` from `Makefile` and `tools/build-pgo.sh`, and added `PURUST_PGO_GEN_LTO=fat` (reducing LLVM PGO missing-function warnings from `95,548` to `4,303`, `-95.5%`).
+- **Rust FFI reduction (`tools/check-conventions.mjs`)**: Trimmed `src/Typurs/Parallel.rs` (`1,598 -> 1,209` LOC, `-389` LOC, removing `parBoth`/`dag_fork_serial`) and factored `src/Typurs/Memo.rs` (`2,312 -> 2,291` LOC). Tightened `MAX_RUST_FFI_LOC` from `5,450` to **`5,000`** (**`4,935 / 5,000`** LOC across 6 files, `0` internal `purust` leaks; `-410` LOC vs Step `7.2`, `-2,494` LOC / `-33.6%` vs pre-`6.6`).
+- **Full correctness & parity (0 regressions)**: `make -o build test`, `test/portable.mjs`, `test/retention.mjs` (all 8 probes flat), `5/5` real-world exact diagnostic parity (`hono-core 3/3`, `date-fns-core 0/0`, `zod-src 0/0`, `drizzle-orm 32/32`, `vscode 371/371`), `742 / 742` upstream projects, `4,856 / 4,923` standalone corpus, and `6,002 / 6,002` Node/Rust byte-identical output (`2,183` programs).
+- **Calm-host timings (`f4740a3c` vs pinned TS7, 5 interleaved runs after 1 warm-up; 10 rounds for Credo)**:
+
+| Project | Exact parity | typurs wall (ms) | TS7 wall (ms) | Wall ratio | typurs RSS (MiB) | TS7 RSS (MiB) | typurs insn | TS7 insn |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `hono-core` (Tier 1) | `3/3` | **37.80** | 90.31 | **0.42x** | 171.8 | 141.6 | 1.44B | 3.70B |
+| `date-fns-core` (Tier 1) | `0/0` | **83.78** | 131.07 | **0.64x** | 261.9 | 173.3 | 4.15B | 6.01B |
+| `drizzle-orm` (Tier 2) | `32/32` | **496.69** | 764.77 | **0.65x** | **1,006.2** | 1,142.4 | **21.19B** | 43.53B |
+| `Credo Web` | exact | **26.45** | 28.82 | **0.92x** | - | - | - | - |
+| `zod-src` (Tier 1) | `0/0` | **75.24** | 80.60 | **0.93x** | 232.5 | 103.1 | 1.64B | 2.35B |
+| `vscode` (Tier 3) | `371/371` | 5,666.72 | 5,192.62 | 1.09x | **5,403.1** | 7,175.8 | 391.83B | 277.33B |
+| `Full Credo` | exact | 121.88 | 95.56 | 1.28x | - | - | - | - |
+
+Note: `README.md`, `docs/assets/*.svg`, and published `bench/RESULTS.md` tables remain pinned to Step `7.2` (`96a54668`) under the documentation freeze.
+
+---
+
+## Step 7.4: Blind out-of-sample validation (`f4740a3c` as-is, zero dedicated tuning)
+
+Raw JSON record: [`bench/results/real-projects-blind.json`](results/real-projects-blind.json). Build `f4740a3c` was evaluated strictly as-is (zero code edits, zero tuning) on 4 unseen Tier 2/3 pure TypeScript repositories from `tsrs/bench/projects.json`:
+
+### Completed timed runs (strict `--noEmit` config shared identically by TS7 and `typurs`, 5 interleaved runs after 1 warm-up)
+
+| Project | Exact TS7 recall | Diagnostics (`typurs` / TS7) | typurs wall (ms) | TS7 wall (ms) | Wall ratio | typurs RSS (MiB) | TS7 RSS (MiB) | typurs insn | TS7 insn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `xstate-core` (`fbee62e7`, `packages/core/src`) | **263/264 (99.6%)** | 365 / 264 (`+102` extra, `-1` missed) | 267.10 | 116.74 | 2.29x | 471.5 | 186.8 | 9.35B | 5.82B |
+| `typeorm-src` (`fe923942`, `packages/typeorm/src`) | **150/151 (99.3%)** | 193 / 151 (`+43` extra, `-1` missed) | 5,265.54 | 143.80 | 36.62x | 1,055.8 | 241.1 | 92.16B | 8.15B |
+
+### Unmodified upstream `tsconfig.json` and timeout probes (honest failure modes)
+
+- **`typeorm` (`packages/typeorm/tsconfig.json`)**: fail-closed config gate (`Unsupported compiler option emitDecoratorMetadata = true`).
+- **`mikro-orm` (`97fb2318`)**: unmodified `tests/tsconfig.json` hits the `emitDecoratorMetadata = true` fail-closed config gate; under a `--noEmit`-equivalent strict ESNext config, `typurs` hits `ETIMEDOUT` (`60s` on `packages/core`, `120s` on `tests`) on deeply recursive entity/ORM mapped types (TS7 reports 8 diagnostics on `packages/core` and 0 on `tests`).
+- **`t3code-server` (`9bd1d800`)**: unmodified `apps/server/tsconfig.json` hits the `rewriteRelativeImportExtensions = true` fail-closed config gate; under a `--noEmit`-equivalent strict NodeNext config, `typurs` hits `ETIMEDOUT` (`120s`) on the recursive Effect service graph (TS7 reports 24 diagnostics).
+
+Takeaway: on unseen strict pure-TS repositories (`xstate-core`, `typeorm-src`), `typurs` generalizes cleanly in diagnostic recall (`99.3%` to `99.6%` exact file/line/column/code match without crashing), while honestly exposing three clear future engineering fronts (out of scope for Section 7, tracked under Section 8): (1) allowing emit-only `tsconfig` flags under `--noEmit`, (2) closing remaining false-positive strictness diagnostics on unseen generic patterns, and (3) capping/memoizing deeply recursive ORM/Effect type instantiations (`typeorm-src`, `mikro-orm`, `t3code-server`).

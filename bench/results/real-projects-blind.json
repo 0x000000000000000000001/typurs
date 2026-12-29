@@ -1,0 +1,216 @@
+{
+  "command": "blind-out-of-sample",
+  "date": "2026-12-29T12:04:41.017Z",
+  "note": "Zero dedicated tuning or code edits for any repo in this file; evaluates bin/typurs (Step 7.3) strictly as-is against pinned TS7.",
+  "host": [
+    "darwin",
+    "25.1.0",
+    "arm64",
+    "Apple M4 Pro"
+  ],
+  "flags": [
+    "--noEmit",
+    "--incremental",
+    "false",
+    "--pretty",
+    "false"
+  ],
+  "warmup": 1,
+  "runs": 5,
+  "binaries": {
+    "tsc": {
+      "path": "tools/.cache/tsc",
+      "sha256": "48561f74e97b21305ccd71aa15fb3916d24c0c265ae2dc809357635616fb8e55"
+    },
+    "typurs": {
+      "path": "bin/typurs",
+      "sha256": "f4740a3c3c22dd0c604de885bd707fd0a51c90503477dc1c8c440084313cfc4f"
+    }
+  },
+  "timedProjects": [
+    {
+      "name": "xstate-core",
+      "upstreamProject": "xstate-main",
+      "tier": 2,
+      "repo": "https://github.com/statelyai/xstate.git",
+      "commit": "fbee62e7c1586315ed478c2fedf530d7e0ff5a3e",
+      "upstreamNote": "Upstream root tsconfig.json enables jsx=react-jsx for React/Solid packages; benchmarked pure-TS packages/core/src under strict ESNext --noEmit identically for both compilers.",
+      "exactDiagnosticParity": false,
+      "diagnosticComparison": {
+        "sharedExact": 263,
+        "tscRecall": 0.9962,
+        "onlyInTscCount": 1,
+        "onlyInTypursCount": 102,
+        "sampleOnlyInTsc": [
+          "src/graph/test/dieHard.test.ts(144,3) TS2593"
+        ],
+        "sampleOnlyInTypurs": [
+          "src/SimulatedClock.ts(15,14) TS2720",
+          "src/StateMachine.ts(162,31) TS2345",
+          "src/StateMachine.ts(408,7) TS2322",
+          "src/StateMachine.ts(418,5) TS2322",
+          "src/StateMachine.ts(484,7) TS2322",
+          "src/StateMachine.ts(486,7) TS2322",
+          "src/StateMachine.ts(689,9) TS2322",
+          "src/StateNode.ts(200,5) TS2322",
+          "src/StateNode.ts(207,17) TS2322",
+          "src/StateNode.ts(326,17) TS2339"
+        ]
+      },
+      "wallRatioVsTsc": 2.288,
+      "rssRatioVsTsc": 2.525,
+      "instructionsRatioVsTsc": 1.606,
+      "results": {
+        "tsc": {
+          "status": 2,
+          "diagnosticCount": 264,
+          "medianWallMs": 116.74,
+          "samplesWallMs": [
+            116.41,
+            114.01,
+            120.38,
+            119.39,
+            116.74
+          ],
+          "medianPeakRssMiB": 186.75,
+          "medianInstructions": 5824339370
+        },
+        "typurs": {
+          "status": 2,
+          "diagnosticCount": 365,
+          "medianWallMs": 267.1,
+          "samplesWallMs": [
+            267.1,
+            276.82,
+            261.39,
+            269.3,
+            260.33
+          ],
+          "medianPeakRssMiB": 471.47,
+          "medianInstructions": 9354595978
+        }
+      }
+    },
+    {
+      "name": "typeorm-src",
+      "upstreamProject": "typeorm",
+      "tier": 2,
+      "repo": "https://github.com/typeorm/typeorm.git",
+      "commit": "fe92394287516feeada6e9c308ebe22deca2458e",
+      "upstreamNote": "Unmodified packages/typeorm/tsconfig.json fails closed in typurs on unsupported emitDecoratorMetadata=true; benchmarked packages/typeorm/src under strict ES2022 --noEmit identically for both compilers.",
+      "exactDiagnosticParity": false,
+      "diagnosticComparison": {
+        "sharedExact": 150,
+        "tscRecall": 0.9934,
+        "onlyInTscCount": 1,
+        "onlyInTypursCount": 43,
+        "sampleOnlyInTsc": [
+          "src/decorator/columns/Column.ts(141,17) TS2394"
+        ],
+        "sampleOnlyInTypurs": [
+          "src/entity-manager/EntityManager.ts(1528,26) TS2322",
+          "src/entity-manager/EntityManager.ts(1537,43) TS2345",
+          "src/entity-manager/EntityManager.ts(1546,13) TS2322",
+          "src/entity-manager/EntityManager.ts(1569,25) TS2322",
+          "src/entity-manager/EntityManager.ts(1573,36) TS2345",
+          "src/entity-manager/EntityManager.ts(344,13) TS2345",
+          "src/entity-manager/MongoEntityManager.ts(121,25) TS2345",
+          "src/entity-manager/MongoEntityManager.ts(230,25) TS2345",
+          "src/entity-manager/MongoEntityManager.ts(290,56) TS2345",
+          "src/entity-manager/MongoEntityManager.ts(307,55) TS2345"
+        ]
+      },
+      "wallRatioVsTsc": 36.617,
+      "rssRatioVsTsc": 4.38,
+      "instructionsRatioVsTsc": 11.313,
+      "results": {
+        "tsc": {
+          "status": 2,
+          "diagnosticCount": 151,
+          "medianWallMs": 143.8,
+          "samplesWallMs": [
+            146.23,
+            143.8,
+            141.57,
+            142.13,
+            155.11
+          ],
+          "medianPeakRssMiB": 241.05,
+          "medianInstructions": 8146404831
+        },
+        "typurs": {
+          "status": 2,
+          "diagnosticCount": 193,
+          "medianWallMs": 5265.54,
+          "samplesWallMs": [
+            5201.63,
+            5271.74,
+            5032.68,
+            5265.54,
+            5502.52
+          ],
+          "medianPeakRssMiB": 1055.81,
+          "medianInstructions": 92159730637
+        }
+      }
+    }
+  ],
+  "failedOrGatedProbes": [
+    {
+      "name": "typeorm (unmodified upstream tsconfig)",
+      "repo": "https://github.com/typeorm/typeorm.git",
+      "commit": "fe92394287516feeada6e9c308ebe22deca2458e",
+      "project": "packages/typeorm/tsconfig.json",
+      "tscStatus": 2,
+      "tscDiagnostics": 31,
+      "typursStatus": 1,
+      "outcome": "config-gate",
+      "detail": "Unsupported compiler option emitDecoratorMetadata = true (fail-closed config validation)."
+    },
+    {
+      "name": "mikro-orm (unmodified upstream tsconfig)",
+      "repo": "https://github.com/mikro-orm/mikro-orm.git",
+      "commit": "97fb2318067eae37ef52da57e2975eb7539ed729",
+      "project": "tests/tsconfig.json",
+      "tscStatus": 2,
+      "tscDiagnostics": 2,
+      "typursStatus": 1,
+      "outcome": "config-gate",
+      "detail": "Unsupported compiler option emitDecoratorMetadata = true (fail-closed config validation)."
+    },
+    {
+      "name": "mikro-orm (noEmit-equivalent strict ESNext)",
+      "repo": "https://github.com/mikro-orm/mikro-orm.git",
+      "commit": "97fb2318067eae37ef52da57e2975eb7539ed729",
+      "project": "packages/core (60s cap) and tests (120s cap)",
+      "tscStatus": 2,
+      "tscDiagnosticsCore": 8,
+      "tscDiagnosticsTests": 0,
+      "typursStatus": null,
+      "outcome": "timeout",
+      "detail": "typurs exceeded timeout (ETIMEDOUT at 60s on packages/core and 120s on tests) on deeply recursive entity/ORM mapped types."
+    },
+    {
+      "name": "t3code-server (unmodified upstream tsconfig)",
+      "repo": "https://github.com/pingdotgg/t3code.git",
+      "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43",
+      "project": "apps/server/tsconfig.json",
+      "tscStatus": 2,
+      "tscDiagnostics": 6,
+      "typursStatus": 1,
+      "outcome": "config-gate",
+      "detail": "Unsupported compiler option rewriteRelativeImportExtensions = true (fail-closed config validation)."
+    },
+    {
+      "name": "t3code-server (noEmit-equivalent strict NodeNext)",
+      "repo": "https://github.com/pingdotgg/t3code.git",
+      "commit": "9bd1d8009a6b7c50f9dd9458e2bf27d481ff3b43",
+      "project": "apps/server (120s cap)",
+      "tscStatus": 2,
+      "tscDiagnostics": 24,
+      "typursStatus": null,
+      "outcome": "timeout",
+      "detail": "typurs exceeded 120s timeout (ETIMEDOUT) on Effect/NodeNext recursive service graph."
+    }
+  ]
+}
